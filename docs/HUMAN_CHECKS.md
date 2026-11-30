@@ -42,6 +42,7 @@ Decided here: omp 19 sends no theme palette over TSP, so headings and bullets ar
 - [ ] **Markdown color:** headings and list bullets are the accent in an omp pane, the Chat view of Claude and Codex, and the Docs preview.
 - [ ] **Image in the transcript:** ask omp to read a wide screenshot (e.g. 1600 px): the image shows whole, scaled to the transcript's column (alone and among several panes); a small image keeps its own size.
 - [ ] **Files row on the omp composer:** drag a file and a folder from the Files tree onto the composer card (full and compact): the card rings in accent, the pane does not light half; the drop types `@path ` / `@dir/ ` and omp keeps it (send it); a drop on the transcript still splits. Screenshots `docs/screenshots/omp-composer-drop-<hover|after>-<dark|light>.png`. With omp's vim mode or one of its modals on, the text goes to the PTY instead.
+- [ ] **Typing after a drop on the omp composer (fix 2026-11-30):** type a few words, drop a Files row on the card, then a file from Explorer on the pane, typing right after each: every key lands in the field at once (smoke-checked in the sandbox); send it and omp gets the whole text, both paths included.
 
 ### To verify - 2026-11-26 Tern polish (ADR 0117, spec docs/superpowers/specs/2026-11-25-tern-polish-design.md)
 

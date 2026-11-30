@@ -911,8 +911,7 @@ impl Shell {
 
     /// A Files tree row, file or folder, dropped on `session`'s composer (§20B.5, ADR 0081):
     /// `composer.file_ref` on an agent, the bare relative path on a shell, a folder ending in
-    /// `/`, typed into the draft with no Enter. On an omp pane's composer card the field Mkrew
-    /// edits takes it (omp gets the edit), else the PTY while omp edits its own field.
+    /// `/`, typed like an OS drop (`type_into_pane`) with no Enter.
     /// This was the pane's drop; a pane now opens the file, so only a composer that is shown
     /// takes the row.
     pub(crate) fn drop_tree_on_composer(
@@ -937,15 +936,7 @@ impl Shell {
             .composer
             .file_ref;
         let text = composer::dropped_ref(&template, &dragged.path, dragged.is_dir, agent);
-        if omp && !self.tsp_type_in_field(session, &text, cx) {
-            self.type_into_pane(session, &text, window, cx);
-            return;
-        }
-        self.focus_session_pane(session);
-        if docked {
-            self.prompt_typed(composer::Target::Composer(session), &text, window, cx);
-        }
-        cx.notify();
+        self.type_into_pane(session, &text, window, cx);
     }
 
     /// Makes a composer element (the docked box, the chat card, its collapsed pill) take a

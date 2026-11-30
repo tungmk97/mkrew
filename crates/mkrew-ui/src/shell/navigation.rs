@@ -148,8 +148,10 @@ impl Shell {
         }
     }
     /// Types a drop into `session`'s pane: into its composer draft while the composer is
-    /// shown, else into the terminal; no Enter either way. A modal dialog covers the panes,
-    /// so a drop on it types nothing.
+    /// shown, else into the omp composer field Mkrew edits (omp gets an `edit`, in order with
+    /// the keys), else into the terminal; no Enter either way. The pane takes the keyboard (a
+    /// press on a Files row gave it to the tree). A modal dialog covers the panes, so a drop on
+    /// it types nothing.
     pub(crate) fn type_into_pane(
         &mut self,
         session: Ulid,
@@ -163,8 +165,12 @@ impl Shell {
         self.focus_session_pane(session);
         if self.composers.shown(session).is_some() {
             self.prompt_typed(composer::Target::Composer(session), text, window, cx);
-        } else if let Some(pane) = self.panes.get(&session).cloned() {
-            pane.update(cx, |pane, cx| pane.type_text(text, cx));
+        } else {
+            if !self.tsp_type_in_field(session, text, cx)
+                && let Some(pane) = self.panes.get(&session).cloned()
+            {
+                pane.update(cx, |pane, cx| pane.type_text(text, cx));
+            }
             self.focus_pane(window, cx);
         }
         cx.notify();

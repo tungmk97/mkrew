@@ -796,9 +796,9 @@ impl Shell {
         local
     }
 
-    /// Types `text` into the omp composer field Mkrew edits (a Files row dropped on it): omp gets
-    /// the edit. `false` (nothing typed) when the session exited or omp edits its own field
-    /// (its focus is elsewhere, a modal is open, vim mode).
+    /// Types `text` into the omp composer field Mkrew edits (a drop on the pane): omp gets the
+    /// edit. `false` (nothing typed) when the session exited, is not an omp surface, or omp edits
+    /// its own field (its focus is elsewhere, a modal is open, vim mode).
     pub(crate) fn tsp_type_in_field(
         &mut self,
         session: Ulid,
