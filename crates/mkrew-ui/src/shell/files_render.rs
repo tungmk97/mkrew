@@ -166,8 +166,6 @@ impl Shell {
             .key_context(FILE_TREE_CONTEXT)
             .track_focus(&self.files_focus)
             .on_key_down(cx.listener(Self::files_key_down))
-            // The card of a row scrolled away goes with it.
-            .on_scroll_wheel(cx.listener(|shell, _, _, _| shell.media_hover = None))
             // Right click on the header or the blank part of the tree = the folder
             // itself (rows stop the event first).
             .on_mouse_down(

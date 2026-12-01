@@ -355,6 +355,8 @@ pub const TOOLTIP_MAX_WIDTH: f32 = 280.0;
 pub const TOOLTIP_MIN_HEIGHT: f32 = 24.0;
 /// Longest side of the image in a media file's hover card (ADR 0122).
 pub const MEDIA_THUMB_SIZE: f32 = 240.0;
+/// The grey box of a hover card whose image is still being read.
+pub const MEDIA_THUMB_LOADING_HEIGHT: f32 = 180.0;
 /// A hovered media row is read after this (gpui shows tooltips after 500 ms).
 pub const MEDIA_HOVER_DELAY: Duration = Duration::from_millis(400);
 /// A toast's shortest box, and the alpha of an error toast's `status_exited` ring.

@@ -30,7 +30,7 @@ impl Shell {
                 .timer(theme::MEDIA_HOVER_DELAY)
                 .await;
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                if shell.media_hover.as_ref() == Some(&key) {
+                if shell.media_hover_shown().as_ref() == Some(&key) {
                     shell.want_media(key.0, &key.1, window, cx);
                 }
             });
@@ -45,8 +45,17 @@ pub(crate) fn media_tip(
     key: media::Key,
     git: Option<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_, cx| {
+    move |window, cx| {
         let (shell, key, git) = (shell.clone(), key.clone(), git.clone());
+        // The card is up, so its row is hovered: heal a hover gpui did not report again
+        // (a wheel that leaves the same row under the pointer).
+        let (claim, claimed) = (shell.clone(), key.clone());
+        window.defer(cx, move |window, cx| {
+            claim.update(cx, |shell, cx| {
+                shell.media_hover = Some(claimed.clone());
+                shell.want_media(claimed.0, &claimed.1, window, cx);
+            });
+        });
         cx.new(|cx| {
             // Repaints when the read lands.
             cx.observe(&shell, |_, _, cx| cx.notify()).detach();
@@ -68,7 +77,7 @@ struct MediaTip {
 
 impl Render for MediaTip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let state =
             (self.shell.upgrade()).and_then(|shell| shell.read(cx).media.state(&self.key).cloned());
         let name = (self.key.1.path.rsplit('/').next())
@@ -99,14 +108,14 @@ impl Render for MediaTip {
             None | Some(State::Loading) => {
                 let placeholder = div()
                     .w(px(side))
-                    .h(px(side * 0.75))
+                    .h(px(theme::MEDIA_THUMB_LOADING_HEIGHT))
                     .rounded(px(radius::SMALL))
                     .bg(rgb(theme.surface))
                     .into_any_element();
                 (Some(placeholder), meta("Loading…".into()))
             }
         };
-        pop_surface(&theme, radius::MEDIUM)
+        pop_surface(theme, radius::MEDIUM)
             .flex()
             .flex_col()
             .gap(px(space::XS))

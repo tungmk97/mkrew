@@ -46,8 +46,17 @@ impl Shell {
         shown.extend(
             (self.floating.as_ref()).map(|floating| (floating.project_id, floating.file.clone())),
         );
-        shown.extend(self.media_hover.clone());
+        shown.extend(self.media_hover_shown());
         shown
+    }
+
+    /// The hovered tree row, while its tree is on screen (a row scrolled out or a panel
+    /// closed never gets its hover end).
+    pub(crate) fn media_hover_shown(&self) -> Option<media::Key> {
+        (self.media_hover.clone()).filter(|(project, _)| {
+            (self.space_of(*project))
+                .is_some_and(|space| self.file_tree_shown(HostId::Space(space)))
+        })
     }
 
     pub(crate) fn free_images(
