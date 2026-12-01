@@ -336,6 +336,12 @@ impl Shell {
             if !double && media::Kind::of(path).is_some() {
                 return self.open_floating(project_id, file, window, cx);
             }
+            if double {
+                // A fast second click can land before the preview was drawn.
+                if let Some(floating) = self.floating.take() {
+                    self.drop_media_pane(&floating.slot(), window, cx);
+                }
+            }
             let place = if double {
                 documents::Place::NewTab
             } else {

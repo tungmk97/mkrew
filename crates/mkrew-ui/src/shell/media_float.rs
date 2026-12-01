@@ -53,10 +53,11 @@ impl Shell {
         let back = match self.floating.take() {
             Some(old) => {
                 self.drop_media_pane(&old.slot(), window, cx);
-                (old.host == self.space_host(window))
-                    .then_some(old.back)
-                    .flatten()
-                    .or_else(|| window.focused(cx))
+                if old.host == self.space_host(window) {
+                    old.back
+                } else {
+                    window.focused(cx)
+                }
             }
             None => window.focused(cx),
         };

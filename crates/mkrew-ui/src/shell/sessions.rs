@@ -410,6 +410,12 @@ impl Shell {
                     self.start_pane_rename(session_id, window, cx);
                 }
             }
+            Command::CloseTab | Command::ClosePane
+                if self.focused_media(window).is_some_and(|slot| slot.floating) =>
+            {
+                // The preview covers the pane and tab behind it: only it closes.
+                self.close_floating(window, cx);
+            }
             Command::CloseTab => {
                 if let Some((project_id, tab_id)) = self.tab_scope(window) {
                     self.close_tab(project_id, tab_id, window, cx);

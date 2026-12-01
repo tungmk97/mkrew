@@ -956,6 +956,13 @@ impl Shell {
                 match listed {
                     Ok((projects, sessions)) => {
                         shell.sidebar.load(projects, sessions);
+                        // A removed workspace takes its preview with it.
+                        if let Some(floating) = shell.floating.take_if(|floating| {
+                            !(shell.sidebar.projects().iter())
+                                .any(|project| project.id == floating.project_id)
+                        }) {
+                            shell.drop_media_pane(&floating.slot(), window, cx);
+                        }
                         // After a reconnect, kept drafts and unsaved files of a workspace the
                         // daemon no longer lists cannot be saved anywhere.
                         if kept.is_some() {
@@ -974,9 +981,6 @@ impl Shell {
                                 .collect();
                             for slot in gone {
                                 shell.drop_media_pane(&slot, window, cx);
-                            }
-                            if (shell.floating.as_ref()).is_some_and(|f| !known(&f.project_id)) {
-                                shell.floating = None;
                             }
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
