@@ -160,6 +160,8 @@ pub enum Command {
     MediaFitToggle,
     /// Media view only: copy the image (Ctrl+C).
     MediaCopy,
+    /// Floating media preview only: open it as a pane (Shift+Enter).
+    MediaOpenAsPane,
     /// Open the right panel on the Git tab and give its list the keyboard.
     ShowGitPanel,
     /// Open the diff in a new tab, or focus its pane while it is open.
@@ -391,6 +393,7 @@ impl Command {
             Command::MediaZoomOut,
             Command::MediaFitToggle,
             Command::MediaCopy,
+            Command::MediaOpenAsPane,
             Command::ShowGitPanel,
             Command::ShowDiff,
             Command::GitToggleMode,
@@ -516,6 +519,7 @@ impl Command {
             Command::MediaZoomOut => "media_zoom_out".into(),
             Command::MediaFitToggle => "media_fit_toggle".into(),
             Command::MediaCopy => "media_copy".into(),
+            Command::MediaOpenAsPane => "media_open_as_pane".into(),
             Command::ShowGitPanel => "show_git_panel".into(),
             Command::ShowDiff => "show_diff".into(),
             Command::GitToggleMode => "git_toggle_mode".into(),
@@ -656,6 +660,7 @@ impl Command {
             Command::MediaZoomOut => "cmd--",
             Command::MediaFitToggle => "0",
             Command::MediaCopy => "cmd-c",
+            Command::MediaOpenAsPane => "shift-enter",
             Command::QuickOpen => "cmd-p",
             Command::SearchInFiles => "cmd-shift-f",
             Command::NewTask => "cmd-n",
@@ -764,6 +769,7 @@ impl Command {
             Command::MediaZoomOut => "ctrl--".into(),
             Command::MediaFitToggle => "0".into(),
             Command::MediaCopy => "ctrl-c".into(),
+            Command::MediaOpenAsPane => "shift-enter".into(),
             // Shares Ctrl+Shift+V with the terminal's Paste: no terminal has focus in a file pane.
             Command::ToggleFilePreview => "ctrl-shift-v".into(),
             Command::ToggleFileSplit => "ctrl-alt-v".into(),
@@ -850,7 +856,8 @@ impl Command {
             Command::MediaZoomIn
             | Command::MediaZoomOut
             | Command::MediaFitToggle
-            | Command::MediaCopy => Some(MEDIA_CONTEXT),
+            | Command::MediaCopy
+            | Command::MediaOpenAsPane => Some(MEDIA_CONTEXT),
             Command::ToggleIgnored | Command::OpenKept => Some(FILE_TREE_CONTEXT),
             Command::SaveFile
             | Command::FindInFile
@@ -1951,6 +1958,16 @@ mod tests {
         }
         assert_eq!(Command::MediaCopy.context(), Some(MEDIA_CONTEXT));
         assert_eq!(keymap.label(Command::MediaCopy), "Ctrl+C");
+    }
+
+    #[test]
+    fn shift_enter_opens_the_floating_preview_as_a_pane() {
+        let keymap = Keymap::defaults();
+        assert_eq!(
+            keymap.command_for(&keystroke("shift-enter")),
+            Some(Command::MediaOpenAsPane)
+        );
+        assert_eq!(Command::MediaOpenAsPane.context(), Some(MEDIA_CONTEXT));
     }
 
     #[test]

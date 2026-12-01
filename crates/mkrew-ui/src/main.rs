@@ -891,6 +891,8 @@ struct Shell {
     doc_dialog: Option<DocDialog>,
     /// The Mermaid diagram of a Markdown preview shown large (modal).
     diagram_dialog: Option<Diagram>,
+    /// The floating media preview (SPEC §12A, ADR 0122).
+    pub(crate) floating: Option<shell::media_float::Floating>,
     /// The open command palette (modal).
     palette: Option<Palette>,
     /// Keeps the palette pick in view.

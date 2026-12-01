@@ -332,12 +332,15 @@ impl Shell {
         let requests = view.click(path);
         self.files_requests(project_id, requests, window, cx);
         if is_file {
+            let file = FileKey::new(path, target);
+            if !double && media::Kind::of(path).is_some() {
+                return self.open_floating(project_id, file, window, cx);
+            }
             let place = if double {
                 documents::Place::NewTab
             } else {
                 documents::Place::Preview
             };
-            let file = FileKey::new(path, target);
             self.open_document(project_id, file.clone(), None, place, window, cx);
             if double {
                 self.keep_leaf(project_id, &file, window, cx);

@@ -92,6 +92,12 @@ impl Shell {
 
     /// The media view that has the keyboard: the focused pane when it shows media.
     pub(crate) fn focused_media(&self, window: &Window) -> Option<MediaSlot> {
+        if let Some(floating) = &self.floating {
+            let slot = floating.slot();
+            if (self.media_panes.get(&slot)).is_some_and(|pane| pane.focus.is_focused(window)) {
+                return Some(slot);
+            }
+        }
         let (project, tab_id) = self.tab_scope(window)?;
         match self.tabs.get(&project)?.tab(tab_id)?.focused()? {
             PaneKey::File(file) if self.is_media_leaf(project, file) => Some(MediaSlot {
@@ -115,15 +121,17 @@ impl Shell {
         }
     }
 
-    /// The ✕ of a media view: a tab's pane closes like a file pane (Task 6 adds the floating
-    /// preview).
+    /// The ✕ of a media view: a tab's pane closes like a file pane, the floating preview
+    /// closes itself.
     pub(crate) fn close_media(
         &mut self,
         slot: &MediaSlot,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !slot.floating {
+        if slot.floating {
+            self.close_floating(window, cx);
+        } else {
             self.close_file_pane(slot.project_id, slot.file.clone(), window, cx);
         }
     }
@@ -293,6 +301,17 @@ impl Shell {
                                     })
                                 }),
                             )
+                    }))
+                    .children(slot.floating.then(|| {
+                        icon_button("media-open-pane", Icon::AppWindow, theme)
+                            .tooltip(tooltip(
+                                theme,
+                                "Open as a pane",
+                                self.keymap.label(Command::MediaOpenAsPane),
+                            ))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.floating_to_pane(window, cx);
+                            }))
                     }))
                     .child(close),
             )

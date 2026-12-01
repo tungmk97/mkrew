@@ -57,6 +57,7 @@ icons! {
         Circle => "circle",
         Clock => "clock",
         CornerDownLeft => "corner-down-left",
+        AppWindow => "app-window",
         CircleArrowUp => "circle-arrow-up",
         CircleAlert => "circle-alert",
         CircleHelp => "circle-help",

@@ -958,34 +958,7 @@ impl Shell {
             .justify_center()
             .group(group.clone());
         let handle = Self::pane_drops(handle, project_id, key, cx);
-        let bar = div()
-            .mt(px(space::XS))
-            .w(px(theme::PANE_GRIP_BAR_WIDTH))
-            .h(px(theme::PANE_GRIP_BAR_HEIGHT))
-            .rounded_full()
-            .bg(rgb(theme.text_muted))
-            .opacity(opacity::HIDDEN)
-            .group_hover(pane_hover_group(key), |style| {
-                style.opacity(opacity::DIMMED)
-            });
-        // Over the bar once the pointer reaches the handle (opaque, so the bar does not show).
-        let chip = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(radius::SMALL))
-            .border(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.surface_raised))
-            .opacity(opacity::HIDDEN)
-            .group_hover(group, |style| style.opacity(opacity::FULL))
-            .child(icon_svg(
-                Icon::GripHorizontal,
-                theme::ICON_SIZE_SMALL,
-                theme.text_muted,
-            ));
+        let (bar, chip) = grip_parts(pane_hover_group(key), group.clone(), theme);
         let handle = self
             .draggable_pane(handle, project_id, key, theme)
             .block_mouse_except_scroll()
@@ -1312,4 +1285,40 @@ fn content_canvas(content: Rc<Cell<gpui::Size<Pixels>>>) -> impl IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+/// A pane grip's slim bar (shown while the pointer is over `bar_group`) and its chip (shown
+/// while over `handle_group`), ADR 0110.
+pub(crate) fn grip_parts(
+    bar_group: SharedString,
+    handle_group: SharedString,
+    theme: &Theme,
+) -> (gpui::Div, gpui::Div) {
+    let bar = div()
+        .mt(px(space::XS))
+        .w(px(theme::PANE_GRIP_BAR_WIDTH))
+        .h(px(theme::PANE_GRIP_BAR_HEIGHT))
+        .rounded_full()
+        .bg(rgb(theme.text_muted))
+        .opacity(opacity::HIDDEN)
+        .group_hover(bar_group, |style| style.opacity(opacity::DIMMED));
+    // Over the bar once the pointer reaches the handle (opaque, so the bar does not show).
+    let chip = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::SMALL))
+        .border(px(theme::BORDER_WIDTH))
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.surface_raised))
+        .opacity(opacity::HIDDEN)
+        .group_hover(handle_group, |style| style.opacity(opacity::FULL))
+        .child(icon_svg(
+            Icon::GripHorizontal,
+            theme::ICON_SIZE_SMALL,
+            theme.text_muted,
+        ));
+    (bar, chip)
 }

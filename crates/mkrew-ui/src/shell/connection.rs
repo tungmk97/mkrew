@@ -470,6 +470,7 @@ impl Shell {
             history_pane: None,
             doc_dialog: None,
             diagram_dialog: None,
+            floating: None,
             palette: None,
             palette_scroll: ScrollHandle::new(),
             palette_recent: Vec::new(),

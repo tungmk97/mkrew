@@ -17,6 +17,7 @@ fn context(view: View) -> Context {
         browser: true,
         file_pane: false,
         media_pane: false,
+        media_floating: false,
         file_tree: false,
         terminal: false,
         discard: false,
@@ -1473,6 +1474,15 @@ fn the_media_commands_need_a_focused_media_view() {
     }
     assert!(!offered.contains(&Command::SaveFile));
     assert!(!commands(&context(View::Terminals)).contains(&Command::MediaZoomIn));
+}
+
+#[test]
+fn open_as_pane_needs_the_floating_preview() {
+    let mut on_media = context(View::Terminals);
+    on_media.media_pane = true;
+    assert!(!commands(&on_media).contains(&Command::MediaOpenAsPane));
+    on_media.media_floating = true;
+    assert!(commands(&on_media).contains(&Command::MediaOpenAsPane));
 }
 
 #[test]

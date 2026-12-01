@@ -473,6 +473,13 @@ impl Shell {
     ) {
         use mkrew_ui::documents::Place;
         let key = leaf.key();
+        if let PaneKey::File(file) = leaf.key()
+            && (self.floating.as_ref()).is_some_and(|floating| {
+                floating.dragging && floating.project_id == project_id && floating.file == file
+            })
+        {
+            self.close_floating(window, cx);
+        }
         let open = (self.tabs.get(&project_id)).is_some_and(|tabs| tabs.tab_with(&key).is_some());
         if let Some((target, edge)) = &at {
             if *target == key {

@@ -36,13 +36,17 @@ impl Shell {
         cx.notify();
     }
 
-    /// The media drawn now: the media leaves of the visible tabs (Tasks 6 and 8 add the
-    /// floating preview and the hovered tree row).
+    /// The media drawn now: the media leaves of the visible tabs and the floating preview
+    /// (Task 8 adds the hovered tree row).
     pub(crate) fn media_shown(&self) -> Vec<media::Key> {
-        (self.visible_files().into_iter())
+        let mut shown: Vec<_> = (self.visible_files().into_iter())
             .filter(|(_, file, md)| media::shows_media(&file.path, *md))
             .map(|(project, file, _)| (project, file))
-            .collect()
+            .collect();
+        shown.extend(
+            (self.floating.as_ref()).map(|floating| (floating.project_id, floating.file.clone())),
+        );
+        shown
     }
 
     pub(crate) fn free_images(

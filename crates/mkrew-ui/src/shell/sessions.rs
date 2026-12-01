@@ -594,6 +594,11 @@ impl Shell {
                     self.copy_media(&slot, window, cx);
                 }
             }
+            Command::MediaOpenAsPane => {
+                if self.focused_media(window).is_some_and(|slot| slot.floating) {
+                    self.floating_to_pane(window, cx);
+                }
+            }
             Command::OpenKept => {
                 // Only the tree's cursor: in the editor or a find field Alt+Enter stays theirs.
                 if !(self.file_tree_shown(self.space_host(window))

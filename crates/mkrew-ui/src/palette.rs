@@ -44,6 +44,8 @@ pub struct Context {
     pub file_pane: bool,
     /// A media view had the keyboard (zoom, copy act on it).
     pub media_pane: bool,
+    /// The floating media preview had the keyboard.
+    pub media_floating: bool,
     /// The file tree is painted in the right panel (Open in a kept tab acts on its cursor).
     pub file_tree: bool,
     /// A browser pane is focused: its commands act on it.
@@ -696,6 +698,7 @@ pub fn title(command: Command) -> String {
         Command::MediaZoomOut => "Media: Zoom out".into(),
         Command::MediaFitToggle => "Media: Fit or actual size".into(),
         Command::MediaCopy => "Media: Copy image".into(),
+        Command::MediaOpenAsPane => "Media: Open as a pane".into(),
         Command::QuickOpen => "Files: Quick open file".into(),
         Command::SearchInFiles => "Files: Search in files".into(),
         Command::GitToggleMode => "Git: Toggle Working changes / Against base".into(),
@@ -855,6 +858,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::MediaZoomOut
         | Command::MediaFitToggle
         | Command::MediaCopy => context.media_pane,
+        Command::MediaOpenAsPane => context.media_floating,
         Command::GitToggleMode
         | Command::GitToggleHistory
         | Command::GitNextHunk
