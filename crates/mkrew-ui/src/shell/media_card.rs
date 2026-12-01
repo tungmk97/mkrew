@@ -86,6 +86,16 @@ impl Shell {
         }
     }
 
+    /// The row of `key` is still among the tree's rows (not deleted, collapsed or hidden).
+    fn media_row_listed(&self, key: &media::Key) -> bool {
+        self.files.get(&key.0).is_some_and(|view| {
+            view.worktree_task_id == key.1.task
+                && view.rows().iter().any(|row| {
+                    matches!(row, mkrew_ui::files_view::Row::Entry { entry, .. } if entry.path == key.1.path)
+                })
+        })
+    }
+
     fn show_media_card(
         &mut self,
         host: HostId,
@@ -95,6 +105,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         if self.media_hover_shown().as_ref() != Some(&key)
+            || !self.media_row_listed(&key)
             || self.preview_on(host)
             || cx.has_active_drag()
         {
@@ -130,6 +141,7 @@ impl Shell {
         let card = (self.media_card.as_ref()).filter(|card| {
             card.host == host
                 && self.media_hover_shown().as_ref() == Some(&card.key)
+                && self.media_row_listed(&card.key)
                 && !self.preview_on(host)
                 && !cx.has_active_drag()
         })?;

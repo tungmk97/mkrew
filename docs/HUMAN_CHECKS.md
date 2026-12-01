@@ -33,7 +33,7 @@ Screenshots: docs/screenshots/m7-media-floating-dark.png, m7-media-floating-ligh
 - [ ] Copy an SVG and an .ico, paste into Paint: the image arrives.
 - [ ] Ctrl+Shift+X with the preview open over a terminal tab closes only the preview (SendKeys did not deliver Ctrl+Shift+X in the smoke sandbox, even without a preview).
 - [ ] Hover an image in the Files tree: the card hangs to the left of the right panel with its top level with the row, and the row's own name and the rows below stay visible (dark and light); the wheel, a click or a drag hides it.
-- [ ] Hover an image on a short tree, turn the wheel within 0.4 s and keep the pointer still: no card; move the pointer a little and the card shows the image, not "Loading...".
+- [ ] Hover an image on a short tree, turn the wheel within 0.4 s and keep the pointer still: no card; move the pointer off the row and back and the card shows the image, not "Loading...".
 - [ ] A GIF with very many frames says "Too many frames to preview" with Open in Zed.
 - [ ] In a machine window, preview an image of the other computer.
 - [ ] Ask an agent to overwrite a shown image: the new one appears without "Loading…".

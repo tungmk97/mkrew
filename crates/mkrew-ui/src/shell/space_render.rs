@@ -119,6 +119,10 @@ impl Shell {
             .on_action(cx.listener(Self::toggle_preview_task))
             .on_action(cx.listener(Self::copy_preview_code))
             .on_action(cx.listener(Self::open_chat_path))
+            // A key press (collapse, hide, scroll to an end) ends the hover card.
+            .capture_key_down(
+                cx.listener(|shell, _: &KeyDownEvent, _, cx| shell.end_media_hover(cx)),
+            )
             // `/` focuses the sidebar filter while nothing else has the keyboard (a terminal or
             // a field keeps its `/`).
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {

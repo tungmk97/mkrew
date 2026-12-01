@@ -72,7 +72,7 @@ pub(crate) fn failure_sentence(failure: &Failure) -> String {
             width,
             height,
             frames,
-        } => format!("Too many frames to preview ({width}×{height}, {frames} frames)."),
+        } => format!("Too many frames to preview ({width}×{height}, more than {frames} frames)."),
         Failure::Decode(_) => "Cannot show this image.".into(),
     }
 }

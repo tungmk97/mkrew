@@ -59,8 +59,6 @@ pub enum Failure {
         width: u32,
         height: u32,
     },
-    /// An animated GIF whose frames together pass the pixel limit; `frames` is how many were
-    /// counted when it did.
     TooManyFrames {
         width: u32,
         height: u32,
@@ -261,7 +259,7 @@ pub fn check_size(
                 return Err(Failure::TooManyFrames {
                     width,
                     height,
-                    frames: counted,
+                    frames: counted - 1,
                 });
             }
         }
@@ -470,8 +468,7 @@ impl<T> Cache<T> {
     pub fn check_failed(&mut self, key: &Key) {
         if let Some(slot) = self.slots.get_mut(key) {
             slot.busy = false;
-            slot.stale = false;
-            slot.changed = false;
+            slot.stale = std::mem::take(&mut slot.changed);
         }
     }
 
@@ -889,7 +886,7 @@ mod tests {
             Err(Failure::TooManyFrames {
                 width: 10,
                 height: 10,
-                frames: 3
+                frames: 2
             })
         );
         assert_eq!(check_size(&three, Kind::Image, 300), Ok(Some((10, 10))));
@@ -998,6 +995,12 @@ mod tests {
         assert_eq!(cache.want(&a), Want::Nothing);
         cache.mark_stale(Ulid::nil(), None);
         assert_eq!(cache.want(&a), Want::Check);
+        // A change during a failed check is still checked once.
+        cache.mark_stale(Ulid::nil(), None);
+        cache.check_failed(&a);
+        assert_eq!(cache.want(&a), Want::Check);
+        cache.check_failed(&a);
+        assert_eq!(cache.want(&a), Want::Nothing);
     }
 
     #[test]
