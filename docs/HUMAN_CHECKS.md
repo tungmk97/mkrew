@@ -21,6 +21,11 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-01 wide Markdown tables (ADR 0021 addendum)
+
+- [ ] In a Chat pane (Claude Code or Codex, Chat on), ask the agent for a Markdown table with 6+ columns: the columns follow their text, a narrow pane scrolls the table sideways with Shift + wheel, and the wheel over the table still scrolls the conversation (dark and light).
+- [ ] On a touchpad, a horizontal swipe over a wide table in the Files preview scrolls it sideways; a vertical swipe scrolls the page.
+
 ### To verify - 2026-11-27 omp view switch (ADR 0121)
 
 - [ ] On an omp pane opened from `+` (TSP view), press `Ctrl+Alt+T`: a toast "Restarting omp in its terminal view…", then the same pane shows omp's own terminal UI with the same conversation; the `MessageSquare` toggle turns gray.

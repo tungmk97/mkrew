@@ -16,8 +16,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Div, FontStyle, FontWeight, HighlightStyle, Hsla,
     InteractiveText, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, Pixels,
-    SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, UniformList,
-    UniformListScrollHandle, Window, canvas, div, img, list, point, px, relative, rgb,
+    SharedString, Stateful, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle,
+    UniformList, UniformListScrollHandle, Window, canvas, div, img, list, point, px, relative, rgb,
     uniform_list,
 };
 
@@ -27,7 +27,7 @@ use crate::docs::{Shown, gutter};
 use crate::highlight::{Code, Token};
 use crate::icons::{self, Icon};
 use crate::markdown::{
-    Alert, Align, Block, BlockKind, Delimited, Item, Row, Run, Style, path_pill,
+    Alert, Align, Block, BlockKind, COLUMN_CHARS, Delimited, Item, Row, Run, Style, path_pill,
 };
 use crate::pressable::{Look, Pressable};
 use crate::preview_select;
@@ -583,10 +583,10 @@ pub fn closest_byte(layout: &TextLayout, position: gpui::Point<Pixels>) -> usize
 }
 
 /// The preview's page (ADR 0021): `shown`'s blocks in a centered column of at most
-/// `DOC_PREVIEW_MAX_WIDTH`, in a virtual list (only the blocks on screen are laid out), with a
-/// scroll bar on the right. `opening` names this opening of the file, so another one starts at
-/// the top; `fonts` are the current ones (block heights follow them). Blocks are 16 px apart,
-/// with 32 px below the last.
+/// `DOC_PREVIEW_MAX_WIDTH` (a Docs table may be wider, as wide as its columns), in a virtual
+/// list (only the blocks on screen are laid out), with a scroll bar on the right. `opening`
+/// names this opening of the file, so another one starts at the top; `fonts` are the current
+/// ones (block heights follow them). Blocks are 16 px apart, with 32 px below the last.
 #[allow(clippy::too_many_arguments)]
 pub fn page(
     page: &Page,
@@ -642,6 +642,14 @@ pub fn page(
             Some(wrap) => wrap(index, block, element),
             None => element,
         };
+        // A top-level Docs table may be wider than the text, as wide as its columns (ADR 0021
+        // addendum); its own box scrolls sideways when the pane is narrower.
+        let max_width = match &block.kind {
+            BlockKind::Table { widths, .. } if flavor == Flavor::Doc => {
+                framed_width(widths).max(theme::DOC_PREVIEW_MAX_WIDTH)
+            }
+            _ => theme::DOC_PREVIEW_MAX_WIDTH,
+        };
         div()
             .w_full()
             .px(px(space::XL))
@@ -650,7 +658,7 @@ pub fn page(
             .child(
                 div()
                     .w_full()
-                    .max_w(px(theme::DOC_PREVIEW_MAX_WIDTH))
+                    .max_w(px(max_width))
                     .mx_auto()
                     .text_size(px(theme::doc::BODY))
                     .line_height(relative(theme::doc::LINE_HEIGHT))
@@ -842,15 +850,23 @@ fn block_in(
         }
         BlockKind::Html(html) => code(html, theme.text_muted, theme).into_any_element(),
         BlockKind::FrontMatter(text) => front_matter(text, theme).into_any_element(),
-        BlockKind::Table { aligns, head, rows } => {
+        BlockKind::Table {
+            aligns,
+            widths,
+            head,
+            rows,
+        } => {
+            let chat = chat_flavor(ctx);
             let cols = Cols {
                 aligns,
-                widths: &[],
+                widths,
+                fill: !chat,
             };
-            if chat_flavor(ctx) {
-                return Some(lined_table(cols, head, rows, pick, ctx, theme).into_any_element());
+            if chat {
+                let table = lined_table(cols, head, rows, pick, ctx, theme);
+                return Some(sideways(head, least_width(widths, true), table).into_any_element());
             }
-            div()
+            let table = div()
                 .flex()
                 .flex_col()
                 .rounded(px(radius::LARGE))
@@ -866,8 +882,9 @@ fn block_in(
                     table_row(row, cols, pick, ctx, false, theme.text, theme)
                         .border_t_1()
                         .border_color(rgb(theme.divider))
-                }))
-                .into_any_element()
+                }));
+            let least = least_width(widths, false) + 2.0 * theme::BORDER_WIDTH;
+            sideways(head, least, table).into_any_element()
         }
         BlockKind::Rule => div()
             .my(px(if chat_flavor(ctx) {
@@ -1027,12 +1044,13 @@ fn doc_heading(level: usize) -> (f32, f32) {
     (theme::doc::PAGE_HEADINGS[level - 1], above)
 }
 
-/// A table's columns: their alignments and, for a ```csv table, their widths in characters
-/// (empty: equal widths).
+/// A table's columns: their alignments, their widths in characters, and whether they share
+/// spare width (a framed Docs table fills its box; a lined one stays as wide as its text).
 #[derive(Clone, Copy)]
 struct Cols<'a> {
     aligns: &'a [Align],
     widths: &'a [u16],
+    fill: bool,
 }
 
 /// A table without a frame (Tern look): a muted head over a divider, dividers between rows.
@@ -1070,25 +1088,33 @@ fn row_count(count: usize) -> String {
 }
 
 /// A ```csv / ```tsv block's table (the body of its code card), and how many rows were cut.
-fn delimited_table(table: &Delimited, pick: Option<&Pick>, ctx: Ctx, theme: &Theme) -> gpui::Div {
+fn delimited_table(
+    table: &Delimited,
+    pick: Option<&Pick>,
+    ctx: Ctx,
+    theme: &Theme,
+) -> Stateful<Div> {
     let cols = Cols {
         aligns: &table.aligns,
         widths: &table.widths,
+        fill: false,
     };
-    lined_table(cols, &table.head, &table.rows, pick, ctx, theme).when(table.more > 0, |el| {
-        el.child(
-            div()
-                .pt(px(space::S))
-                .text_size(font_size::META)
-                .text_color(rgb(theme.text_muted))
-                .child(format!("{} more", row_count(table.more))),
-        )
-    })
+    let lined =
+        lined_table(cols, &table.head, &table.rows, pick, ctx, theme).when(table.more > 0, |el| {
+            el.child(
+                div()
+                    .pt(px(space::S))
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.text_muted))
+                    .child(format!("{} more", row_count(table.more))),
+            )
+        });
+    sideways(&table.head, least_width(&table.widths, true), lined)
 }
 
 /// A table row. Tight cells (Chat, and tables on a card) have no side padding on the first
 /// column so it lines up with the text around it, and `space::M` after each cell; other Doc
-/// cells pad both sides.
+/// cells pad both sides ([`column_width`]).
 fn table_row(
     row: &Row,
     cols: Cols<'_>,
@@ -1103,21 +1129,18 @@ fn table_row(
         .flex()
         .children(row.cells.iter().enumerate().map(|(column, cell)| {
             let align = cols.aligns.get(column).copied().unwrap_or(Align::Default);
-            let pad = if tight && column == 0 {
-                space::M
-            } else {
-                2.0 * space::M
-            };
+            let chars = (cols.widths.get(column).copied()).unwrap_or(COLUMN_CHARS.0);
             div()
-                // A ```csv column starts at its text's width (plus padding) and shrinks with
-                // the others; Markdown table columns share the width equally.
-                .map(|el| match cols.widths.get(column) {
-                    Some(chars) => el
-                        .flex_shrink(1.0)
-                        .flex_basis(px(f32::from(*chars) * theme::doc::COLUMN_CHAR + pad)),
-                    None => el.flex_1(),
-                })
-                .min_w_0()
+                // A column starts at its text's width and shrinks with the others, down to its
+                // text or `TABLE_COLUMN_MIN_CHARS` (then the table scrolls, [`sideways`]).
+                .flex_basis(px(column_width(chars, column, tight)))
+                .flex_shrink(1.0)
+                .when(cols.fill, |el| el.flex_grow(1.0))
+                .min_w(px(column_width(
+                    chars.min(theme::doc::TABLE_COLUMN_MIN_CHARS),
+                    column,
+                    tight,
+                )))
                 .when(tight, |el| {
                     el.pr(px(space::M))
                         .when(column > 0, |el| el.pl(px(space::M)))
@@ -1134,6 +1157,50 @@ fn table_row(
                     text(cell, theme, sel, bg, chat)
                 }))
         }))
+}
+
+/// The width of a table column `chars` characters wide, with its cell padding (a tight first
+/// column pads only after its text). One character more than the text: `COLUMN_CHAR` is an
+/// average, and a short word with capitals ("Daemon") is wider than its count.
+fn column_width(chars: u16, column: usize, tight: bool) -> f32 {
+    let pad = if tight && column == 0 {
+        space::M
+    } else {
+        2.0 * space::M
+    };
+    (f32::from(chars) + 1.0) * theme::doc::COLUMN_CHAR + pad
+}
+
+/// The narrowest columns of `widths` characters fit in: each at its text or
+/// `TABLE_COLUMN_MIN_CHARS`, whichever is less.
+fn least_width(widths: &[u16], tight: bool) -> f32 {
+    (widths.iter().enumerate())
+        .map(|(column, &chars)| {
+            column_width(chars.min(theme::doc::TABLE_COLUMN_MIN_CHARS), column, tight)
+        })
+        .sum()
+}
+
+/// The width a framed Docs table of `widths` characters wants: every column at its text, and
+/// the frame.
+fn framed_width(widths: &[u16]) -> f32 {
+    let columns: f32 = (widths.iter().enumerate())
+        .map(|(column, &chars)| column_width(chars, column, false))
+        .sum();
+    columns + 2.0 * theme::BORDER_WIDTH
+}
+
+/// `table` filling a box that scrolls sideways once the box is narrower than `least`: its
+/// columns never shrink past their narrowest. Only a horizontal swipe or Shift + wheel scrolls
+/// it; the wheel keeps scrolling the page. Keyed by the address of the table's head row,
+/// stable while its blocks live.
+fn sideways(head: &Row, least: f32, table: Div) -> Stateful<Div> {
+    div()
+        .id(("table", std::ptr::from_ref(head) as usize))
+        .w_full()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(table.w_full().min_w(px(least)))
 }
 
 /// A verbatim block in the monospaced font on a raised surface.
@@ -1210,7 +1277,7 @@ fn front_matter(text: &str, theme: &Theme) -> gpui::Div {
 /// `beside_edit` leaves room for the Files preview's ✎.
 fn code_card(
     lang: Option<&str>,
-    body: gpui::Div,
+    body: impl IntoElement + Styled,
     text: &str,
     beside_edit: bool,
     chat: bool,

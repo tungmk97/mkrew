@@ -52,6 +52,9 @@ pub enum BlockKind {
     Table {
         /// One per column.
         aligns: Vec<Align>,
+        /// Each column's longest line in characters, within [`COLUMN_CHARS`] (ADR 0021
+        /// addendum: columns follow their text).
+        widths: Vec<u16>,
         head: Row,
         rows: Vec<Row>,
     },
@@ -342,8 +345,19 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Builder<'a, I> {
                     } else {
                         rows.remove(0)
                     };
+                    let aligns: Vec<Align> = alignments.into_iter().map(Align::from).collect();
+                    let widths = (0..aligns.len())
+                        .map(|column| {
+                            column_width(
+                                (std::iter::once(&head).chain(&rows))
+                                    .filter_map(|row| row.cells.get(column))
+                                    .map(|cell| longest_line(cell)),
+                            )
+                        })
+                        .collect();
                     BlockKind::Table {
-                        aligns: alignments.into_iter().map(Align::from).collect(),
+                        aligns,
+                        widths,
                         head,
                         rows,
                     }
@@ -717,9 +731,32 @@ pub struct Delimited {
     pub more: usize,
 }
 
-/// The bounds of a [`Delimited`] column width: an empty column still has room for its head, a
-/// long one wraps instead of squeezing the others.
+/// The bounds of a table column width in characters: an empty column still has room for its
+/// head, a long one wraps instead of squeezing the others.
 pub const COLUMN_CHARS: (u16, u16) = (4, 40);
+
+/// A column as wide as its longest line (`lines`: each line's length in characters), within
+/// [`COLUMN_CHARS`].
+fn column_width(lines: impl Iterator<Item = usize>) -> u16 {
+    let (low, high) = COLUMN_CHARS;
+    u16::try_from(lines.max().unwrap_or(0))
+        .unwrap_or(high)
+        .clamp(low, high)
+}
+
+/// The longest line of a Markdown cell in characters; a line may run across styled runs.
+fn longest_line(cell: &[Run]) -> usize {
+    let (mut longest, mut line) = (0, 0);
+    for run in cell {
+        let mut parts = run.text.split('\n');
+        line += parts.next().map_or(0, |part| part.chars().count());
+        for part in parts {
+            longest = longest.max(line);
+            line = part.chars().count();
+        }
+    }
+    longest.max(line)
+}
 
 /// Body rows of a [`Delimited`] table that are drawn.
 // ponytail: a fixed cap so a huge pasted CSV stays a cheap layout; a virtual list if agents
@@ -769,13 +806,11 @@ pub fn delimited(text: &str, sep: char, lines: Lines) -> Result<Delimited, Strin
     records.truncate(1 + DELIMITED_ROWS);
     let widths = (0..width)
         .map(|column| {
-            let longest = (records.iter())
-                .flat_map(|record| record[column].trim().lines())
-                .map(|line| line.chars().count())
-                .max()
-                .unwrap_or(0);
-            let (low, high) = COLUMN_CHARS;
-            u16::try_from(longest).unwrap_or(high).clamp(low, high)
+            column_width(
+                (records.iter())
+                    .flat_map(|record| record[column].trim().lines())
+                    .map(|line| line.chars().count()),
+            )
         })
         .collect();
     let mut rows = records.into_iter().map(|record| Row {
@@ -886,7 +921,9 @@ mod tests {
                         out.push_str(&format!("{pad}  | {line}\n"));
                     }
                 }
-                BlockKind::Table { aligns, head, rows } => {
+                BlockKind::Table {
+                    aligns, head, rows, ..
+                } => {
                     out.push_str(&format!("{pad}{at} table {aligns:?}\n"));
                     for row in std::iter::once(head).chain(rows) {
                         let cells: Vec<String> = row.cells.iter().map(|c| markup(c)).collect();
@@ -1233,6 +1270,22 @@ fn main() {}
         assert_eq!(
             (delimiter("CSV"), delimiter("tsv"), delimiter("text")),
             (Some(','), Some('\t'), None)
+        );
+    }
+
+    #[test]
+    fn markdown_table_columns_are_as_wide_as_their_text() {
+        let wide = "x".repeat(60);
+        let source =
+            format!("| id | title | note |\n|---|---|---|\n| 1 | **Gadget** pro | {wide} |\n");
+        let blocks = parse(&source);
+        let BlockKind::Table { widths, .. } = &blocks[0].kind else {
+            panic!("a table: {blocks:?}");
+        };
+        assert_eq!(
+            widths,
+            &[4, 10, 40],
+            "styled runs count as one text, within bounds"
         );
     }
 }

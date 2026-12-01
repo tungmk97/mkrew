@@ -58,3 +58,19 @@ links, inline images, per-depth bullet glyphs, horizontal scrolling of code (lon
 - **Consequences:**
   - A block with an unclosed quote or no rows shows its source with the reason, like a diagram that cannot be drawn.
   - Semicolon-separated files are not detected; they show as one column.
+
+## Wide Markdown tables (addendum, 2026-12-01)
+
+- **Context:** A Markdown table with several columns was squeezed into the 720 px page with equal column widths, so long cells wrapped to many short lines and were hard to read.
+- **Decision:** A Markdown table's columns are sized like a ```` ```csv ```` table's: each starts as wide as its longest line (4 to 40 characters, `theme::doc::COLUMN_CHAR` pixels each), measured once at parse time (`BlockKind::Table.widths`).
+  On the Docs and Files page a top-level table may be wider than the text column: it is as wide as its columns (at least 720 px, so a small table still lines up with the text), centered, and never wider than the pane.
+  The columns of a framed table share any spare width.
+  A column never shrinks under its text or `theme::doc::TABLE_COLUMN_MIN_CHARS` characters, whichever is less; when the pane is narrower than that, the table scrolls sideways (Shift + wheel or a horizontal swipe) and the wheel still scrolls the page.
+  The same rule covers Chat tables and ```` ```csv ```` tables.
+- **Alternatives rejected:**
+  - Equal column widths that only scroll: an id column still took a share of the width.
+  - Keeping tables at 720 px: a wide table scrolled even in a wide pane.
+  - A horizontal scroll bar: the cut right edge of the table already shows there is more; add one if users miss it.
+- **Consequences:**
+  - A Chat table is as wide as its text instead of filling the message, like a ```` ```csv ```` table.
+  - A table's sideways scroll resets when its file is edited or reparsed.
