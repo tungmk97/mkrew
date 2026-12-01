@@ -862,9 +862,8 @@ impl Command {
             Command::SaveFile
             | Command::FindInFile
             | Command::ReplaceInFile
-            | Command::ToggleFilePreview
             | Command::ToggleFileSplit => Some(EDITOR_CONTEXT),
-            Command::CloseFileTab => Some(FILE_PANE_CONTEXT),
+            Command::CloseFileTab | Command::ToggleFilePreview => Some(FILE_PANE_CONTEXT),
             Command::BrowserAddress
             | Command::BrowserBack
             | Command::BrowserForward
@@ -1629,7 +1628,10 @@ mod tests {
         let keymap = Keymap::defaults();
         assert_eq!(keymap.label(Command::Paste), "Ctrl+Shift+V");
         assert_eq!(keymap.label(Command::ToggleFilePreview), "Ctrl+Shift+V");
-        assert_eq!(Command::ToggleFilePreview.context(), Some(EDITOR_CONTEXT));
+        assert_eq!(
+            Command::ToggleFilePreview.context(),
+            Some(FILE_PANE_CONTEXT)
+        );
         assert_eq!(keymap.label(Command::ToggleFileSplit), "Ctrl+Alt+V");
         assert_eq!(Command::ToggleFileSplit.context(), Some(EDITOR_CONTEXT));
         // The terminal keys stay one-of-a-kind everywhere else.

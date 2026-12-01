@@ -44,6 +44,8 @@ pub struct Context {
     pub file_pane: bool,
     /// A media view had the keyboard (zoom, copy act on it).
     pub media_pane: bool,
+    /// The focused media view is an SVG (Edit source acts on it).
+    pub media_svg: bool,
     /// The floating media preview had the keyboard.
     pub media_floating: bool,
     /// The file tree is painted in the right panel (Open in a kept tab acts on its cursor).
@@ -851,8 +853,8 @@ pub fn available(command: Command, context: &Context) -> bool {
         Command::SaveFile
         | Command::FindInFile
         | Command::ReplaceInFile
-        | Command::ToggleFilePreview
         | Command::ToggleFileSplit => context.file_pane,
+        Command::ToggleFilePreview => context.file_pane || context.media_svg,
         Command::CloseFileTab => context.file_pane || context.media_pane,
         Command::MediaZoomIn
         | Command::MediaZoomOut

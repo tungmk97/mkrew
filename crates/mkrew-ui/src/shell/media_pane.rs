@@ -136,6 +136,36 @@ impl Shell {
         }
     }
 
+    /// "Edit source" of the SVG in a media view: a tab pane switches its leaf, the floating
+    /// preview gives way to a kept tab with the text.
+    pub(crate) fn edit_svg_source(
+        &mut self,
+        slot: &MediaSlot,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let MediaSlot {
+            project_id,
+            file,
+            floating,
+        } = slot.clone();
+        if floating {
+            self.close_floating(window, cx);
+            self.open_document_as(
+                project_id,
+                file.clone(),
+                None,
+                documents::Place::NewTab,
+                Some(MdMode::Source),
+                window,
+                cx,
+            );
+            // These two only matter when the file was already open (`Focus`): a new tab starts in Source.
+            self.keep_leaf(project_id, &file, window, cx);
+        }
+        self.svg_source(project_id, &file, true, window, cx);
+    }
+
     /// "Edit source" (or "Show preview") of an SVG leaf: the mode is saved with the layout; in
     /// source mode `sync_documents` gives the file a doc and reads its text.
     pub(crate) fn svg_source(
@@ -343,26 +373,7 @@ impl Shell {
                             .on_click({
                                 let slot = slot.clone();
                                 cx.listener(move |shell, _, window, cx| {
-                                    let MediaSlot {
-                                        project_id,
-                                        file,
-                                        floating,
-                                    } = slot.clone();
-                                    if floating {
-                                        // The preview gives way to a kept tab with the text.
-                                        shell.close_floating(window, cx);
-                                        shell.open_document_as(
-                                            project_id,
-                                            file.clone(),
-                                            None,
-                                            documents::Place::NewTab,
-                                            Some(MdMode::Source),
-                                            window,
-                                            cx,
-                                        );
-                                        shell.keep_leaf(project_id, &file, window, cx);
-                                    }
-                                    shell.svg_source(project_id, &file, true, window, cx);
+                                    shell.edit_svg_source(&slot, window, cx);
                                 })
                             })
                         }),

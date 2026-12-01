@@ -17,6 +17,7 @@ fn context(view: View) -> Context {
         browser: true,
         file_pane: false,
         media_pane: false,
+        media_svg: false,
         media_floating: false,
         file_tree: false,
         terminal: false,
@@ -1450,6 +1451,15 @@ fn the_file_commands_need_a_focused_file_pane() {
             "{command:?} acts on the focused file pane"
         );
     }
+    let mut on_svg = context(View::Terminals);
+    on_svg.media_pane = true;
+    on_svg.media_svg = true;
+    assert!(commands(&on_svg).contains(&Command::ToggleFilePreview));
+    on_svg.media_svg = false;
+    assert!(
+        !commands(&on_svg).contains(&Command::ToggleFilePreview),
+        "not on a plain image"
+    );
     let elsewhere = commands(&context(View::Terminals));
     assert!(!elsewhere.contains(&Command::SaveFile));
     assert!(!elsewhere.contains(&Command::FindInFile));

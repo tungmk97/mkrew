@@ -306,8 +306,10 @@ impl Shell {
         let gone: Vec<MediaSlot> = (self.media_panes.keys())
             .filter(|slot| {
                 !slot.floating
-                    && !(tabs.get(&slot.project_id))
-                        .is_some_and(|tabs| documents::open_files(tabs).contains(&slot.file))
+                    && !(tabs.get(&slot.project_id)).is_some_and(|tabs| {
+                        documents::open_files(tabs).contains(&slot.file)
+                            && self.is_media_leaf(slot.project_id, &slot.file)
+                    })
             })
             .cloned()
             .collect();

@@ -639,7 +639,11 @@ impl Shell {
             }
             Command::ToggleFilePreview => {
                 // Only bound in a file pane.
-                if let Some((project_id, path)) = self.focused_doc(window) {
+                if let Some(slot) = self.focused_media(window) {
+                    if media::Kind::of(&slot.file.path) == Some(media::Kind::Svg) {
+                        self.edit_svg_source(&slot, window, cx);
+                    }
+                } else if let Some((project_id, path)) = self.focused_doc(window) {
                     self.toggle_file_preview(project_id, &path, window, cx);
                 }
             }
