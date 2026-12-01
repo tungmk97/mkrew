@@ -295,6 +295,9 @@ pub const MENU_CONTEXT: &str = "Menu";
 /// Find: in a terminal's scrollback, a file pane, and the Docs list filter.
 pub const FIND_CONTEXT: &str = "Terminal || Editor || Docs";
 
+/// Closing a file pane: its editor or its media view.
+pub const FILE_PANE_CONTEXT: &str = "Editor || Media";
+
 /// The GPUI action every binding dispatches. A terminal pane handles [`Command::Paste`] and
 /// propagates the rest to the window shell.
 #[derive(Debug, Clone, PartialEq, gpui::Action)]
@@ -824,9 +827,9 @@ impl Command {
             Command::SaveFile
             | Command::FindInFile
             | Command::ReplaceInFile
-            | Command::CloseFileTab
             | Command::ToggleFilePreview
             | Command::ToggleFileSplit => Some(EDITOR_CONTEXT),
+            Command::CloseFileTab => Some(FILE_PANE_CONTEXT),
             Command::BrowserAddress
             | Command::BrowserBack
             | Command::BrowserForward
@@ -856,16 +859,19 @@ impl Command {
     fn shares_context(self, other: Command) -> bool {
         !matches!(
             (self.context(), other.context()),
-            (Some(TERMINAL_CONTEXT), Some(EDITOR_CONTEXT))
-                | (Some(EDITOR_CONTEXT), Some(TERMINAL_CONTEXT))
-                | (
-                    Some(BROWSER_CONTEXT),
-                    Some(TERMINAL_CONTEXT | EDITOR_CONTEXT)
-                )
-                | (
-                    Some(TERMINAL_CONTEXT | EDITOR_CONTEXT),
-                    Some(BROWSER_CONTEXT)
-                )
+            (
+                Some(TERMINAL_CONTEXT),
+                Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT)
+            ) | (
+                Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT),
+                Some(TERMINAL_CONTEXT)
+            ) | (
+                Some(BROWSER_CONTEXT),
+                Some(TERMINAL_CONTEXT | EDITOR_CONTEXT | FILE_PANE_CONTEXT)
+            ) | (
+                Some(TERMINAL_CONTEXT | EDITOR_CONTEXT | FILE_PANE_CONTEXT),
+                Some(BROWSER_CONTEXT)
+            )
         )
     }
 }
@@ -1871,20 +1877,26 @@ mod tests {
             assert!(
                 !plain_ctrl
                     || !letter
-                    || matches!(command.context(), Some(EDITOR_CONTEXT | BROWSER_CONTEXT)),
+                    || matches!(
+                        command.context(),
+                        Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT | BROWSER_CONTEXT)
+                    ),
                 "{command:?}"
             );
         }
     }
 
     #[test]
-    fn ctrl_w_closes_a_file_tab_in_the_editor_only() {
+    fn ctrl_w_closes_a_file_tab_in_the_editor_and_a_media_view() {
         let keymap = Keymap::defaults();
         assert_eq!(
             keymap.command_for(&keystroke("ctrl-w")),
             Some(Command::CloseFileTab)
         );
-        assert_eq!(Command::CloseFileTab.context(), Some(EDITOR_CONTEXT));
+        assert_eq!(Command::CloseFileTab.context(), Some(FILE_PANE_CONTEXT));
+        assert!(
+            FILE_PANE_CONTEXT.contains(EDITOR_CONTEXT) && FILE_PANE_CONTEXT.contains(MEDIA_CONTEXT)
+        );
         assert_eq!(keymap.label(Command::CloseFileTab), "Ctrl+W");
     }
 

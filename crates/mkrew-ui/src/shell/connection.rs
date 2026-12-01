@@ -873,6 +873,8 @@ impl Shell {
             .filter_map(|(id, docs)| Some((id, docs.into_unsaved()?)))
             .collect();
         self.doc_views.clear();
+        // Files may have changed while away, and a read cut by the loss is no verdict.
+        self.media.mark_all_stale();
         // The tree is read again.
         self.files.clear();
         self.git = std::mem::take(&mut self.git)
@@ -953,15 +955,22 @@ impl Shell {
                         // After a reconnect, kept drafts and unsaved files of a workspace the
                         // daemon no longer lists cannot be saved anywhere.
                         if kept.is_some() {
-                            let listed = shell.sidebar.projects();
-                            let known = |id: &Ulid| listed.iter().any(|project| project.id == *id);
+                            let listed: HashSet<Ulid> = (shell.sidebar.projects().iter())
+                                .map(|project| project.id)
+                                .collect();
+                            let known = |id: &Ulid| listed.contains(id);
                             shell.files.retain(|id, _| known(id));
                             shell.documents.retain(|id, _| known(id));
                             shell.doc_views.retain(|(id, _), _| known(id));
-                            for image in shell.media.retain(|(id, _)| known(id)) {
-                                cx.drop_image(image, None);
+                            let freed = shell.media.retain(|(id, _)| known(id));
+                            shell.free_images(freed, window, cx);
+                            let gone: Vec<_> = (shell.media_panes.keys())
+                                .filter(|slot| !known(&slot.project_id))
+                                .cloned()
+                                .collect();
+                            for slot in gone {
+                                shell.drop_media_pane(&slot, window, cx);
                             }
-                            shell.media_panes.retain(|slot, _| known(&slot.project_id));
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
                         }

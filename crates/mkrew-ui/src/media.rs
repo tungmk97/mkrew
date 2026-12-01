@@ -382,8 +382,18 @@ impl<T> Cache<T> {
     /// `git.changed` of folder `task` of `project_id`: its decoded files are checked when next
     /// wanted, its failed ones are read again.
     pub fn mark_stale(&mut self, project_id: Ulid, task: Option<Ulid>) {
-        self.slots.retain(|(project, file), slot| {
-            if *project != project_id || file.task != task {
+        self.mark_where(|(project, file)| *project == project_id && file.task == task);
+    }
+
+    /// A new connection: every file may have changed meanwhile, and a failure may come from the
+    /// lost connection. Images stay until the new ones are ready.
+    pub fn mark_all_stale(&mut self) {
+        self.mark_where(|_| true);
+    }
+
+    fn mark_where(&mut self, hit: impl Fn(&Key) -> bool) {
+        self.slots.retain(|key, slot| {
+            if !hit(key) {
                 return true;
             }
             slot.stale = true;
@@ -754,6 +764,27 @@ mod tests {
         cache.abandon(&a);
         assert!(cache.state(&a).is_none());
         assert_eq!(cache.want(&a), Want::Read);
+    }
+
+    #[test]
+    fn a_new_connection_checks_every_image_and_forgets_every_failure() {
+        let mut cache = Cache::new(100);
+        let (ok, bad, busy) = (key("ok.png"), key("bad.png"), key("busy.png"));
+        cache.want(&ok);
+        cache.ready(ok.clone(), ready(1, 4, "v1"), &[]);
+        cache.want(&bad);
+        cache.failed(bad.clone(), Failure::Read("lost".into()));
+        cache.want(&busy);
+        cache.mark_all_stale();
+        assert_eq!(cache.want(&ok), Want::Check);
+        assert!(matches!(cache.state(&ok), Some(State::Ready(r)) if r.image == 1));
+        assert_eq!(cache.want(&bad), Want::Read);
+        cache.ready(busy.clone(), ready(2, 4, "v1"), &[]);
+        assert_eq!(
+            cache.want(&busy),
+            Want::Check,
+            "a read in flight is checked after"
+        );
     }
 
     #[test]
