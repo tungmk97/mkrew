@@ -357,8 +357,10 @@ pub const TOOLTIP_MIN_HEIGHT: f32 = 24.0;
 pub const MEDIA_THUMB_SIZE: f32 = 240.0;
 /// The grey box of a hover card whose image is still being read.
 pub const MEDIA_THUMB_LOADING_HEIGHT: f32 = 180.0;
-/// A hovered media row is read after this (gpui shows tooltips after 500 ms).
+/// A hovered media row is read after this, and its card shows after `MEDIA_CARD_DELAY` (the
+/// delay of a tooltip).
 pub const MEDIA_HOVER_DELAY: Duration = Duration::from_millis(400);
+pub const MEDIA_CARD_DELAY: Duration = Duration::from_millis(500);
 /// A toast's shortest box, and the alpha of an error toast's `status_exited` ring.
 pub const TOAST_MIN_HEIGHT: f32 = 40.0;
 pub const TOAST_ERROR_RING_ALPHA: f32 = 0.4;
@@ -3098,8 +3100,8 @@ mod tests {
     fn the_media_hover_card_fits_a_tooltip() {
         const { assert!(MEDIA_THUMB_SIZE + 2.0 * space::L <= TOOLTIP_MAX_WIDTH) };
         assert!(
-            MEDIA_HOVER_DELAY < std::time::Duration::from_millis(500),
-            "read before gpui shows the tooltip"
+            MEDIA_HOVER_DELAY < MEDIA_CARD_DELAY,
+            "the file is read before the card shows"
         );
     }
 

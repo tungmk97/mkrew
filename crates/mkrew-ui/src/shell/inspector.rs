@@ -104,6 +104,9 @@ impl Shell {
             // The grip is gone: no mouse-up will end a drag in progress.
             self.end_inspector_drag(cx);
         }
+        if !self.file_tree_shown(host) {
+            self.end_media_hover(cx);
+        }
         if self.file_tree_shown(host) {
             if !tree_before && let Some(project_id) = self.workspace_of(host) {
                 self.refresh_files(project_id, window, cx);
@@ -451,6 +454,7 @@ impl Shell {
             .child(tabs)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .child(grip)
+            .child(record_bounds(Anchor::RightPanel, cx))
             .into_any_element()
     }
 

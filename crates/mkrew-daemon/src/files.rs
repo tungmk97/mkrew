@@ -374,7 +374,8 @@ pub fn read_bytes(file: &Path, offset: u64, len: u32) -> Result<FsBytes, ReadErr
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
-    let mut data = Vec::new();
+    let room = size.saturating_sub(offset).min(u64::from(len));
+    let mut data = Vec::with_capacity(usize::try_from(room).unwrap_or(0));
     if offset < size && len > 0 {
         let mut opened = std::fs::File::open(file)?;
         opened.seek(SeekFrom::Start(offset))?;

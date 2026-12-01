@@ -324,6 +324,10 @@ impl Shell {
     /// for a hidden window or while its Space window shows another view) and detaches all others
     /// (SPEC §10), then focuses the focused pane of `window`.
     pub(crate) fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // A hovered row whose tree is no longer drawn never gets its hover end.
+        if self.media_hover.is_some() && self.media_hover_shown().is_none() {
+            self.end_media_hover(cx);
+        }
         self.keep_space_active_visible();
         self.prune_detached(cx);
         self.sync_documents(window, cx);

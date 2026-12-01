@@ -1,0 +1,218 @@
+//! A media file's hover card in the Files tree (SPEC §12A, ADR 0122): the image at most
+//! `MEDIA_THUMB_SIZE` px, its size, and the row's git status. The shell draws it beside the
+//! tree, so it never covers the hovered row or the rows below.
+
+use crate::shell::media_pane::failure_sentence;
+use crate::*;
+use gpui::{ImageSource, deferred, img};
+use mkrew_ui::media::{self, State};
+
+/// The card that shows now: where it hangs and what it says besides the file's state.
+pub(crate) struct MediaCard {
+    host: HostId,
+    key: media::Key,
+    git: Option<SharedString>,
+    at: Point<Pixels>,
+    anchor: gpui::Anchor,
+}
+
+/// Where the card hangs: its top at the hovered row's top, its top-right corner `space::S`
+/// left of the panel (top-left right of it when the panel is on the left).
+fn card_place(
+    row_top: Pixels,
+    panel: Bounds<Pixels>,
+    panel_left: bool,
+) -> (Point<Pixels>, gpui::Anchor) {
+    let gap = px(space::S);
+    if panel_left {
+        (point(panel.right() + gap, row_top), gpui::Anchor::TopLeft)
+    } else {
+        (point(panel.left() - gap, row_top), gpui::Anchor::TopRight)
+    }
+}
+
+impl Shell {
+    /// The pointer enters or leaves a media row: it is read only if still hovered after
+    /// `MEDIA_HOVER_DELAY` (a read in flight stops after its chunk once it leaves), and the card
+    /// shows after `MEDIA_CARD_DELAY`.
+    pub(crate) fn hover_media(
+        &mut self,
+        host: HostId,
+        key: media::Key,
+        git: Option<SharedString>,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !hovered {
+            if self.media_hover.as_ref() == Some(&key) {
+                self.end_media_hover(cx);
+            }
+            return;
+        }
+        self.media_hover = Some(key.clone());
+        self.media_hover_tick += 1;
+        let tick = self.media_hover_tick;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(theme::MEDIA_HOVER_DELAY)
+                .await;
+            let read = key.clone();
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if shell.media_hover_tick == tick
+                    && shell.media_hover_shown().as_ref() == Some(&read)
+                {
+                    shell.want_media(read.0, &read.1, window, cx);
+                }
+            });
+            cx.background_executor()
+                .timer(theme::MEDIA_CARD_DELAY - theme::MEDIA_HOVER_DELAY)
+                .await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if shell.media_hover_tick == tick {
+                    shell.show_media_card(host, key, git, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The pointer left the row, or something made the card stale (a scroll, a press, a drag,
+    /// the preview, a closed tree): no hover, no card.
+    pub(crate) fn end_media_hover(&mut self, cx: &mut Context<'_, Self>) {
+        self.media_hover = None;
+        if self.media_card.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn show_media_card(
+        &mut self,
+        host: HostId,
+        key: media::Key,
+        git: Option<SharedString>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.media_hover_shown().as_ref() != Some(&key)
+            || self.preview_on(host)
+            || cx.has_active_drag()
+        {
+            return;
+        }
+        let id = window.window_handle().window_id();
+        let anchors = cx.global::<MenuAnchors>();
+        let (Some(row), Some(panel)) = (
+            anchors.bounds(id, &Anchor::FileRow(key.1.path.clone())),
+            anchors.bounds(id, &Anchor::RightPanel),
+        ) else {
+            return;
+        };
+        let (at, anchor) = card_place(row.top(), panel, self.panel_side == PanelSide::Left);
+        self.media_card = Some(MediaCard {
+            host,
+            key,
+            git,
+            at,
+            anchor,
+        });
+        cx.notify();
+    }
+
+    /// The card over the workspace of `host`, while its row is hovered and nothing hides it.
+    /// It takes no mouse input (no id, no `occlude`): the row keeps its hover.
+    pub(crate) fn render_media_card(
+        &self,
+        host: HostId,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        let card = (self.media_card.as_ref()).filter(|card| {
+            card.host == host
+                && self.media_hover_shown().as_ref() == Some(&card.key)
+                && !self.preview_on(host)
+                && !cx.has_active_drag()
+        })?;
+        let name = (card.key.1.path.rsplit('/').next())
+            .unwrap_or(&card.key.1.path)
+            .to_owned();
+        let side = theme::MEDIA_THUMB_SIZE;
+        let meta = |text: String| {
+            div()
+                .text_size(font_size::META)
+                .text_color(rgb(theme.text_subtle))
+                .child(text)
+        };
+        let (picture, line) = match self.media.state(&card.key) {
+            Some(State::Ready(ready)) => {
+                let longest = ready.width.max(ready.height).max(1) as f32;
+                let scale = (side / longest).min(1.0);
+                let picture = img(ImageSource::Render(ready.image.clone()))
+                    .w(px(ready.width as f32 * scale))
+                    .h(px(ready.height as f32 * scale))
+                    .into_any_element();
+                let size = size_label(ready.bytes.len() as u64);
+                (
+                    Some(picture),
+                    meta(format!("{}×{} · {size}", ready.width, ready.height)),
+                )
+            }
+            Some(State::Failed(failure)) => (None, meta(failure_sentence(failure))),
+            None | Some(State::Loading) => {
+                let placeholder = div()
+                    .w(px(side))
+                    .h(px(theme::MEDIA_THUMB_LOADING_HEIGHT))
+                    .rounded(px(radius::SMALL))
+                    .bg(rgb(theme.surface))
+                    .into_any_element();
+                (Some(placeholder), meta("Loading…".into()))
+            }
+        };
+        let body = pop_surface(theme, radius::MEDIUM)
+            .flex()
+            .flex_col()
+            .gap(px(space::XS))
+            .max_w(px(theme::TOOLTIP_MAX_WIDTH))
+            .p(px(space::L))
+            .text_size(font_size::META)
+            .text_color(rgb(theme.text))
+            .child(name)
+            .children(picture)
+            .child(line)
+            .children(card.git.clone().map(|git| meta(git.to_string())));
+        Some(
+            deferred(
+                gpui::anchored()
+                    .position(card.at)
+                    .anchor(card.anchor)
+                    .snap_to_window_with_margin(px(space::S))
+                    .child(body),
+            )
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_hangs_beside_the_panel_at_the_row_top() {
+        let panel = Bounds::new(point(px(800.0), px(40.0)), size(px(300.0), px(600.0)));
+        assert_eq!(
+            card_place(px(120.0), panel, false),
+            (
+                point(px(800.0 - space::S), px(120.0)),
+                gpui::Anchor::TopRight
+            )
+        );
+        assert_eq!(
+            card_place(px(120.0), panel, true),
+            (
+                point(px(1100.0 + space::S), px(120.0)),
+                gpui::Anchor::TopLeft
+            )
+        );
+    }
+}

@@ -1,6 +1,5 @@
 //! Files view rendering: the tree rows and its popovers (the file pane is `file_pane.rs`).
 
-use crate::shell::media_tip::media_tip;
 use crate::*;
 
 impl Shell {
@@ -165,6 +164,9 @@ impl Shell {
             .flex_col()
             .py(px(space::S))
             .key_context(FILE_TREE_CONTEXT)
+            // A scroll or a press (a click, a drag, a menu) ends the hover card.
+            .on_scroll_wheel(cx.listener(|shell, _, _, cx| shell.end_media_hover(cx)))
+            .capture_any_mouse_down(cx.listener(|shell, _, _, cx| shell.end_media_hover(cx)))
             .track_focus(&self.files_focus)
             .on_key_down(cx.listener(Self::files_key_down))
             // Right click on the header or the blank part of the tree = the folder
@@ -395,8 +397,8 @@ pub(crate) fn file_row(
         (false, false) => theme.text_subtle,
     };
     let marker = entry.marker.map(|marker| marker_look(marker, theme));
-    // A media file's hover card replaces the name's git tooltip (its last line says the git
-    // status) and hovering asks for the read.
+    // Hovering a media file asks for its read and, after a delay, shows its card (the shell
+    // draws it beside the tree).
     let media_key = (state.media_card)
         .filter(|_| !entry.is_dir && media::Kind::of(&entry.path).is_some())
         .map(|host| {
@@ -432,7 +434,7 @@ pub(crate) fn file_row(
         .when(at_cursor && !opened, |el| el.bg(gpui::rgba(theme.layer[0])))
         .map(|el| with_pick(el, opened, theme))
         .pressable_unless(lit, Look::Chip, theme)
-        .when(at_cursor, |el| {
+        .when(at_cursor || media_key.is_some(), |el| {
             el.relative()
                 .child(record_bounds(Anchor::FileRow(entry.path.clone()), cx))
         })
@@ -458,6 +460,8 @@ pub(crate) fn file_row(
                 // and says its git status like the dot does.
                 .when_some(marker, |el, (color, what)| {
                     let el = el.text_color(rgb(color));
+                    // A media row's card says the status beside the tree; a tooltip at the
+                    // pointer would cover the row again.
                     if media_key.is_some() {
                         el
                     } else {
@@ -466,10 +470,9 @@ pub(crate) fn file_row(
                 })
                 .when_some(media_key.clone(), |el, (host, key)| {
                     let git = marker.map(|(_, what)| SharedString::from(what.to_string()));
-                    el.tooltip(media_tip(cx.entity(), host, key.clone(), git))
-                        .on_hover(cx.listener(move |shell, hovered: &bool, window, cx| {
-                            shell.hover_media(key.0, key.1.clone(), *hovered, window, cx);
-                        }))
+                    el.on_hover(cx.listener(move |shell, hovered: &bool, window, cx| {
+                        shell.hover_media(host, key.clone(), git.clone(), *hovered, window, cx);
+                    }))
                 })
                 .when(opened, |el| el.font_weight(FontWeight(weight::MEDIUM)))
                 .child(entry.name.clone()),

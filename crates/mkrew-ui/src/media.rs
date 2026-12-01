@@ -55,7 +55,17 @@ pub enum Failure {
     Read(String),
     Removed,
     TooLarge(u64),
-    TooManyPixels { width: u32, height: u32 },
+    TooManyPixels {
+        width: u32,
+        height: u32,
+    },
+    /// An animated GIF whose frames together pass the pixel limit; `frames` is how many were
+    /// counted when it did.
+    TooManyFrames {
+        width: u32,
+        height: u32,
+        frames: u32,
+    },
     Decode(String),
 }
 
@@ -70,13 +80,27 @@ impl Failure {
     }
 }
 
+/// The `fs.read_bytes` chunk of a window of a machine: smaller, so one chunk does not hold the
+/// link for long.
+pub const MACHINE_CHUNK: u32 = 1024 * 1024;
+
+/// The chunk of a read from this computer's daemon (8 MiB) or from a machine (1 MiB).
+pub fn chunk_len(machine: bool) -> u32 {
+    if machine {
+        MACHINE_CHUNK
+    } else {
+        FS_READ_BYTES_MAX
+    }
+}
+
 /// One file being read, chunk after chunk.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Read {
     data: Vec<u8>,
     size: u64,
     version: Option<String>,
     tries: u8,
+    chunk: u32,
 }
 
 /// What to do after a chunk.
@@ -88,8 +112,21 @@ pub enum Step {
 }
 
 impl Read {
-    /// The first `fs.read_bytes` (offset, len) of a file.
-    pub const FIRST: (u64, u32) = (0, FS_READ_BYTES_MAX);
+    /// A read in chunks of `chunk` bytes (see [`chunk_len`]).
+    pub fn new(chunk: u32) -> Self {
+        Read {
+            data: Vec::new(),
+            size: 0,
+            version: None,
+            tries: 0,
+            chunk,
+        }
+    }
+
+    /// The first `fs.read_bytes` (offset, len) of the file.
+    pub fn first(&self) -> (u64, u32) {
+        (0, self.chunk)
+    }
 
     pub fn chunk(&mut self, got: FsBytes) -> Step {
         if self
@@ -105,11 +142,11 @@ impl Read {
             }
             *self = Read {
                 tries: self.tries,
-                ..Read::default()
+                ..Read::new(self.chunk)
             };
             return Step::Next {
                 offset: 0,
-                len: FS_READ_BYTES_MAX,
+                len: self.chunk,
             };
         }
         if self.version.is_none() {
@@ -131,10 +168,10 @@ impl Read {
         if short {
             return Step::Failed(Failure::Read("The file ended early.".into()));
         }
-        let left = (self.size - have).min(u64::from(FS_READ_BYTES_MAX));
+        let left = (self.size - have).min(u64::from(self.chunk));
         Step::Next {
             offset: have,
-            len: u32::try_from(left).unwrap_or(FS_READ_BYTES_MAX),
+            len: u32::try_from(left).unwrap_or(self.chunk),
         }
     }
 }
@@ -217,12 +254,15 @@ pub fn check_size(
     if format == Some(image::ImageFormat::Gif) {
         use image::AnimationDecoder;
         let frames = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(decode)?;
-        let mut pixels = 0u64;
-        for next in frames.into_frames() {
+        for (index, next) in frames.into_frames().enumerate() {
             next.map_err(decode)?;
-            pixels += frame;
-            if pixels > max_pixels {
-                return Err(too_many());
+            let counted = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            if frame * u64::from(counted) > max_pixels {
+                return Err(Failure::TooManyFrames {
+                    width,
+                    height,
+                    frames: counted,
+                });
             }
         }
     }
@@ -423,6 +463,15 @@ impl<T> Cache<T> {
             }
             Some(slot) => slot.busy = false,
             None => {}
+        }
+    }
+    /// A check failed for a reason other than a removed file: the image stays and is checked
+    /// again only after the next change or connection.
+    pub fn check_failed(&mut self, key: &Key) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.busy = false;
+            slot.stale = false;
+            slot.changed = false;
         }
     }
 
@@ -726,8 +775,8 @@ mod tests {
 
     #[test]
     fn chunks_assemble_the_file() {
-        let mut read = Read::default();
-        assert_eq!(Read::FIRST, (0, FS_READ_BYTES_MAX));
+        let mut read = Read::new(FS_READ_BYTES_MAX);
+        assert_eq!(read.first(), (0, FS_READ_BYTES_MAX));
         assert_eq!(
             read.chunk(chunk(b"abc", 5, "v1")),
             Step::Next { offset: 3, len: 2 }
@@ -742,15 +791,30 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_window_reads_in_one_mebibyte_chunks() {
+        assert_eq!(chunk_len(false), FS_READ_BYTES_MAX);
+        let mut read = Read::new(chunk_len(true));
+        assert_eq!(read.first(), (0, 1024 * 1024));
+        let step = read.chunk(chunk(&[0; 1024 * 1024], 3 * 1024 * 1024 + 5, "v1"));
+        assert_eq!(
+            step,
+            Step::Next {
+                offset: 1024 * 1024,
+                len: 1024 * 1024
+            }
+        );
+    }
+
+    #[test]
     fn a_file_over_the_cap_stops_after_the_first_chunk() {
-        let mut read = Read::default();
+        let mut read = Read::new(FS_READ_BYTES_MAX);
         let step = read.chunk(chunk(b"abc", MAX_FILE_BYTES + 1, "v1"));
         assert_eq!(step, Step::Failed(Failure::TooLarge(MAX_FILE_BYTES + 1)));
     }
 
     #[test]
     fn a_change_between_chunks_starts_over_and_fails_on_the_third_try() {
-        let mut read = Read::default();
+        let mut read = Read::new(FS_READ_BYTES_MAX);
         let again = Step::Next {
             offset: 0,
             len: FS_READ_BYTES_MAX,
@@ -819,12 +883,13 @@ mod tests {
     #[test]
     fn an_animated_gif_counts_every_frame_against_the_pixel_limit() {
         let three = gif(3, 10, 10);
-        // 3 frames x 100 px = 300: over 299, within 300.
+        // 3 frames x 100 px = 300: over 299 (the third frame passes it), within 300.
         assert_eq!(
             check_size(&three, Kind::Image, 299),
-            Err(Failure::TooManyPixels {
+            Err(Failure::TooManyFrames {
                 width: 10,
-                height: 10
+                height: 10,
+                frames: 3
             })
         );
         assert_eq!(check_size(&three, Kind::Image, 300), Ok(Some((10, 10))));
@@ -918,6 +983,21 @@ mod tests {
             Want::Nothing,
             "nothing changed since: no loop"
         );
+    }
+
+    #[test]
+    fn a_check_that_failed_is_not_repeated_until_the_next_change() {
+        let mut cache = Cache::new(100);
+        let a = key("a.png");
+        cache.want(&a);
+        cache.ready(a.clone(), ready(1, 4, "v1"), &[]);
+        cache.mark_stale(Ulid::nil(), None);
+        assert_eq!(cache.want(&a), Want::Check);
+        cache.check_failed(&a);
+        assert!(matches!(cache.state(&a), Some(State::Ready(r)) if r.image == 1));
+        assert_eq!(cache.want(&a), Want::Nothing);
+        cache.mark_stale(Ulid::nil(), None);
+        assert_eq!(cache.want(&a), Want::Check);
     }
 
     #[test]

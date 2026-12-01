@@ -168,6 +168,7 @@ impl Shell {
                             .cached(style)
                     }))
                     .child(self.render_main(now, &theme, window, cx))
+                    .children(self.render_media_card(host, &theme, cx))
                     .children(self.render_floating(host, &theme, window, cx))
                     // Over the sidebar, the main area and the preview, under the dialogs: no
                     // mouse input reaches them while the connection is down.

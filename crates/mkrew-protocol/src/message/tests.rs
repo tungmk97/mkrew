@@ -1182,6 +1182,21 @@ fn daemon_status_carries_the_phone_access_state() {
 }
 
 #[test]
+fn a_full_read_bytes_chunk_fits_one_frame() {
+    let full = FsBytes {
+        data: vec![0xFF; FS_READ_BYTES_MAX as usize],
+        size: u64::from(FS_READ_BYTES_MAX),
+        version: "v".into(),
+    };
+    let frame = crate::Frame::Message(Message::Response {
+        id: u64::MAX,
+        outcome: Outcome::ok(&full).unwrap(),
+    });
+    let encoded = crate::encode(&frame).unwrap();
+    assert!(encoded.len() - 4 <= crate::MAX_FRAME_LEN);
+}
+
+#[test]
 fn read_bytes_carries_base64_data() {
     let bytes = FsBytes {
         data: b"hi".to_vec(),

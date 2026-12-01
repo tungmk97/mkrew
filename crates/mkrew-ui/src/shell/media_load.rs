@@ -18,9 +18,16 @@ impl Shell {
         let key = (project_id, file.clone());
         match self.media.want(&key) {
             Want::Nothing => {}
-            Want::Read => self.read_media(key, Read::default(), Read::FIRST, window, cx),
+            Want::Read => self.start_read(key, window, cx),
             Want::Check => self.check_media(key, window, cx),
         }
+    }
+
+    /// The first chunk of a whole read: 1 MiB in a machine window, else 8 MiB.
+    fn start_read(&mut self, key: media::Key, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let read = Read::new(media::chunk_len(self.machine_name().is_some()));
+        let first = read.first();
+        self.read_media(key, read, first, window, cx);
     }
 
     /// The Retry button of a view whose read failed.
@@ -127,16 +134,16 @@ impl Shell {
             let _ = Shell::answer(&this, cx, |shell, window, cx| match got {
                 Ok(got) => {
                     if shell.media.checked(&key, &got.version) == Want::Read {
-                        shell.read_media(key, Read::default(), Read::FIRST, window, cx);
+                        shell.start_read(key, window, cx);
                     } else {
                         shell.reask_media(key, window, cx);
                     }
                 }
-                // Only a file that is gone replaces the image; a lost connection keeps it
-                // (it is checked again when next wanted).
+                // Only a file that is gone replaces the image; any other error keeps it and
+                // it is checked again after the next change or connection.
                 Err(error) => match Failure::of_error(error) {
                     Failure::Removed => shell.media_failed(key, Failure::Removed, window, cx),
-                    _ => shell.media.abandon(&key),
+                    _ => shell.media.check_failed(&key),
                 },
             });
         })

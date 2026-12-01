@@ -821,6 +821,10 @@ struct Shell {
     pub(crate) media_panes: HashMap<shell::media_pane::MediaSlot, shell::media_pane::MediaPane>,
     /// The media row of the Files tree under the pointer (its hover card).
     pub(crate) media_hover: Option<mkrew_ui::media::Key>,
+    /// Bumped on every hover start: a timer of an earlier hover does nothing.
+    pub(crate) media_hover_tick: u64,
+    /// The card of that row, once its delay passed (drawn by the shell beside the tree).
+    pub(crate) media_card: Option<shell::media_card::MediaCard>,
     /// The Files view of every workspace it was shown for.
     files: HashMap<Ulid, FilesView>,
     /// Focused while the right panel's tree has the keyboard, so arrow keys move its cursor.

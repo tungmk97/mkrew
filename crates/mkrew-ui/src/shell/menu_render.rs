@@ -544,6 +544,8 @@ pub(crate) enum Anchor {
     /// The top edge of a pane (`pane_edge`): the keyboard menu of a terminal opens under it.
     Pane(Ulid),
     FileRow(String),
+    /// The right panel (the Files tree's hover card hangs beside it).
+    RightPanel,
     WorkspaceRow(Ulid),
     SessionRow(Ulid),
     Card(Ulid),
@@ -603,6 +605,11 @@ impl MenuAnchors {
     fn bottom_left(&self, window: gpui::WindowId, key: &Anchor) -> Option<Point<Pixels>> {
         let anchors = self.0.borrow();
         anchors.get(&(window, key.clone())).map(Bounds::bottom_left)
+    }
+
+    /// Where `key`'s owner was laid out in the last frame.
+    pub(crate) fn bounds(&self, window: gpui::WindowId, key: &Anchor) -> Option<Bounds<Pixels>> {
+        self.0.borrow().get(&(window, key.clone())).copied()
     }
 }
 

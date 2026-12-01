@@ -71,7 +71,13 @@ impl Shell {
         // after the git/files loads below waits for all of them (a git.status can take 1 s).
         self.sync_panes(window, cx);
         if closed {
-            self.in_window(host, cx, |shell, window, cx| shell.focus_pane(window, cx));
+            // The window updating now focuses at once; another window's focus waits for this
+            // update to end.
+            if self.host_of(window) == host {
+                self.focus_pane(window, cx);
+            } else {
+                self.in_window(host, cx, |shell, window, cx| shell.focus_pane(window, cx));
+            }
         }
         if switched || self.git_summary(project_id).is_none() {
             self.load_git_summary(project_id, cx);

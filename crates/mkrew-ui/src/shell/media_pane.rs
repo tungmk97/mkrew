@@ -68,6 +68,11 @@ pub(crate) fn failure_sentence(failure: &Failure) -> String {
         Failure::TooManyPixels { width, height } => {
             format!("Too large to preview ({width}×{height}).")
         }
+        Failure::TooManyFrames {
+            width,
+            height,
+            frames,
+        } => format!("Too many frames to preview ({width}×{height}, {frames} frames)."),
         Failure::Decode(_) => "Cannot show this image.".into(),
     }
 }
@@ -423,7 +428,10 @@ impl Shell {
             Failure::Read(_) => button("media-retry", "Retry", theme, true).on_click(cx.listener(
                 move |shell, _, window, cx| shell.retry_media(project_id, &file, window, cx),
             )),
-            Failure::TooLarge(_) | Failure::TooManyPixels { .. } | Failure::Decode(_) => button(
+            Failure::TooLarge(_)
+            | Failure::TooManyPixels { .. }
+            | Failure::TooManyFrames { .. }
+            | Failure::Decode(_) => button(
                 "media-zed",
                 icon_text(Icon::ExternalLink, "Open in Zed", button_fg(theme, true)),
                 theme,
