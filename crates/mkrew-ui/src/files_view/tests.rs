@@ -319,3 +319,18 @@ fn the_split_share_follows_the_pointer_within_its_limits() {
     assert_eq!(md_split_share_at(200.0, 1000.0, 1300.0), 0.8);
     assert_eq!(md_split_share_at(0.0, 0.0, 10.0), 0.5, "not painted yet");
 }
+
+#[test]
+fn siblings_are_a_listed_folders_children() {
+    let mut view = listed();
+    assert!(view.begin_list("img"));
+    assert!(view.siblings("img").is_none(), "still loading");
+    view.listed("img", Ok(vec![file("img/a.png", None), dir("img/sub")]));
+    let names = |entries: &[FsEntry]| entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        names(view.siblings("img").unwrap()),
+        ["img/a.png", "img/sub"]
+    );
+    assert_eq!(names(view.siblings("").unwrap()), ["src", "README.md"]);
+    assert!(view.siblings("nope").is_none());
+}

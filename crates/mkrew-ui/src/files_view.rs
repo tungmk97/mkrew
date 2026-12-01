@@ -114,6 +114,14 @@ impl FilesView {
         self.dirs.get("").unwrap_or(&Listing::Loading)
     }
 
+    /// The listed children of folder `dir` (`""` = the root), in tree order.
+    pub fn siblings(&self, dir: &str) -> Option<&[FsEntry]> {
+        match self.dirs.get(dir)? {
+            Listing::Loaded(entries) => Some(entries),
+            Listing::Loading | Listing::Failed(_) => None,
+        }
+    }
+
     /// Whether the root was ever asked for (the view loads it when first shown).
     pub fn started(&self) -> bool {
         self.dirs.contains_key("")

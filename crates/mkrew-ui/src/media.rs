@@ -7,7 +7,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui::ImageFormat;
-use mkrew_protocol::{FS_READ_BYTES_MAX, FsBytes};
+use mkrew_core::settings::MdMode;
+use mkrew_protocol::{FS_READ_BYTES_MAX, FsBytes, FsEntry};
 use ulid::Ulid;
 
 use crate::documents::is_missing;
@@ -409,6 +410,152 @@ impl<T> Cache<T> {
     }
 }
 
+/// Zoom levels the buttons and keys step through.
+pub const ZOOM_STEPS: [f32; 14] = [
+    0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0,
+];
+pub const ZOOM_MIN: f32 = 0.1;
+pub const ZOOM_MAX: f32 = 8.0;
+/// Zoom factor per wheel line.
+pub const WHEEL_STEP: f32 = 1.1;
+
+/// Zoom and pan of one media view. `image` is the natural size, `area` the view's, both in
+/// logical pixels. `pan` moves the image's centre away from the area's centre.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct View {
+    /// `None` = fit.
+    zoom: Option<f32>,
+    pan: (f32, f32),
+}
+
+impl View {
+    /// Fit: as large as the area allows, never above 100 %.
+    pub fn fit_scale(image: (f32, f32), area: (f32, f32)) -> f32 {
+        if image.0 <= 0.0 || image.1 <= 0.0 {
+            return 1.0;
+        }
+        (area.0 / image.0).min(area.1 / image.1).min(1.0)
+    }
+
+    pub fn scale(&self, image: (f32, f32), area: (f32, f32)) -> f32 {
+        self.zoom.unwrap_or_else(|| Self::fit_scale(image, area))
+    }
+
+    pub fn is_fit(&self) -> bool {
+        self.zoom.is_none()
+    }
+
+    pub fn zoom_in(&mut self, image: (f32, f32), area: (f32, f32)) {
+        let now = self.scale(image, area);
+        let next = ZOOM_STEPS.iter().copied().find(|step| *step > now * 1.001);
+        self.set(next.unwrap_or(ZOOM_MAX), image, area);
+    }
+
+    pub fn zoom_out(&mut self, image: (f32, f32), area: (f32, f32)) {
+        let now = self.scale(image, area);
+        let next = ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|step| *step < now * 0.999);
+        self.set(next.unwrap_or(ZOOM_MIN), image, area);
+    }
+
+    /// Fit <-> 100 %, centred.
+    pub fn toggle_fit(&mut self) {
+        *self = if self.is_fit() {
+            View {
+                zoom: Some(1.0),
+                pan: (0.0, 0.0),
+            }
+        } else {
+            View::default()
+        };
+    }
+
+    /// `lines` up (positive) zooms in around `at` (area coordinates): that point of the image
+    /// stays under the pointer.
+    pub fn wheel(&mut self, lines: f32, at: (f32, f32), image: (f32, f32), area: (f32, f32)) {
+        let old = self.scale(image, area);
+        let new = (old * WHEEL_STEP.powf(lines)).clamp(ZOOM_MIN, ZOOM_MAX);
+        let centre = (area.0 / 2.0, area.1 / 2.0);
+        let point = (
+            (at.0 - centre.0 - self.pan.0) / old,
+            (at.1 - centre.1 - self.pan.1) / old,
+        );
+        self.zoom = Some(new);
+        self.pan = (
+            at.0 - centre.0 - point.0 * new,
+            at.1 - centre.1 - point.1 * new,
+        );
+        self.clamp(image, area);
+    }
+
+    /// A drag on the image; nothing in fit.
+    pub fn pan_by(&mut self, delta: (f32, f32), image: (f32, f32), area: (f32, f32)) {
+        if self.is_fit() {
+            return;
+        }
+        self.pan = (self.pan.0 + delta.0, self.pan.1 + delta.1);
+        self.clamp(image, area);
+    }
+
+    /// Where the image is drawn in the area: (x, y, width, height).
+    pub fn rect(&self, image: (f32, f32), area: (f32, f32)) -> (f32, f32, f32, f32) {
+        let scale = self.scale(image, area);
+        let (w, h) = (image.0 * scale, image.1 * scale);
+        (
+            (area.0 - w) / 2.0 + self.pan.0,
+            (area.1 - h) / 2.0 + self.pan.1,
+            w,
+            h,
+        )
+    }
+
+    fn set(&mut self, zoom: f32, image: (f32, f32), area: (f32, f32)) {
+        self.zoom = Some(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
+        self.clamp(image, area);
+    }
+
+    /// A larger image's edge never comes inside the area; a smaller one stays centred.
+    fn clamp(&mut self, image: (f32, f32), area: (f32, f32)) {
+        let scale = self.scale(image, area);
+        let room = |size: f32, space: f32| ((size * scale - space) / 2.0).max(0.0);
+        let (x, y) = (room(image.0, area.0), room(image.1, area.1));
+        self.pan = (self.pan.0.clamp(-x, x), self.pan.1.clamp(-y, y));
+    }
+}
+
+/// The folder of a tree path (`""` = the root).
+pub fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// The previous or next media file among `siblings` (tree order); `None` at either end.
+pub fn step(siblings: &[FsEntry], current: &str, forward: bool) -> Option<String> {
+    let media: Vec<&str> = (siblings.iter())
+        .filter(|entry| !entry.is_dir && Kind::of(&entry.path).is_some())
+        .map(|entry| entry.path.as_str())
+        .collect();
+    let at = media.iter().position(|path| *path == current)?;
+    let next = if forward {
+        at.checked_add(1)?
+    } else {
+        at.checked_sub(1)?
+    };
+    media.get(next).map(|path| (*path).to_owned())
+}
+
+/// A file leaf draws the media view: an image always, an SVG unless its leaf is in source
+/// mode ("Edit source", ADR 0122).
+pub fn shows_media(path: &str, md: Option<MdMode>) -> bool {
+    match Kind::of(path) {
+        Some(Kind::Image) => true,
+        Some(Kind::Svg) => md != Some(MdMode::Source),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +781,105 @@ mod tests {
         cache.mark_stale(Ulid::nil(), None);
         assert_eq!(cache.failed(a.clone(), Failure::Read("lost".into())), None);
         assert_eq!(cache.want(&a), Want::Read);
+    }
+
+    const IMAGE: (f32, f32) = (400.0, 200.0);
+    const AREA: (f32, f32) = (200.0, 200.0);
+
+    fn entry(path: &str, is_dir: bool) -> FsEntry {
+        FsEntry {
+            name: path.rsplit('/').next().unwrap_or(path).into(),
+            path: path.into(),
+            is_dir,
+            ignored: false,
+            marker: None,
+            has_changes: false,
+        }
+    }
+
+    #[test]
+    fn fit_never_enlarges_a_small_image() {
+        assert_eq!(View::default().scale((16.0, 16.0), AREA), 1.0);
+        assert_eq!(View::default().scale(IMAGE, AREA), 0.5);
+        assert_eq!(
+            View::default().rect((16.0, 16.0), AREA),
+            (92.0, 92.0, 16.0, 16.0)
+        );
+    }
+
+    #[test]
+    fn zoom_steps_are_clamped_and_fit_toggles_with_actual_size() {
+        let mut view = View::default();
+        view.zoom_in(IMAGE, AREA);
+        assert_eq!(view.scale(IMAGE, AREA), 0.67);
+        view.toggle_fit();
+        assert!(view.is_fit());
+        view.toggle_fit();
+        assert_eq!(view.scale(IMAGE, AREA), 1.0);
+        for _ in 0..20 {
+            view.zoom_in(IMAGE, AREA);
+        }
+        assert_eq!(view.scale(IMAGE, AREA), ZOOM_MAX);
+        for _ in 0..20 {
+            view.zoom_out(IMAGE, AREA);
+        }
+        assert_eq!(view.scale(IMAGE, AREA), ZOOM_MIN);
+    }
+
+    #[test]
+    fn wheel_zoom_keeps_the_point_under_the_pointer() {
+        let mut view = View::default();
+        view.toggle_fit(); // 100 %: the image is 400 x 200 in a 200 x 200 area
+        let at = (150.0, 100.0);
+        let before = view.rect(IMAGE, AREA);
+        let image_x = (at.0 - before.0) / before.2;
+        view.wheel(2.0, at, IMAGE, AREA);
+        let after = view.rect(IMAGE, AREA);
+        assert!((view.scale(IMAGE, AREA) - 1.21).abs() < 1e-4);
+        assert!(((at.0 - after.0) / after.2 - image_x).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pan_stays_inside_the_image() {
+        let mut view = View::default();
+        view.pan_by((50.0, 0.0), IMAGE, AREA);
+        assert_eq!(view.rect(IMAGE, AREA).0, 0.0, "fit does not pan");
+        view.toggle_fit();
+        view.pan_by((1000.0, 1000.0), IMAGE, AREA);
+        // 400 px wide in 200: at most 100 px either way; 200 tall in 200: none.
+        assert_eq!(view.rect(IMAGE, AREA), (0.0, 0.0, 400.0, 200.0));
+        view.pan_by((-1000.0, 0.0), IMAGE, AREA);
+        assert_eq!(view.rect(IMAGE, AREA).0, -200.0);
+    }
+
+    #[test]
+    fn stepping_follows_the_tree_and_stops_at_both_ends() {
+        let siblings = [
+            entry("img/sub", true),
+            entry("img/a.png", false),
+            entry("img/notes.md", false),
+            entry("img/b.SVG", false),
+        ];
+        assert_eq!(parent("img/a.png"), "img");
+        assert_eq!(parent("a.png"), "");
+        assert_eq!(
+            step(&siblings, "img/a.png", true).as_deref(),
+            Some("img/b.SVG")
+        );
+        assert_eq!(
+            step(&siblings, "img/b.SVG", false).as_deref(),
+            Some("img/a.png")
+        );
+        assert_eq!(step(&siblings, "img/b.SVG", true), None);
+        assert_eq!(step(&siblings, "img/a.png", false), None);
+    }
+
+    #[test]
+    fn an_svg_in_source_mode_is_text() {
+        assert!(shows_media("a.png", Some(MdMode::Source)));
+        assert!(shows_media("a.svg", None));
+        assert!(shows_media("a.svg", Some(MdMode::Preview)));
+        assert!(!shows_media("a.svg", Some(MdMode::Source)));
+        assert!(!shows_media("a.md", None));
     }
 }
