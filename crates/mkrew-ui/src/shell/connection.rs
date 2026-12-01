@@ -829,9 +829,7 @@ impl Shell {
     /// Clears everything bound to the lost connection: the new connection's lists are about to
     /// replace it (or, with nothing shown, at once).
     fn reset_connection_state(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(floating) = self.floating.take() {
-            self.drop_media_pane(&floating.slot(), window, cx);
-        }
+        self.drop_floating_if(|_| true, window, cx);
         self.tabs.clear();
         self.loading_tabs.clear();
         self.early_tab_events.clear();
@@ -957,32 +955,28 @@ impl Shell {
                 match listed {
                     Ok((projects, sessions)) => {
                         shell.sidebar.load(projects, sessions);
-                        // A removed workspace takes its preview with it.
-                        if let Some(floating) = shell.floating.take_if(|floating| {
-                            !(shell.sidebar.projects().iter())
-                                .any(|project| project.id == floating.project_id)
-                        }) {
-                            shell.drop_media_pane(&floating.slot(), window, cx);
+                        let listed: HashSet<Ulid> = (shell.sidebar.projects().iter())
+                            .map(|project| project.id)
+                            .collect();
+                        let known = |id: &Ulid| listed.contains(id);
+                        // A removed workspace (a reconnect, or a list while connected) takes
+                        // its preview, its decoded images and its views with it.
+                        shell.drop_floating_if(|f| !known(&f.project_id), window, cx);
+                        let freed = shell.media.retain(|(id, _)| known(id));
+                        shell.free_images(freed, window, cx);
+                        let gone: Vec<_> = (shell.media_panes.keys())
+                            .filter(|slot| !known(&slot.project_id))
+                            .cloned()
+                            .collect();
+                        for slot in gone {
+                            shell.drop_media_pane(&slot, window, cx);
                         }
                         // After a reconnect, kept drafts and unsaved files of a workspace the
                         // daemon no longer lists cannot be saved anywhere.
                         if kept.is_some() {
-                            let listed: HashSet<Ulid> = (shell.sidebar.projects().iter())
-                                .map(|project| project.id)
-                                .collect();
-                            let known = |id: &Ulid| listed.contains(id);
                             shell.files.retain(|id, _| known(id));
                             shell.documents.retain(|id, _| known(id));
                             shell.doc_views.retain(|(id, _), _| known(id));
-                            let freed = shell.media.retain(|(id, _)| known(id));
-                            shell.free_images(freed, window, cx);
-                            let gone: Vec<_> = (shell.media_panes.keys())
-                                .filter(|slot| !known(&slot.project_id))
-                                .cloned()
-                                .collect();
-                            for slot in gone {
-                                shell.drop_media_pane(&slot, window, cx);
-                            }
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
                         }

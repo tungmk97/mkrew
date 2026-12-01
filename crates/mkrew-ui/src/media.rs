@@ -312,7 +312,7 @@ impl<T> Cache<T> {
         };
         match &slot.state {
             State::Ready(ready) if ready.version == version => {
-                slot.stale = false;
+                slot.stale = std::mem::take(&mut slot.changed);
                 slot.busy = false;
                 Want::Nothing
             }
@@ -810,6 +810,29 @@ mod tests {
         assert_eq!(cache.want(&a), Want::Check);
         assert_eq!(cache.checked(&a, "v2"), Want::Nothing);
         assert_eq!(cache.want(&a), Want::Nothing);
+    }
+
+    #[test]
+    fn a_change_during_a_check_is_checked_again() {
+        let mut cache = Cache::new(100);
+        let a = key("a.png");
+        cache.want(&a);
+        cache.ready(a.clone(), ready(1, 4, "v1"), &[]);
+        cache.mark_stale(Ulid::nil(), None);
+        assert_eq!(cache.want(&a), Want::Check);
+        cache.mark_stale(Ulid::nil(), None);
+        assert_eq!(cache.checked(&a, "v1"), Want::Nothing);
+        assert_eq!(
+            cache.want(&a),
+            Want::Check,
+            "the check may predate the change"
+        );
+        assert_eq!(cache.checked(&a, "v1"), Want::Nothing);
+        assert_eq!(
+            cache.want(&a),
+            Want::Nothing,
+            "nothing changed since: no loop"
+        );
     }
 
     #[test]

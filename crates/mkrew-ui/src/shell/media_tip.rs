@@ -42,6 +42,7 @@ impl Shell {
 /// The tooltip builder of a media row.
 pub(crate) fn media_tip(
     shell: Entity<Shell>,
+    host: HostId,
     key: media::Key,
     git: Option<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
@@ -52,6 +53,10 @@ pub(crate) fn media_tip(
         let (claim, claimed) = (shell.clone(), key.clone());
         window.defer(cx, move |window, cx| {
             claim.update(cx, |shell, cx| {
+                // The preview of this window hides the row: no hover, no read.
+                if shell.preview_on(host) {
+                    return;
+                }
                 shell.media_hover = Some(claimed.clone());
                 shell.want_media(claimed.0, &claimed.1, window, cx);
             });
@@ -61,6 +66,7 @@ pub(crate) fn media_tip(
             cx.observe(&shell, |_, _, cx| cx.notify()).detach();
             MediaTip {
                 shell: shell.downgrade(),
+                host,
                 key,
                 git,
             }
@@ -71,6 +77,7 @@ pub(crate) fn media_tip(
 
 struct MediaTip {
     shell: WeakEntity<Shell>,
+    host: HostId,
     key: media::Key,
     git: Option<SharedString>,
 }
@@ -79,7 +86,7 @@ impl Render for MediaTip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // A card gpui had already queued (the click came within its delay) must not draw
         // over the preview that the click opened: the preview hides the row, gpui does not know.
-        if (self.shell.upgrade()).is_some_and(|shell| shell.read(cx).floating.is_some()) {
+        if (self.shell.upgrade()).is_some_and(|shell| shell.read(cx).preview_on(self.host)) {
             return div().into_any_element();
         }
         let theme = cx.theme();

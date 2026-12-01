@@ -128,9 +128,16 @@ impl Shell {
                 Ok(got) => {
                     if shell.media.checked(&key, &got.version) == Want::Read {
                         shell.read_media(key, Read::default(), Read::FIRST, window, cx);
+                    } else {
+                        shell.reask_media(key, window, cx);
                     }
                 }
-                Err(error) => shell.media_failed(key, Failure::of_error(error), window, cx),
+                // Only a file that is gone replaces the image; a lost connection keeps it
+                // (it is checked again when next wanted).
+                Err(error) => match Failure::of_error(error) {
+                    Failure::Removed => shell.media_failed(key, Failure::Removed, window, cx),
+                    _ => shell.media.abandon(&key),
+                },
             });
         })
         .detach();
@@ -186,6 +193,7 @@ impl Shell {
                     shell.free_images(freed, window, cx);
                     shell.media_resized(&key, (width, height), window, cx);
                     cx.notify();
+                    shell.reask_media(key, window, cx);
                 }
                 Err(failure) => shell.media_failed(key, failure, window, cx),
             });
@@ -203,9 +211,19 @@ impl Shell {
         if let Failure::Read(error) = &failure {
             tracing::warn!(project_id = %key.0, path = %key.1.path, "fs.read_bytes failed: {error}");
         }
-        let freed = self.media.failed(key, failure);
+        let freed = self.media.failed(key.clone(), failure);
         self.free_images(freed, window, cx);
         cx.notify();
+        self.reask_media(key, window, cx);
+    }
+
+    /// A change that landed while `key` was read or checked is recorded, not acted on:
+    /// ask again when it is still shown (`want` says nothing when nothing is due, so this
+    /// ends).
+    fn reask_media(&mut self, key: media::Key, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.media_shown().contains(&key) {
+            self.want_media(key.0, &key.1, window, cx);
+        }
     }
 
     /// A new decode of `key`: views whose image changed size start at fit (same size: they

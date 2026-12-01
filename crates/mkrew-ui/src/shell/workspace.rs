@@ -50,6 +50,11 @@ impl Shell {
         let switched = before != Some(project_id);
         self.hosts.entry(host).or_default().workspace = Some(project_id);
         self.workspace_switcher = false;
+        // The preview shows a file of the workspace that left this window.
+        let closed = switched
+            && self
+                .drop_floating_if(|f| f.host == host, window, cx)
+                .is_some();
         if switched {
             if self.menu_host == host {
                 self.close_menus();
@@ -65,6 +70,9 @@ impl Shell {
         // First: the daemon answers one connection's requests in order, so an attach sent
         // after the git/files loads below waits for all of them (a git.status can take 1 s).
         self.sync_panes(window, cx);
+        if closed {
+            self.in_window(host, cx, |shell, window, cx| shell.focus_pane(window, cx));
+        }
         if switched || self.git_summary(project_id).is_none() {
             self.load_git_summary(project_id, cx);
         }
@@ -510,10 +518,8 @@ impl Shell {
         }
         self.close_menus();
         // The preview belongs to this window's Terminals view; the new view takes the keyboard.
-        if view != View::Terminals
-            && let Some(floating) = self.floating.take_if(|floating| floating.host == host)
-        {
-            self.drop_media_pane(&floating.slot(), window, cx);
+        if view != View::Terminals {
+            self.drop_floating_if(|floating| floating.host == host, window, cx);
         }
         let tree_before = self.files_on_screen(host);
         let git_before = self.git_panel_shown(host);

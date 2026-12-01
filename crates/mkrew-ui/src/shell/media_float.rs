@@ -50,20 +50,20 @@ impl Shell {
             return;
         }
         self.close_menus();
-        let back = match self.floating.take() {
+        let here = self.space_host(window);
+        // Another window's preview goes (one per window, one slot): its keyboard comes back.
+        let back = match self.drop_floating_if(|_| true, window, cx) {
+            Some(old) if old.host == here => old.back,
             Some(old) => {
-                self.drop_media_pane(&old.slot(), window, cx);
-                if old.host == self.space_host(window) {
-                    old.back
-                } else {
-                    window.focused(cx)
-                }
+                self.in_window(old.host, cx, |shell, window, cx| {
+                    shell.focus_pane(window, cx)
+                });
+                window.focused(cx)
             }
             None => window.focused(cx),
         };
-        let host = self.space_host(window);
         let floating = Floating {
-            host,
+            host: here,
             project_id,
             file,
             dragging: false,
@@ -79,11 +79,27 @@ impl Shell {
         cx.notify();
     }
 
+    /// Takes the preview when `gone` holds for it and drops its media pane.
+    pub(crate) fn drop_floating_if(
+        &mut self,
+        gone: impl FnOnce(&Floating) -> bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Floating> {
+        let floating = self.floating.take_if(|floating| gone(floating))?;
+        self.drop_media_pane(&floating.slot(), window, cx);
+        Some(floating)
+    }
+
+    /// The preview is open in Space window `host`.
+    pub(crate) fn preview_on(&self, host: HostId) -> bool {
+        (self.floating.as_ref()).is_some_and(|floating| floating.host == host)
+    }
+
     pub(crate) fn close_floating(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(floating) = self.floating.take() else {
+        let Some(floating) = self.drop_floating_if(|_| true, window, cx) else {
             return;
         };
-        self.drop_media_pane(&floating.slot(), window, cx);
         match floating.back {
             Some(back) => window.focus(&back, cx),
             None => self.focus_pane(window, cx),

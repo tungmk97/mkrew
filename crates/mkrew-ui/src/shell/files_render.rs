@@ -128,7 +128,8 @@ impl Shell {
                     .filter(|file| file.task == task)
                     .map(|file| file.path);
                 let focused = self.files_focus.is_focused(window);
-                let media_card = self.floating.is_none();
+                let host = self.space_host(window);
+                let media_card = (!self.preview_on(host)).then_some(host);
                 let row_theme = theme.clone();
                 uniform_list(
                     "file-tree",
@@ -259,9 +260,9 @@ pub(crate) struct FileRowState<'a> {
     pub(crate) task: Option<Ulid>,
     /// The tree has the keyboard (the cursor shows a focus ring).
     pub(crate) focused: bool,
-    /// A media row shows its hover card (not while the floating preview is open: it would
-    /// stand over or fight the preview).
-    pub(crate) media_card: bool,
+    /// A media row shows its hover card, carrying this tree's window (not while the floating
+    /// preview is open in it: the card would stand over or fight the preview).
+    pub(crate) media_card: Option<HostId>,
 }
 
 /// Payload of a file tree row dragged onto a pane (ADR 0081): its path relative to the
@@ -396,8 +397,14 @@ pub(crate) fn file_row(
     let marker = entry.marker.map(|marker| marker_look(marker, theme));
     // A media file's hover card replaces the name's git tooltip (its last line says the git
     // status) and hovering asks for the read.
-    let media_key = (state.media_card && !entry.is_dir && media::Kind::of(&entry.path).is_some())
-        .then(|| (project_id, FileKey::new(entry.path.clone(), state.task)));
+    let media_key = (state.media_card)
+        .filter(|_| !entry.is_dir && media::Kind::of(&entry.path).is_some())
+        .map(|host| {
+            (
+                host,
+                (project_id, FileKey::new(entry.path.clone(), state.task)),
+            )
+        });
     let path = entry.path.clone();
     let style = PopupStyle::of(theme);
     let accent = theme.accent;
@@ -457,9 +464,9 @@ pub(crate) fn file_row(
                         el.tooltip(tooltip(theme, what, ""))
                     }
                 })
-                .when_some(media_key.clone(), |el, key| {
+                .when_some(media_key.clone(), |el, (host, key)| {
                     let git = marker.map(|(_, what)| SharedString::from(what.to_string()));
-                    el.tooltip(media_tip(cx.entity(), key.clone(), git))
+                    el.tooltip(media_tip(cx.entity(), host, key.clone(), git))
                         .on_hover(cx.listener(move |shell, hovered: &bool, window, cx| {
                             shell.hover_media(key.0, key.1.clone(), *hovered, window, cx);
                         }))

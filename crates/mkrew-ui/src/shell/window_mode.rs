@@ -181,10 +181,12 @@ impl Shell {
 
     /// Forgets Space window `key` (its OS window is closing or gone): its popovers close,
     /// nothing touches its HWND any more, and its workspace's watchers may go.
-    fn forget_space(&mut self, key: SpaceKey, window: &Window, cx: &mut Context<'_, Self>) {
+    fn forget_space(&mut self, key: SpaceKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(handle) = self.space_handles.remove(&key) {
             self.spaces.remove(&handle);
         }
+        // Its preview (a Space host only) goes with it: nothing else would drop its pane.
+        self.drop_floating_if(|floating| floating.host == HostId::Space(key), window, cx);
         self.forget_host(HostId::Space(key), cx);
         if self
             .open_ask

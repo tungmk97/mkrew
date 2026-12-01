@@ -337,10 +337,10 @@ impl Shell {
                 return self.open_floating(project_id, file, window, cx);
             }
             if double {
-                // A fast second click can land before the preview was drawn.
-                if let Some(floating) = self.floating.take() {
-                    self.drop_media_pane(&floating.slot(), window, cx);
-                }
+                // A fast second click can land before the preview was drawn: it closes this
+                // window's preview only.
+                let host = self.space_host(window);
+                self.drop_floating_if(|floating| floating.host == host, window, cx);
             }
             let place = if double {
                 documents::Place::NewTab

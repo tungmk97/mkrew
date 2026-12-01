@@ -168,10 +168,10 @@ impl Shell {
                             .cached(style)
                     }))
                     .child(self.render_main(now, &theme, window, cx))
-                    // Over the sidebar and the main area, under the dialogs: no mouse input
-                    // reaches them while the connection is down.
-                    .children(self.reconnecting().then(inert_layer))
                     .children(self.render_floating(host, &theme, window, cx))
+                    // Over the sidebar, the main area and the preview, under the dialogs: no
+                    // mouse input reaches them while the connection is down.
+                    .children(self.reconnecting().then(inert_layer))
                     .children(
                         self.task_dialog
                             .as_ref()
