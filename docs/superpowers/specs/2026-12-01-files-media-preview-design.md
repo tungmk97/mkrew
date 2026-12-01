@@ -1,7 +1,7 @@
 # Files media preview (part 1: foundation and images) - Design
 
 - Date: 2026-12-01
-- Status: design approved in chat section by section (2026-12-01); this written spec awaits the user's review.
+- Status: approved by the user (2026-12-01); corrected the same day from the plan's code survey (sections 4, 5 and 10). Plan: `docs/superpowers/plans/2026-12-01-files-media-preview.md`.
 - ADR: next free number when the plan starts (0122 at the time of writing; re-check `docs/decisions/` first).
 - Protocol: 64 -> 65 (`fs.read_bytes`). Migration: none.
 - SPEC sections to update with the implementation: §12A (Files), §7 (protocol), §14 (new theme tokens), §13 (new commands).
@@ -59,7 +59,7 @@ Part 1 builds every shared piece; parts 2 and 3 add a `media::Kind` and a render
 | Action | Result |
 |---|---|
 | Hover a media row about 0.5 s | A tooltip with the image (longest side 240 px) and a META line `w×h · size`; a 240 px placeholder while loading; on failure the file name and one line saying why |
-| Single click or Enter | Opens the floating pane; the keyboard stays in the tree; no preview tab is opened or replaced |
+| Single click or Enter | Opens the floating pane, which takes the keyboard (Esc gives it back to the tree); no preview tab is opened or replaced |
 | Double click or Alt+Enter | Opens a kept media pane like any file (a file already open focuses its pane) |
 | Drag the row onto a pane | Opens a media pane at that edge, as today |
 
@@ -67,6 +67,7 @@ Part 1 builds every shared piece; parts 2 and 3 add a `media::Kind` and a render
 
 - At most one per Space window; opening another media file replaces its content.
 - It is drawn in the Space window over the workspace, 0.8 of the window (`FLOATING_PANE_FRACTION`), over the existing `scrim`.
+- It is not a modal: `modal_open()` refuses every drop on panes and the tab strip, which would break its drag strip.
 - It uses the pane frame of `pane_render.rs`: the file pane's breadcrumb header and the top drag strip (`PANE_GRIP_*`).
 - It takes the keyboard when it opens and gives it back where it was when it closes.
 - A click on a file that already has a pane in a tab still opens the floating pane.
@@ -80,7 +81,7 @@ Part 1 builds every shared piece; parts 2 and 3 add a `media::Kind` and a render
 | `←` / `→` | The previous or next media file of the same folder in tree order; stops at both ends (no wrap); the zoom resets to fit |
 | `media_copy` (Ctrl+C), ⧉ | Copies the image to the clipboard; toast "Copied" |
 | `media_open_as_pane` (Ctrl+Enter), ⇲ | Opens a kept media pane right after the active tab and closes the floating pane |
-| "Edit source" (SVG only) | Opens the file in the editor as today and closes the floating pane |
+| "Edit source" (SVG only) | Closes the floating pane and opens the SVG in a kept tab in the editor (its leaf mode `md` becomes `source`); Ctrl+Shift+V or "Show preview" in the editor goes back to the image |
 | Drag the top strip | The floating pane hides; a drop on a pane or the tab strip opens the file there and closes it; a release anywhere else shows it again |
 
 The `media_*` names are `Command`s in the keymap with a media context (like the "File pane only" commands), so they are remappable and listed in the palette while a media view has the keyboard.
@@ -88,7 +89,7 @@ The `media_*` names are `Command`s in the keymap with a media context (like the 
 
 ### 4.4 Media pane in a tab
 
-- A media file dropped or opened as a pane is a normal file leaf (`{"file": "..."}` in the tab layout); the viewer is chosen from the extension when it is drawn, so the layout format does not change.
+- A media file dropped or opened as a pane is a normal file leaf (`{"file": "..."}` in the tab layout); the viewer is chosen when it is drawn: an image always, an SVG unless its leaf mode `md` is `source`, so the layout format does not change.
 - It has the same header and the same zoom, fit, pan and copy actions as the floating pane, without `←` / `→` and without "Open as pane".
 - It restores after a restart like any file pane.
 
@@ -101,26 +102,28 @@ The `media_*` names are `Command`s in the keymap with a media context (like the 
 - `version` is the file's size and modification time: cheaper than hashing the file and enough to notice a change between chunks.
 - Path checks are `file_target()`, shared with `fs.read` and `fs.write` (project or worktree relative, not in `.git`, the absolute notes folder allowed).
 - The read runs in `spawn_blocking`.
-- `len` above 8 MiB is refused with `InvalidParams` (8 MiB is about 10.7 MiB of base64, under the 16 MiB frame cap).
+- `len` above 8 MiB is refused with `InvalidRequest` (the code for malformed params; 8 MiB is about 10.7 MiB of base64, under the 16 MiB frame cap).
 - `offset + len` past the end returns the shorter tail; `offset == size` returns empty `data`.
 
 ### 5.2 UI: `MediaCache`
 
 - Pure logic in the `mkrew-ui` library (`media.rs`), tested without gpui.
-- Key: `(project_id, FileKey)`; value: `Arc<gpui::Image>`, `version`, `w×h`, `size`.
-- LRU with a 128 MiB budget of file bytes; the hover card and the floating pane share entries, so a click after a hover reads nothing.
+- Key: `(project_id, FileKey)`; value: the decoded `Arc<RenderImage>`, the file bytes, `version`, `w×h`.
+- The UI decodes images itself (`Image::to_image_data` on the background executor) instead of gpui's `img(Arc<Image>)` asset path, because gpui's asset cache never frees an `Image`; an evicted or replaced image is freed with `drop_image`.
+- LRU with a 256 MiB budget of decoded pixels plus file bytes; shown entries are never evicted; the hover card and the floating pane share entries, so a click after a hover reads nothing.
 - Reading: chunks of 8 MiB from offset 0; when `version` changes between chunks the read starts over, and fails after 3 tries.
 - Limits, checked before decoding:
   - A file over 64 MiB stops after the first chunk (it carries `size`).
   - An image over 100 megapixels or with a side over 16 384 px is not decoded (decoding would take gigabytes).
   - Both show "Too large to preview (<size>)." with "Open in Zed".
 - `w×h` comes from `image::ImageReader::with_guessed_format().into_dimensions()` (header only) on the background executor.
-  The `image` dependency gains the jpeg, webp, gif, tiff and ico features; gpui already enables them, so feature unification should add no build cost (check in the plan).
+  The `image` dependency declares the jpeg, webp, gif, tiff, ico and pnm features; gpui 0.3.7 already enables them, so the build does not grow.
+- An SVG is rasterized by gpui once at twice its size; a zoom above that renders it again at the shown scale with `svg_renderer().render_single_frame` and frees the previous render.
 - A hover read starts after the hover delay and stops after the chunk in flight when the pointer leaves the row.
 
 ### 5.3 Changes on disk
 
-- `files_event` invalidates the entry of a changed file; a shown file is read again, keeping zoom and pan when its size in pixels is unchanged.
+- `git.changed` of a folder marks its cached files stale; a shown one is checked with a `len` 0 read (version only) and read again only when the version changed, keeping the old image until the new one is decoded, and zoom and pan when its size in pixels is unchanged.
 - A removed file shows "This file was removed." with Close, as the file pane does.
 
 ## 6. States and look
@@ -192,9 +195,9 @@ Facts and constraints part 3 must design for:
 - Previews outside the Files tree (chat path pills, terminal links, Search hits).
 - Rotate, flip, crop, slideshow, EXIF.
 
-## 10. Checks for the plan
+## 10. Checks done while planning
 
-- The gpui tooltip delay and whether a tooltip can hold an image view.
-- Whether gpui re-rasterizes an SVG for zoom above 100 %; if not, render it at the zoom's scale as `diagram.rs` does for Mermaid.
-- How the floating pane learns that a drag ended without a drop (to show itself again).
-- That the extra `image` features add no build time.
+- gpui shows a tooltip after 500 ms and its builder returns an `AnyView`, so the hover card is a view; the row is read after 400 ms.
+- gpui never re-rasterizes an SVG (2x, capped at 8192 px): handled in section 5.2.
+- gpui has no drag-end callback: the floating pane is skipped while its own drag is active (`cx.has_active_drag()`), so a release that lands nowhere shows it again; a drop that lands closes it in `drop_leaf`.
+- The extra `image` features are already compiled in through gpui.
