@@ -140,6 +140,8 @@ icons! {
         Upload => "upload",
         X => "x",
         Zap => "zap",
+        ZoomIn => "zoom-in",
+        ZoomOut => "zoom-out",
     }
 }
 

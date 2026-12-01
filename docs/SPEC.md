@@ -1735,6 +1735,9 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Editor | Save the opened file | Ctrl+S |
 | Editor | Find / replace in the opened file (replace all: Ctrl+Alt+Enter in the bar, ⌥⌘↩ on macOS) | Ctrl+F / Ctrl+H |
 | Editor | Close the focused file pane (asks about unsaved text; ADR 0080, 0108) | Ctrl+W |
+| Media view | Zoom in / out (also Ctrl+wheel over the image) | Ctrl+= / Ctrl+- |
+| Media view | Fit the view, or actual size (a double click on the image does the same) | 0 |
+| Media view | Copy the image | Ctrl+C |
 | Git | Next / previous file | ↓ / ↑ (or j / k) |
 | Git | Open the selected file's diff | Enter |
 | Git | Close an open menu, else unselect the picked lines, else close the diff | Esc |

@@ -353,6 +353,7 @@ impl Shell {
                 (None, None) => 0,
             },
             file_pane: self.focused_doc(window).is_some(),
+            media_pane: self.focused_media(window).is_some(),
             file_tree: self.file_tree_shown(self.space_host(window)),
             web_pane: self.focused_web(window).is_some(),
             browser: mkrew_ui::browser::available().is_ok(),

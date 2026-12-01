@@ -2,7 +2,10 @@
 //! preview, with its header, states, zoom and pan.
 
 use crate::*;
-use gpui::{ImageSource, RenderImage, img};
+use gpui::{
+    ClipboardItem, CursorStyle, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent,
+    RenderImage, ScrollDelta, ScrollWheelEvent, img,
+};
 use mkrew_core::settings::MdMode;
 use mkrew_ui::media::{self, Failure, State};
 
@@ -21,10 +24,6 @@ impl MediaSlot {
 }
 
 /// The gpui state of one media view.
-#[expect(
-    dead_code,
-    reason = "pan drags and sharper SVG renders arrive in Tasks 5 and 6"
-)]
 pub(crate) struct MediaPane {
     pub(crate) focus: FocusHandle,
     pub(crate) view: media::View,
@@ -54,10 +53,11 @@ impl MediaPane {
         }
     }
 
-    #[expect(dead_code, reason = "zoom and the wheel (Task 5) need the area size")]
-    pub(crate) fn area_size(&self) -> (f32, f32) {
+    /// The image area's size, `None` until it has been laid out (zoom and pan divide by it).
+    pub(crate) fn area_size(&self) -> Option<(f32, f32)> {
         let area = self.area.get();
-        (f32::from(area.size.width), f32::from(area.size.height))
+        let size = (f32::from(area.size.width), f32::from(area.size.height));
+        (size.0 > 0.0 && size.1 > 0.0).then_some(size)
     }
 }
 
@@ -173,7 +173,7 @@ impl Shell {
         &self,
         slot: &MediaSlot,
         ready: Option<&media::Ready<Arc<RenderImage>>>,
-        _pane: Option<&MediaPane>,
+        pane: Option<&MediaPane>,
         _window: &Window,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
@@ -217,6 +217,81 @@ impl Shell {
                     .items_center()
                     .justify_end()
                     .gap(px(space::XS))
+                    .children(ready.map(|ready| {
+                        let natural = (ready.width as f32, ready.height as f32);
+                        let zoom_button = |id: &str, icon, text: &'static str, command, zoom| {
+                            icon_button(
+                                SharedString::from(format!("{id}-{}", slot.floating)),
+                                icon,
+                                theme,
+                            )
+                            .tooltip(tooltip(theme, text, self.keymap.label(command)))
+                            .on_click({
+                                let slot = slot.clone();
+                                cx.listener(move |shell, _, window, cx| {
+                                    shell.zoom_media(&slot, zoom, window, cx);
+                                })
+                            })
+                        };
+                        let fit = pane.is_none_or(|pane| pane.view.is_fit());
+                        let percent = (pane.and_then(|pane| Some((pane, pane.area_size()?)))).map(
+                            |(pane, area)| {
+                                format!("{}%", (pane.view.scale(natural, area) * 100.0).round())
+                            },
+                        );
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::XS))
+                            .child(zoom_button(
+                                "media-zoom-out",
+                                Icon::ZoomOut,
+                                "Zoom out",
+                                Command::MediaZoomOut,
+                                MediaZoom::Out,
+                            ))
+                            .children(percent.map(|percent| {
+                                div()
+                                    .flex_none()
+                                    .text_size(font_size::META)
+                                    .text_color(rgb(theme.text_subtle))
+                                    .child(percent)
+                            }))
+                            .child(zoom_button(
+                                "media-zoom-in",
+                                Icon::ZoomIn,
+                                "Zoom in",
+                                Command::MediaZoomIn,
+                                MediaZoom::In,
+                            ))
+                            .child(zoom_button(
+                                "media-fit",
+                                if fit {
+                                    Icon::Maximize2
+                                } else {
+                                    Icon::Minimize2
+                                },
+                                if fit { "Actual size" } else { "Fit" },
+                                Command::MediaFitToggle,
+                                MediaZoom::Fit,
+                            ))
+                            .child(
+                                icon_button(
+                                    SharedString::from(format!("media-copy-{}", slot.floating)),
+                                    Icon::Copy,
+                                    theme,
+                                )
+                                .tooltip(tooltip(
+                                    theme,
+                                    "Copy image",
+                                    self.keymap.label(Command::MediaCopy),
+                                ))
+                                .on_click({
+                                    let slot = slot.clone();
+                                    cx.listener(move |shell, _, _, cx| shell.copy_media(&slot, cx))
+                                }),
+                            )
+                    }))
                     .child(close),
             )
             .into_any_element()
@@ -266,7 +341,7 @@ impl Shell {
         ready: &media::Ready<Arc<RenderImage>>,
         pane: Option<&MediaPane>,
         theme: &Theme,
-        _cx: &mut Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let image = (pane.and_then(|pane| pane.svg.as_ref()))
             .map_or_else(|| Arc::clone(&ready.image), |(_, image)| Arc::clone(image));
@@ -293,6 +368,42 @@ impl Shell {
             .min_h_0()
             .m(px(space::L))
             .overflow_hidden()
+            .when(!view.is_fit(), |el| el.cursor(CursorStyle::OpenHand))
+            .on_scroll_wheel({
+                let slot = slot.clone();
+                cx.listener(move |shell, event: &ScrollWheelEvent, window, cx| {
+                    if event.modifiers.control || event.modifiers.platform {
+                        cx.stop_propagation();
+                        shell.wheel_media(&slot, event, window, cx);
+                    }
+                })
+            })
+            .on_mouse_down(MouseButton::Left, {
+                let slot = slot.clone();
+                cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
+                    if event.click_count == 2 {
+                        shell.zoom_media(&slot, MediaZoom::Fit, window, cx);
+                    } else if let Some(pane) = shell.media_panes.get_mut(&slot) {
+                        pane.panning = Some(event.position);
+                    }
+                })
+            })
+            .on_mouse_move({
+                let slot = slot.clone();
+                cx.listener(move |shell, event: &MouseMoveEvent, _, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        shell.pan_media(&slot, event.position, cx);
+                    }
+                })
+            })
+            .on_mouse_up(MouseButton::Left, {
+                let slot = slot.clone();
+                cx.listener(move |shell, _, _, _| {
+                    if let Some(pane) = shell.media_panes.get_mut(&slot) {
+                        pane.panning = None;
+                    }
+                })
+            })
             .child(
                 // The area's size for fit, zoom and the wheel; a new size lays out again.
                 canvas(
@@ -328,6 +439,166 @@ impl Shell {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// A zoom from a key, a button or the palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaZoom {
+    In,
+    Out,
+    Fit,
+}
+
+impl Shell {
+    /// The natural size of `slot`'s decoded image.
+    fn media_natural(&self, slot: &MediaSlot) -> Option<(f32, f32)> {
+        match self.media.state(&slot.key())? {
+            State::Ready(ready) => Some((ready.width as f32, ready.height as f32)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn zoom_media(
+        &mut self,
+        slot: &MediaSlot,
+        zoom: MediaZoom,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(natural) = self.media_natural(slot) else {
+            return;
+        };
+        let Some(pane) = self.media_panes.get_mut(slot) else {
+            return;
+        };
+        let Some(area) = pane.area_size() else {
+            return;
+        };
+        match zoom {
+            MediaZoom::In => pane.view.zoom_in(natural, area),
+            MediaZoom::Out => pane.view.zoom_out(natural, area),
+            MediaZoom::Fit => pane.view.toggle_fit(),
+        }
+        self.sharpen_svg(slot, window, cx);
+        cx.notify();
+    }
+
+    /// Ctrl+wheel over the image: zoom around the pointer.
+    fn wheel_media(
+        &mut self,
+        slot: &MediaSlot,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(natural) = self.media_natural(slot) else {
+            return;
+        };
+        let Some(pane) = self.media_panes.get_mut(slot) else {
+            return;
+        };
+        let Some(area) = pane.area_size() else {
+            return;
+        };
+        let lines = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            // A touchpad: about one line per 20 px.
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 20.0,
+        };
+        let origin = pane.area.get().origin;
+        let at = (
+            f32::from(event.position.x - origin.x),
+            f32::from(event.position.y - origin.y),
+        );
+        pane.view.wheel(lines, at, natural, area);
+        self.sharpen_svg(slot, window, cx);
+        cx.notify();
+    }
+
+    fn pan_media(&mut self, slot: &MediaSlot, to: Point<Pixels>, cx: &mut Context<'_, Self>) {
+        let Some(natural) = self.media_natural(slot) else {
+            return;
+        };
+        let Some(pane) = self.media_panes.get_mut(slot) else {
+            return;
+        };
+        let Some(area) = pane.area_size() else {
+            return;
+        };
+        if let Some(from) = pane.panning.replace(to) {
+            let delta = (f32::from(to.x - from.x), f32::from(to.y - from.y));
+            pane.view.pan_by(delta, natural, area);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_media(&mut self, slot: &MediaSlot, cx: &mut Context<'_, Self>) {
+        let Some(State::Ready(ready)) = self.media.state(&slot.key()) else {
+            return;
+        };
+        let image = gpui::Image::from_bytes(ready.format, ready.bytes.to_vec());
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+        self.toast_info("Copied", cx);
+    }
+
+    /// gpui drew the SVG once at 2x its size: above that it is drawn again at the scale shown.
+    fn sharpen_svg(&mut self, slot: &MediaSlot, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(State::Ready(ready)) = self.media.state(&slot.key()) else {
+            return;
+        };
+        if ready.format != gpui::ImageFormat::Svg {
+            return;
+        }
+        let natural = (ready.width as f32, ready.height as f32);
+        let bytes = Arc::clone(&ready.bytes);
+        let Some(pane) = self.media_panes.get_mut(slot) else {
+            return;
+        };
+        let Some(area) = pane.area_size() else {
+            return;
+        };
+        let shown = pane.view.scale(natural, area) * window.scale_factor();
+        let have = match &pane.svg {
+            Some((scale, _)) if !pane.stale_svg => *scale,
+            _ => 2.0,
+        };
+        if shown <= have || pane.svg_pending {
+            return;
+        }
+        let want = shown.ceil();
+        pane.svg_pending = true;
+        let renderer = cx.svg_renderer();
+        // `render_single_frame` doubles the scale it is given.
+        let task = cx
+            .background_executor()
+            .spawn(async move { renderer.render_single_frame(&bytes, want / 2.0) });
+        let slot = slot.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let rendered = task.await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                let Some(pane) = shell.media_panes.get_mut(&slot) else {
+                    if let Ok(image) = rendered {
+                        cx.drop_image(image, Some(window));
+                    }
+                    return;
+                };
+                pane.svg_pending = false;
+                match rendered {
+                    Ok(image) => {
+                        pane.stale_svg = false;
+                        if let Some((_, old)) = pane.svg.replace((want, image)) {
+                            cx.drop_image(old, Some(window));
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %slot.file.path, "svg render failed: {error:#}");
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
 

@@ -152,6 +152,14 @@ pub enum Command {
     ToggleFilePreview,
     /// File pane only: show a Markdown file's source and live preview side by side, or not.
     ToggleFileSplit,
+    /// Media view only: zoom in one step (Ctrl+=, ADR 0122).
+    MediaZoomIn,
+    /// Media view only: zoom out one step (Ctrl+-).
+    MediaZoomOut,
+    /// Media view only: fit the view, or actual size (0).
+    MediaFitToggle,
+    /// Media view only: copy the image (Ctrl+C).
+    MediaCopy,
     /// Open the right panel on the Git tab and give its list the keyboard.
     ShowGitPanel,
     /// Open the diff in a new tab, or focus its pane while it is open.
@@ -379,6 +387,10 @@ impl Command {
             Command::CloseFileTab,
             Command::ToggleFilePreview,
             Command::ToggleFileSplit,
+            Command::MediaZoomIn,
+            Command::MediaZoomOut,
+            Command::MediaFitToggle,
+            Command::MediaCopy,
             Command::ShowGitPanel,
             Command::ShowDiff,
             Command::GitToggleMode,
@@ -500,6 +512,10 @@ impl Command {
             Command::CloseFileTab => "close_file_tab".into(),
             Command::ToggleFilePreview => "toggle_file_preview".into(),
             Command::ToggleFileSplit => "toggle_file_split".into(),
+            Command::MediaZoomIn => "media_zoom_in".into(),
+            Command::MediaZoomOut => "media_zoom_out".into(),
+            Command::MediaFitToggle => "media_fit_toggle".into(),
+            Command::MediaCopy => "media_copy".into(),
             Command::ShowGitPanel => "show_git_panel".into(),
             Command::ShowDiff => "show_diff".into(),
             Command::GitToggleMode => "git_toggle_mode".into(),
@@ -636,6 +652,10 @@ impl Command {
             Command::ReplaceInFile => "cmd-alt-f",
             Command::CloseFileTab => "cmd-w",
             Command::ToggleFilePreview => "cmd-shift-v",
+            Command::MediaZoomIn => "cmd-=",
+            Command::MediaZoomOut => "cmd--",
+            Command::MediaFitToggle => "0",
+            Command::MediaCopy => "cmd-c",
             Command::QuickOpen => "cmd-p",
             Command::SearchInFiles => "cmd-shift-f",
             Command::NewTask => "cmd-n",
@@ -740,6 +760,10 @@ impl Command {
             Command::FindInFile => "ctrl-f".into(),
             Command::ReplaceInFile => "ctrl-h".into(),
             Command::CloseFileTab => "ctrl-w".into(),
+            Command::MediaZoomIn => "ctrl-=".into(),
+            Command::MediaZoomOut => "ctrl--".into(),
+            Command::MediaFitToggle => "0".into(),
+            Command::MediaCopy => "ctrl-c".into(),
             // Shares Ctrl+Shift+V with the terminal's Paste: no terminal has focus in a file pane.
             Command::ToggleFilePreview => "ctrl-shift-v".into(),
             Command::ToggleFileSplit => "ctrl-alt-v".into(),
@@ -823,6 +847,10 @@ impl Command {
             | Command::PreviousComment
             | Command::ReplyComment
             | Command::ResolveComment => Some(COMMENTS_CONTEXT),
+            Command::MediaZoomIn
+            | Command::MediaZoomOut
+            | Command::MediaFitToggle
+            | Command::MediaCopy => Some(MEDIA_CONTEXT),
             Command::ToggleIgnored | Command::OpenKept => Some(FILE_TREE_CONTEXT),
             Command::SaveFile
             | Command::FindInFile
@@ -855,21 +883,21 @@ impl Command {
     }
 
     /// Whether `self` and `other` can both be live at once, so they must not share keys. Only
-    /// a terminal and a file pane are known apart: no terminal has focus in a file pane.
+    /// a terminal and a file or media pane are known apart: no terminal has focus in them.
     fn shares_context(self, other: Command) -> bool {
         !matches!(
             (self.context(), other.context()),
             (
                 Some(TERMINAL_CONTEXT),
-                Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT)
+                Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT | MEDIA_CONTEXT)
             ) | (
-                Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT),
+                Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT | MEDIA_CONTEXT),
                 Some(TERMINAL_CONTEXT)
             ) | (
                 Some(BROWSER_CONTEXT),
-                Some(TERMINAL_CONTEXT | EDITOR_CONTEXT | FILE_PANE_CONTEXT)
+                Some(TERMINAL_CONTEXT | EDITOR_CONTEXT | FILE_PANE_CONTEXT | MEDIA_CONTEXT)
             ) | (
-                Some(TERMINAL_CONTEXT | EDITOR_CONTEXT | FILE_PANE_CONTEXT),
+                Some(TERMINAL_CONTEXT | EDITOR_CONTEXT | FILE_PANE_CONTEXT | MEDIA_CONTEXT),
                 Some(BROWSER_CONTEXT)
             )
         )
@@ -1861,7 +1889,13 @@ mod tests {
             ("escape", vec![0x1b]),
         ] {
             let keystroke = keystroke(keys);
-            assert_eq!(keymap.command_for(&keystroke), None, "{keys} is bound");
+            // Ctrl+C only copies in a media view, where no terminal has focus.
+            assert!(
+                keymap
+                    .command_for(&keystroke)
+                    .is_none_or(|command| command.context() == Some(MEDIA_CONTEXT)),
+                "{keys} is bound"
+            );
             assert_eq!(
                 key_to_bytes(&keystroke, mode, KeyEnv::current(false)),
                 Some(bytes),
@@ -1879,7 +1913,7 @@ mod tests {
                     || !letter
                     || matches!(
                         command.context(),
-                        Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT | BROWSER_CONTEXT)
+                        Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT | BROWSER_CONTEXT | MEDIA_CONTEXT)
                     ),
                 "{command:?}"
             );
@@ -1898,6 +1932,25 @@ mod tests {
             FILE_PANE_CONTEXT.contains(EDITOR_CONTEXT) && FILE_PANE_CONTEXT.contains(MEDIA_CONTEXT)
         );
         assert_eq!(keymap.label(Command::CloseFileTab), "Ctrl+W");
+    }
+
+    #[test]
+    fn media_keys_work_in_a_media_view_only() {
+        let keymap = Keymap::defaults();
+        for (keys, command) in [
+            ("ctrl-=", Command::MediaZoomIn),
+            ("ctrl--", Command::MediaZoomOut),
+            ("0", Command::MediaFitToggle),
+        ] {
+            assert_eq!(
+                keymap.command_for(&keystroke(keys)),
+                Some(command),
+                "{keys}"
+            );
+            assert_eq!(command.context(), Some(MEDIA_CONTEXT));
+        }
+        assert_eq!(Command::MediaCopy.context(), Some(MEDIA_CONTEXT));
+        assert_eq!(keymap.label(Command::MediaCopy), "Ctrl+C");
     }
 
     #[test]

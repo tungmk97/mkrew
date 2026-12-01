@@ -16,6 +16,7 @@ fn context(view: View) -> Context {
         web_pane: false,
         browser: true,
         file_pane: false,
+        media_pane: false,
         file_tree: false,
         terminal: false,
         discard: false,
@@ -1451,6 +1452,27 @@ fn the_file_commands_need_a_focused_file_pane() {
     let elsewhere = commands(&context(View::Terminals));
     assert!(!elsewhere.contains(&Command::SaveFile));
     assert!(!elsewhere.contains(&Command::FindInFile));
+}
+
+#[test]
+fn the_media_commands_need_a_focused_media_view() {
+    let mut on_media = context(View::Terminals);
+    on_media.media_pane = true;
+    let offered = commands(&on_media);
+    for command in [
+        Command::MediaZoomIn,
+        Command::MediaZoomOut,
+        Command::MediaFitToggle,
+        Command::MediaCopy,
+        Command::CloseFileTab,
+    ] {
+        assert!(
+            offered.contains(&command),
+            "{command:?} acts on the focused media view"
+        );
+    }
+    assert!(!offered.contains(&Command::SaveFile));
+    assert!(!commands(&context(View::Terminals)).contains(&Command::MediaZoomIn));
 }
 
 #[test]

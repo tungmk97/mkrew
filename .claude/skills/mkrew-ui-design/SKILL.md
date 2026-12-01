@@ -24,7 +24,7 @@ Feel: simple, calm, soft, never rigid — Linear / Zed / Raycast. The terminal i
     Never call `.hover(`, `.active(` or `.cursor_pointer()` on a component outside `shell/widgets.rs` and `pressable.rs`; `group_hover(..)` is allowed anywhere.
     Looks: `Row`, `Chip`, `Icon`, `Text`, `Raised` (on a raised surface), `card_press` (board cards).
     A selected row uses `.pressable_unless(picked, look, theme)`, never `enabled = false` (that fades it).
-    Exempt, no hover: resize grips (`grip_hover`), the terminal, drop zones, the scrim, text fields, text-selection surfaces.
+    Exempt, no hover: resize grips (`grip_hover`), the terminal, drop zones, the scrim, text fields, text-selection surfaces, the media view's pan surface (ADR 0122).
 
 ## Before committing UI work
 

@@ -1,5 +1,6 @@
 //! New panes, the default-agent prompt and the action dispatcher `Shell::run`.
 
+use crate::shell::media_pane::MediaZoom;
 use crate::*;
 
 impl Shell {
@@ -575,6 +576,22 @@ impl Shell {
                 // Only bound in a file pane (`EDITOR_CONTEXT`).
                 if let Some((project_id, path)) = self.focused_doc(window) {
                     self.save_file(project_id, path, None, window, cx);
+                }
+            }
+            Command::MediaZoomIn | Command::MediaZoomOut | Command::MediaFitToggle => {
+                // Only bound in a media view (`MEDIA_CONTEXT`).
+                if let Some(slot) = self.focused_media(window) {
+                    let zoom = match *command {
+                        Command::MediaZoomIn => MediaZoom::In,
+                        Command::MediaZoomOut => MediaZoom::Out,
+                        _ => MediaZoom::Fit,
+                    };
+                    self.zoom_media(&slot, zoom, window, cx);
+                }
+            }
+            Command::MediaCopy => {
+                if let Some(slot) = self.focused_media(window) {
+                    self.copy_media(&slot, cx);
                 }
             }
             Command::OpenKept => {

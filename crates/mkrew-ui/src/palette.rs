@@ -42,6 +42,8 @@ pub struct Context {
     pub tabs: usize,
     /// A file pane had the keyboard (save, find, preview… act on it).
     pub file_pane: bool,
+    /// A media view had the keyboard (zoom, copy act on it).
+    pub media_pane: bool,
     /// The file tree is painted in the right panel (Open in a kept tab acts on its cursor).
     pub file_tree: bool,
     /// A browser pane is focused: its commands act on it.
@@ -690,6 +692,10 @@ pub fn title(command: Command) -> String {
         Command::CloseFileTab => "File: Close file".into(),
         Command::ToggleFilePreview => "Editor: Toggle preview / source".into(),
         Command::ToggleFileSplit => "Editor: Toggle split source | preview".into(),
+        Command::MediaZoomIn => "Media: Zoom in".into(),
+        Command::MediaZoomOut => "Media: Zoom out".into(),
+        Command::MediaFitToggle => "Media: Fit or actual size".into(),
+        Command::MediaCopy => "Media: Copy image".into(),
         Command::QuickOpen => "Files: Quick open file".into(),
         Command::SearchInFiles => "Files: Search in files".into(),
         Command::GitToggleMode => "Git: Toggle Working changes / Against base".into(),
@@ -842,9 +848,13 @@ pub fn available(command: Command, context: &Context) -> bool {
         Command::SaveFile
         | Command::FindInFile
         | Command::ReplaceInFile
-        | Command::CloseFileTab
         | Command::ToggleFilePreview
         | Command::ToggleFileSplit => context.file_pane,
+        Command::CloseFileTab => context.file_pane || context.media_pane,
+        Command::MediaZoomIn
+        | Command::MediaZoomOut
+        | Command::MediaFitToggle
+        | Command::MediaCopy => context.media_pane,
         Command::GitToggleMode
         | Command::GitToggleHistory
         | Command::GitNextHunk
