@@ -32,6 +32,8 @@ Theme {
     run_pill_text: 4116366,
     tint_alpha: 36,
     scrim: 140,
+    media_checker_a: 1973794,
+    media_checker_b: 2763312,
     glass: 589506549,
     glass_border: 4294967066,
     glass_hi: 4294967053,

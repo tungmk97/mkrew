@@ -433,6 +433,8 @@ impl Shell {
             browser_to_focus: None,
             page_events,
             doc_views: HashMap::new(),
+            media: mkrew_ui::media::Cache::new(mkrew_ui::media::CACHE_BUDGET),
+            media_panes: HashMap::new(),
             files: HashMap::new(),
             files_focus: cx.focus_handle(),
             docs_filter_focus: cx.focus_handle(),
@@ -956,6 +958,10 @@ impl Shell {
                             shell.files.retain(|id, _| known(id));
                             shell.documents.retain(|id, _| known(id));
                             shell.doc_views.retain(|(id, _), _| known(id));
+                            for image in shell.media.retain(|(id, _)| known(id)) {
+                                cx.drop_image(image, None);
+                            }
+                            shell.media_panes.retain(|slot, _| known(&slot.project_id));
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
                         }

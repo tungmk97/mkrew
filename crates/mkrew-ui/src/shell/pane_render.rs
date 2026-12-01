@@ -671,6 +671,9 @@ impl Shell {
                     }
                 }
             }
+            PaneKey::File(path) if self.is_media_leaf(project_id, path) => {
+                self.render_media_pane(project_id, path, false, window, theme, cx)
+            }
             PaneKey::File(path) => self.render_file_pane(project_id, path, window, theme, cx),
             PaneKey::Diff => self.render_diff_pane(project_id, theme, window, cx),
             PaneKey::Web(id) => {
@@ -695,10 +698,17 @@ impl Shell {
             .bg(rgb(theme.terminal_bg))
             // The drag handle's bar shows while the pointer is anywhere over the pane.
             .group(pane_hover_group(&key))
-            // The file pane's own keys (Ctrl+S, Ctrl+F, ...), not the root's.
-            .when(matches!(key, PaneKey::File(_)), |el| {
-                el.key_context(EDITOR_CONTEXT)
-            })
+            // A file pane's own keys (Ctrl+S, Ctrl+F, ...) or a media view's (zoom, copy).
+            .when_some(
+                match &key {
+                    PaneKey::File(file) if self.is_media_leaf(project_id, file) => {
+                        Some(MEDIA_CONTEXT)
+                    }
+                    PaneKey::File(_) => Some(EDITOR_CONTEXT),
+                    _ => None,
+                },
+                |el, context| el.key_context(context),
+            )
             .when(matches!(key, PaneKey::Web(_)), |el| {
                 el.key_context(BROWSER_CONTEXT)
             })

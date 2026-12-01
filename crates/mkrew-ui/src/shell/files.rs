@@ -293,6 +293,12 @@ impl Shell {
             })
             .map(|(_, file, _)| file)
             .collect();
+        self.media.mark_stale(project_id, changed.worktree_task_id);
+        for (project, file) in self.media_shown() {
+            if project == project_id && file.task == changed.worktree_task_id {
+                self.want_media(project, &file, window, cx);
+            }
+        }
         let reads = (self.documents.get_mut(&project_id)).map_or_else(Vec::new, |docs| {
             docs.refresh(changed.worktree_task_id, &shown)
         });

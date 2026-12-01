@@ -273,6 +273,9 @@ pub const DOCS_CONTEXT: &str = "Docs";
 /// Key context of a file pane (its editor).
 pub const EDITOR_CONTEXT: &str = "Editor";
 
+/// Key context of a media view (an image or SVG pane, or the floating preview, ADR 0122).
+pub const MEDIA_CONTEXT: &str = "Media";
+
 /// Key context of a browser pane (ADR 0111).
 pub const BROWSER_CONTEXT: &str = "Browser";
 

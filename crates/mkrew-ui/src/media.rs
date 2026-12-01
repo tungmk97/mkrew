@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(cache.want(&a), Want::Nothing);
         // c needs room: b is now the least recently wanted, but b is shown.
         assert_eq!(
-            cache.ready(c.clone(), ready(3, 4, "v"), &[b.clone()]),
+            cache.ready(c.clone(), ready(3, 4, "v"), std::slice::from_ref(&b)),
             vec![1]
         );
         assert!(cache.state(&a).is_none());

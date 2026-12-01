@@ -41,6 +41,8 @@ pub(crate) mod git_menus;
 mod git_render;
 pub(crate) mod git_rows;
 mod git_viewed;
+mod media_load;
+pub(crate) mod media_pane;
 mod picking;
 mod send_dialog;
 

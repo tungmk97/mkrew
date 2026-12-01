@@ -22,9 +22,12 @@ impl Shell {
             });
         }
         let preview = place == documents::Place::Preview;
-        self.ensure_doc(project_id, &file, None, cx);
-        if let Some(doc) = self.doc_mut(project_id, &file) {
-            doc.set_line(line);
+        let media = media::Kind::of(&file.path).is_some();
+        if !media {
+            self.ensure_doc(project_id, &file, None, cx);
+            if let Some(doc) = self.doc_mut(project_id, &file) {
+                doc.set_line(line);
+            }
         }
         let mut leaf = Leaf::of_file(file.clone());
         if let Leaf::File { preview: p, .. } = &mut leaf {
@@ -36,8 +39,10 @@ impl Shell {
             self.activate_workspace(self.space_host(window), project_id, window, cx);
         }
         self.place_leaf(project_id, leaf, place, window, cx);
-        // Shown already: the line applies now; otherwise after the read.
-        self.show_pending_line(project_id, &file);
+        if !media {
+            // Shown already: the line applies now; otherwise after the read.
+            self.show_pending_line(project_id, &file);
+        }
         self.focus_file_pane(project_id, &file, window, cx);
     }
 
@@ -163,7 +168,11 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.focus_pane_key(project_id, &PaneKey::File(file.clone()));
-        self.focus_doc(project_id, file, DocFocus::Editor, window, cx);
+        if self.is_media_leaf(project_id, file) {
+            self.focus_pane(window, cx);
+        } else {
+            self.focus_doc(project_id, file, DocFocus::Editor, window, cx);
+        }
     }
 
     /// A kept leaf: an edit, a double click or a pin ends the preview tab.

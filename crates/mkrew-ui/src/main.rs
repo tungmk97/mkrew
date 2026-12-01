@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
@@ -81,13 +82,15 @@ use mkrew_ui::inspector::{self, PanelTab};
 use mkrew_ui::jira_board::{JiraView, Load, Source};
 use mkrew_ui::keymap::{
     self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DOCS_CONTEXT,
-    EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError, MENU_CONTEXT, Os, Run,
+    EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError, MEDIA_CONTEXT,
+    MENU_CONTEXT, Os, Run,
 };
 use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;
 use mkrew_ui::lifecycle::{self, CloseAction, CloseChoice, RunWith};
 use mkrew_ui::machine_notify::MachineNotices;
 use mkrew_ui::machines::{Machine, MachineState, Machines};
+use mkrew_ui::media;
 use mkrew_ui::menu::{self as menu_model, Dot, Lead, MenuItem, MenuKey, MenuRow, Tone, Trail};
 use mkrew_ui::palette::{self, Extra, Palette, Scope};
 use mkrew_ui::pane_text;
@@ -812,6 +815,10 @@ struct Shell {
     page_events: async_channel::Sender<(Ulid, mkrew_ui::browser::PageEvent)>,
     /// The view state of each open file pane, keyed like the store.
     doc_views: HashMap<(Ulid, FileKey), DocView>,
+    /// Decoded media files of every workspace (SPEC §12A, ADR 0122).
+    pub(crate) media: mkrew_ui::media::Cache<Arc<gpui::RenderImage>>,
+    /// The zoom, pan and focus of each media view (a tab's pane, or the floating one).
+    pub(crate) media_panes: HashMap<shell::media_pane::MediaSlot, shell::media_pane::MediaPane>,
     /// The Files view of every workspace it was shown for.
     files: HashMap<Ulid, FilesView>,
     /// Focused while the right panel's tree has the keyboard, so arrow keys move its cursor.

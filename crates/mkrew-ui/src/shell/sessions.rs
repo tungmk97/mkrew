@@ -710,7 +710,7 @@ impl Shell {
             Command::CopyMode | Command::LinkHints => {}
             // A focused terminal pane handles it itself.
             Command::Find => {
-                if self.focused_file(window).is_some() {
+                if self.focused_doc(window).is_some() {
                     self.open_file_find(false, window, cx);
                 } else if self.view(self.space_host(window)) == View::Docs {
                     window.focus(&self.docs_filter_focus, cx);

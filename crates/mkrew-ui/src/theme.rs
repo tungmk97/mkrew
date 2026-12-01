@@ -309,6 +309,9 @@ pub const PANE_GRIP_HEIGHT: f32 = 20.0;
 pub const PANE_GRIP_BAR_WIDTH: f32 = 32.0;
 pub const PANE_GRIP_BAR_HEIGHT: f32 = 4.0;
 
+/// Side of one square of the media checkerboard.
+pub const MEDIA_CHECKER: f32 = 8.0;
+
 /// Thickness of the accent line marking where a dragged sidebar row or tab will land.
 pub const DROP_LINE_WIDTH: f32 = 2.0;
 
@@ -1121,6 +1124,9 @@ pub struct Theme {
     /// The shade behind a modal dialog, RGBA: black at 55 % (dark) or the page frame at 50 %
     /// (light: a milky veil), set by [`Theme::with_glass`].
     pub scrim: u32,
+    /// The two squares behind a transparent media image (SPEC §12A, ADR 0122).
+    pub media_checker_a: u32,
+    pub media_checker_b: u32,
     /// Fill of every floating panel, RGBA: `surface_raised` (dark) / `surface` (light) at 0.96 /
     /// 0.97 or more, as much as body text needs to keep 4.5:1 over a light or dark page behind it.
     pub glass: u32,
@@ -1437,6 +1443,8 @@ impl Theme {
             ],
             dark: true,
             name: "Mkrew Dark".into(),
+            media_checker_a: 0x1E1E22,
+            media_checker_b: 0x2A2A30,
             ..Self::shared()
         }
         .with_glass()
@@ -1540,6 +1548,8 @@ impl Theme {
             ],
             dark: false,
             name: "Mkrew Light".into(),
+            media_checker_a: 0xFFFFFF,
+            media_checker_b: 0xEDEDEA,
             ..Self::shared()
         }
         .with_glass()
@@ -1669,6 +1679,8 @@ impl Theme {
             tint_alpha: 0,
             // Glass and scrim are derived from the fills by `with_glass`.
             scrim: 0,
+            media_checker_a: 0,
+            media_checker_b: 0,
             glass: 0,
             glass_border: 0,
             glass_hi: 0,
@@ -3603,6 +3615,15 @@ mod tests {
         let (dark, light) = (Theme::dark(), Theme::light());
         assert_eq!(dark.scrim, with_alpha(0x000000, 0.55));
         assert_eq!(light.scrim, with_alpha(light.pane_gap, 0.50));
+    }
+
+    #[test]
+    fn the_media_checkerboard_is_two_close_shades_in_both_themes() {
+        for theme in [Theme::dark(), Theme::light()] {
+            assert_ne!(theme.media_checker_a, theme.media_checker_b);
+            let red = |c: u32| ((c >> 16) & 0xFF) as i32;
+            assert!((red(theme.media_checker_a) - red(theme.media_checker_b)).abs() <= 24);
+        }
     }
 
     #[test]

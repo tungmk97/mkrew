@@ -1,5 +1,6 @@
 //! Focus, modals and attaching terminal panes.
 
+use crate::shell::media_pane::{MediaPane, MediaSlot};
 use crate::*;
 
 impl Shell {
@@ -284,10 +285,34 @@ impl Shell {
                 .is_some_and(|docs| docs.get(path).is_some())
         });
         for (project, file, md) in self.visible_files() {
+            if media::shows_media(&file.path, md) {
+                let slot = MediaSlot {
+                    project_id: project,
+                    file: file.clone(),
+                    floating: false,
+                };
+                self.media_panes
+                    .entry(slot)
+                    .or_insert_with(|| MediaPane::new(cx));
+                self.want_media(project, &file, window, cx);
+                continue;
+            }
             self.ensure_doc(project, &file, md, cx);
             if (self.doc_mut(project, &file)).is_some_and(documents::Doc::take_read) {
                 self.read_file(project, file, window, cx);
             }
+        }
+        let tabs = &self.tabs;
+        let gone: Vec<MediaSlot> = (self.media_panes.keys())
+            .filter(|slot| {
+                !slot.floating
+                    && !(tabs.get(&slot.project_id))
+                        .is_some_and(|tabs| documents::open_files(tabs).contains(&slot.file))
+            })
+            .cloned()
+            .collect();
+        for slot in gone {
+            self.drop_media_pane(&slot, window, cx);
         }
         // An open file pane of a worktree, shown or not, keeps its watcher.
         self.sync_watches(cx);
@@ -420,6 +445,14 @@ impl Shell {
         // The panes' connection is dead: the keyboard stays with the window until it is back.
         if self.reconnecting() {
             window.focus(&self.focus_handle, cx);
+            return;
+        }
+        // A media view keeps the keyboard on its view (zoom, copy).
+        if let Some(slot) = self.focused_media(window) {
+            match self.media_panes.get(&slot) {
+                Some(pane) => window.focus(&pane.focus, cx),
+                None => window.focus(&self.focus_handle, cx),
+            }
             return;
         }
         // A file pane keeps the keyboard in its editor.

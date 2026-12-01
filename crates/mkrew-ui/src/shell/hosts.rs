@@ -291,7 +291,9 @@ impl Shell {
     pub(crate) fn focused_doc(&self, window: &Window) -> Option<(Ulid, FileKey)> {
         let (project, tab_id) = self.tab_scope(window)?;
         match self.tabs.get(&project)?.tab(tab_id)?.focused()? {
-            PaneKey::File(file) => Some((project, file.clone())),
+            PaneKey::File(file) if !self.is_media_leaf(project, file) => {
+                Some((project, file.clone()))
+            }
             _ => None,
         }
     }
@@ -307,7 +309,10 @@ impl Shell {
     }
 
     pub(crate) fn focused_file(&self, window: &Window) -> Option<FileKey> {
-        self.focused_doc(window).map(|(_, path)| path)
+        match self.focused_key(window)? {
+            PaneKey::File(file) => Some(file),
+            _ => None,
+        }
     }
 
     /// The file the right panel and prompt variables mean: the shown workspace's active tab's

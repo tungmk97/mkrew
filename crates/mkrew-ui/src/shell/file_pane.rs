@@ -87,14 +87,7 @@ impl Shell {
             )
         });
         let markdown = doc.is_markdown();
-        let worktree = worktree_target::label(
-            path.task,
-            project_id,
-            self.board.tasks(),
-            self.board.is_loaded(),
-        );
         let review_path = path.path.clone();
-        let (folders, name) = crumbs(&path.path);
         // A quiet icon button with its tooltip and keys.
         let tool = |id: &'static str, icon: Icon, tip: &str, keys: String| {
             icon_button(id, icon, theme).tooltip(tooltip(theme, tip, keys))
@@ -111,60 +104,7 @@ impl Shell {
             .gap(px(space::S))
             .px(px(space::L))
             .py(px(space::S))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(theme::FILE_NAME_MIN_WIDTH))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(space::XS))
-                            // The folders and their `›` are one text cut with an ellipsis on its
-                            // right, so the `›` before the name goes first and never stands alone.
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(font_size::META)
-                                    .text_color(rgb(theme.text_subtle))
-                                    .child(folders.fold(String::new(), |mut text, segment| {
-                                        text.push_str(segment);
-                                        text.push_str(" › ");
-                                        text
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_shrink_0()
-                                    .max_w_full()
-                                    .truncate()
-                                    .text_size(font_size::BODY)
-                                    .font_weight(FontWeight(weight::MEDIUM))
-                                    .text_color(rgb(theme.text))
-                                    .child(name.to_owned()),
-                            ),
-                    )
-                    // A worktree's file says which worktree: it looks like the project's otherwise.
-                    // `flex_1` (basis 0): a long title is cut first, the path only when it alone does not fit.
-                    .children(worktree.map(|worktree| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(font_size::META)
-                            .text_color(rgb(theme.text_subtle))
-                            .child(worktree)
-                    })),
-            )
+            .child(self.file_title(project_id, &path, theme))
             // The buttons give way first: in a narrow pane the left ones are cut, the name stays.
             .child(
                 div()
@@ -777,6 +717,69 @@ impl Shell {
                 theme,
             ))
             .into_any_element()
+    }
+
+    /// The header's left column: folders, file name, and the worktree's task title.
+    pub(crate) fn file_title(&self, project_id: Ulid, path: &FileKey, theme: &Theme) -> gpui::Div {
+        let worktree = worktree_target::label(
+            path.task,
+            project_id,
+            self.board.tasks(),
+            self.board.is_loaded(),
+        );
+        let (folders, name) = crumbs(&path.path);
+        div()
+            .flex_1()
+            .min_w(px(theme::FILE_NAME_MIN_WIDTH))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::XS))
+                    // The folders and their `›` are one text cut with an ellipsis on its
+                    // right, so the `›` before the name goes first and never stands alone.
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(font_size::META)
+                            .text_color(rgb(theme.text_subtle))
+                            .child(folders.fold(String::new(), |mut text, segment| {
+                                text.push_str(segment);
+                                text.push_str(" › ");
+                                text
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .max_w_full()
+                            .truncate()
+                            .text_size(font_size::BODY)
+                            .font_weight(FontWeight(weight::MEDIUM))
+                            .text_color(rgb(theme.text))
+                            .child(name.to_owned()),
+                    ),
+            )
+            // A worktree's file says which worktree: it looks like the project's otherwise.
+            // `flex_1` (basis 0): a long title is cut first, the path only when it alone does not fit.
+            .children(worktree.map(|worktree| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.text_subtle))
+                    .child(worktree)
+            }))
     }
 }
 
