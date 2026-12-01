@@ -451,6 +451,11 @@ impl View {
         self.set(next.unwrap_or(ZOOM_MAX), image, area);
     }
 
+    /// The lowest zoom: `ZOOM_MIN`, or the fit scale when the image fits smaller than that.
+    fn floor(image: (f32, f32), area: (f32, f32)) -> f32 {
+        ZOOM_MIN.min(Self::fit_scale(image, area))
+    }
+
     pub fn zoom_out(&mut self, image: (f32, f32), area: (f32, f32)) {
         let now = self.scale(image, area);
         let next = ZOOM_STEPS
@@ -458,7 +463,7 @@ impl View {
             .rev()
             .copied()
             .find(|step| *step < now * 0.999);
-        self.set(next.unwrap_or(ZOOM_MIN), image, area);
+        self.set(next.unwrap_or(Self::floor(image, area)), image, area);
     }
 
     /// Fit <-> 100 %, centred.
@@ -477,7 +482,7 @@ impl View {
     /// stays under the pointer.
     pub fn wheel(&mut self, lines: f32, at: (f32, f32), image: (f32, f32), area: (f32, f32)) {
         let old = self.scale(image, area);
-        let new = (old * WHEEL_STEP.powf(lines)).clamp(ZOOM_MIN, ZOOM_MAX);
+        let new = (old * WHEEL_STEP.powf(lines)).clamp(Self::floor(image, area), ZOOM_MAX);
         let centre = (area.0 / 2.0, area.1 / 2.0);
         let point = (
             (at.0 - centre.0 - self.pan.0) / old,
@@ -513,7 +518,7 @@ impl View {
     }
 
     fn set(&mut self, zoom: f32, image: (f32, f32), area: (f32, f32)) {
-        self.zoom = Some(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
+        self.zoom = Some(zoom.clamp(Self::floor(image, area), ZOOM_MAX));
         self.clamp(image, area);
     }
 
@@ -881,5 +886,18 @@ mod tests {
         assert!(shows_media("a.svg", Some(MdMode::Preview)));
         assert!(!shows_media("a.svg", Some(MdMode::Source)));
         assert!(!shows_media("a.md", None));
+    }
+
+    #[test]
+    fn zooming_out_of_a_tiny_fit_never_enlarges() {
+        let (image, area) = ((16384.0, 100.0), (1000.0, 1000.0));
+        let fit = View::fit_scale(image, area);
+        assert!(fit < ZOOM_MIN);
+        let mut view = View::default();
+        view.zoom_out(image, area);
+        assert_eq!(view.scale(image, area), fit);
+        let mut view = View::default();
+        view.wheel(-1.0, (500.0, 500.0), image, area);
+        assert!(view.scale(image, area) <= fit);
     }
 }
