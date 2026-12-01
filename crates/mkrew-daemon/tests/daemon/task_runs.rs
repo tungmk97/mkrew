@@ -914,6 +914,8 @@ fn an_omp_pane_relaunches_with_tsp_off_and_back_on_in_the_same_pane() {
     );
     assert_eq!(client.session(first.session_id).state, SessionState::Exited);
     wait_layout(&mut client, &project, &leaf(terminal.session_id, false));
+    // The resumed agent replays its scenario: a relaunch while it works is refused.
+    client.wait_state(terminal.session_id, SessionState::NeedsInput);
 
     let native: SessionSpawnResult = relaunch(&mut client, terminal.session_id, true)
         .into_result()
