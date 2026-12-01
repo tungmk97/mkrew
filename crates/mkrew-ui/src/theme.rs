@@ -353,6 +353,10 @@ pub const MENU_ROW_HEIGHT: f32 = 28.0;
 /// A tooltip's widest and shortest box.
 pub const TOOLTIP_MAX_WIDTH: f32 = 280.0;
 pub const TOOLTIP_MIN_HEIGHT: f32 = 24.0;
+/// Longest side of the image in a media file's hover card (ADR 0122).
+pub const MEDIA_THUMB_SIZE: f32 = 240.0;
+/// A hovered media row is read after this (gpui shows tooltips after 500 ms).
+pub const MEDIA_HOVER_DELAY: Duration = Duration::from_millis(400);
 /// A toast's shortest box, and the alpha of an error toast's `status_exited` ring.
 pub const TOAST_MIN_HEIGHT: f32 = 40.0;
 pub const TOAST_ERROR_RING_ALPHA: f32 = 0.4;
@@ -3087,6 +3091,15 @@ mod tests {
     use mkrew_core::settings::{FontSize, Settings};
 
     use super::*;
+
+    #[test]
+    fn the_media_hover_card_fits_a_tooltip() {
+        const { assert!(MEDIA_THUMB_SIZE + 2.0 * space::L <= TOOLTIP_MAX_WIDTH) };
+        assert!(
+            MEDIA_HOVER_DELAY < std::time::Duration::from_millis(500),
+            "read before gpui shows the tooltip"
+        );
+    }
 
     #[test]
     fn the_raised_border_shows_on_the_raised_surface_in_both_themes() {

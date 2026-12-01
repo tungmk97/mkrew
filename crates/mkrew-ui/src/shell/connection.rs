@@ -435,6 +435,7 @@ impl Shell {
             doc_views: HashMap::new(),
             media: mkrew_ui::media::Cache::new(mkrew_ui::media::CACHE_BUDGET),
             media_panes: HashMap::new(),
+            media_hover: None,
             files: HashMap::new(),
             files_focus: cx.focus_handle(),
             docs_filter_focus: cx.focus_handle(),

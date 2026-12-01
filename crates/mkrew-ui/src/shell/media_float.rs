@@ -70,6 +70,7 @@ impl Shell {
             back,
             first_down: true,
         };
+        self.media_hover = None;
         let slot = floating.slot();
         self.floating = Some(floating);
         let pane = (self.media_panes.entry(slot.clone())).or_insert_with(|| MediaPane::new(cx));

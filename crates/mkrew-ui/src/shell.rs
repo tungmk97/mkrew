@@ -44,6 +44,7 @@ mod git_viewed;
 pub(crate) mod media_float;
 mod media_load;
 pub(crate) mod media_pane;
+pub(crate) mod media_tip;
 mod picking;
 mod send_dialog;
 

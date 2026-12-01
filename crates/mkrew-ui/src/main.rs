@@ -819,6 +819,8 @@ struct Shell {
     pub(crate) media: mkrew_ui::media::Cache<Arc<gpui::RenderImage>>,
     /// The zoom, pan and focus of each media view (a tab's pane, or the floating one).
     pub(crate) media_panes: HashMap<shell::media_pane::MediaSlot, shell::media_pane::MediaPane>,
+    /// The media row of the Files tree under the pointer (its hover card).
+    pub(crate) media_hover: Option<mkrew_ui::media::Key>,
     /// The Files view of every workspace it was shown for.
     files: HashMap<Ulid, FilesView>,
     /// Focused while the right panel's tree has the keyboard, so arrow keys move its cursor.

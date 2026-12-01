@@ -1,5 +1,6 @@
 //! Files view rendering: the tree rows and its popovers (the file pane is `file_pane.rs`).
 
+use crate::shell::media_tip::media_tip;
 use crate::*;
 
 impl Shell {
@@ -127,6 +128,7 @@ impl Shell {
                     .filter(|file| file.task == task)
                     .map(|file| file.path);
                 let focused = self.files_focus.is_focused(window);
+                let media_card = self.floating.is_none();
                 let row_theme = theme.clone();
                 uniform_list(
                     "file-tree",
@@ -140,6 +142,7 @@ impl Shell {
                                     opened: opened.as_deref(),
                                     task,
                                     focused,
+                                    media_card,
                                 };
                                 file_row(project_id, row, &shown, &row_theme, cx)
                             })
@@ -163,6 +166,8 @@ impl Shell {
             .key_context(FILE_TREE_CONTEXT)
             .track_focus(&self.files_focus)
             .on_key_down(cx.listener(Self::files_key_down))
+            // The card of a row scrolled away goes with it.
+            .on_scroll_wheel(cx.listener(|shell, _, _, _| shell.media_hover = None))
             // Right click on the header or the blank part of the tree = the folder
             // itself (rows stop the event first).
             .on_mouse_down(
@@ -256,6 +261,9 @@ pub(crate) struct FileRowState<'a> {
     pub(crate) task: Option<Ulid>,
     /// The tree has the keyboard (the cursor shows a focus ring).
     pub(crate) focused: bool,
+    /// A media row shows its hover card (not while the floating preview is open: it would
+    /// stand over or fight the preview).
+    pub(crate) media_card: bool,
 }
 
 /// Payload of a file tree row dragged onto a pane (ADR 0081): its path relative to the
@@ -388,6 +396,10 @@ pub(crate) fn file_row(
         (false, false) => theme.text_subtle,
     };
     let marker = entry.marker.map(|marker| marker_look(marker, theme));
+    // A media file's hover card replaces the name's git tooltip (its last line says the git
+    // status) and hovering asks for the read.
+    let media_key = (state.media_card && !entry.is_dir && media::Kind::of(&entry.path).is_some())
+        .then(|| (project_id, FileKey::new(entry.path.clone(), state.task)));
     let path = entry.path.clone();
     let style = PopupStyle::of(theme);
     let accent = theme.accent;
@@ -440,7 +452,19 @@ pub(crate) fn file_row(
                 // Inherits the row's color (so hover can lift it); a changed name keeps its tint
                 // and says its git status like the dot does.
                 .when_some(marker, |el, (color, what)| {
-                    el.text_color(rgb(color)).tooltip(tooltip(theme, what, ""))
+                    let el = el.text_color(rgb(color));
+                    if media_key.is_some() {
+                        el
+                    } else {
+                        el.tooltip(tooltip(theme, what, ""))
+                    }
+                })
+                .when_some(media_key.clone(), |el, key| {
+                    let git = marker.map(|(_, what)| SharedString::from(what.to_string()));
+                    el.tooltip(media_tip(cx.entity(), key.clone(), git))
+                        .on_hover(cx.listener(move |shell, hovered: &bool, window, cx| {
+                            shell.hover_media(key.0, key.1.clone(), *hovered, window, cx);
+                        }))
                 })
                 .when(opened, |el| el.font_weight(FontWeight(weight::MEDIUM)))
                 .child(entry.name.clone()),

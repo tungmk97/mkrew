@@ -1,0 +1,122 @@
+//! A media file's hover card in the Files tree (SPEC §12A, ADR 0122): the image at most
+//! `MEDIA_THUMB_SIZE` px, its size, and the row's git status.
+
+use crate::shell::media_pane::failure_sentence;
+use crate::*;
+use gpui::{ImageSource, WeakEntity, img};
+use mkrew_ui::media::{self, State};
+
+impl Shell {
+    /// The pointer enters or leaves a media row: it is read only if still hovered after
+    /// `MEDIA_HOVER_DELAY`; a read in flight stops after its chunk once it leaves.
+    pub(crate) fn hover_media(
+        &mut self,
+        project_id: Ulid,
+        file: FileKey,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = (project_id, file);
+        if !hovered {
+            if self.media_hover.as_ref() == Some(&key) {
+                self.media_hover = None;
+            }
+            return;
+        }
+        self.media_hover = Some(key.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(theme::MEDIA_HOVER_DELAY)
+                .await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if shell.media_hover.as_ref() == Some(&key) {
+                    shell.want_media(key.0, &key.1, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// The tooltip builder of a media row.
+pub(crate) fn media_tip(
+    shell: Entity<Shell>,
+    key: media::Key,
+    git: Option<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        let (shell, key, git) = (shell.clone(), key.clone(), git.clone());
+        cx.new(|cx| {
+            // Repaints when the read lands.
+            cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+            MediaTip {
+                shell: shell.downgrade(),
+                key,
+                git,
+            }
+        })
+        .into()
+    }
+}
+
+struct MediaTip {
+    shell: WeakEntity<Shell>,
+    key: media::Key,
+    git: Option<SharedString>,
+}
+
+impl Render for MediaTip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let state =
+            (self.shell.upgrade()).and_then(|shell| shell.read(cx).media.state(&self.key).cloned());
+        let name = (self.key.1.path.rsplit('/').next())
+            .unwrap_or(&self.key.1.path)
+            .to_owned();
+        let side = theme::MEDIA_THUMB_SIZE;
+        let meta = |text: String| {
+            div()
+                .text_size(font_size::META)
+                .text_color(rgb(theme.text_subtle))
+                .child(text)
+        };
+        let (picture, line) = match state {
+            Some(State::Ready(ready)) => {
+                let longest = ready.width.max(ready.height).max(1) as f32;
+                let scale = (side / longest).min(1.0);
+                let picture = img(ImageSource::Render(ready.image))
+                    .w(px(ready.width as f32 * scale))
+                    .h(px(ready.height as f32 * scale))
+                    .into_any_element();
+                let size = size_label(ready.bytes.len() as u64);
+                (
+                    Some(picture),
+                    meta(format!("{}×{} · {size}", ready.width, ready.height)),
+                )
+            }
+            Some(State::Failed(failure)) => (None, meta(failure_sentence(&failure))),
+            None | Some(State::Loading) => {
+                let placeholder = div()
+                    .w(px(side))
+                    .h(px(side * 0.75))
+                    .rounded(px(radius::SMALL))
+                    .bg(rgb(theme.surface))
+                    .into_any_element();
+                (Some(placeholder), meta("Loading…".into()))
+            }
+        };
+        pop_surface(&theme, radius::MEDIUM)
+            .flex()
+            .flex_col()
+            .gap(px(space::XS))
+            .max_w(px(theme::TOOLTIP_MAX_WIDTH))
+            .p(px(space::L))
+            .text_size(font_size::META)
+            .text_color(rgb(theme.text))
+            .child(name)
+            .children(picture)
+            .child(line)
+            .children(self.git.clone().map(|git| meta(git.to_string())))
+    }
+}
