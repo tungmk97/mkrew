@@ -509,9 +509,9 @@ impl Shell {
             return;
         }
         self.close_menus();
-        // The preview belongs to the Terminals view; the new view takes the keyboard.
+        // The preview belongs to this window's Terminals view; the new view takes the keyboard.
         if view != View::Terminals
-            && let Some(floating) = self.floating.take()
+            && let Some(floating) = self.floating.take_if(|floating| floating.host == host)
         {
             self.drop_media_pane(&floating.slot(), window, cx);
         }
