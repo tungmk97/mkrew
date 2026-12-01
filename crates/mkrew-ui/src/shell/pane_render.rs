@@ -958,7 +958,7 @@ impl Shell {
             .justify_center()
             .group(group.clone());
         let handle = Self::pane_drops(handle, project_id, key, cx);
-        let (bar, chip) = grip_parts(pane_hover_group(key), group.clone(), theme);
+        let (bar, chip) = grip_parts(pane_hover_group(key), group, theme);
         let handle = self
             .draggable_pane(handle, project_id, key, theme)
             .block_mouse_except_scroll()

@@ -80,7 +80,7 @@ Part 1 builds every shared piece; parts 2 and 3 add a `media::Kind` and a render
 | Drag on the image | Pans while the image is larger than the view; the pan is clamped to the image |
 | `←` / `→` | The previous or next media file of the same folder in tree order; stops at both ends (no wrap); the zoom resets to fit |
 | `media_copy` (Ctrl+C), ⧉ | Copies the image to the clipboard; toast "Copied" |
-| `media_open_as_pane` (Ctrl+Enter), ⇲ | Opens a kept media pane right after the active tab and closes the floating pane |
+| `media_open_as_pane` (Shift+Enter; Ctrl/Cmd+Enter is RunTask), ⇲ | Opens a kept media pane right after the active tab and closes the floating pane |
 | "Edit source" (SVG only) | Closes the floating pane and opens the SVG in a kept tab in the editor (its leaf mode `md` becomes `source`); Ctrl+Shift+V or "Show preview" in the editor goes back to the image |
 | Drag the top strip | The floating pane hides; a drop on a pane or the tab strip opens the file there and closes it; a release anywhere else shows it again |
 
@@ -140,7 +140,7 @@ The `media_*` names are `Command`s in the keymap with a media context (like the 
   Every button is a `widgets.rs` widget with a tooltip naming its keys and a focus ring.
 - View: the sunken `surface`, the image centered with a 16 px inset.
   A transparent image draws over an 8 px checkerboard of two new theme tokens with dark and light values.
-- The floating pane fades and scales in over 150 ms ease-out; none with reduce-motion.
+- The floating pane enters with the shared `appear` fade and rise over `motion::FAST`; none with reduce-motion.
 - Hover card: 240 px image plus 16 px padding per side fits `TOOLTIP_MAX_WIDTH` (280 px).
 - "Open in Zed" in a machine window shows the existing `local_only` toast.
 

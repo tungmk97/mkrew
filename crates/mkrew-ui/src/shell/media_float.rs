@@ -6,10 +6,6 @@ use crate::shell::media_pane::{MediaPane, MediaSlot};
 use crate::shell::pane_render::grip_parts;
 use crate::*;
 use mkrew_ui::media;
-use std::time::{Duration, Instant};
-
-/// A second click this soon after the preview opened belongs to the double click that opened it.
-const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 
 /// The floating preview of one Space window.
 pub(crate) struct Floating {
@@ -20,8 +16,8 @@ pub(crate) struct Floating {
     pub(crate) dragging: bool,
     /// Where the keyboard goes back when it closes.
     pub(crate) back: Option<FocusHandle>,
-    /// When it opened.
-    pub(crate) opened: Instant,
+    /// No mouse down has landed since it opened (a second click of a double click is the next).
+    pub(crate) first_down: bool,
 }
 
 impl Floating {
@@ -57,7 +53,10 @@ impl Shell {
         let back = match self.floating.take() {
             Some(old) => {
                 self.drop_media_pane(&old.slot(), window, cx);
-                old.back
+                (old.host == self.space_host(window))
+                    .then_some(old.back)
+                    .flatten()
+                    .or_else(|| window.focused(cx))
             }
             None => window.focused(cx),
         };
@@ -68,7 +67,7 @@ impl Shell {
             file,
             dragging: false,
             back,
-            opened: Instant::now(),
+            first_down: true,
         };
         let slot = floating.slot();
         self.floating = Some(floating);
@@ -90,12 +89,14 @@ impl Shell {
         cx.notify();
     }
 
-    /// The click that opened the preview was the first of a double click: the second lands on
-    /// the preview, which covers the tree row, so it asks for a kept tab (SPEC §6.1).
-    fn second_click_of_opening(&self, event: &MouseDownEvent) -> bool {
-        event.click_count >= 2
-            && (self.floating.as_ref())
-                .is_some_and(|floating| floating.opened.elapsed() < DOUBLE_CLICK_TIME)
+    /// The first mouse down since the preview opened is the second click of the double click
+    /// that opened it (the preview covers the tree row): it asks for a kept tab (SPEC §6.1).
+    /// gpui's `click_count` follows the OS double click time.
+    fn second_click_of_opening(&mut self, event: &MouseDownEvent) -> bool {
+        let Some(floating) = &mut self.floating else {
+            return false;
+        };
+        std::mem::take(&mut floating.first_down) && event.click_count >= 2
     }
 
     /// ⇲ / Shift+Enter: a kept tab right after the active one.
@@ -187,6 +188,15 @@ impl Shell {
             .group("media-floating")
             .key_context(MEDIA_CONTEXT)
             .on_key_down(cx.listener(Self::floating_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                // The panel may already cover the row when the second click lands.
+                cx.listener(|shell, event: &MouseDownEvent, window, cx| {
+                    if shell.second_click_of_opening(event) {
+                        shell.floating_to_pane(window, cx);
+                    }
+                }),
+            )
             .on_mouse_down_out(cx.listener(|shell, event: &MouseDownEvent, window, cx| {
                 if shell.second_click_of_opening(event) {
                     shell.floating_to_pane(window, cx);
@@ -216,6 +226,16 @@ impl Shell {
                 .justify_center()
                 .bg(gpui::rgba(theme.scrim))
                 .occlude()
+                // A release that landed nowhere ends its drag: the preview shows again.
+                .on_mouse_move(cx.listener(|shell, _, _, cx| {
+                    if !cx.has_active_drag()
+                        && let Some(floating) = &mut shell.floating
+                        && floating.dragging
+                    {
+                        floating.dragging = false;
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|shell, event: &MouseDownEvent, window, cx| {

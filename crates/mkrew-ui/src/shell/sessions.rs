@@ -742,7 +742,11 @@ impl Shell {
             Command::FindInFile => self.open_file_find(false, window, cx),
             Command::ReplaceInFile => self.open_file_find(true, window, cx),
             // Bound in a file pane only.
-            Command::CloseFileTab => self.close_focused_pane(window, cx),
+            Command::CloseFileTab => match self.focused_media(window) {
+                // The preview covers the pane behind it: Ctrl+W closes only the preview.
+                Some(slot) if slot.floating => self.close_floating(window, cx),
+                _ => self.close_focused_pane(window, cx),
+            },
             Command::MoveTabToNewWindow => {
                 if let Some((project, tab_id)) = self.tab_scope(window) {
                     let tab = DockTab::Terminal { project, tab_id };

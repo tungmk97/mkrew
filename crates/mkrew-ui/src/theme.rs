@@ -698,11 +698,11 @@ pub const ASK_ANSWER_HEIGHT: f32 = 360.0;
 /// Share of the window's width and height the "History" dialog takes (it replays a terminal).
 pub const HISTORY_DIALOG_FRACTION: f32 = 0.9;
 
-/// Share of the window's width and height the floating media preview takes (ADR 0122).
-pub const FLOATING_PANE_FRACTION: f32 = 0.8;
-
 /// Width of the "History" dialog's session list.
 pub const HISTORY_LIST_WIDTH: f32 = 280.0;
+
+/// Share of the window's width and height the floating media preview takes (ADR 0122).
+pub const FLOATING_PANE_FRACTION: f32 = 0.8;
 
 /// Width of the Docs view's file list.
 pub const DOC_LIST_WIDTH: f32 = 240.0;

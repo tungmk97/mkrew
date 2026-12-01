@@ -828,6 +828,9 @@ impl Shell {
     /// Clears everything bound to the lost connection: the new connection's lists are about to
     /// replace it (or, with nothing shown, at once).
     fn reset_connection_state(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(floating) = self.floating.take() {
+            self.drop_media_pane(&floating.slot(), window, cx);
+        }
         self.tabs.clear();
         self.loading_tabs.clear();
         self.early_tab_events.clear();
@@ -971,6 +974,9 @@ impl Shell {
                                 .collect();
                             for slot in gone {
                                 shell.drop_media_pane(&slot, window, cx);
+                            }
+                            if (shell.floating.as_ref()).is_some_and(|f| !known(&f.project_id)) {
+                                shell.floating = None;
                             }
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
