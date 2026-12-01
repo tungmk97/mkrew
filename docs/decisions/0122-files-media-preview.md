@@ -21,6 +21,12 @@ The only file read the daemon offers, `fs.read`, returns text up to 2 MB.
 - **One viewer.** A file leaf shows media when its extension is an image, or an SVG whose leaf mode (`md`) is not `source`; the layout format is unchanged.
 - **Floating pane.** It is drawn over the workspace with the scrim but is not a modal (`modal_open()` would refuse the drops of its drag strip); it hides while its strip is dragged and closes when the file lands.
 - **SVG sharpness.** gpui rasterizes an SVG once at 2x; a zoom above that renders it again at the shown scale.
+- **Floating pane keys.** Shift+Enter or the ⇲ button opens it as a kept tab (Ctrl/Cmd+Enter is Run task).
+  Ctrl+W, Ctrl+Shift+W and Ctrl+Shift+X close only the preview; leaving the Terminals view, a reconnect or removing the workspace closes it too.
+- **SVG source.** `ToggleFilePreview` (Ctrl+Shift+V) works in the editor and on an SVG image (it opens the source); the palette offers it on an SVG only.
+- **Copy.** The clipboard gets a PNG for SVG, ICO and PNM (re-encoded off the UI thread); other formats copy as they are.
+- **Motion.** The preview enters with the shared `appear` fade and rise over `motion::FAST`, none with reduce motion.
+- **Zoom floor.** Zoom out stops at 10 %, or at the fit scale when that is lower, so it never enlarges an image.
 - **Pan surface.** The media view's press-and-drag pan has no hover look (mkrew-ui-design rule 11 exemption, like resize grips).
 
 ## Consequences

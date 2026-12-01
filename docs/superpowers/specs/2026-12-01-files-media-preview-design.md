@@ -1,7 +1,7 @@
 # Files media preview (part 1: foundation and images) - Design
 
 - Date: 2026-12-01
-- Status: approved by the user (2026-12-01); corrected the same day from the plan's code survey (sections 4, 5 and 10). Plan: `docs/superpowers/plans/2026-12-01-files-media-preview.md`.
+- Status: implemented (2026-12-02); approved by the user (2026-12-01) and corrected from the plan's code survey (sections 4, 5 and 10) and from review. Plan: `docs/superpowers/plans/2026-12-01-files-media-preview.md`.
 - ADR: next free number when the plan starts (0122 at the time of writing; re-check `docs/decisions/` first).
 - Protocol: 64 -> 65 (`fs.read_bytes`). Migration: none.
 - SPEC sections to update with the implementation: §12A (Files), §7 (protocol), §14 (new theme tokens), §13 (new commands).

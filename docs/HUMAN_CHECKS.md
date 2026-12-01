@@ -21,6 +21,21 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-01 media preview in Files (ADR 0122)
+
+Screenshots: docs/screenshots/m7-media-floating-dark.png, m7-media-floating-light.png, m7-media-pane-*.png, m7-media-hover-*.png
+
+- [ ] Hover a PNG, a JPEG, a GIF and an SVG in the Files tree: the card shows each image, sharp and at most 240 px (dark and light).
+- [ ] Click an image: the floating preview opens; Ctrl+=, Ctrl+wheel, dragging to pan, 0, ← / → and Esc behave; an animated GIF moves.
+- [ ] Drag the preview's top strip onto the right half of a pane: the image opens there and the preview is gone; release it over the title bar instead: the preview comes back.
+- [ ] Shift+Enter in the preview opens the image as a kept tab and closes the preview (Ctrl+Enter still runs a task).
+- [ ] Ctrl+C in the preview, then paste into Paint or a chat app: the image arrives.
+- [ ] Copy an SVG and an .ico, paste into Paint: the image arrives.
+- [ ] Ctrl+Shift+X with the preview open over a terminal tab closes only the preview (SendKeys did not deliver Ctrl+Shift+X in the smoke sandbox, even without a preview).
+- [ ] Hover an image on a short tree, turn the wheel within 0.4 s and keep the pointer still: the card shows the image, not "Loading...".
+- [ ] In a machine window, preview an image of the other computer.
+- [ ] Ask an agent to overwrite a shown image: the new one appears without "Loading…".
+
 ### To verify - 2026-12-01 wide Markdown tables (ADR 0021 addendum)
 
 - [ ] In a Chat pane (Claude Code or Codex, Chat on), ask the agent for a Markdown table with 6+ columns: the columns follow their text, a narrow pane scrolls the table sideways with Shift + wheel, and the wheel over the table still scrolls the conversation (dark and light).
