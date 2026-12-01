@@ -288,7 +288,9 @@ impl Shell {
                                 ))
                                 .on_click({
                                     let slot = slot.clone();
-                                    cx.listener(move |shell, _, _, cx| shell.copy_media(&slot, cx))
+                                    cx.listener(move |shell, _, window, cx| {
+                                        shell.copy_media(&slot, window, cx);
+                                    })
                                 }),
                             )
                     }))
@@ -343,7 +345,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
-        let image = (pane.and_then(|pane| pane.svg.as_ref()))
+        let image = (pane.and_then(|pane| pane.svg.as_ref().filter(|_| !pane.stale_svg)))
             .map_or_else(|| Arc::clone(&ready.image), |(_, image)| Arc::clone(image));
         let natural = (ready.width as f32, ready.height as f32);
         let (area, view) = pane.map_or_else(
@@ -533,17 +535,57 @@ impl Shell {
         }
     }
 
-    pub(crate) fn copy_media(&mut self, slot: &MediaSlot, cx: &mut Context<'_, Self>) {
+    pub(crate) fn copy_media(
+        &mut self,
+        slot: &MediaSlot,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(State::Ready(ready)) = self.media.state(&slot.key()) else {
             return;
         };
-        let image = gpui::Image::from_bytes(ready.format, ready.bytes.to_vec());
-        cx.write_to_clipboard(ClipboardItem::new_image(&image));
-        self.toast_info("Copied", cx);
+        if !media::copies_as_png(ready.format) {
+            let image = gpui::Image::from_bytes(ready.format, ready.bytes.to_vec());
+            cx.write_to_clipboard(ClipboardItem::new_image(&image));
+            self.toast_info("Copied", cx);
+            return;
+        }
+        // gpui's clipboard cannot hold this format (it would only be emptied): copy a PNG.
+        let format = ready.format;
+        let bytes = Arc::clone(&ready.bytes);
+        let current = (self.media_panes.get(slot))
+            .and_then(|pane| pane.svg.as_ref().filter(|_| !pane.stale_svg))
+            .map_or_else(|| Arc::clone(&ready.image), |(_, image)| Arc::clone(image));
+        let task = cx.background_executor().spawn(async move {
+            if format == gpui::ImageFormat::Svg {
+                let size = current.size(0);
+                let pixels = current.as_bytes(0).unwrap_or_default();
+                media::png_of_bgra(size.width.0 as u32, size.height.0 as u32, pixels)
+            } else {
+                media::png_of_file(&bytes)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let png = task.await;
+            let _ = Shell::answer(&this, cx, |shell, _, cx| match png {
+                Ok(png) => {
+                    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+                    cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                    shell.toast_info("Copied", cx);
+                }
+                Err(error) => shell.toast_error(format!("Could not copy the image: {error}"), cx),
+            });
+        })
+        .detach();
     }
 
     /// gpui drew the SVG once at 2x its size: above that it is drawn again at the scale shown.
-    fn sharpen_svg(&mut self, slot: &MediaSlot, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn sharpen_svg(
+        &mut self,
+        slot: &MediaSlot,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(State::Ready(ready)) = self.media.state(&slot.key()) else {
             return;
         };
@@ -551,7 +593,8 @@ impl Shell {
             return;
         }
         let natural = (ready.width as f32, ready.height as f32);
-        let bytes = Arc::clone(&ready.bytes);
+        let source = Arc::clone(&ready.bytes);
+        let bytes = Arc::clone(&source);
         let Some(pane) = self.media_panes.get_mut(slot) else {
             return;
         };
@@ -577,6 +620,11 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let rendered = task.await;
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                // The file changed while rendering: this render is of old bytes.
+                let current = matches!(
+                    shell.media.state(&slot.key()),
+                    Some(State::Ready(ready)) if Arc::ptr_eq(&ready.bytes, &source)
+                );
                 let Some(pane) = shell.media_panes.get_mut(&slot) else {
                     if let Ok(image) = rendered {
                         cx.drop_image(image, Some(window));
@@ -585,17 +633,21 @@ impl Shell {
                 };
                 pane.svg_pending = false;
                 match rendered {
-                    Ok(image) => {
+                    Ok(image) if current => {
                         pane.stale_svg = false;
                         if let Some((_, old)) = pane.svg.replace((want, image)) {
                             cx.drop_image(old, Some(window));
                         }
                         cx.notify();
                     }
+                    Ok(image) => cx.drop_image(image, Some(window)),
                     Err(error) => {
                         tracing::warn!(path = %slot.file.path, "svg render failed: {error:#}");
+                        return;
                     }
                 }
+                // Zoomed again while rendering, or reloaded meanwhile: render again if needed.
+                shell.sharpen_svg(&slot, window, cx);
             });
         })
         .detach();

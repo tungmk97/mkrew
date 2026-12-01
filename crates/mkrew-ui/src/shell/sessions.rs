@@ -591,7 +591,7 @@ impl Shell {
             }
             Command::MediaCopy => {
                 if let Some(slot) = self.focused_media(window) {
-                    self.copy_media(&slot, cx);
+                    self.copy_media(&slot, window, cx);
                 }
             }
             Command::OpenKept => {

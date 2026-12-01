@@ -158,6 +158,46 @@ pub fn format(bytes: &[u8], kind: Kind) -> Result<ImageFormat, Failure> {
     })
 }
 
+/// Whether a copy must be a PNG: gpui's clipboard writes a native image only for these
+/// formats, and for SVG only the source text, which almost nothing pastes as a picture.
+pub fn copies_as_png(format: ImageFormat) -> bool {
+    matches!(
+        format,
+        ImageFormat::Svg | ImageFormat::Ico | ImageFormat::Pnm
+    )
+}
+
+/// A PNG of a file the `image` crate decodes (ICO, PNM).
+pub fn png_of_file(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(png)
+}
+
+/// A PNG of a gpui frame: premultiplied BGRA pixels.
+pub fn png_of_bgra(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for px in bgra.as_chunks::<4>().0 {
+        let a = u32::from(px[3]);
+        let back = |c: u8| {
+            (u32::from(c) * 255)
+                .checked_div(a)
+                .map_or(0, |v| v.min(255) as u8)
+        };
+        rgba.extend([back(px[2]), back(px[1]), back(px[0]), px[3]]);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "the pixels do not fit the size".to_string())?;
+    let mut png = Vec::new();
+    buffer
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(png)
+}
+
 /// The pixel size from the header alone, refused over the limits; `None` for an SVG (gpui
 /// caps its raster side itself).
 pub fn check_size(bytes: &[u8], kind: Kind) -> Result<Option<(u32, u32)>, Failure> {
@@ -575,6 +615,43 @@ pub fn shows_media(path: &str, md: Option<MdMode>) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_formats_the_clipboard_cannot_hold_copy_as_png() {
+        for format in [ImageFormat::Svg, ImageFormat::Ico, ImageFormat::Pnm] {
+            assert!(copies_as_png(format), "{format:?}");
+        }
+        for format in [
+            ImageFormat::Png,
+            ImageFormat::Jpeg,
+            ImageFormat::Gif,
+            ImageFormat::Webp,
+            ImageFormat::Bmp,
+            ImageFormat::Tiff,
+        ] {
+            assert!(!copies_as_png(format), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn a_bgra_frame_becomes_a_png_with_straight_rgba() {
+        // One half-transparent red pixel, premultiplied BGRA.
+        let png = png_of_bgra(1, 1, &[0, 0, 128, 128]).unwrap();
+        let back = image::load_from_memory(&png).unwrap().to_rgba8();
+        let px = back.get_pixel(0, 0).0;
+        assert!(
+            px[0] >= 254 && px[1] == 0 && px[2] == 0 && px[3] == 128,
+            "{px:?}"
+        );
+        assert!(png_of_bgra(2, 2, &[0; 4]).is_err());
+    }
+
+    #[test]
+    fn an_ico_or_pnm_file_becomes_a_png() {
+        let pnm = b"P3 1 1 255 255 0 0";
+        let png = png_of_file(pnm).unwrap();
+        assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+        assert!(png_of_file(b"not an image").is_err());
+    }
     fn key(path: &str) -> Key {
         (Ulid::nil(), FileKey::new(path, None))
     }

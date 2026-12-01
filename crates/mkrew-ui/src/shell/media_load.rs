@@ -170,7 +170,7 @@ impl Shell {
                     let keep = shell.media_shown();
                     let freed = shell.media.ready(key.clone(), ready, &keep);
                     shell.free_images(freed, window, cx);
-                    shell.media_resized(&key, (width, height));
+                    shell.media_resized(&key, (width, height), window, cx);
                     cx.notify();
                 }
                 Err(failure) => shell.media_failed(key, failure, window, cx),
@@ -195,16 +195,27 @@ impl Shell {
     }
 
     /// A new decode of `key`: views whose image changed size start at fit (same size: they
-    /// keep zoom and pan); a sharper SVG render is redone on the next zoom.
-    fn media_resized(&mut self, key: &media::Key, size: (u32, u32)) {
-        for (slot, pane) in &mut self.media_panes {
-            if slot.project_id == key.0 && slot.file == key.1 {
+    /// keep zoom and pan); a sharper SVG render is made again for the new bytes.
+    fn media_resized(
+        &mut self,
+        key: &media::Key,
+        size: (u32, u32),
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let slots: Vec<_> = (self.media_panes.keys())
+            .filter(|slot| slot.project_id == key.0 && slot.file == key.1)
+            .cloned()
+            .collect();
+        for slot in slots {
+            if let Some(pane) = self.media_panes.get_mut(&slot) {
                 if pane.size != Some(size) {
                     pane.view = media::View::default();
                     pane.size = Some(size);
                 }
                 pane.stale_svg = pane.svg.is_some();
             }
+            self.sharpen_svg(&slot, window, cx);
         }
     }
 }
