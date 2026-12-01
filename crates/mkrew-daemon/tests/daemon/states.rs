@@ -175,8 +175,13 @@ fn hook_reports_drive_the_state_of_live_sessions_only() {
     let spawned: SessionSpawnResult = client.spawn(&project, "hooked").into_result().unwrap();
     let id = spawned.session_id;
     let started = client.session(id);
-    assert_eq!(started.state_source, StateSource::Daemon);
-    assert_eq!(started.state_changed_at, started.started_at);
+    // The fake agent's first output may already have moved the state on the screen (a loaded
+    // machine); until then the daemon's own start state holds.
+    match started.state_source {
+        StateSource::Daemon => assert_eq!(started.state_changed_at, started.started_at),
+        StateSource::Screen => {}
+        other => panic!("unexpected state source before any hook: {other:?}"),
+    }
 
     // Only a live session may report, and only for a known agent.
     let unknown = client.hook(Ulid::new(), "fake", "busy", Value::Null);
