@@ -217,6 +217,8 @@ struct Slot<T> {
     stale: bool,
     /// A read or a check is in flight.
     busy: bool,
+    /// Its folder changed while the read or check in flight ran: the result may predate it.
+    changed: bool,
 }
 
 /// Decoded media by file, the least recently wanted evicted first.
@@ -253,6 +255,7 @@ impl<T> Cache<T> {
                 stamp,
                 stale: false,
                 busy: true,
+                changed: false,
             };
             self.slots.insert(key.clone(), slot);
             return Want::Read;
@@ -262,6 +265,7 @@ impl<T> Cache<T> {
             return Want::Nothing;
         }
         slot.busy = true;
+        slot.changed = false;
         Want::Check
     }
 
@@ -277,7 +281,10 @@ impl<T> Cache<T> {
                 slot.busy = false;
                 Want::Nothing
             }
-            _ => Want::Read,
+            _ => {
+                slot.changed = false;
+                Want::Read
+            }
         }
     }
 
@@ -287,11 +294,13 @@ impl<T> Cache<T> {
         self.clock += 1;
         self.used += ready.cost;
         let mut freed = Vec::new();
+        let changed = self.slots.get(&key).is_some_and(|slot| slot.changed);
         let slot = Slot {
             state: State::Ready(ready),
             stamp: self.clock,
-            stale: false,
+            stale: changed,
             busy: false,
+            changed: false,
         };
         if let Some(Slot {
             state: State::Ready(old),
@@ -327,13 +336,19 @@ impl<T> Cache<T> {
     /// A read failed: returns the image it replaces, to free.
     pub fn failed(&mut self, key: Key, failure: Failure) -> Option<T> {
         self.clock += 1;
+        let changed = self.slots.get(&key).is_some_and(|slot| slot.changed);
         let slot = Slot {
             state: State::Failed(failure),
             stamp: self.clock,
             stale: false,
             busy: false,
+            changed: false,
         };
-        match self.slots.insert(key, slot) {
+        let old = self.slots.insert(key.clone(), slot);
+        if changed {
+            self.slots.remove(&key);
+        }
+        match old {
             Some(Slot {
                 state: State::Ready(old),
                 ..
@@ -371,6 +386,7 @@ impl<T> Cache<T> {
                 return true;
             }
             slot.stale = true;
+            slot.changed |= slot.busy;
             !matches!(slot.state, State::Failed(_))
         });
     }
@@ -597,6 +613,26 @@ mod tests {
         cache.mark_stale(Ulid::new(), None);
         assert_eq!(cache.want(&a), Want::Nothing, "another project");
         cache.mark_stale(Ulid::nil(), None);
+        assert_eq!(cache.want(&a), Want::Read);
+    }
+
+    #[test]
+    fn a_change_during_a_read_is_checked_once_it_is_ready() {
+        let mut cache = Cache::new(100);
+        let a = key("a.png");
+        cache.want(&a);
+        cache.mark_stale(Ulid::nil(), None);
+        cache.ready(a.clone(), ready(1, 4, "v1"), &[]);
+        assert_eq!(cache.want(&a), Want::Check);
+    }
+
+    #[test]
+    fn a_change_during_a_read_that_fails_reads_again() {
+        let mut cache: Cache<u32> = Cache::new(100);
+        let a = key("a.png");
+        cache.want(&a);
+        cache.mark_stale(Ulid::nil(), None);
+        assert_eq!(cache.failed(a.clone(), Failure::Read("lost".into())), None);
         assert_eq!(cache.want(&a), Want::Read);
     }
 }

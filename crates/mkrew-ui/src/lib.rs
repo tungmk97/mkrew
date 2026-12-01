@@ -12,7 +12,8 @@
 //! dialog, the Files / Git worktree target, fan-out and token
 //! usage, platform text input (IME, Unikey) for the fields and terminals, the Run button, voice
 //! input (microphone and speech to text), the phone-access link, token and QR code and its
-//! dialog model, the toast queue, the scroll bar of the Files editor and the Markdown preview, and
+//! dialog model, the toast queue, the media previews of the Files view (image kinds, chunked
+//! reads, decoded-image cache), the scroll bar of the Files editor and the Markdown preview, and
 //! the taskbar / tray attention model, and the in-app update (GitHub releases, install in place).
 
 pub mod app_menu;
