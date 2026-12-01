@@ -177,17 +177,11 @@ pub fn png_of_file(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// A PNG of a gpui frame: premultiplied BGRA pixels.
+/// A PNG of a gpui frame: straight-alpha BGRA pixels (gpui divides by alpha when it renders).
 pub fn png_of_bgra(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
     let mut rgba = Vec::with_capacity(bgra.len());
     for px in bgra.as_chunks::<4>().0 {
-        let a = u32::from(px[3]);
-        let back = |c: u8| {
-            (u32::from(c) * 255)
-                .checked_div(a)
-                .map_or(0, |v| v.min(255) as u8)
-        };
-        rgba.extend([back(px[2]), back(px[1]), back(px[0]), px[3]]);
+        rgba.extend([px[2], px[1], px[0], px[3]]);
     }
     let buffer = image::RgbaImage::from_raw(width, height, rgba)
         .ok_or_else(|| "the pixels do not fit the size".to_string())?;
@@ -634,14 +628,10 @@ mod tests {
 
     #[test]
     fn a_bgra_frame_becomes_a_png_with_straight_rgba() {
-        // One half-transparent red pixel, premultiplied BGRA.
-        let png = png_of_bgra(1, 1, &[0, 0, 128, 128]).unwrap();
+        // One half-transparent red pixel, straight-alpha BGRA: only the channels swap.
+        let png = png_of_bgra(1, 1, &[0, 0, 200, 128]).unwrap();
         let back = image::load_from_memory(&png).unwrap().to_rgba8();
-        let px = back.get_pixel(0, 0).0;
-        assert!(
-            px[0] >= 254 && px[1] == 0 && px[2] == 0 && px[3] == 128,
-            "{px:?}"
-        );
+        assert_eq!(back.get_pixel(0, 0).0, [200, 0, 0, 128]);
         assert!(png_of_bgra(2, 2, &[0; 4]).is_err());
     }
 
