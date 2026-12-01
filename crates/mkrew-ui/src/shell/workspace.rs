@@ -509,6 +509,12 @@ impl Shell {
             return;
         }
         self.close_menus();
+        // The preview belongs to the Terminals view; the new view takes the keyboard.
+        if view != View::Terminals
+            && let Some(floating) = self.floating.take()
+        {
+            self.drop_media_pane(&floating.slot(), window, cx);
+        }
         let tree_before = self.files_on_screen(host);
         let git_before = self.git_panel_shown(host);
         let shown = self.views.insert(project_id, view).unwrap_or_default();

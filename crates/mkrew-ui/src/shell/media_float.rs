@@ -167,7 +167,7 @@ impl Shell {
         let floating = self
             .floating
             .as_ref()
-            .filter(|floating| floating.host == host)?;
+            .filter(|floating| floating.host == host && self.view(host) == View::Terminals)?;
         if floating.dragging && cx.has_active_drag() {
             return None;
         }
