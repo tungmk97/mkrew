@@ -83,6 +83,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if media::Kind::of(&path.path) == Some(media::Kind::Svg) {
+            return self.svg_source(project_id, path, false, window, cx);
+        }
         let Some(mode) = self.doc(project_id, path).map(|doc| doc.mode) else {
             return;
         };

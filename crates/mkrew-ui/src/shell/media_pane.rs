@@ -136,6 +136,32 @@ impl Shell {
         }
     }
 
+    /// "Edit source" (or "Show preview") of an SVG leaf: the mode is saved with the layout; in
+    /// source mode `sync_documents` gives the file a doc and reads its text.
+    pub(crate) fn svg_source(
+        &mut self,
+        project_id: Ulid,
+        file: &FileKey,
+        source: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = PaneKey::File(file.clone());
+        let mode = if source {
+            MdMode::Source
+        } else {
+            MdMode::Preview
+        };
+        let write = (self.tabs.get_mut(&project_id))
+            .and_then(|tabs| tabs.update_leaf(&key, |leaf| documents::set_leaf_mode(leaf, mode)));
+        if let Some(write) = write {
+            self.save_layout(project_id, write, window, cx);
+        }
+        self.sync_panes(window, cx);
+        self.focus_file_pane(project_id, file, window, cx);
+        cx.notify();
+    }
+
     pub(crate) fn render_media_pane(
         &self,
         project_id: Ulid,
@@ -302,6 +328,45 @@ impl Shell {
                                 }),
                             )
                     }))
+                    .children(
+                        (media::Kind::of(&slot.file.path) == Some(media::Kind::Svg)).then(|| {
+                            icon_button(
+                                SharedString::from(format!("media-edit-source-{}", slot.floating)),
+                                Icon::FileCode,
+                                theme,
+                            )
+                            .tooltip(tooltip(
+                                theme,
+                                "Edit source",
+                                self.keymap.label(Command::ToggleFilePreview),
+                            ))
+                            .on_click({
+                                let slot = slot.clone();
+                                cx.listener(move |shell, _, window, cx| {
+                                    let MediaSlot {
+                                        project_id,
+                                        file,
+                                        floating,
+                                    } = slot.clone();
+                                    if floating {
+                                        // The preview gives way to a kept tab with the text.
+                                        shell.close_floating(window, cx);
+                                        shell.open_document_as(
+                                            project_id,
+                                            file.clone(),
+                                            None,
+                                            documents::Place::NewTab,
+                                            Some(MdMode::Source),
+                                            window,
+                                            cx,
+                                        );
+                                        shell.keep_leaf(project_id, &file, window, cx);
+                                    }
+                                    shell.svg_source(project_id, &file, true, window, cx);
+                                })
+                            })
+                        }),
+                    )
                     .children(slot.floating.then(|| {
                         icon_button("media-open-pane", Icon::AppWindow, theme)
                             .tooltip(tooltip(

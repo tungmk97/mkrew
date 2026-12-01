@@ -1195,6 +1195,20 @@ fn the_markdown_mode_is_kept_in_the_leaf() {
     );
 }
 
+#[test]
+fn an_svg_leaf_in_source_mode_is_text_and_back() {
+    let mut leaf = Leaf::of_file(FileKey::new("icons/a.svg", None));
+    let md = |leaf: &Leaf| match leaf {
+        Leaf::File { md, .. } => *md,
+        _ => None,
+    };
+    assert!(crate::media::shows_media("icons/a.svg", md(&leaf)));
+    set_leaf_mode(&mut leaf, MdMode::Source);
+    assert!(!crate::media::shows_media("icons/a.svg", md(&leaf)));
+    set_leaf_mode(&mut leaf, MdMode::Preview);
+    assert!(crate::media::shows_media("icons/a.svg", md(&leaf)));
+}
+
 fn dirty_store(paths: &[&str]) -> Documents {
     let mut docs = Documents::new();
     for path in paths {

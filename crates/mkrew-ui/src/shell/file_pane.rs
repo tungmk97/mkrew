@@ -131,6 +131,25 @@ impl Shell {
                         )
                     }))
                     .children(mode_toggle)
+                    .when(
+                        media::Kind::of(&path.path) == Some(media::Kind::Svg),
+                        |el| {
+                            el.child(
+                                tool(
+                                    "file-svg-preview",
+                                    Icon::Eye,
+                                    "Show preview",
+                                    self.keymap.label(Command::ToggleFilePreview),
+                                )
+                                .on_click({
+                                    let path = path.clone();
+                                    cx.listener(move |shell, _, window, cx| {
+                                        shell.svg_source(project_id, &path, false, window, cx);
+                                    })
+                                }),
+                            )
+                        },
+                    )
                     // The Docs view reviews the project folder's files, not a worktree's.
                     .when(
                         markdown && path.task.is_none() && self.features.docs,

@@ -16,9 +16,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.open_document_as(project_id, file, line, place, None, window, cx);
+    }
+
+    /// [`Self::open_document`] where a new leaf starts in the Markdown mode `md` (an SVG's
+    /// "Edit source": the tab is made after the server answers, so the mode cannot be set later).
+    #[allow(clippy::too_many_arguments)] // open_document's, and the leaf's mode.
+    pub(crate) fn open_document_as(
+        &mut self,
+        project_id: Ulid,
+        file: FileKey,
+        line: Option<(u32, u32)>,
+        place: documents::Place,
+        md: Option<MdMode>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.acts_here(project_id, window) {
             return self.in_workspace(project_id, window, cx, move |shell, window, cx| {
-                shell.open_document(project_id, file, line, place, window, cx);
+                shell.open_document_as(project_id, file, line, place, md, window, cx);
             });
         }
         let preview = place == documents::Place::Preview;
@@ -30,8 +46,14 @@ impl Shell {
             }
         }
         let mut leaf = Leaf::of_file(file.clone());
-        if let Leaf::File { preview: p, .. } = &mut leaf {
+        if let Leaf::File {
+            preview: p,
+            md: leaf_md,
+            ..
+        } = &mut leaf
+        {
             *p = preview;
+            *leaf_md = md;
         }
         // Terminals show the panes: Board, Docs and the Diff give way.
         self.views.insert(project_id, View::Terminals);
