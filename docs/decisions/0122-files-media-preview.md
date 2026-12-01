@@ -31,8 +31,9 @@ The only file read the daemon offers, `fs.read`, returns text up to 2 MB.
 
 ## Consequences
 
-- A large image costs several round trips of 8 MiB at most, and base64 adds a third to the bytes on the wire.
-- An older UI sends no `fs.read_bytes`; a newer UI against an older daemon is refused at `hello` (protocol 65).
+- A large image costs several round trips of 8 MiB at most (1 MiB in a machine window, to keep the link free), and base64 adds a third to the bytes on the wire.
+- An older UI sends no `fs.read_bytes`.
+  `hello` requires an exact protocol match (65), so a machine window needs the same Mkrew version on the other computer.
 - The UI holds at most 256 MiB of decoded media, plus whatever is shown.
 
 ## Rejected

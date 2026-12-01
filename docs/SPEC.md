@@ -1501,6 +1501,8 @@ Only edit this file. When done, for EACH comment run:
 - **Media preview** (ADR 0122):
   Images (`png jpg jpeg webp gif bmp tif tiff ico`) and SVGs preview in Mkrew.
   Hovering a media row of the tree for half a second shows a card with the image (at most `MEDIA_THUMB_SIZE`, 240 px), its size in pixels and bytes, and its git status; the image is read after `MEDIA_HOVER_DELAY` (0.4 s), so the card is rarely empty, and a grey box and "Loading…" show while it is read.
+  The card hangs beside the tree: its top-right corner is `space::S` left of the right panel's edge (right of it when the panel is on the left) and its top is level with the hovered row (kept inside the window), so it never covers the row or the rows below.
+  It takes no mouse input; it goes away when the pointer leaves the row, the tree scrolls, a mouse button is pressed, the preview opens, or the tree, workspace or view changes.
   A single click or Enter opens the floating preview over the workspace (80 % of the window, `FLOATING_PANE_FRACTION`, the scrim behind; it enters with the shared fade and rise, none with reduce motion); it takes the keyboard; Esc, ✕ or a click outside closes it; ← / → step through the media files of its folder in tree order and stop at both ends.
   Ctrl+W, Ctrl+Shift+W and Ctrl+Shift+X in the preview close only the preview, not the file pane behind it.
   Leaving the Terminals view, a reconnect or removing the workspace closes it too.
@@ -1512,7 +1514,9 @@ Only edit this file. When done, for EACH comment run:
   The floating preview's top strip drags like a pane's: the preview steps aside, a drop on a pane or the tab strip opens the file there and closes the preview, a release elsewhere brings it back; ⇲ or Shift+Enter opens it as a kept tab (Ctrl+Enter is Run task).
   An SVG offers "Edit source" (its text in the editor, kept with the tab layout); Ctrl+Shift+V or "Show preview" goes back to the image, and Ctrl+Shift+V on the image opens its source.
   The palette lists the media commands while a media view has the keyboard, and "Toggle preview / source" for an SVG only.
-  Over 64 MB, 100 megapixels or 16 384 px on a side: "Too large to preview" with Open in Zed; a broken file: "Cannot show this image."; a read error: "Cannot read this file." with Retry; a deleted file: "This file was removed." with Close.
+  Over 64 MB, 100 megapixels or 16 384 px on a side: "Too large to preview" with Open in Zed; an animated GIF counts every frame against the 100 megapixels and, when its frames add up to more, says "Too many frames to preview (1280×720, 40 frames)." with Open in Zed; a broken file: "Cannot show this image."; a read error: "Cannot read this file." with Retry; a deleted file: "This file was removed." with Close.
+  Zooming an SVG redraws it sharper, up to 4096 px on its longer side; an SVG larger than that shows soft when zoomed in and its size in the card and the header may be off.
+  An image of another computer is read in 1 MiB chunks in a machine window (8 MiB on this computer), so a large image shows a little later there.
   A file changed on disk is shown again; the old image stays until the new one is ready, and the zoom stays when the size is the same.
   It works in machine windows (the bytes come from that computer's daemon).
 - **Send selection from the preview** (ADR 0103): `Ctrl+Shift+L` with text selected on the page (Preview, or Split while the editor selects nothing) sends the Markdown source of the blocks the selection touches, with `path:a-b` (§20B.4).
@@ -1752,6 +1756,8 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Editor | Save the opened file | Ctrl+S |
 | Editor | Find / replace in the opened file (replace all: Ctrl+Alt+Enter in the bar, ⌥⌘↩ on macOS) | Ctrl+F / Ctrl+H |
 | Editor | Close the focused file pane (asks about unsaved text; ADR 0080, 0108) | Ctrl+W |
+| Media view | Close the media pane (the floating preview closes alone) | Ctrl+W |
+| Media view (SVG) | Edit source (Ctrl+Shift+V on the source goes back to the image) | Ctrl+Shift+V |
 | Media view | Zoom in / out (also Ctrl+wheel over the image) | Ctrl+= / Ctrl+- |
 | Media view | Fit the view, or actual size (a double click on the image does the same) | 0 |
 | Media view | Copy the image | Ctrl+C |
@@ -1797,6 +1803,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | File tree: show ignored | ⇧⌘H |
 | Media view: zoom in / out / copy | ⌘= / ⌘- / ⌘C |
 | Editor: save / find / replace / close pane / preview | ⌘S / ⌥⇧⌘F / ⌥⌘F / ⌘W / ⇧⌘V |
+| Media view: close / SVG source | ⌘W / ⇧⌘V |
 | Editor find bar: replace all | ⌥⌘↩ |
 | Search in files | ⇧⌘F |
 | Quick open / new task / run task (Board) | ⌘P / ⌘N / ⌘↩ |
@@ -1973,10 +1980,11 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   A lone pane has no stripe unless it needs input or has a color.
   A pane that is not focused, in a tab with two or more panes, is dimmed by 20 % (`unfocused_pane_dim`).
   File and diff panes use the same layout, stripe and dim as terminal panes.
+  The floating media preview has the same 1 px focus stripe along the straight part of its top edge (its corners are round).
   The divider between two panes drags to resize them and shows a grip only on hover.
   A pane in a split tab has a drag handle at the centre of its top edge (ADR 0110): while the pointer is over the pane a `PANE_GRIP_BAR_WIDTH` × `PANE_GRIP_BAR_HEIGHT` (32 × 4) muted bar shows; over the handle it becomes a `PANE_GRIP_WIDTH` × `PANE_GRIP_HEIGHT` (40 × 20) `surface_raised` chip with a `grip-horizontal` icon (two rows of three dots), and dragging it moves the pane. Only the handle takes the mouse.
   Floating badges (`pane_badges`: `surface_raised` fill, 1 px `layer[1]` ring, pill radius, META text) sit in its top-right corner `space::S` from the edges, at most `PANE_BADGE_MAX_WIDTH` wide.
-  The media preview (ADR 0122) uses `MEDIA_THUMB_SIZE` (240, the longest side of the hover card, which with `space::L` padding fits `TOOLTIP_MAX_WIDTH`), `MEDIA_THUMB_LOADING_HEIGHT` (180, the grey box while the card's image is read), `MEDIA_HOVER_DELAY` (400 ms before a hovered row is read), `FLOATING_PANE_FRACTION` (0.8) and the checkerboard (`MEDIA_CHECKER`, 8 px squares, colors `media_checker_a` / `media_checker_b`: dark `#1E1E22` / `#2A2A30`, light `#FFFFFF` / `#EDEDEA`).
+  The media preview (ADR 0122) uses `MEDIA_THUMB_SIZE` (240, the longest side of the hover card, which with `space::L` padding fits `TOOLTIP_MAX_WIDTH`), `MEDIA_THUMB_LOADING_HEIGHT` (180, the grey box while the card's image is read), `MEDIA_HOVER_DELAY` (400 ms before a hovered row is read), `MEDIA_CARD_DELAY` (500 ms before its card shows, the delay of a tooltip), `FLOATING_PANE_FRACTION` (0.8) and the checkerboard (`MEDIA_CHECKER`, 8 px squares, colors `media_checker_a` / `media_checker_b`: dark `#1E1E22` / `#2A2A30`, light `#FFFFFF` / `#EDEDEA`).
   The title bar uses `pane-gap` instead of `chrome`; the sidebar and the right panel keep their colors.
   The `+` row (§10) is a row of 32 px `Look::Icon` buttons: the `+` button, then the default agent's logo, `square-terminal`, `notebook-pen` and `chevron-down`, `space::XS` apart, growing in 150 ms ease-out (shown at once with reduce motion).
   The title bar's pane toggles are 32 px icon buttons, accent while on.
