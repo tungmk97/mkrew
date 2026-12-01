@@ -193,18 +193,38 @@ pub fn png_of_bgra(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, Stri
 }
 
 /// The pixel size from the header alone, refused over the limits; `None` for an SVG (gpui
-/// caps its raster side itself).
-pub fn check_size(bytes: &[u8], kind: Kind) -> Result<Option<(u32, u32)>, Failure> {
+/// caps its raster side itself). gpui decodes every frame of an animated GIF at the full
+/// canvas size, so a GIF counts `frames x width x height` against `max_pixels` too.
+pub fn check_size(
+    bytes: &[u8],
+    kind: Kind,
+    max_pixels: u64,
+) -> Result<Option<(u32, u32)>, Failure> {
     if kind == Kind::Svg {
         return Ok(None);
     }
-    let (width, height) = image::ImageReader::new(Cursor::new(bytes))
+    let decode = |error: image::ImageError| Failure::Decode(error.to_string());
+    let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|error| Failure::Decode(error.to_string()))?
-        .into_dimensions()
         .map_err(|error| Failure::Decode(error.to_string()))?;
-    if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(Failure::TooManyPixels { width, height });
+    let format = reader.format();
+    let (width, height) = reader.into_dimensions().map_err(decode)?;
+    let too_many = || Failure::TooManyPixels { width, height };
+    let frame = u64::from(width) * u64::from(height);
+    if width > MAX_SIDE || height > MAX_SIDE || frame > max_pixels {
+        return Err(too_many());
+    }
+    if format == Some(image::ImageFormat::Gif) {
+        use image::AnimationDecoder;
+        let frames = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(decode)?;
+        let mut pixels = 0u64;
+        for next in frames.into_frames() {
+            next.map_err(decode)?;
+            pixels += frame;
+            if pixels > max_pixels {
+                return Err(too_many());
+            }
+        }
     }
     Ok(Some((width, height)))
 }
@@ -462,6 +482,26 @@ pub const ZOOM_MIN: f32 = 0.1;
 pub const ZOOM_MAX: f32 = 8.0;
 /// Zoom factor per wheel line.
 pub const WHEEL_STEP: f32 = 1.1;
+/// Touchpad scroll pixels that count as one wheel line.
+pub const WHEEL_PIXELS_PER_LINE: f32 = 20.0;
+/// The sharper render of an SVG has at most this many pixels along its longer side.
+pub const SVG_RENDER_MAX_SIDE: f32 = 4096.0;
+
+/// The squares of `side` px along one axis that show, as indices from the image rect's start:
+/// the rect covers `start..start + len`, the view `visible.0..visible.1`.
+pub fn visible_squares(
+    start: f32,
+    len: f32,
+    visible: (f32, f32),
+    side: f32,
+) -> std::ops::Range<usize> {
+    let from = (visible.0.max(start) - start).max(0.0);
+    let to = visible.1.min(start + len) - start;
+    if to <= from {
+        return 0..0;
+    }
+    (from / side).floor() as usize..(to / side).ceil() as usize
+}
 
 /// Zoom and pan of one media view. `image` is the natural size, `area` the view's, both in
 /// logical pixels. `pan` moves the image's centre away from the area's centre.
@@ -749,11 +789,14 @@ mod tests {
 
     #[test]
     fn sizes_are_read_from_the_header_and_limited() {
-        assert_eq!(check_size(&png(3, 2), Kind::Image), Ok(Some((3, 2))));
-        assert_eq!(format(&png(3, 2), Kind::Image), Ok(ImageFormat::Png));
-        assert_eq!(check_size(b"<svg/>", Kind::Svg), Ok(None));
         assert_eq!(
-            check_size(&png(MAX_SIDE + 1, 1), Kind::Image),
+            check_size(&png(3, 2), Kind::Image, MAX_PIXELS),
+            Ok(Some((3, 2)))
+        );
+        assert_eq!(format(&png(3, 2), Kind::Image), Ok(ImageFormat::Png));
+        assert_eq!(check_size(b"<svg/>", Kind::Svg, MAX_PIXELS), Ok(None));
+        assert_eq!(
+            check_size(&png(MAX_SIDE + 1, 1), Kind::Image, MAX_PIXELS),
             Err(Failure::TooManyPixels {
                 width: MAX_SIDE + 1,
                 height: 1
@@ -761,16 +804,58 @@ mod tests {
         );
     }
 
+    fn gif(frames: u32, width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
+            for _ in 0..frames {
+                let frame = image::Frame::new(image::RgbaImage::new(width, height));
+                encoder.encode_frame(frame).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn an_animated_gif_counts_every_frame_against_the_pixel_limit() {
+        let three = gif(3, 10, 10);
+        // 3 frames x 100 px = 300: over 299, within 300.
+        assert_eq!(
+            check_size(&three, Kind::Image, 299),
+            Err(Failure::TooManyPixels {
+                width: 10,
+                height: 10
+            })
+        );
+        assert_eq!(check_size(&three, Kind::Image, 300), Ok(Some((10, 10))));
+        // A still image is only one frame.
+        assert_eq!(
+            check_size(&png(10, 10), Kind::Image, 100),
+            Ok(Some((10, 10)))
+        );
+    }
+
+    #[test]
+    fn only_the_visible_squares_of_a_checkerboard_are_counted() {
+        // An image rect from 100 to 180 px, squares of 8: the view shows 120..140.
+        assert_eq!(visible_squares(100.0, 80.0, (120.0, 140.0), 8.0), 2..5);
+        // Fully visible: every square, the last one partial.
+        assert_eq!(visible_squares(0.0, 20.0, (-50.0, 50.0), 8.0), 0..3);
+        // Scrolled off either side: nothing.
+        assert_eq!(visible_squares(100.0, 80.0, (0.0, 90.0), 8.0), 0..0);
+        assert_eq!(visible_squares(100.0, 80.0, (200.0, 300.0), 8.0), 0..0);
+    }
+
     #[test]
     fn empty_and_truncated_images_are_decode_failures() {
         assert!(matches!(
-            check_size(b"", Kind::Image),
+            check_size(b"", Kind::Image, MAX_PIXELS),
             Err(Failure::Decode(_))
         ));
         assert!(matches!(format(b"", Kind::Image), Err(Failure::Decode(_))));
         let cut = &png(3, 2)[..12];
         assert!(matches!(
-            check_size(cut, Kind::Image),
+            check_size(cut, Kind::Image, MAX_PIXELS),
             Err(Failure::Decode(_))
         ));
     }

@@ -36,7 +36,6 @@ pub(crate) struct MediaPane {
     /// An SVG rendered sharper than gpui's 2x, with its scale (Task 5).
     pub(crate) svg: Option<(f32, Arc<RenderImage>)>,
     pub(crate) svg_pending: bool,
-    pub(crate) stale_svg: bool,
 }
 
 impl MediaPane {
@@ -49,7 +48,6 @@ impl MediaPane {
             size: None,
             svg: None,
             svg_pending: false,
-            stale_svg: false,
         }
     }
 
@@ -448,7 +446,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
-        let image = (pane.and_then(|pane| pane.svg.as_ref().filter(|_| !pane.stale_svg)))
+        let image = (pane.and_then(|pane| pane.svg.as_ref()))
             .map_or_else(|| Arc::clone(&ready.image), |(_, image)| Arc::clone(image));
         let natural = (ready.width as f32, ready.height as f32);
         let (area, view) = pane.map_or_else(
@@ -502,6 +500,14 @@ impl Shell {
                 })
             })
             .on_mouse_up(MouseButton::Left, {
+                let slot = slot.clone();
+                cx.listener(move |shell, _, _, _| {
+                    if let Some(pane) = shell.media_panes.get_mut(&slot) {
+                        pane.panning = None;
+                    }
+                })
+            })
+            .on_mouse_up_out(MouseButton::Left, {
                 let slot = slot.clone();
                 cx.listener(move |shell, _, _, _| {
                     if let Some(pane) = shell.media_panes.get_mut(&slot) {
@@ -608,8 +614,8 @@ impl Shell {
         };
         let lines = match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
-            // A touchpad: about one line per 20 px.
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 20.0,
+            // A touchpad: pixels per line.
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / media::WHEEL_PIXELS_PER_LINE,
         };
         let origin = pane.area.get().origin;
         let at = (
@@ -631,11 +637,14 @@ impl Shell {
         let Some(area) = pane.area_size() else {
             return;
         };
-        if let Some(from) = pane.panning.replace(to) {
-            let delta = (f32::from(to.x - from.x), f32::from(to.y - from.y));
-            pane.view.pan_by(delta, natural, area);
-            cx.notify();
-        }
+        // Only a press on this element starts a pan; a drag from elsewhere never arms it.
+        let Some(from) = pane.panning else {
+            return;
+        };
+        pane.panning = Some(to);
+        let delta = (f32::from(to.x - from.x), f32::from(to.y - from.y));
+        pane.view.pan_by(delta, natural, area);
+        cx.notify();
     }
 
     pub(crate) fn copy_media(
@@ -657,7 +666,7 @@ impl Shell {
         let format = ready.format;
         let bytes = Arc::clone(&ready.bytes);
         let current = (self.media_panes.get(slot))
-            .and_then(|pane| pane.svg.as_ref().filter(|_| !pane.stale_svg))
+            .and_then(|pane| pane.svg.as_ref())
             .map_or_else(|| Arc::clone(&ready.image), |(_, image)| Arc::clone(image));
         let task = cx.background_executor().spawn(async move {
             if format == gpui::ImageFormat::Svg {
@@ -704,15 +713,14 @@ impl Shell {
         let Some(area) = pane.area_size() else {
             return;
         };
-        let shown = pane.view.scale(natural, area) * window.scale_factor();
-        let have = match &pane.svg {
-            Some((scale, _)) if !pane.stale_svg => *scale,
-            _ => 2.0,
-        };
+        // Longer side at most `SVG_RENDER_MAX_SIDE`; a scale above that is not asked for again.
+        let cap = media::SVG_RENDER_MAX_SIDE / natural.0.max(natural.1).max(1.0);
+        let shown = (pane.view.scale(natural, area) * window.scale_factor()).min(cap);
+        let have = pane.svg.as_ref().map_or(2.0, |(scale, _)| *scale);
         if shown <= have || pane.svg_pending {
             return;
         }
-        let want = shown.ceil();
+        let want = shown.ceil().min(cap);
         pane.svg_pending = true;
         let renderer = cx.svg_renderer();
         // `render_single_frame` doubles the scale it is given.
@@ -737,7 +745,6 @@ impl Shell {
                 pane.svg_pending = false;
                 match rendered {
                     Ok(image) if current => {
-                        pane.stale_svg = false;
                         if let Some((_, old)) = pane.svg.replace((want, image)) {
                             cx.drop_image(old, Some(window));
                         }
@@ -757,19 +764,40 @@ impl Shell {
     }
 }
 
-/// Two-colour squares of `MEDIA_CHECKER` px behind the image.
-/// ponytail: one quad per dark square of the image rect (thousands on a big zoom); limit the
-/// loop to the content mask if it ever shows in a profile.
+/// Two-colour squares of `MEDIA_CHECKER` px behind the image: only the squares inside the
+/// content mask are painted (the zoomed image may be far larger than the view), counted from
+/// the image rect's origin so the pattern stays put while panning.
 fn checkerboard(a: u32, b: u32) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             window.paint_quad(gpui::fill(bounds, rgb(a)));
             let side = theme::MEDIA_CHECKER;
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            let (cols, rows) = ((w / side).ceil() as usize, (h / side).ceil() as usize);
-            for row in 0..rows {
-                for col in (row % 2..cols).step_by(2) {
+            let shown = window.content_mask().bounds;
+            let span = |start: Pixels, len: Pixels, from: Pixels, to: Pixels| {
+                media::visible_squares(
+                    f32::from(start),
+                    f32::from(len),
+                    (f32::from(from), f32::from(to)),
+                    side,
+                )
+            };
+            let cols = span(
+                bounds.origin.x,
+                bounds.size.width,
+                shown.left(),
+                shown.right(),
+            );
+            let rows = span(
+                bounds.origin.y,
+                bounds.size.height,
+                shown.top(),
+                shown.bottom(),
+            );
+            for row in rows {
+                // Squares of the second colour sit where column and row have the same parity.
+                let first = cols.start + (cols.start + row) % 2;
+                for col in (first..cols.end).step_by(2) {
                     let origin =
                         bounds.origin + point(px(col as f32 * side), px(row as f32 * side));
                     let cell = Bounds::new(origin, size(px(side), px(side)));

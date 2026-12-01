@@ -223,7 +223,7 @@ impl Shell {
                 }
             }))
             .child(body)
-            // The focused pane's stripe, as every pane draws it.
+            // The focus stripe of a pane (1 px `pane-focus-stripe`, SPEC §14).
             .child(
                 div()
                     .absolute()
@@ -231,8 +231,8 @@ impl Shell {
                     // Only the straight part of the top edge: the corners are round.
                     .left(px(radius::PANEL))
                     .right(px(radius::PANEL))
-                    .h(px(theme::PANE_ACCENT_WIDTH))
-                    .bg(rgb(theme.accent)),
+                    .h(px(theme::BORDER_WIDTH))
+                    .bg(rgb(theme.pane_focus_stripe)),
             )
             .child(self.floating_grip(&slot, theme, cx));
         Some(

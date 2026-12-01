@@ -158,7 +158,7 @@ impl Shell {
         let svg = cx.svg_renderer();
         let task = cx.background_executor().spawn(async move {
             let format = media::format(&bytes, kind)?;
-            let size = media::check_size(&bytes, kind)?;
+            let size = media::check_size(&bytes, kind, media::MAX_PIXELS)?;
             let source = gpui::Image::from_bytes(format, bytes);
             let image = source
                 .to_image_data(svg)
@@ -173,6 +173,9 @@ impl Shell {
                     let frame = image.size(0);
                     let side = |pixels: gpui::DevicePixels| u32::try_from(pixels.0).unwrap_or(0);
                     // An SVG has no header size: gpui drew it at twice its own size.
+                    // ponytail: gpui caps that raster at 8192 px, so an SVG over 4096 px is
+                    // sized wrong; the parsed tree has the exact size, but `ParsedSvg` hides it
+                    // and reading it needs a direct `usvg` dependency.
                     let (width, height) =
                         size.unwrap_or_else(|| (side(frame.width) / 2, side(frame.height) / 2));
                     let pixels: u64 = (0..image.frame_count())
@@ -245,7 +248,10 @@ impl Shell {
                     pane.view = media::View::default();
                     pane.size = Some(size);
                 }
-                pane.stale_svg = pane.svg.is_some();
+                // The sharper render is of the old bytes.
+                if let Some((_, old)) = pane.svg.take() {
+                    cx.drop_image(old, Some(window));
+                }
             }
             self.sharpen_svg(&slot, window, cx);
         }
