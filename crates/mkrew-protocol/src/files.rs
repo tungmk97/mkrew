@@ -494,6 +494,35 @@ pub struct FsContent {
     pub index_text: Option<String>,
 }
 
+/// Largest `len` of one `fs.read_bytes` (8 MiB: about 10.7 MiB of base64, under the 16 MiB
+/// frame cap).
+pub const FS_READ_BYTES_MAX: u32 = 8 * 1024 * 1024;
+
+/// `fs.read_bytes` (ADR 0122): `len` bytes of a project (or task worktree) file from `offset`,
+/// for media previews (SPEC §12A). Same path rules as `fs.read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsReadBytesParams {
+    pub project_id: Ulid,
+    #[serde(default)]
+    pub worktree_task_id: Option<Ulid>,
+    pub path: String,
+    pub offset: u64,
+    /// At most [`FS_READ_BYTES_MAX`]; `0` asks only for `size` and `version`.
+    pub len: u32,
+}
+
+/// `fs.read_bytes` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsBytes {
+    /// The bytes read (fewer than asked at the end of the file), base64 on the wire.
+    #[serde(with = "crate::message::base64_bytes")]
+    pub data: Vec<u8>,
+    /// The file's size in bytes.
+    pub size: u64,
+    /// The file's size and modification time: another value means the file changed.
+    pub version: String,
+}
+
 /// `fs.write` (ADR 0028): replaces the text of an existing file of the project (or task
 /// worktree) if it still has the version that was read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -855,6 +884,13 @@ mod tests {
                 path: "src/a.rs".into(),
                 index_text: true,
             }),
+            Request::FsReadBytes(FsReadBytesParams {
+                project_id,
+                worktree_task_id: wt,
+                path: "img/a.png".into(),
+                offset: 8,
+                len: 16,
+            }),
             Request::FsWrite(FsWriteParams {
                 project_id,
                 worktree_task_id: wt,
@@ -905,6 +941,7 @@ mod tests {
             "git.push",
             "fs.list",
             "fs.read",
+            "fs.read_bytes",
             "fs.write",
             "fs.find",
             "fs.search",

@@ -10,8 +10,9 @@ use std::sync::atomic::AtomicU64;
 
 use mkrew_core::notes::{self, NotesFolder};
 use mkrew_protocol::{
-    ErrorCode, FsCreateParams, FsCreated, FsFindParams, FsIgnoreParams, FsListParams,
-    FsNewNoteParams, FsReadParams, FsSearchParams, FsWriteParams, Outcome,
+    ErrorCode, FS_READ_BYTES_MAX, FsCreateParams, FsCreated, FsFindParams, FsIgnoreParams,
+    FsListParams, FsNewNoteParams, FsReadBytesParams, FsReadParams, FsSearchParams, FsWriteParams,
+    Outcome,
 };
 use ulid::Ulid;
 
@@ -131,6 +132,33 @@ impl Daemon {
             Ok(Ok(content)) => ok(&content),
             Ok(Err(e)) => read_error(target.project.id, &shown, e),
             Err(e) => Outcome::error(ErrorCode::Internal, format!("fs.read failed: {e}")),
+        }
+    }
+
+    /// `fs.read_bytes` (ADR 0122): the same path checks as `fs.read`; `len` is capped.
+    pub(super) async fn fs_read_bytes(&self, params: FsReadBytesParams) -> Outcome {
+        if params.len > FS_READ_BYTES_MAX {
+            return Outcome::error(
+                ErrorCode::InvalidRequest,
+                format!(
+                    "fs.read_bytes: len {} is over {FS_READ_BYTES_MAX}",
+                    params.len
+                ),
+            );
+        }
+        let (path, file, target) = match self
+            .file_target(params.project_id, params.worktree_task_id, &params.path)
+            .await
+        {
+            Ok(found) => found,
+            Err(outcome) => return outcome,
+        };
+        let (offset, len) = (params.offset, params.len);
+        let read = tokio::task::spawn_blocking(move || files::read_bytes(&file, offset, len)).await;
+        match read {
+            Ok(Ok(bytes)) => ok(&bytes),
+            Ok(Err(e)) => read_error(target.project.id, &path, e),
+            Err(e) => Outcome::error(ErrorCode::Internal, format!("fs.read_bytes failed: {e}")),
         }
     }
 

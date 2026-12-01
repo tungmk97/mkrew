@@ -1,4 +1,5 @@
 use super::*;
+use crate::files::{FS_READ_BYTES_MAX, FsBytes};
 use serde_json::json;
 
 /// A stored `project.color` must keep passing the daemon's check after the palette grew.
@@ -1178,6 +1179,20 @@ fn daemon_status_carries_the_phone_access_state() {
     });
     let decoded: DaemonStatusResult = serde_json::from_value(old).unwrap();
     assert_eq!(decoded.web, WebStatus::default());
+}
+
+#[test]
+fn read_bytes_carries_base64_data() {
+    let bytes = FsBytes {
+        data: b"hi".to_vec(),
+        size: 2,
+        version: "2-7".into(),
+    };
+    let value = serde_json::to_value(&bytes).unwrap();
+    assert_eq!(value, json!({"data": "aGk=", "size": 2, "version": "2-7"}));
+    assert_eq!(serde_json::from_value::<FsBytes>(value).unwrap(), bytes);
+    assert_eq!(FS_READ_BYTES_MAX, 8 * 1024 * 1024);
+    assert_eq!(crate::PROTOCOL_VERSION, 65);
 }
 
 #[test]

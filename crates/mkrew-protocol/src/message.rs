@@ -18,10 +18,10 @@ use ulid::Ulid;
 
 use crate::files::{
     AiGenerateParams, AiGeneratedEvent, FsCreateParams, FsFindParams, FsIgnoreParams, FsListParams,
-    FsNewNoteParams, FsReadParams, FsSearchParams, FsWriteParams, GitBranchesParams,
-    GitChangedEvent, GitCheckoutParams, GitCommitParams, GitDiffParams, GitDiscardParams,
-    GitLogParams, GitRemoteParams, GitSetBaseParams, GitSetViewedParams, GitShowParams,
-    GitStageParams, GitStatusParams, ProjectRef, WatchReleaseParams,
+    FsNewNoteParams, FsReadBytesParams, FsReadParams, FsSearchParams, FsWriteParams,
+    GitBranchesParams, GitChangedEvent, GitCheckoutParams, GitCommitParams, GitDiffParams,
+    GitDiscardParams, GitLogParams, GitRemoteParams, GitSetBaseParams, GitSetViewedParams,
+    GitShowParams, GitStageParams, GitStatusParams, ProjectRef, WatchReleaseParams,
 };
 
 /// One JSON frame.
@@ -268,6 +268,9 @@ pub enum Request {
     /// Returns [`FsContent`].
     #[serde(rename = "fs.read")]
     FsRead(FsReadParams),
+    /// Returns [`FsBytes`] (ADR 0122).
+    #[serde(rename = "fs.read_bytes")]
+    FsReadBytes(FsReadBytesParams),
     /// Returns [`FsWritten`] (ADR 0028).
     #[serde(rename = "fs.write")]
     FsWrite(FsWriteParams),
@@ -2135,7 +2138,7 @@ pub struct TspEventParams {
     pub event: serde_json::Value,
 }
 
-mod base64_bytes {
+pub(crate) mod base64_bytes {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde::{Deserialize, Deserializer, Serializer};

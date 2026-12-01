@@ -16,30 +16,30 @@ use mkrew_protocol::{
     AttachmentSaveParams, AttachmentSaveResult, Branch, ClientKind, CommentContext,
     CommentCreateParams, CommentId, CommentListParams, CommentRef, CommentReplyParams,
     CommentSendParams, CommentStatus, Commit, CommitDetail, DaemonStatusResult, DocChangedEvent,
-    DocComment, DocContent, DocFile, DocListParams, DocReadParams, ErrorCode, Event, FileDiff,
-    Frame, FrameDecoder, FsContent, FsCreateParams, FsCreated, FsEntry, FsFindParams,
-    FsIgnoreParams, FsListParams, FsMatch, FsNewNoteParams, FsReadParams, FsSearchParams,
-    FsSearchResult, FsWriteParams, FsWritten, GitBranchesParams, GitChangedEvent,
-    GitCheckoutParams, GitCommitParams, GitCommitResult, GitDiffParams, GitDiscardParams,
-    GitLogParams, GitMarker, GitMode, GitRemoteParams, GitSetBaseParams, GitSetViewedParams,
-    GitShowParams, GitStageParams, GitStatus, GitStatusParams, HelloParams, HelloResult,
-    HookReportParams, HunkTarget, Message, Outcome, PROTOCOL_VERSION, PlanItem, PortRow,
-    PortStopParams, Project, ProjectAddParams, ProjectCloneParams, ProjectClonedEvent, ProjectRef,
-    ProjectUpdateParams, QueuedSend, RemoveWorktreeResult, Request, ResponseError, RunCommand,
-    RunStartParams, RunStarted, RunStopParams, ScreenSnapshot, Session, SessionAttachResult,
-    SessionExitedEvent, SessionFiles, SessionFilesParams, SessionHistory, SessionInputParams,
-    SessionKillParams, SessionKind, SessionLinkPlanParams, SessionListParams, SessionLogTail,
-    SessionLogTailParams, SessionMoveParams, SessionPinParams, SessionPlanEvent, SessionPortsEvent,
-    SessionQueueEvent, SessionReadParams, SessionReadResult, SessionRef, SessionRelaunchParams,
-    SessionRenameParams, SessionResizeParams, SessionResumeParams, SessionSendParams,
-    SessionSendResult, SessionSetColorParams, SessionSpawnParams, SessionSpawnResult, SessionState,
-    SessionTranscript, SessionTranscriptParams, SessionUnqueueParams, SessionUsageEvent,
-    SessionWaitParams, SessionWaitResult, StateSource, TabCreateParams, TabListParams,
-    TabMoveParams, TabPinParams, TabRef, TabRenameParams, TabSetLayoutParams, Task,
-    TaskConfirmParams, TaskCreateParams, TaskDeletedEvent, TaskFanoutParams, TaskListParams,
-    TaskMergeResult, TaskMoveParams, TaskRef, TaskRunParams, TaskStatus, TaskUndoParams,
-    TaskUpdateParams, TerminalTab, Turn, TurnRef, TurnRestoreParams, UndoPreview, ViewedFile,
-    WORKSPACE_COLORS, encode,
+    DocComment, DocContent, DocFile, DocListParams, DocReadParams, ErrorCode, Event,
+    FS_READ_BYTES_MAX, FileDiff, Frame, FrameDecoder, FsBytes, FsContent, FsCreateParams,
+    FsCreated, FsEntry, FsFindParams, FsIgnoreParams, FsListParams, FsMatch, FsNewNoteParams,
+    FsReadBytesParams, FsReadParams, FsSearchParams, FsSearchResult, FsWriteParams, FsWritten,
+    GitBranchesParams, GitChangedEvent, GitCheckoutParams, GitCommitParams, GitCommitResult,
+    GitDiffParams, GitDiscardParams, GitLogParams, GitMarker, GitMode, GitRemoteParams,
+    GitSetBaseParams, GitSetViewedParams, GitShowParams, GitStageParams, GitStatus,
+    GitStatusParams, HelloParams, HelloResult, HookReportParams, HunkTarget, Message, Outcome,
+    PROTOCOL_VERSION, PlanItem, PortRow, PortStopParams, Project, ProjectAddParams,
+    ProjectCloneParams, ProjectClonedEvent, ProjectRef, ProjectUpdateParams, QueuedSend,
+    RemoveWorktreeResult, Request, ResponseError, RunCommand, RunStartParams, RunStarted,
+    RunStopParams, ScreenSnapshot, Session, SessionAttachResult, SessionExitedEvent, SessionFiles,
+    SessionFilesParams, SessionHistory, SessionInputParams, SessionKillParams, SessionKind,
+    SessionLinkPlanParams, SessionListParams, SessionLogTail, SessionLogTailParams,
+    SessionMoveParams, SessionPinParams, SessionPlanEvent, SessionPortsEvent, SessionQueueEvent,
+    SessionReadParams, SessionReadResult, SessionRef, SessionRelaunchParams, SessionRenameParams,
+    SessionResizeParams, SessionResumeParams, SessionSendParams, SessionSendResult,
+    SessionSetColorParams, SessionSpawnParams, SessionSpawnResult, SessionState, SessionTranscript,
+    SessionTranscriptParams, SessionUnqueueParams, SessionUsageEvent, SessionWaitParams,
+    SessionWaitResult, StateSource, TabCreateParams, TabListParams, TabMoveParams, TabPinParams,
+    TabRef, TabRenameParams, TabSetLayoutParams, Task, TaskConfirmParams, TaskCreateParams,
+    TaskDeletedEvent, TaskFanoutParams, TaskListParams, TaskMergeResult, TaskMoveParams, TaskRef,
+    TaskRunParams, TaskStatus, TaskUndoParams, TaskUpdateParams, TerminalTab, Turn, TurnRef,
+    TurnRestoreParams, UndoPreview, ViewedFile, WORKSPACE_COLORS, encode,
 };
 use mkrew_store::Store;
 use serde_json::{Value, json};
@@ -49,6 +49,7 @@ mod basics;
 mod comments;
 mod docs;
 mod fs_ai;
+mod fs_bytes;
 mod git;
 mod io;
 mod limits;

@@ -475,6 +475,7 @@ impl Daemon {
             Request::GitPush(params) => (self.git_remote(params, true).await, After::Continue),
             Request::FsList(params) => (self.fs_list(params).await, After::Continue),
             Request::FsRead(params) => (self.fs_read(params).await, After::Continue),
+            Request::FsReadBytes(params) => (self.fs_read_bytes(params).await, After::Continue),
             Request::FsWrite(params) => (self.fs_write(params).await, After::Continue),
             Request::FsCreate(params) => (self.fs_create(params).await, After::Continue),
             Request::FsNewNote(params) => (self.fs_new_note(params).await, After::Continue),

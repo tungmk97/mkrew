@@ -4,11 +4,13 @@
 //! Blocking; the server runs them in `spawn_blocking`.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mkrew_protocol::{ChangeKind, FsContent, FsEntry, FsMatch, FsWritten, GitMarker, GitStatus};
+use mkrew_protocol::{
+    ChangeKind, FsBytes, FsContent, FsEntry, FsMatch, FsWritten, GitMarker, GitStatus,
+};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ulid::Ulid;
@@ -362,6 +364,29 @@ pub fn read(file: &Path, path: String) -> Result<FsContent, ReadError> {
     })
 }
 
+/// `fs.read_bytes` of `file` (ADR 0122): `len` bytes from `offset` (fewer at the end, none
+/// past it), its size and a version that changes with its size or modification time.
+pub fn read_bytes(file: &Path, offset: u64, len: u32) -> Result<FsBytes, ReadError> {
+    let meta = existing_file(file)?;
+    let size = meta.len();
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let mut data = Vec::new();
+    if offset < size && len > 0 {
+        let mut opened = std::fs::File::open(file)?;
+        opened.seek(SeekFrom::Start(offset))?;
+        opened.take(u64::from(len)).read_to_end(&mut data)?;
+    }
+    Ok(FsBytes {
+        data,
+        size,
+        version: format!("{size}-{modified}"),
+    })
+}
+
 /// `fs.write` of `file` (ADR 0028): replaces its text with `content` if its bytes still hash
 /// to `expected_hash`; otherwise nothing is written and the disk's hash comes back.
 // ponytail: written in place (keeps permissions, symlinks and hard links), not crash-atomic,
@@ -513,6 +538,31 @@ mod tests {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, content).unwrap();
+    }
+
+    #[test]
+    fn read_bytes_slices_the_file_and_versions_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "a.bin", b"0123456789");
+        let file = root.join("a.bin");
+
+        let head = read_bytes(&file, 0, 4).unwrap();
+        assert_eq!((head.data.as_slice(), head.size), (&b"0123"[..], 10));
+        let tail = read_bytes(&file, 8, 4).unwrap();
+        assert_eq!(tail.data, b"89");
+        let end = read_bytes(&file, 10, 4).unwrap();
+        assert!(end.data.is_empty());
+        let stat = read_bytes(&file, 0, 0).unwrap();
+        assert!(stat.data.is_empty());
+        assert_eq!(stat.version, head.version);
+
+        write(root, "a.bin", b"0123456789ab");
+        assert_ne!(read_bytes(&file, 0, 0).unwrap().version, head.version);
+        assert!(matches!(
+            read_bytes(&root.join("gone.bin"), 0, 4),
+            Err(ReadError::NotFound)
+        ));
     }
 
     fn changed(path: &str, kind: ChangeKind) -> ChangedFile {
