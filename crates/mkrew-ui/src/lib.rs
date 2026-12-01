@@ -69,6 +69,7 @@ pub mod limits;
 pub mod machine_notify;
 pub mod machines;
 pub mod markdown;
+pub mod media;
 pub mod menu;
 pub mod mk_install;
 pub mod palette;
