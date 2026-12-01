@@ -77,6 +77,11 @@ struct MediaTip {
 
 impl Render for MediaTip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // A card gpui had already queued (the click came within its delay) must not draw
+        // over the preview that the click opened: the preview hides the row, gpui does not know.
+        if (self.shell.upgrade()).is_some_and(|shell| shell.read(cx).floating.is_some()) {
+            return div().into_any_element();
+        }
         let theme = cx.theme();
         let state =
             (self.shell.upgrade()).and_then(|shell| shell.read(cx).media.state(&self.key).cloned());
@@ -127,5 +132,6 @@ impl Render for MediaTip {
             .children(picture)
             .child(line)
             .children(self.git.clone().map(|git| meta(git.to_string())))
+            .into_any_element()
     }
 }
