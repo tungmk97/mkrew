@@ -212,8 +212,9 @@ impl Shell {
                 div()
                     .absolute()
                     .top_0()
-                    .left_0()
-                    .right_0()
+                    // Only the straight part of the top edge: the corners are round.
+                    .left(px(radius::PANEL))
+                    .right(px(radius::PANEL))
                     .h(px(theme::PANE_ACCENT_WIDTH))
                     .bg(rgb(theme.accent)),
             )

@@ -226,6 +226,10 @@ impl Shell {
             .overflow_hidden()
             .font_family(theme.ui_font_family.clone())
             .bg(rgb(theme.surface))
+            // The floating panel is round: its body follows the inside of the border.
+            .when(floating, |el| {
+                el.rounded(px(radius::PANEL - theme::BORDER_WIDTH))
+            })
             .when_some(pane, |el, pane| el.track_focus(&pane.focus))
             .child(self.media_header(&slot, ready, pane, window, theme, cx))
             .child(body)
@@ -263,8 +267,12 @@ impl Shell {
         div()
             .flex_none()
             .flex()
+            // A narrow pane puts the actions on a second row instead of cutting them off.
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(px(space::S))
+            .gap_y(px(space::XS))
             .px(px(space::L))
             .py(px(space::S))
             .child(self.file_title(slot.project_id, &slot.file, theme))
