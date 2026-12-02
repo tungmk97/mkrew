@@ -1,7 +1,7 @@
 # Database pane (part 1: core, SQLite and PostgreSQL) - Design
 
 - Date: 2026-12-02
-- Status: design approved by the user in chat (2026-12-02), section by section; written spec waiting for review.
+- Status: approved by the user (2026-12-02). Plan: `docs/superpowers/plans/2026-12-02-db-pane.md`.
 - ADR: 0123 (free at the time of writing; re-check `docs/decisions/` when the plan starts).
 - Protocol: 65 -> 66 (`db.*` requests, `Leaf::Db`). Migration: 0024 (`db_connection`, `db_pane`).
 - SPEC sections to update with the implementation: new §20N (Database pane), §5 (store), §7 (protocol), §10 (`+` row), §13 (new commands), §14 (new tokens, if any).
@@ -319,5 +319,22 @@ Final checks through Git Bash: `cargo fmt --check`, `cargo clippy --workspace --
 - Database access for agents or the CLI (`mk db`).
 - Opening a `.db` file from the Files tree.
 - Multi-column sort, display formats, conditional formats, plots, the cell sheet with hex / JSON / image editors, Pragmas.
+- Certificate verification (`verify-ca`, `verify-full`).
 - Saving pending edits across an app restart.
 - Keyring on Linux.
+
+## 12. Planning amendments (2026-12-02)
+
+Found while writing the plan from the code; they refine sections 5 to 9.
+
+- The five long requests (`db.test`, `db.tables`, `db.page`, `db.query`, `db.write`) run beside the connection's read loop, like `fs.search` (`server.rs`): the daemon reads requests one at a time, so an awaited query would block terminal input and `db.cancel` could never reach it.
+- `Engine` is an enum over the two engines instead of a trait object; the conformance suite runs against it.
+- `Cell` gains `Long(String)`: a text value over 16 KiB arrives as its head and is read-only in the grid.
+- A reply stops adding rows past 8 MiB of cell text and sets `truncated` (frames are capped at 16 MiB).
+- New request `db.pane {pane}` returns the pane's saved state (default when none); `db.pane_save` carries the connection id with the pane id.
+- Every pane request carries both the pane id and the connection id, so a daemon restart needs no handshake.
+- `prefer` and `require` keep libpq's meaning: `require` encrypts and does not verify the certificate.
+- Page and count timeouts use a timer plus cancel instead of `statement_timeout`, so Execute stays unlimited.
+- PostgreSQL Execute runs each statement on its own (split by `mkrew-core::db`), so each autocommits and one failure stops the rest without undoing earlier ones.
+- Error codes: missing secret `not_found`, missing SQLite file `invalid_request`, connect failure `invalid_state`, page timeout `timeout`, a cancelled job `invalid_state` with `cancelled`.
+- The UI loads every project's connections with one `db.list` after connecting and after each save or remove; the palette's "Database: Open <name>" entries read that list.
