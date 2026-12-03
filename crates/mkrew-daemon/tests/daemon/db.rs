@@ -8,6 +8,7 @@ use mkrew_protocol::{
     DbTableRef, DbTablesParams, DbTarget, DbWriteParams, DbWriteReply,
 };
 use serde::de::DeserializeOwned;
+use std::collections::HashSet;
 
 use super::*;
 
@@ -262,21 +263,35 @@ fn stop_cancels_a_slow_query_while_other_requests_answer() {
     let projects: Vec<Project> = outcome.into_result().unwrap();
     assert_eq!(projects.len(), 1);
 
-    // The cancel reply and the query's reply may pass each other.
-    let cancel_id = client.send(Request::DbCancel(DbCancelParams { pane: target.pane }));
-    let mut replies = HashMap::new();
-    while replies.len() < 2 {
-        let (id, outcome) = client.response();
-        replies.insert(id, outcome);
+    // A cancel that lands before the query starts does nothing, so repeat it until the query
+    // answers. Cancel replies come at once, so every read below is bounded by the query itself
+    // (finite) and the deadline.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut cancels = HashSet::new();
+    let mut query_reply = None;
+    while query_reply.is_none() {
+        assert!(Instant::now() < deadline, "the query was never cancelled");
+        cancels.insert(client.send(Request::DbCancel(DbCancelParams { pane: target.pane })));
+        // Cancel replies and the query's reply may pass each other.
+        while query_reply.is_none() && !cancels.is_empty() {
+            let (id, outcome) = client.response();
+            if id == query_id {
+                query_reply = Some(outcome);
+            } else {
+                assert!(cancels.remove(&id), "unexpected reply {id}");
+                outcome.into_result::<()>().unwrap();
+            }
+        }
+        if query_reply.is_none() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
-    assert!(
-        replies
-            .remove(&cancel_id)
-            .unwrap()
-            .into_result::<()>()
-            .is_ok()
-    );
-    match replies.remove(&query_id).unwrap() {
+    while !cancels.is_empty() {
+        let (id, outcome) = client.response();
+        assert!(cancels.remove(&id), "unexpected reply {id}");
+        outcome.into_result::<()>().unwrap();
+    }
+    match query_reply.unwrap() {
         Outcome::Error(body) => {
             assert_eq!(body.code, ErrorCode::InvalidState);
             assert_eq!(body.message, "cancelled");

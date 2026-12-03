@@ -83,13 +83,14 @@ fn validate(c: &DbConnection, keyring_available: bool) -> Result<(), String> {
 }
 
 /// Brings the keyring in line with a saved connection; returns whether a password is stored.
+/// Only a non-SQLite connection on the keyring stores one.
 fn keyring_after_save(
     secrets: &dyn SecretStore,
-    id: Ulid,
-    keyring: bool,
+    saved: &DbConnection,
     password: Option<&Secret>,
 ) -> Result<bool, DbError> {
-    if !keyring {
+    let id = saved.id;
+    if saved.secret != DbSecret::Keyring || saved.kind == DbKind::Sqlite {
         // A connection that stopped using the keyring leaves no entry behind.
         if let Err(e) = secrets.delete(id) {
             tracing::warn!(%id, "keyring entry not deleted: {e}");
@@ -120,14 +121,14 @@ async fn engine_of(
 async fn tables_of(
     hub: &DbHub,
     target: DbTarget,
-    engine: &Engine,
+    engine: &Arc<Engine>,
     refresh: bool,
 ) -> Result<Arc<Vec<DbTable>>, DbError> {
     if !refresh && let Some(tables) = hub.cached_tables(target.pane) {
         return Ok(tables);
     }
     let tables = Arc::new(engine.tables().await?);
-    hub.set_tables(target.pane, Arc::clone(&tables));
+    hub.set_tables(target.pane, engine, Arc::clone(&tables));
     Ok(tables)
 }
 
@@ -295,7 +296,13 @@ impl Daemon {
         let filled = tokio::task::spawn_blocking(move || {
             for c in &mut connections {
                 c.has_password = c.secret == DbSecret::Keyring
-                    && hub.secrets().get(c.id).ok().flatten().is_some();
+                    && match hub.secrets().get(c.id) {
+                        Ok(password) => password.is_some(),
+                        Err(e) => {
+                            tracing::warn!(id = %c.id, "keyring read failed: {e}");
+                            false
+                        }
+                    };
             }
             connections
         })
@@ -325,9 +332,9 @@ impl Daemon {
         // Panes on this connection reconnect with the new settings.
         self.db.close_connection(saved.id);
         let hub = Arc::clone(&self.db);
-        let (id, keyring) = (saved.id, saved.secret == DbSecret::Keyring);
+        let stored_for = saved.clone();
         let stored = tokio::task::spawn_blocking(move || {
-            keyring_after_save(hub.secrets(), id, keyring, password.as_ref())
+            keyring_after_save(hub.secrets(), &stored_for, password.as_ref())
         })
         .await;
         match stored {
@@ -391,10 +398,10 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::{DbConnection, DbKind, DbSecret, DbSsl};
+    use mkrew_protocol::{DbConnection, DbKind, DbSecret, DbSsl, Secret};
     use ulid::Ulid;
 
-    use super::validate;
+    use super::{keyring_after_save, validate};
 
     fn connection() -> DbConnection {
         DbConnection {
@@ -459,16 +466,39 @@ mod tests {
         assert_eq!(validate(&c, true), Ok(()));
 
         // The env file stays inside the project folder.
-        for bad in ["../x.env", "/etc/x.env", "a/../../x.env", "C:\\x.env"] {
+        for bad in ["../x.env", "/etc/x.env", "/x.env", "a/../../x.env"] {
             c.env_file = Some(bad.into());
             assert!(
                 validate(&c, true).unwrap_err().contains("env file"),
                 "{bad}"
             );
         }
+        // A drive path is absolute on Windows only; on Unix it is one odd file name.
+        #[cfg(windows)]
+        {
+            c.env_file = Some("C:\\x.env".into());
+            assert!(validate(&c, true).unwrap_err().contains("env file"));
+        }
         for good in ["", ".env", "config/.env"] {
             c.env_file = Some(good.into());
             assert_eq!(validate(&c, true), Ok(()), "{good:?}");
         }
+    }
+
+    #[test]
+    fn a_sqlite_connection_never_stores_a_password() {
+        use crate::db::secret::{MemoryStore, SecretStore};
+        let store = MemoryStore::default();
+        let password = Secret("hunter2".into());
+        let mut c = connection();
+        c.secret = DbSecret::Keyring;
+
+        c.kind = DbKind::Sqlite;
+        assert!(!keyring_after_save(&store, &c, Some(&password)).unwrap());
+        assert!(store.get(c.id).unwrap().is_none());
+
+        c.kind = DbKind::Postgres;
+        assert!(keyring_after_save(&store, &c, Some(&password)).unwrap());
+        assert!(store.get(c.id).unwrap().is_some());
     }
 }

@@ -2,6 +2,7 @@
 //! closed with the pane.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mkrew_protocol::{DbTable, DbTarget};
@@ -28,6 +29,8 @@ impl PaneConn {
 pub struct DbHub {
     panes: Mutex<HashMap<Ulid, Arc<PaneConn>>>,
     secrets: Arc<dyn SecretStore>,
+    /// Bumped by every close, so a connect that raced a close does not install a stale engine.
+    closes: AtomicU64,
 }
 
 impl DbHub {
@@ -35,6 +38,7 @@ impl DbHub {
         DbHub {
             panes: Mutex::new(HashMap::new()),
             secrets,
+            closes: AtomicU64::new(0),
         }
     }
 
@@ -63,24 +67,33 @@ impl DbHub {
         if let Some(pane) = self.live(target) {
             return Ok(Arc::clone(&pane.engine));
         }
+        let epoch = self.closes.load(Ordering::SeqCst);
         let engine = Arc::new(Engine::connect(resolved()?).await?);
+        Ok(self.install(target, engine, epoch))
+    }
+
+    /// Keeps `engine` as the pane's, unless a live one got in first or a close happened since
+    /// `epoch` (the caller still answers its request with `engine`, but the hub drops it).
+    fn install(&self, target: DbTarget, engine: Arc<Engine>, epoch: u64) -> Arc<Engine> {
         let mut panes = self.panes();
         // Two requests of one pane can both connect; the first one in wins.
         if let Some(existing) = panes.get(&target.pane)
             && existing.connection == target.connection
             && !existing.engine.closed()
         {
-            return Ok(Arc::clone(&existing.engine));
+            return Arc::clone(&existing.engine);
         }
-        panes.insert(
-            target.pane,
-            Arc::new(PaneConn {
-                connection: target.connection,
-                engine: Arc::clone(&engine),
-                tables: Mutex::new(None),
-            }),
-        );
-        Ok(engine)
+        if self.closes.load(Ordering::SeqCst) == epoch {
+            panes.insert(
+                target.pane,
+                Arc::new(PaneConn {
+                    connection: target.connection,
+                    engine: Arc::clone(&engine),
+                    tables: Mutex::new(None),
+                }),
+            );
+        }
+        engine
     }
 
     /// The tables the pane read last, if it read any.
@@ -89,9 +102,12 @@ impl DbHub {
         found.tables().clone()
     }
 
-    pub fn set_tables(&self, pane: Ulid, tables: Arc<Vec<DbTable>>) {
+    /// Stores the tables `engine` read, unless the pane has since moved to another engine.
+    pub fn set_tables(&self, pane: Ulid, engine: &Arc<Engine>, tables: Arc<Vec<DbTable>>) {
         let found = self.panes().get(&pane).map(Arc::clone);
-        if let Some(found) = found {
+        if let Some(found) = found
+            && Arc::ptr_eq(&found.engine, engine)
+        {
             *found.tables() = Some(tables);
         }
     }
@@ -106,6 +122,7 @@ impl DbHub {
 
     /// Closes the pane's engine, stopping what it runs.
     pub fn close(&self, pane: Ulid) {
+        self.closes.fetch_add(1, Ordering::SeqCst);
         let removed = self.panes().remove(&pane);
         if let Some(removed) = removed {
             removed.engine.cancel();
@@ -114,6 +131,7 @@ impl DbHub {
 
     /// Closes every pane on `connection` (it was edited or removed).
     pub fn close_connection(&self, connection: Ulid) {
+        self.closes.fetch_add(1, Ordering::SeqCst);
         let removed: Vec<Arc<PaneConn>> = {
             let mut panes = self.panes();
             let ids: Vec<Ulid> = panes
@@ -184,7 +202,7 @@ mod tests {
         );
 
         // Closing the pane drops its engine and its table cache.
-        hub.set_tables(one.pane, Arc::new(Vec::new()));
+        hub.set_tables(one.pane, &a, Arc::new(Vec::new()));
         assert!(hub.cached_tables(one.pane).is_some());
         hub.close(one.pane);
         assert!(hub.cached_tables(one.pane).is_none());
@@ -217,6 +235,67 @@ mod tests {
             &kept,
             &hub.engine(moved, resolved).await.unwrap()
         ));
+    }
+
+    async fn sqlite_engine(path: &std::path::Path) -> Arc<crate::db::engine::Engine> {
+        let resolved = Resolved::Sqlite {
+            path: path.to_owned(),
+            read_only: false,
+        };
+        Arc::new(crate::db::engine::Engine::connect(resolved).await.unwrap())
+    }
+
+    /// A close that lands while the engine connects: the request still gets its engine, the
+    /// hub keeps none.
+    #[tokio::test]
+    async fn a_close_during_connect_leaves_no_engine_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sqlite_file(dir.path());
+        let hub = DbHub::new(Arc::new(MemoryStore::default()));
+        let target = DbTarget {
+            pane: Ulid::new(),
+            connection: Ulid::new(),
+        };
+
+        for close in [
+            (|hub: &DbHub, t: DbTarget| hub.close(t.pane)) as fn(&DbHub, DbTarget),
+            |hub, t| hub.close_connection(t.connection),
+        ] {
+            let epoch = hub.closes.load(Ordering::SeqCst);
+            let engine = sqlite_engine(&path).await;
+            close(&hub, target);
+            let answered = hub.install(target, Arc::clone(&engine), epoch);
+            assert!(Arc::ptr_eq(&answered, &engine), "the request still answers");
+            assert!(hub.live(target).is_none(), "but the hub keeps nothing");
+        }
+
+        let epoch = hub.closes.load(Ordering::SeqCst);
+        let engine = sqlite_engine(&path).await;
+        hub.install(target, Arc::clone(&engine), epoch);
+        assert!(hub.live(target).is_some(), "without a close it is kept");
+    }
+
+    /// A slow `db.tables` on a replaced engine must not fill the new engine's cache.
+    #[tokio::test]
+    async fn tables_of_an_old_engine_are_not_cached_for_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sqlite_file(dir.path());
+        let hub = DbHub::new(Arc::new(MemoryStore::default()));
+        let target = DbTarget {
+            pane: Ulid::new(),
+            connection: Ulid::new(),
+        };
+        let old = sqlite_engine(&path).await;
+        hub.install(target, Arc::clone(&old), 0);
+        hub.close(target.pane);
+        let new = sqlite_engine(&path).await;
+        let epoch = hub.closes.load(Ordering::SeqCst);
+        hub.install(target, Arc::clone(&new), epoch);
+
+        hub.set_tables(target.pane, &old, Arc::new(Vec::new()));
+        assert!(hub.cached_tables(target.pane).is_none());
+        hub.set_tables(target.pane, &new, Arc::new(Vec::new()));
+        assert!(hub.cached_tables(target.pane).is_some());
     }
 
     #[tokio::test]
