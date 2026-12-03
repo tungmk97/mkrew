@@ -312,7 +312,7 @@ impl Shell {
 
     /// Tells the daemon to close pane `id`'s connection; `forget` also deletes its saved state.
     /// Fire and forget: a failure is only logged.
-    fn send_db_close(&self, id: Ulid, forget: bool, cx: &App) {
+    pub(crate) fn send_db_close(&self, id: Ulid, forget: bool, cx: &App) {
         let Some(connection) = &self.connection else {
             return;
         };

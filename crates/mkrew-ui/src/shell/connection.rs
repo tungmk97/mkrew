@@ -981,7 +981,14 @@ impl Shell {
                         // daemon no longer lists cannot be saved anywhere.
                         if kept.is_some() {
                             shell.files.retain(|id, _| known(id));
-                            shell.dbs.retain(|_, ui| known(&ui.project));
+                            let dropped: Vec<Ulid> = (shell.dbs.iter())
+                                .filter(|(_, ui)| !known(&ui.project))
+                                .map(|(id, _)| *id)
+                                .collect();
+                            for id in dropped {
+                                shell.dbs.remove(&id);
+                                shell.send_db_close(id, false, cx);
+                            }
                             shell.documents.retain(|id, _| known(id));
                             shell.doc_views.retain(|(id, _), _| known(id));
                             shell.docs.retain(|id, _| known(id));
