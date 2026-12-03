@@ -1,6 +1,7 @@
 //! The Database pane's backend (ADR 0123): connection resolution, secrets and the engines.
 
 pub mod engine;
+mod hub;
 pub mod postgres;
 pub mod secret;
 pub mod sqlite;
@@ -14,6 +15,7 @@ use mkrew_protocol::{DbConnection, DbKind, DbSecret, DbSsl, ErrorCode, Secret};
 use tokio_postgres::Config;
 use tokio_postgres::config::SslMode;
 
+pub use hub::DbHub;
 use secret::SecretStore;
 
 /// Why a database request failed. The message is user copy: it never holds a secret.

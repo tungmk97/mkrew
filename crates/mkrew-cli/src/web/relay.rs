@@ -287,6 +287,9 @@ pub fn daemon_request(text: &str) -> FromBrowser {
             request: Request::SessionResize(_),
             ..
         }) => refuse("the web client never resizes a session".into()),
+        Ok(Message::Request { request, .. }) if request.is_db() => {
+            refuse("the web client has no database pane".into())
+        }
         Ok(message @ Message::Request { .. }) => {
             let tail = match &message {
                 Message::Request {
@@ -544,6 +547,35 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(&json_with_ansi(&event).unwrap()).unwrap();
         assert_eq!(value, serde_json::to_value(&event).unwrap());
+    }
+
+    #[test]
+    fn database_requests_never_reach_the_daemon_from_the_phone() {
+        let (pane, connection) = (Ulid::new(), Ulid::new());
+        let requests = [
+            format!(
+                r#"{{"type":"request","id":11,"method":"db.query","params":{{"pane":"{pane}","connection":"{connection}","sql":"select 1"}}}}"#
+            ),
+            r#"{"type":"request","id":12,"method":"db.list","params":{}}"#.to_owned(),
+            format!(
+                r#"{{"type":"request","id":13,"method":"db.cancel","params":{{"pane":"{pane}"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"request","id":14,"method":"db.close","params":{{"pane":"{pane}"}}}}"#
+            ),
+        ];
+        for (text, id) in requests.into_iter().zip(11..) {
+            let value = reply(daemon_request(&text));
+            assert_eq!(value["id"], id, "{value}");
+            assert_eq!(value["error"]["code"], "invalid_request", "{value}");
+            assert_eq!(
+                value["error"]["message"], "the web client has no database pane",
+                "{value}"
+            );
+        }
+        // Other requests still go through.
+        let list = r#"{"type":"request","id":15,"method":"project.list"}"#;
+        assert!(matches!(daemon_request(list), FromBrowser::Forward { .. }));
     }
 
     #[test]

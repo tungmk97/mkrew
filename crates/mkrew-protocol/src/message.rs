@@ -400,6 +400,28 @@ pub enum Request {
     TspEvent(TspEventParams),
 }
 
+impl Request {
+    /// A `db.*` request (the Database pane, ADR 0123). `mk web` refuses them: the phone page
+    /// has no database pane.
+    pub fn is_db(&self) -> bool {
+        matches!(
+            self,
+            Request::DbList(_)
+                | Request::DbSave(_)
+                | Request::DbRemove(_)
+                | Request::DbTest(_)
+                | Request::DbTables(_)
+                | Request::DbPage(_)
+                | Request::DbQuery(_)
+                | Request::DbCancel(_)
+                | Request::DbWrite(_)
+                | Request::DbPane(_)
+                | Request::DbPaneSave(_)
+                | Request::DbClose(_)
+        )
+    }
+}
+
 /// Body of a response: `"result"` on success, `"error"` on failure.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

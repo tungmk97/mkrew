@@ -1,6 +1,7 @@
 //! Retention (SPEC §8, ADR 0060): the log files of sessions that ended more than
 //! [`attachment::KEEP_MS`] ago and that no tab shows, and older `files_changed`, `hook` and
 //! `edited` events, are deleted. Session rows, turns and `usage` stay (resume, usage totals).
+//! Saved states of database panes that no tab shows are deleted too.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,7 +9,7 @@ use std::path::Path;
 use mkrew_store::{Store, StoreError};
 use ulid::Ulid;
 
-use crate::{attachment, server::replace_session, session_log};
+use crate::{attachment, server::replace_session, session_log, tabs::layout_db_panes};
 
 /// Event kinds pruned by age. `usage` is not: usage totals read every row (`since` = 0).
 pub const PRUNED_EVENT_KINDS: [&str; 3] = ["files_changed", "hook", "edited"];
@@ -18,6 +19,8 @@ pub const PRUNED_EVENT_KINDS: [&str; 3] = ["files_changed", "hook", "edited"];
 pub struct Purged {
     pub log_files: usize,
     pub events: usize,
+    /// `db_pane` rows that no saved layout shows (the pane was closed or its tab deleted).
+    pub db_panes: usize,
 }
 
 /// One retention pass at `now_ms`. A file that cannot be deleted is logged and retried next
@@ -38,6 +41,7 @@ pub fn run(store: &Store, sessions_dir: &Path, now_ms: i64) -> Result<Purged, St
         }
     }
     purged.events = store.prune_session_events(before, &PRUNED_EVENT_KINDS)?;
+    purged.db_panes = prune_db_panes(store)?;
     Ok(purged)
 }
 
@@ -53,6 +57,20 @@ fn shown_in_tabs(store: &Store, ids: &[Ulid]) -> Result<HashSet<Ulid>, StoreErro
         }
     }
     Ok(shown)
+}
+
+/// Deletes the saved state of database panes that no tab of any project (archived ones too)
+/// shows.
+// ponytail: a pane saved a moment before its tab layout is written could be pruned by the
+// daily run; it then only loses its SQL tabs. Add a grace period if that is ever seen.
+fn prune_db_panes(store: &Store) -> Result<usize, StoreError> {
+    let mut keep = HashSet::new();
+    for project in store.list_projects()? {
+        for tab in store.list_tabs(project.id)? {
+            keep.extend(layout_db_panes(&tab.layout));
+        }
+    }
+    store.prune_db_panes(&keep)
 }
 
 #[cfg(test)]
@@ -131,6 +149,74 @@ mod tests {
             run(&store, &sessions_dir, now).unwrap().log_files,
             0,
             "idempotent"
+        );
+    }
+
+    #[test]
+    fn run_prunes_db_pane_rows_that_no_layout_shows() {
+        use mkrew_protocol::{
+            DbConnection, DbKind, DbPaneState, DbSecret, DbSqlTab, DbSsl, DbTarget,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let project = store.add_project(dir.path(), None).unwrap();
+        let connection = store
+            .save_db_connection(&DbConnection {
+                id: Ulid::new(),
+                project_id: project.id,
+                name: "main".into(),
+                kind: DbKind::Sqlite,
+                path: Some("a.db".into()),
+                host: None,
+                port: None,
+                database: None,
+                user: None,
+                ssl: DbSsl::default(),
+                read_only: false,
+                secret: DbSecret::default(),
+                env_file: None,
+                env_key: None,
+                has_password: false,
+            })
+            .unwrap();
+        let (shown, orphan) = (Ulid::new(), Ulid::new());
+        let state = DbPaneState {
+            tabs: vec![DbSqlTab {
+                title: "SQL 1".into(),
+                sql: "select 1".into(),
+            }],
+            ..DbPaneState::default()
+        };
+        for pane in [shown, orphan] {
+            store
+                .save_db_pane(
+                    DbTarget {
+                        pane,
+                        connection: connection.id,
+                    },
+                    &state,
+                )
+                .unwrap();
+        }
+        let tab = store.create_tab(project.id, "T", None).unwrap();
+        store
+            .set_tab_layout(
+                tab.id,
+                &serde_json::json!({"db": connection.id.to_string(), "id": shown.to_string()}),
+            )
+            .unwrap();
+
+        let purged = run(&store, &dir.path().join("sessions"), 100 * DAY).unwrap();
+
+        assert_eq!(purged.db_panes, 1);
+        assert_eq!(store.db_pane(shown).unwrap(), Some(state));
+        assert_eq!(store.db_pane(orphan).unwrap(), None);
+        assert_eq!(
+            run(&store, &dir.path().join("sessions"), 100 * DAY)
+                .unwrap()
+                .db_panes,
+            0
         );
     }
 

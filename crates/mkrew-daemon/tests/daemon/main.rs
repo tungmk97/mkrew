@@ -47,6 +47,7 @@ use ulid::Ulid;
 
 mod basics;
 mod comments;
+mod db;
 mod docs;
 mod fs_ai;
 mod fs_bytes;

@@ -67,6 +67,21 @@ pub fn layout_sessions(layout: &Value) -> Vec<Ulid> {
         .collect()
 }
 
+/// The pane id of every database leaf (`{"db": <connection>, "id": <pane>}`) in `layout`;
+/// leaves without a valid id are skipped.
+pub fn layout_db_panes(layout: &Value) -> Vec<Ulid> {
+    if layout.get("db").is_some() {
+        let pane = layout.get("id").and_then(Value::as_str);
+        return pane.and_then(|id| id.parse().ok()).into_iter().collect();
+    }
+    let children = layout.get("children").and_then(Value::as_array);
+    children
+        .into_iter()
+        .flatten()
+        .flat_map(layout_db_panes)
+        .collect()
+}
+
 impl Hub {
     /// Rewrites every tab layout of the project with `edit` (`None` = leave that tab alone)
     /// and announces each changed tab as `tab.updated`. One store lock, so a concurrent
@@ -132,7 +147,7 @@ mod tests {
     use serde_json::{Value, json};
     use ulid::Ulid;
 
-    use super::{layout_sessions, without_session};
+    use super::{layout_db_panes, layout_sessions, without_session};
 
     fn leaf(id: Ulid) -> Value {
         json!({"session": id.to_string()})
@@ -231,6 +246,29 @@ mod tests {
         assert!(layout_sessions(&split("vertical", file("a"), diff())).is_empty());
         // A file named like a session id is still a file.
         assert!(layout_sessions(&file(&a.to_string())).is_empty());
+    }
+
+    #[test]
+    fn layout_db_panes_lists_the_pane_ids_of_database_leaves() {
+        let [a, db_a, db_b] = [Ulid::new(), Ulid::new(), Ulid::new()];
+        let connection = Ulid::new();
+        let db = |pane: Ulid| json!({"db": connection.to_string(), "id": pane.to_string()});
+        let layout = split(
+            "vertical",
+            leaf(a),
+            split(
+                "horizontal",
+                db(db_a),
+                split("vertical", file("a.rs"), db(db_b)),
+            ),
+        );
+        assert_eq!(layout_db_panes(&layout), [db_a, db_b]);
+        // A leaf without a usable id is not a pane we can keep rows for.
+        assert!(layout_db_panes(&json!({"db": connection.to_string()})).is_empty());
+        assert!(layout_db_panes(&json!({"db": connection.to_string(), "id": "bad"})).is_empty());
+        // The session walker still skips them.
+        assert_eq!(layout_sessions(&layout), [a]);
+        assert!(layout_db_panes(&Value::Null).is_empty());
     }
 
     #[test]
