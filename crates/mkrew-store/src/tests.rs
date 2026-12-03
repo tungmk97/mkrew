@@ -1737,3 +1737,339 @@ fn deleting_a_task_deletes_the_marks_of_its_worktree() {
     assert_eq!(store.viewed_marks(&scope(Some(task.id))).unwrap(), []);
     assert_eq!(store.viewed_marks(&scope(None)).unwrap().len(), 1);
 }
+
+// ---- database connections and panes (ADR 0123) ----
+
+use mkrew_protocol::{DbBrowseState, DbFilter, DbSort, DbSqlTab, DbTableRef};
+
+fn db_conn(project_id: Ulid, name: &str) -> DbConnection {
+    DbConnection {
+        id: Ulid::new(),
+        project_id,
+        name: name.into(),
+        kind: DbKind::Sqlite,
+        path: Some("data/app.db".into()),
+        host: None,
+        port: None,
+        database: None,
+        user: None,
+        ssl: DbSsl::Prefer,
+        read_only: false,
+        secret: DbSecret::None,
+        env_file: None,
+        env_key: None,
+        has_password: false,
+    }
+}
+
+fn two_projects(dir: &tempfile::TempDir, store: &Store) -> (Project, Project) {
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    (
+        store.add_project(&a, Some("a")).unwrap(),
+        store.add_project(&b, Some("b")).unwrap(),
+    )
+}
+
+fn names(list: Vec<DbConnection>) -> Vec<String> {
+    list.into_iter().map(|c| c.name).collect()
+}
+
+fn pane_state(title: &str) -> DbPaneState {
+    DbPaneState {
+        tabs: vec![DbSqlTab {
+            title: title.into(),
+            sql: "select 1;".into(),
+        }],
+        current: 0,
+        browse: DbBrowseState::default(),
+    }
+}
+
+#[test]
+fn connections_list_by_project_then_save_order_and_round_trip_every_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, q) = two_projects(&dir, &store);
+    let postgres = DbConnection {
+        kind: DbKind::Postgres,
+        path: None,
+        host: Some("db.local".into()),
+        port: Some(5432),
+        database: Some("app".into()),
+        user: Some("me".into()),
+        ssl: DbSsl::Require,
+        read_only: true,
+        secret: DbSecret::EnvUrl,
+        env_file: Some(".env".into()),
+        env_key: Some("DATABASE_URL".into()),
+        ..db_conn(p.id, "zeta")
+    };
+    // Saved in this order, listed in this order (not alphabetically).
+    assert_eq!(store.save_db_connection(&postgres).unwrap(), postgres);
+    let alpha = store.save_db_connection(&db_conn(p.id, "alpha")).unwrap();
+    let other = store.save_db_connection(&db_conn(q.id, "alpha")).unwrap();
+
+    assert_eq!(
+        names(store.db_connections(Some(p.id)).unwrap()),
+        ["zeta", "alpha"]
+    );
+    assert_eq!(names(store.db_connections(Some(q.id)).unwrap()), ["alpha"]);
+    let all = store.db_connections(None).unwrap();
+    assert_eq!(all.len(), 3);
+    let order: Vec<Ulid> = all.iter().map(|c| c.project_id).collect();
+    assert_eq!(
+        order.windows(2).filter(|pair| pair[0] != pair[1]).count(),
+        1,
+        "each project's connections are together"
+    );
+    assert_eq!(store.db_connection(alpha.id).unwrap(), alpha);
+    assert_eq!(store.db_connection(other.id).unwrap().project_id, q.id);
+
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(store.db_connection(postgres.id).unwrap(), postgres);
+    assert_eq!(
+        names(store.db_connections(Some(p.id)).unwrap()),
+        ["zeta", "alpha"]
+    );
+
+    let missing = Ulid::new();
+    assert!(matches!(
+        store.db_connection(missing),
+        Err(StoreError::DbConnectionNotFound(id)) if id == missing
+    ));
+    assert!(matches!(
+        store.save_db_connection(&db_conn(Ulid::new(), "x")),
+        Err(StoreError::ProjectNotFound(_))
+    ));
+}
+
+#[test]
+fn saving_a_known_connection_updates_it_and_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, _) = two_projects(&dir, &store);
+    let one = store.save_db_connection(&db_conn(p.id, "one")).unwrap();
+    store.save_db_connection(&db_conn(p.id, "two")).unwrap();
+
+    let edited = DbConnection {
+        name: "uno".into(),
+        path: Some("other.db".into()),
+        read_only: true,
+        ..one.clone()
+    };
+    assert_eq!(store.save_db_connection(&edited).unwrap(), edited);
+    assert_eq!(
+        names(store.db_connections(Some(p.id)).unwrap()),
+        ["uno", "two"]
+    );
+
+    // `has_password` is the daemon's to set, never stored.
+    let flagged = DbConnection {
+        has_password: true,
+        ..edited.clone()
+    };
+    assert!(!store.save_db_connection(&flagged).unwrap().has_password);
+    assert!(!store.db_connection(one.id).unwrap().has_password);
+}
+
+#[test]
+fn a_name_is_unique_per_project_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, q) = two_projects(&dir, &store);
+    store.save_db_connection(&db_conn(p.id, "main")).unwrap();
+
+    let err = store
+        .save_db_connection(&db_conn(p.id, "main"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::DuplicateDbName(name) if name == "main"),
+        "{err}"
+    );
+    // The same name in another project is fine.
+    store.save_db_connection(&db_conn(q.id, "main")).unwrap();
+
+    // Renaming onto a taken name is refused and changes nothing.
+    let second = store.save_db_connection(&db_conn(p.id, "second")).unwrap();
+    let clash = DbConnection {
+        name: "main".into(),
+        ..second.clone()
+    };
+    assert!(matches!(
+        store.save_db_connection(&clash),
+        Err(StoreError::DuplicateDbName(_))
+    ));
+    assert_eq!(store.db_connection(second.id).unwrap().name, "second");
+    // The refused insert left no row, and the next one still goes last.
+    assert_eq!(
+        names(store.db_connections(Some(p.id)).unwrap()),
+        ["main", "second"]
+    );
+    store.save_db_connection(&db_conn(p.id, "third")).unwrap();
+    assert_eq!(
+        names(store.db_connections(Some(p.id)).unwrap()),
+        ["main", "second", "third"]
+    );
+}
+
+#[test]
+fn removing_a_connection_removes_its_pane_states_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, _) = two_projects(&dir, &store);
+    let gone = store.save_db_connection(&db_conn(p.id, "gone")).unwrap();
+    let kept = store.save_db_connection(&db_conn(p.id, "kept")).unwrap();
+    let (a, b, c) = (Ulid::new(), Ulid::new(), Ulid::new());
+    for (pane, connection) in [(a, gone.id), (b, gone.id), (c, kept.id)] {
+        store
+            .save_db_pane(DbTarget { pane, connection }, &pane_state("t"))
+            .unwrap();
+    }
+
+    store.remove_db_connection(gone.id).unwrap();
+    assert_eq!(store.db_pane(a).unwrap(), None);
+    assert_eq!(store.db_pane(b).unwrap(), None);
+    assert_eq!(store.db_pane(c).unwrap(), Some(pane_state("t")));
+    assert_eq!(names(store.db_connections(Some(p.id)).unwrap()), ["kept"]);
+    assert!(matches!(
+        store.db_connection(gone.id),
+        Err(StoreError::DbConnectionNotFound(_))
+    ));
+    assert!(matches!(
+        store.remove_db_connection(gone.id),
+        Err(StoreError::DbConnectionNotFound(_))
+    ));
+}
+
+#[test]
+fn a_pane_state_round_trips_and_a_second_save_replaces_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, _) = two_projects(&dir, &store);
+    let connection = store.save_db_connection(&db_conn(p.id, "main")).unwrap();
+    let pane = Ulid::new();
+    let target = DbTarget {
+        pane,
+        connection: connection.id,
+    };
+    assert_eq!(store.db_pane(pane).unwrap(), None);
+
+    let state = DbPaneState {
+        tabs: vec![
+            DbSqlTab {
+                title: "SQL 1".into(),
+                sql: "select 1;".into(),
+            },
+            DbSqlTab {
+                title: "Orders".into(),
+                sql: "select *\nfrom \"Order Items\"\nwhere a = 'x;y';".into(),
+            },
+        ],
+        current: 1,
+        browse: DbBrowseState {
+            table: Some(DbTableRef {
+                schema: Some("public".into()),
+                name: "Order Items".into(),
+            }),
+            filters: vec![DbFilter {
+                column: "a\"b".into(),
+                text: ">=5".into(),
+            }],
+            global: "ann".into(),
+            sort: Some(("a\"b".into(), DbSort::Desc)),
+        },
+    };
+    store.save_db_pane(target, &state).unwrap();
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(store.db_pane(pane).unwrap(), Some(state));
+
+    store.save_db_pane(target, &DbPaneState::default()).unwrap();
+    assert_eq!(store.db_pane(pane).unwrap(), Some(DbPaneState::default()));
+
+    // A pane of a connection that is gone cannot be saved.
+    let orphan = DbTarget {
+        pane: Ulid::new(),
+        connection: Ulid::new(),
+    };
+    assert!(matches!(
+        store.save_db_pane(orphan, &pane_state("orphan")),
+        Err(StoreError::DbConnectionNotFound(_))
+    ));
+    assert_eq!(store.db_pane(orphan.pane).unwrap(), None);
+
+    store.remove_db_pane(pane).unwrap();
+    assert_eq!(store.db_pane(pane).unwrap(), None);
+    store.remove_db_pane(pane).unwrap();
+}
+
+#[test]
+fn pruning_keeps_only_the_given_panes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, _) = two_projects(&dir, &store);
+    let connection = store.save_db_connection(&db_conn(p.id, "main")).unwrap();
+    let (a, b, c) = (Ulid::new(), Ulid::new(), Ulid::new());
+    for pane in [a, b, c] {
+        store
+            .save_db_pane(
+                DbTarget {
+                    pane,
+                    connection: connection.id,
+                },
+                &pane_state("t"),
+            )
+            .unwrap();
+    }
+
+    let keep = std::collections::HashSet::from([a, c]);
+    assert_eq!(store.prune_db_panes(&keep).unwrap(), 1);
+    assert!(store.db_pane(a).unwrap().is_some());
+    assert_eq!(store.db_pane(b).unwrap(), None);
+    assert!(store.db_pane(c).unwrap().is_some());
+    assert_eq!(store.prune_db_panes(&keep).unwrap(), 0);
+    // The connection itself is never pruned.
+    assert_eq!(names(store.db_connections(Some(p.id)).unwrap()), ["main"]);
+    assert_eq!(
+        store
+            .prune_db_panes(&std::collections::HashSet::new())
+            .unwrap(),
+        2
+    );
+    assert_eq!(store.db_pane(a).unwrap(), None);
+}
+
+#[test]
+fn migration_0024_adds_the_db_tables_to_a_populated_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mkrew.db");
+    let project = Ulid::new();
+    {
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..23] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 23).unwrap();
+        conn.execute(
+            "INSERT INTO project (id, name, path, created_at) VALUES (?1, 'old', '/old', 0)",
+            [project.to_string()],
+        )
+        .unwrap();
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('db_connection', 'db_pane')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0, "version 23 has no database tables yet");
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    assert_eq!(store.get_project(project).unwrap().name, "old");
+    let saved = store.save_db_connection(&db_conn(project, "main")).unwrap();
+    assert_eq!(store.db_connections(Some(project)).unwrap(), [saved]);
+}

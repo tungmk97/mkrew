@@ -1855,13 +1855,16 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
         Ok(value) => ok(&value),
         Err(e) => {
             let code = match e {
-                StoreError::DuplicateProject(_) => ErrorCode::AlreadyExists,
+                StoreError::DuplicateProject(_) | StoreError::DuplicateDbName(_) => {
+                    ErrorCode::AlreadyExists
+                }
                 StoreError::Path { .. } | StoreError::NotADirectory(_) => ErrorCode::InvalidRequest,
                 StoreError::SessionNotFound(_)
                 | StoreError::ProjectNotFound(_)
                 | StoreError::TabNotFound(_)
                 | StoreError::TaskNotFound(_)
                 | StoreError::CommentNotFound(_)
+                | StoreError::DbConnectionNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
                 StoreError::TaskHasLiveSession(_) => ErrorCode::InvalidState,
                 _ => {
