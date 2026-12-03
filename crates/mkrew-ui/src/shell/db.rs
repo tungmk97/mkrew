@@ -394,6 +394,7 @@ impl Shell {
     pub(crate) fn confirm_discard_db(
         &mut self,
         pending: usize,
+        detail: Option<&str>,
         still_valid: impl FnOnce(&Shell) -> bool + 'static,
         then: DiscardThen,
         window: &mut Window,
@@ -402,7 +403,7 @@ impl Shell {
         let answer = window.prompt(
             PromptLevel::Critical,
             &db_grid::discard_message(pending),
-            None,
+            detail,
             &db_grid::DISCARD_ANSWERS,
             cx,
         );
@@ -430,12 +431,15 @@ impl Shell {
         let Some(project_id) = self.db_project(id) else {
             return;
         };
+        // An open editor counts: its text would be lost with the pane.
+        self.commit_db_edit(id, cx);
         let pending = self.dbs.get(&id).map_or(0, |ui| ui.model.pending_count());
         if pending == 0 {
             return self.forget_db_pane(id, project_id, window, cx);
         }
         self.confirm_discard_db(
             pending,
+            None,
             move |shell| shell.db_project(id) == Some(project_id),
             Box::new(move |shell, window, cx| shell.forget_db_pane(id, project_id, window, cx)),
             window,
@@ -585,6 +589,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // Leaving the cell editor commits it (blur), also when the page is read again.
+        self.commit_db_edit(id, cx);
         let Some(connection) = self.connection.clone() else {
             return;
         };
@@ -713,6 +719,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.commit_db_edit(id, cx);
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
@@ -836,6 +843,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.commit_db_edit(id, cx);
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
@@ -856,6 +864,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if focus != DbFocus::Cell {
+            self.commit_db_edit(id, cx);
+        }
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
@@ -1132,11 +1143,12 @@ impl Shell {
         if ui.writing {
             return Some("Writing the changes…");
         }
-        let connection = (self.db_connections.iter().flatten()).find(|c| c.id == ui.connection)?;
+        let connection = (self.db_connections.iter().flatten()).find(|c| c.id == ui.connection);
         let table = ui.model.table_def()?;
         let column = table.columns.get(at.col)?;
         let (cell, _) = ui.model.shown(at)?;
-        db_grid::read_only_reason(connection, table, column, cell)
+        connection
+            .and_then(|connection| db_grid::read_only_reason(connection, table, column, cell))
             .or_else(|| ui.model.read_only_reason(at))
     }
 
@@ -1213,6 +1225,17 @@ impl Shell {
                 edit.apply(input, cx);
             }
             cx.notify();
+            return;
+        }
+        if keystroke.key == "tab" {
+            // Commit and move to the next (Shift: previous) cell, like a spreadsheet.
+            self.commit_db_edit(id, cx);
+            let step = if keystroke.modifiers.shift {
+                Step::Left
+            } else {
+                Step::Right
+            };
+            self.db_move_selection(id, step, cx);
             return;
         }
         if keystroke.modifiers.modified() {
@@ -1315,7 +1338,9 @@ impl Shell {
 
     /// Reads the page on screen again (same offset, filters and sort); the selection stays.
     fn reload_db_page_here(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(ui) = self.dbs.get_mut(&id) {
+        if let Some(ui) = self.dbs.get_mut(&id)
+            && !ui.page_pending
+        {
             ui.model.offset = ui.page_offset;
         }
         self.load_db_page(id, window, cx);
@@ -1336,6 +1361,7 @@ impl Shell {
         }
         self.confirm_discard_db(
             count,
+            Some("The cells go back to the values in the database."),
             move |shell| shell.dbs.contains_key(&id),
             Box::new(move |shell, _, cx| {
                 if let Some(ui) = shell.dbs.get_mut(&id) {

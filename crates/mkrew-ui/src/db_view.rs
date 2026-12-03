@@ -439,6 +439,8 @@ impl DbPane {
         }
         let new = match text {
             None => Cell::Null,
+            // A cleared number cell is NULL: '' is no number.
+            Some(text) if column.number && text.is_empty() => Cell::Null,
             Some(text) if column.number => Cell::Number(text),
             Some(text) => Cell::Text(text),
         };
@@ -561,7 +563,24 @@ impl DbPane {
     }
 
     /// The write went through: nothing is pending any more.
+    /// The page shows the written values until the reload arrives, and a re-edit of such a cell
+    /// compares against them.
     pub fn written(&mut self) {
+        if let (Load::Ready(page), Some(table)) = (&mut self.page, &self.table) {
+            for (key, pending) in &self.pending {
+                let Some(col) = page.columns.iter().position(|name| *name == key.column) else {
+                    continue;
+                };
+                if key.table != *table {
+                    continue;
+                }
+                if let Some(row) = page.rows.iter_mut().find(|row| row.key == key.key)
+                    && let Some(cell) = row.cells.get_mut(col)
+                {
+                    *cell = pending.new.clone();
+                }
+            }
+        }
         self.pending.clear();
     }
 
@@ -968,6 +987,32 @@ mod tests {
         pane.revert_all();
         assert_eq!(pane.pending_count(), 0);
         assert!(pane.edits().is_empty());
+    }
+
+    #[test]
+    fn a_written_value_shows_and_a_re_edit_compares_against_it() {
+        let mut pane = pane_with(page(&[(1, "ann")]));
+        assert!(pane.stage(at(0, 1), Some("bob".into())));
+        pane.written();
+        assert_eq!(pane.pending_count(), 0);
+        assert_eq!(
+            pane.shown(at(0, 1)).map(|(cell, _)| cell),
+            Some(&Cell::Text("bob".into()))
+        );
+        assert!(pane.stage(at(0, 1), Some("cy".into())));
+        assert_eq!(pane.edits()[0].old, Cell::Text("bob".into()));
+    }
+
+    #[test]
+    fn clearing_a_number_cell_stages_null() {
+        let mut pane = pane_with(page(&[(1, "7")]));
+        pane.tables = Load::Ready({
+            let mut defs = users(true);
+            defs.columns[1].number = true;
+            vec![defs]
+        });
+        assert!(pane.stage(at(0, 1), Some(String::new())));
+        assert_eq!(pane.edits()[0].new, Cell::Null);
     }
 
     #[test]

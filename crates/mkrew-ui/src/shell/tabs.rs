@@ -704,6 +704,7 @@ impl Shell {
         if pending > 0 {
             return self.confirm_discard_db(
                 pending,
+                None,
                 |_| true,
                 // A tab that went while the question was open is skipped: the others close.
                 Box::new(move |shell, window, cx| {

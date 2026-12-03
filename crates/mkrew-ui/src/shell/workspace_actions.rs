@@ -805,6 +805,7 @@ impl Shell {
         if pending > 0 {
             return self.confirm_discard_db(
                 pending,
+                None,
                 move |shell| shell.tabs.contains_key(&project_id),
                 Box::new(move |shell, window, cx| {
                     shell.archive_workspace_confirmed(project_id, window, cx);
