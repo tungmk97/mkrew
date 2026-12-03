@@ -3292,7 +3292,7 @@ Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
    At the row or byte cap PostgreSQL reads and discards the rest instead of cancelling.
    Stop cancels the running request and every request already waiting for the connection, and the log says "Stopped." in a neutral color.
    A cell is at most 16 KiB; a longer one arrives as a read-only `Long` cell.
-   A page or write refuses while an Execute transaction is open.
+   A page or write refuses while an Execute transaction has written something (PostgreSQL 10 or newer: `txid_current_if_assigned()`); a transaction that has written nothing is ended by the page, so its snapshot, advisory locks and `SET LOCAL` values are lost.
 4. **Writing.**
    Double-click or Enter opens the editor in a cell; it commits on blur (Enter too, Esc cancels); Tab and Shift+Tab commit and move right and left; a cleared number cell is NULL.
    A staged cell has an accent tint and a mark; the cell menu has Set NULL and Revert cell.

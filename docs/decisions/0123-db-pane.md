@@ -79,6 +79,8 @@ ADR 0108 made a pane a typed leaf of the split tree, so a database can be one mo
   Size change of `mkrew-daemon.exe`: not measured (disk); a HUMAN_CHECKS item measures it.
 - Linux has no keyring (env or none only): the dialog hides the Password choice there.
 - Staged cell edits are lost when the app quits.
-- A page or write refuses while an Execute transaction is open.
+- A page or write refuses while an Execute transaction has written something.
+  A transaction that has written nothing is ended by the page: its snapshot, advisory locks and `SET LOCAL` values are lost, but no data.
+  The check needs PostgreSQL 10 or newer.
 - The PostgreSQL path (catalog queries, TLS, timeouts) was never run against a server during the build; `postgres_conforms` runs with `MKREW_TEST_PG_URL` and a HUMAN_CHECKS item asks for it.
 - Not built: MySQL, SQL Server, MongoDB, the Structure area, New Record, row delete, export, undo after Write (spec section 11).
