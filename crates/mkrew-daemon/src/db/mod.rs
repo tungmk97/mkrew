@@ -1,6 +1,7 @@
 //! The Database pane's backend (ADR 0123): connection resolution, secrets and the engines.
 
 pub mod engine;
+pub mod postgres;
 pub mod secret;
 pub mod sqlite;
 

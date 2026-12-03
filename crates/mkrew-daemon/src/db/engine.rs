@@ -8,6 +8,7 @@ use mkrew_protocol::{
     Cell, DbColumn, DbEdit, DbPage, DbPageParams, DbQueryReply, DbTable, DbWriteReply,
 };
 
+use super::postgres::PgEngine;
 use super::sqlite::SqliteEngine;
 use super::{DbError, Resolved};
 
@@ -21,6 +22,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// One pane's database connection.
 pub enum Engine {
     Sqlite(SqliteEngine),
+    Postgres(Box<PgEngine>),
 }
 
 impl Engine {
@@ -30,10 +32,13 @@ impl Engine {
             Resolved::Sqlite { path, read_only } => Ok(Engine::Sqlite(
                 SqliteEngine::connect(path, read_only).await?,
             )),
-            // Replaced by the real arm in the PostgreSQL task (Task 6, Step 6).
-            Resolved::Postgres { .. } => Err(DbError::Connect(
-                "PostgreSQL is not built into this step.".into(),
-            )),
+            Resolved::Postgres {
+                config,
+                ssl,
+                read_only,
+            } => Ok(Engine::Postgres(Box::new(
+                PgEngine::connect(config, ssl, read_only).await?,
+            ))),
         }
     }
 
@@ -41,6 +46,7 @@ impl Engine {
     pub async fn tables(&self) -> Result<Vec<DbTable>, DbError> {
         match self {
             Engine::Sqlite(e) => e.tables().await,
+            Engine::Postgres(e) => e.tables().await,
         }
     }
 
@@ -50,6 +56,7 @@ impl Engine {
     pub async fn page(&self, table: &DbTable, page: &DbPageParams) -> Result<DbPage, DbError> {
         match self {
             Engine::Sqlite(e) => e.page(table, page).await,
+            Engine::Postgres(e) => e.page(table, page).await,
         }
     }
 
@@ -58,6 +65,7 @@ impl Engine {
     pub async fn query(&self, sql: &str) -> Result<DbQueryReply, DbError> {
         match self {
             Engine::Sqlite(e) => e.query(sql).await,
+            Engine::Postgres(e) => e.query(sql).await,
         }
     }
 
@@ -70,6 +78,7 @@ impl Engine {
     ) -> Result<DbWriteReply, DbError> {
         match self {
             Engine::Sqlite(e) => e.write(tables, edits).await,
+            Engine::Postgres(e) => e.write(tables, edits).await,
         }
     }
 
@@ -78,6 +87,7 @@ impl Engine {
     pub fn cancel(&self) {
         match self {
             Engine::Sqlite(e) => e.cancel(),
+            Engine::Postgres(e) => e.cancel(),
         }
     }
 
@@ -86,6 +96,7 @@ impl Engine {
     pub fn closed(&self) -> bool {
         match self {
             Engine::Sqlite(e) => e.closed(),
+            Engine::Postgres(e) => e.closed(),
         }
     }
 }
@@ -117,7 +128,6 @@ pub(crate) fn key_len(table: &DbTable) -> usize {
 }
 
 /// The shape of every value a page row selects: the key cells, then every column.
-#[allow(dead_code)] // read by the PostgreSQL engine (Task 6)
 pub(crate) fn page_shape(table: &DbTable) -> Vec<Shape> {
     let key: Vec<Shape> = if key_len(table) == 0 {
         Vec::new()
@@ -161,7 +171,6 @@ pub(crate) fn cells_bytes(cells: &[Cell]) -> usize {
 pub(crate) struct WriteStep {
     pub update: Sql,
     pub current: Sql,
-    #[allow(dead_code)] // read by the PostgreSQL engine (Task 6); SQLite reads values as they are
     pub shape: Shape,
 }
 

@@ -1,19 +1,22 @@
 //! The conformance suite every engine must pass (ADR 0123). SQLite runs it always; PostgreSQL
 //! runs it when `MKREW_TEST_PG_URL` is set (added in the PostgreSQL task).
 
-use std::path::Path;
-use std::time::Duration;
-
+use futures_util::FutureExt;
 use mkrew_core::db::{BuildError, Dialect};
 use mkrew_protocol::{
     Cell, DB_CELL_BYTES_MAX, DB_QUERY_ROWS_MAX, DB_REPLY_BYTES_MAX, DbEdit, DbFilter, DbOutcome,
-    DbPage, DbPageParams, DbSort, DbTable, DbTableRef, DbTarget, DbWriteReply,
+    DbPage, DbPageParams, DbSort, DbSsl, DbTable, DbTableRef, DbTarget, DbWriteReply,
 };
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
+use std::str::FromStr;
+use std::time::{Duration, Instant};
+use tokio_postgres::Config;
 use ulid::Ulid;
 
 use super::engine::Engine;
 use super::sqlite::SqliteEngine;
-use super::{DbError, Resolved};
+use super::{DbError, Resolved, ssl_of};
 
 /// How one engine's database is reached.
 pub(crate) struct Fixture {
@@ -874,4 +877,121 @@ async fn a_changed_value_under_an_untyped_key_is_a_conflict_not_a_missing_row() 
             current: Some(text("c"))
         }
     );
+}
+
+/// The fixture in PostgreSQL's dialect; created in a fresh schema (`search_path` is set).
+pub(crate) const PG_FIXTURE: &str = r#"
+CREATE TABLE artists (id integer PRIMARY KEY, name text NOT NULL, country text);
+INSERT INTO artists VALUES (1, 'Ada', 'UK'), (2, 'Björk', 'IS'), (3, 'Cher', NULL);
+CREATE TABLE tracks (
+  id integer PRIMARY KEY,
+  artist_id integer NOT NULL REFERENCES artists(id),
+  title text NOT NULL,
+  seconds integer,
+  rating double precision,
+  cover bytea,
+  lyrics text
+);
+INSERT INTO tracks VALUES
+  (1, 1, 'Intro', 200, 4.5, decode('00010203', 'hex'), NULL),
+  (2, 1, 'Long Song', 180, 3.5, NULL, repeat('a', 20000)),
+  (3, 2, 'Hunter', 240, NULL, NULL, NULL),
+  (4, 2, 'Joga', 300, 5.5, NULL, NULL),
+  (5, 3, 'Believe', 210, 2.5, NULL, NULL),
+  (6, 3, 'Strong Enough', 190, NULL, NULL, NULL);
+CREATE TABLE tags (tag text NOT NULL, track_id integer NOT NULL, note text, PRIMARY KEY (tag, track_id));
+INSERT INTO tags VALUES ('rock', 1, NULL), ('pop', 5, 'x');
+CREATE TABLE notes (body text, stars integer);
+INSERT INTO notes VALUES ('first', 1), ('second', NULL), (NULL, 3);
+CREATE TABLE "Order Items" (id integer PRIMARY KEY, "select" text, "a""b" text);
+INSERT INTO "Order Items" VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'z', 'r');
+CREATE VIEW loud_tracks AS SELECT id, title FROM tracks WHERE seconds > 200;
+CREATE TABLE big (n integer PRIMARY KEY, label text);
+WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 30000)
+  INSERT INTO big SELECT n, 'row ' || n FROM s;
+"#;
+
+async fn run_ok(engine: &Engine, sql: &str) {
+    let reply = engine.query(sql).await.unwrap();
+    for statement in &reply.statements {
+        assert!(
+            !matches!(statement.outcome, DbOutcome::Error(_)),
+            "{}: {:?}",
+            statement.sql,
+            statement.outcome
+        );
+    }
+}
+
+/// The server ends the session: `closed()` turns true on its own.
+async fn closed_after_the_server_ends_the_session(resolved: Resolved) {
+    let engine = Engine::connect(resolved).await.unwrap();
+    assert!(!engine.closed());
+    // The answer is an error or a dropped connection; either is fine.
+    let _ = engine
+        .query("SELECT pg_terminate_backend(pg_backend_pid())")
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.closed() {
+        assert!(Instant::now() < deadline, "closed() never became true");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn postgres_conforms() {
+    let Ok(url) = std::env::var("MKREW_TEST_PG_URL") else {
+        eprintln!("MKREW_TEST_PG_URL is not set: skipping the PostgreSQL conformance suite");
+        return;
+    };
+    let base = Config::from_str(&url).expect("MKREW_TEST_PG_URL is a PostgreSQL URL");
+    let ssl = ssl_of(base.get_ssl_mode());
+    let schema = format!("mkrew_test_{}", Ulid::new().to_string().to_lowercase());
+
+    // One admin connection builds and drops the schema; the suite's engines see it through
+    // `search_path`, so the statements the suite types need no schema prefix.
+    let admin = Engine::connect(Resolved::Postgres {
+        config: base.clone(),
+        ssl,
+        read_only: false,
+    })
+    .await
+    .unwrap();
+    run_ok(&admin, &format!("CREATE SCHEMA {schema}")).await;
+    run_ok(&admin, &format!("SET search_path TO {schema}")).await;
+    run_ok(&admin, PG_FIXTURE).await;
+
+    let scoped = |read_only: bool| {
+        let mut config = base.clone();
+        config.options(format!("-c search_path={schema}"));
+        Resolved::Postgres {
+            config,
+            ssl,
+            read_only,
+        }
+    };
+    let outcome = AssertUnwindSafe(async {
+        let engine = Engine::connect(scoped(false)).await.unwrap();
+        let mut nowhere = Config::new();
+        nowhere.host("127.0.0.1").port(1).user("nobody");
+        let fixture = Fixture {
+            dialect: Dialect::Postgres,
+            schema: Some(schema.clone()),
+            read_only: scoped(true),
+            missing: Resolved::Postgres {
+                config: nowhere,
+                ssl: DbSsl::Disable,
+                read_only: false,
+            },
+        };
+        suite(&engine, fixture).await;
+        closed_after_the_server_ends_the_session(scoped(false)).await;
+    })
+    .catch_unwind()
+    .await;
+    // The schema goes even when the suite failed.
+    run_ok(&admin, &format!("DROP SCHEMA {schema} CASCADE")).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
 }
