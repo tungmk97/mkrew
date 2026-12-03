@@ -438,6 +438,8 @@ impl Shell {
             db_picker: None,
             db_dialog: None,
             db_dialog_then: None,
+            db_dialog_scroll: ScrollHandle::new(),
+            db_dialog_drag: scrollbar::Drag::default(),
             doc_views: HashMap::new(),
             media: mkrew_ui::media::Cache::new(mkrew_ui::media::CACHE_BUDGET),
             media_panes: HashMap::new(),

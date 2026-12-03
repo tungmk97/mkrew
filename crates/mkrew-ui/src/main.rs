@@ -828,6 +828,9 @@ struct Shell {
     /// Where the pane goes once the dialog has saved a new connection (the `+` row asked for a
     /// pane); `None` = the dialog only edits connections.
     db_dialog_then: Option<shell::db_connect::DbThen>,
+    /// The connection dialog's scrolling body and its scroll bar's drag.
+    db_dialog_scroll: ScrollHandle,
+    db_dialog_drag: scrollbar::Drag,
     /// The view state of each open file pane, keyed like the store.
     doc_views: HashMap<(Ulid, FileKey), DocView>,
     /// Decoded media files of every workspace (SPEC §12A, ADR 0122).

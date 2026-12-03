@@ -532,10 +532,49 @@ impl Shell {
                 .child(caption(which.label(dialog.secret)))
                 .child(input)
         };
+        // A Postgres connection picks where its password comes from; the keyring one is the
+        // `Password` field, the env ones the two env fields (all in `rows` above).
+        let secrets = (dialog.kind == DbKind::Postgres).then(|| {
+            let mut bar = segmented(theme);
+            let secrets = dialog.secrets();
+            for (index, secret) in secrets.iter().copied().enumerate() {
+                bar = bar.child(
+                    segment(
+                        ("db-secret", secret as usize),
+                        dialog.secret == secret,
+                        theme,
+                    )
+                    .child(ConnectDialog::secret_label(secret))
+                    .focusable_bordered(theme)
+                    .chip_arrows(index, secrets.len())
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(dialog) = shell.db_dialog.as_mut() {
+                            dialog.set_secret(secret);
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(space::XS))
+                .child(caption("Password source"))
+                .child(bar)
+        });
         // The Name first, the type, then the kind's own fields; the host and the port share a line.
         let mut name_row = None;
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        // The password source comes right before the fields it decides.
+        let mut secrets = secrets;
         for which in dialog.visible() {
+            if matches!(
+                which,
+                DbField::Password | DbField::EnvFile | DbField::EnvKey
+            ) {
+                rows.extend(secrets.take().map(|bar| bar.into_any_element()));
+            }
             match which {
                 DbField::Name => name_row = Some(field(DbField::Name, cx).into_any_element()),
                 DbField::Port => {}
@@ -587,37 +626,6 @@ impl Shell {
                         cx,
                     )),
             );
-        // A Postgres connection picks where its password comes from; the keyring one is the
-        // `Password` field, the env ones the two env fields (all in `rows` above).
-        let secrets = (dialog.kind == DbKind::Postgres).then(|| {
-            let mut bar = segmented(theme);
-            let secrets = dialog.secrets();
-            for (index, secret) in secrets.iter().copied().enumerate() {
-                bar = bar.child(
-                    segment(
-                        ("db-secret", secret as usize),
-                        dialog.secret == secret,
-                        theme,
-                    )
-                    .child(ConnectDialog::secret_label(secret))
-                    .focusable_bordered(theme)
-                    .chip_arrows(index, secrets.len())
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(dialog) = shell.db_dialog.as_mut() {
-                            dialog.set_secret(secret);
-                        }
-                        cx.notify();
-                    })),
-                );
-            }
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(space::XS))
-                .child(caption("Password source"))
-                .child(bar)
-        });
         let ssl = dialog.shows_ssl().then(|| {
             let mut bar = segmented(theme);
             for (index, (mode, label)) in [
@@ -656,22 +664,36 @@ impl Shell {
         });
         // Taller than the window: the body scrolls, the head and the foot stay.
         let max_height = (window.viewport_size().height - px(space::XXL * 2.0)).max(px(0.0));
+        let fields = div()
+            .id("db-dialog-body")
+            .flex()
+            .flex_col()
+            .gap(px(space::L))
+            .min_h_0()
+            // Room for the scroll bar over the right edge.
+            .pr(px(theme::SCROLLBAR_WIDTH))
+            .overflow_y_scroll()
+            .track_scroll(&self.db_dialog_scroll)
+            .children(name_row)
+            .child(kinds)
+            .children(rows)
+            .children(secrets)
+            .children(ssl)
+            .child(read_only)
+            .children(tested)
+            .children(dialog.error.clone().map(|error| error_note(error, theme)));
         let body = dialog_body().child(
             div()
-                .id("db-dialog-body")
+                .relative()
                 .flex()
                 .flex_col()
-                .gap(px(space::L))
                 .min_h_0()
-                .overflow_y_scroll()
-                .children(name_row)
-                .child(kinds)
-                .children(rows)
-                .children(secrets)
-                .children(ssl)
-                .child(read_only)
-                .children(tested)
-                .children(dialog.error.clone().map(|error| error_note(error, theme))),
+                .child(fields)
+                .child(scrollbar::bar(
+                    scrollbar::Source::Handle(self.db_dialog_scroll.clone()),
+                    Rc::clone(&self.db_dialog_drag),
+                    theme,
+                )),
         );
         let editing = dialog.editing.is_some();
         let foot = dialog_foot(theme)
