@@ -702,16 +702,20 @@ impl Shell {
         // Discard goes straight to `close_tabs_confirmed`, so the question is not asked again.
         let pending = self.pending_db_edits_in(&tabs);
         if pending > 0 {
-            let alive = tabs.clone();
             return self.confirm_discard_db(
                 pending,
-                // The tabs must all still be there: a tab that went meanwhile cancels the close.
-                move |shell| {
-                    alive.iter().all(|&(project, tab_id)| {
-                        (shell.tabs.get(&project)).is_some_and(|t| t.tab(tab_id).is_some())
-                    })
-                },
-                Box::new(move |shell, window, cx| shell.close_tabs_confirmed(tabs, window, cx)),
+                |_| true,
+                // A tab that went while the question was open is skipped: the others close.
+                Box::new(move |shell, window, cx| {
+                    let alive: Vec<(Ulid, Ulid)> = (tabs.into_iter())
+                        .filter(|&(project, tab_id)| {
+                            (shell.tabs.get(&project)).is_some_and(|t| t.tab(tab_id).is_some())
+                        })
+                        .collect();
+                    if !alive.is_empty() {
+                        shell.close_tabs_confirmed(alive, window, cx);
+                    }
+                }),
                 window,
                 cx,
             );
