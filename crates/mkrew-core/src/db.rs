@@ -190,39 +190,41 @@ fn modifier_len(s: &str) -> Option<usize> {
     (b.get(j) == Some(&b')')).then_some(j + 1)
 }
 
-/// `postgres://user:***@host/db`: the password of the userinfo and every `password=` query value
-/// are replaced by `***`.
-/// Text that does not start with `postgres://` or `postgresql://` is read as a libpq `key=value`
-/// string (as tokio-postgres does) and has each `password` value replaced.
-/// The userinfo ends at the last `@` of the URL and a query value ends at `&` or the end (there
-/// is no fragment), so a raw `@`, `/`, `?` or `#` in a password is still hidden.
-// ponytail: an `@` in a query value reads as the userinfo end, so the text between is hidden too
-// (over-hiding, never a leak); parse the authority properly if that annoys.
-pub fn redact_url(url: &str) -> String {
-    let Some(tail) = url
-        .strip_prefix("postgres://")
-        .or_else(|| url.strip_prefix("postgresql://"))
-    else {
-        return redact_key_values(url);
+/// Hides every password of a connection string that could not be parsed, for any input.
+/// First, each `password` setting of a libpq `key=value` string is replaced (spaces around `=`
+/// allowed).
+/// Then, if the text holds `://`, from the first one on: the password of the userinfo (between
+/// the first `:` and the last `@`, so a raw `@`, `/`, `?` or `#` in it is still hidden) and every
+/// query value (`key=value` pairs split on `&`; a `#` does not end a value) become `***`.
+/// Keys stay visible; no scheme or percent-decoding is needed.
+// ponytail: over-hides. An `@` in a query value reads as the userinfo end, and once the text has
+// a `?` every `key=value` pair before it is hidden too; parse the authority properly if that
+// annoys.
+pub fn redact_url(text: &str) -> String {
+    let out = redact_key_values(text);
+    let Some(at) = out.find("://") else {
+        return out;
     };
-    let head = &url[..url.len() - tail.len()];
-    let mut out = String::with_capacity(url.len());
-    out.push_str(head);
+    let (head, tail) = out.split_at(at + 3);
+    let mut rest = String::with_capacity(tail.len());
     match tail.rfind('@') {
         Some(at) => {
             let (userinfo, host) = tail.split_at(at);
             match userinfo.split_once(':') {
                 Some((user, _)) => {
-                    out.push_str(user);
-                    out.push_str(":***");
+                    rest.push_str(user);
+                    rest.push_str(":***");
                 }
-                None => out.push_str(userinfo),
+                None => rest.push_str(userinfo),
             }
-            out.push_str(host);
+            rest.push_str(host);
         }
-        None => out.push_str(tail),
+        None => rest.push_str(tail),
     }
-    redact_query_passwords(&out)
+    if tail.contains('?') {
+        rest = redact_query_values(&rest);
+    }
+    format!("{head}{rest}")
 }
 
 /// The length of a libpq value at the start of `value`: a `'..'` string (backslash escapes), else
@@ -281,22 +283,21 @@ fn redact_key_values(text: &str) -> String {
     out
 }
 
-/// Replaces the value of every `password=` pair after a `?` or `&` (up to the next `&` or the end).
-fn redact_query_passwords(s: &str) -> String {
+/// Replaces the value of every `key=value` pair (split on `&`, so a `#` stays inside the value).
+fn redact_query_values(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while let Some(off) = s[i..].find("password=") {
-        let at = i + off;
-        let value = at + "password=".len();
-        out.push_str(&s[i..value]);
-        if matches!(s[..at].chars().next_back(), Some('?' | '&')) {
-            out.push_str("***");
-            i = s[value..].find('&').map_or(s.len(), |e| value + e);
-        } else {
-            i = value;
+    for (n, pair) in s.split('&').enumerate() {
+        if n > 0 {
+            out.push('&');
+        }
+        match pair.split_once('=') {
+            Some((key, _)) => {
+                out.push_str(key);
+                out.push_str("=***");
+            }
+            None => out.push_str(pair),
         }
     }
-    out.push_str(&s[i..]);
     out
 }
 

@@ -243,7 +243,7 @@ fn a_password_in_a_url_is_replaced() {
     let cases = [
         (
             "postgres://me:hunter2@db.local:5432/app?sslmode=require",
-            "postgres://me:***@db.local:5432/app?sslmode=require",
+            "postgres://me:***@db.local:5432/app?sslmode=***",
         ),
         ("postgresql://me:p%40ss@h/db", "postgresql://me:***@h/db"),
         // A raw `@` or `/` in the password (invalid, but people paste them).
@@ -251,7 +251,7 @@ fn a_password_in_a_url_is_replaced() {
         ("postgres://me:p/ss@h/db", "postgres://me:***@h/db"),
         (
             "postgres://h/db?user=me&password=hunter2&sslmode=require",
-            "postgres://h/db?user=me&password=***&sslmode=require",
+            "postgres://h/db?user=***&password=***&sslmode=***",
         ),
         (
             "postgres://me:pw@h/db?password=x",
@@ -270,7 +270,6 @@ fn a_url_without_a_password_is_kept() {
     for url in [
         "postgres://me@db.local/app",
         "postgres://db.local:5432/app",
-        "postgres://db.local/app?sslmode=require",
         "not a url",
         "",
     ] {
@@ -1201,12 +1200,13 @@ fn an_at_sign_in_a_query_value_never_uncovers_a_password() {
     for (url, shown) in [
         (
             "postgres://h/db?user=me@corp&password=hunter2",
-            "postgres://h/db?user=me@corp&password=***",
+            "postgres://h/db?user=***&password=***",
         ),
         (
             "postgres://me:pw@h/db?application_name=a@b&password=s",
             "postgres://me:***@b&password=***",
         ),
+        ("postgres://me:a?b=c@h/db", "postgres://me:***@h/db"),
         ("postgres://me:a#b@h/db", "postgres://me:***@h/db"),
         (
             "postgres://h/db?password=a&password=b#f",
@@ -1215,6 +1215,32 @@ fn an_at_sign_in_a_query_value_never_uncovers_a_password() {
         (
             "postgres://h/db?password=hunt#er2",
             "postgres://h/db?password=***",
+        ),
+    ] {
+        assert_eq!(redact_url(url), shown, "{url}");
+    }
+}
+
+#[test]
+fn other_schemes_and_encoded_keys_never_print_a_password() {
+    for (url, shown) in [
+        (
+            "postgresql+psycopg2://app:s3cret@db/app",
+            "postgresql+psycopg2://app:***@db/app",
+        ),
+        ("POSTGRES://me:pw@h/db", "POSTGRES://me:***@h/db"),
+        (
+            "jdbc:postgresql://me:pw@h/db?password=x",
+            "jdbc:postgresql://me:***@h/db?password=***",
+        ),
+        ("mysql://me:pw@h", "mysql://me:***@h"),
+        (
+            "postgres://h/db?%70assword=s3cret&bogus=1",
+            "postgres://h/db?%70assword=***&bogus=***",
+        ),
+        (
+            "host=db password=pw url=postgres://u:p2@h/d",
+            "host=db password=*** url=postgres://u:***@h/d",
         ),
     ] {
         assert_eq!(redact_url(url), shown, "{url}");
