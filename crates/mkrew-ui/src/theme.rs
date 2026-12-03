@@ -427,6 +427,12 @@ pub const DB_SEARCH_WIDTH: f32 = 280.0;
 pub const DB_GOTO_WIDTH: f32 = 96.0;
 pub const DB_PASSWORD_WIDTH: f32 = 260.0;
 
+/// The SQL editor and the results grid are at least this high (they share the Execute area).
+pub const DB_EDITOR_MIN_HEIGHT: f32 = 120.0;
+
+/// The Execute log strip scrolls past this height.
+pub const DB_LOG_MAX_HEIGHT: f32 = 120.0;
+
 /// The palette's Files scope asks `fs.find` this long after the last keystroke (spec 7.2).
 pub const PALETTE_FILES_DELAY: Duration = Duration::from_millis(80);
 

@@ -7,9 +7,11 @@ use mkrew_protocol::{
     DbSaveParams, DbTable, DbTableRef, DbTablesParams, DbTarget, DbWriteParams, DbWriteReply,
     Secret,
 };
+use mkrew_ui::db_execute;
 use mkrew_ui::db_grid::{self, GridKey, Jump, Step};
 use mkrew_ui::db_view::{self, Area, CellAt, ConnState, Failure, Focus as DbFocus, Load};
 
+use super::db_execute::SqlCode;
 use super::db_grid::GridKind;
 
 use crate::*;
@@ -21,12 +23,6 @@ type DiscardThen = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shel
 pub(crate) type DbListThen = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>)>;
 
 /// One database pane's live state, keyed by its leaf id in `Shell.dbs`.
-// The scroll handles and the save counter are read from Task 11 on; Task 13, the last to read
-// them, deletes this attribute (an unfulfilled expectation says when).
-#[expect(
-    dead_code,
-    reason = "fields read by the grid, editor and save of Tasks 11 to 13"
-)]
 pub(crate) struct DbPaneUi {
     /// The workspace whose tabs hold the pane.
     pub(crate) project: Ulid,
@@ -68,6 +64,14 @@ pub(crate) struct DbPaneUi {
     pub(crate) col_widths: Vec<usize>,
     /// A `db.write` is out: no new edit may start, so `written()` cannot clear a later one.
     pub(crate) writing: bool,
+    /// The highlighted text of the shown SQL tab.
+    pub(crate) sql_code: Option<SqlCode>,
+    /// Counts runs: the reply of an older run (Stop, then run again) is not wanted.
+    pub(crate) run_serial: u64,
+    /// The editor line the running text starts on, for the log's `At line`.
+    pub(crate) run_first_line: u32,
+    /// The selected cell of the results grid.
+    pub(crate) result_selected: Option<CellAt>,
 }
 
 /// The right-click menu of a Browse cell (`Shell::db_cell_menu`).
@@ -153,6 +157,10 @@ impl Shell {
             ui.page_pending = false;
             ui.restart = true;
             ui.model.running = false;
+            // The reply of the dead connection never comes (`epoch`): the run ends here.
+            if matches!(ui.model.result, Load::Loading) {
+                ui.model.result = Load::Failed("The connection to the daemon was lost.".to_owned());
+            }
             if ui.model.conn != ConnState::Removed {
                 ui.model.conn = ConnState::Connecting;
             }
@@ -237,6 +245,10 @@ impl Shell {
                     page_pending: false,
                     col_widths: Vec::new(),
                     writing: false,
+                    sql_code: None,
+                    run_serial: 0,
+                    run_first_line: 1,
+                    result_selected: None,
                 },
             );
             self.start_db_pane(id, window, cx);
@@ -556,8 +568,9 @@ impl Shell {
             Command::DbShowExecute => self.db_set_area(id, Area::Execute, window, cx),
             Command::DbWrite => self.write_db(id, window, cx),
             Command::DbRevert => self.revert_db(id, window, cx),
-            // Task 13: Execute.
-            Command::DbExecute | Command::DbExecuteLine | Command::DbStop => {}
+            Command::DbExecute => self.run_db_query(id, false, window, cx),
+            Command::DbExecuteLine => self.run_db_query(id, true, window, cx),
+            Command::DbStop => self.stop_db_query(id, window, cx),
             // Not a database command.
             _ => {}
         }
@@ -680,6 +693,7 @@ impl Shell {
             ui.goto_row = None;
         }
         self.load_db_page(id, window, cx);
+        self.save_db_pane_state(id, cx);
     }
 
     /// A filter field changed: the page reloads 200 ms after the last keystroke. The timer
@@ -768,6 +782,10 @@ impl Shell {
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
+        // PageUp / PageDown page the table: the results have no pages.
+        if ui.model.area != Area::Browse {
+            return;
+        }
         if ui.page_pending {
             return;
         }
@@ -853,6 +871,9 @@ impl Shell {
             Area::Execute => DbFocus::Sql,
         };
         window.focus(&ui.focus, cx);
+        if area == Area::Execute {
+            self.highlight_sql(id, false, window, cx);
+        }
         cx.notify();
     }
 
@@ -1056,16 +1077,26 @@ impl Shell {
         }
     }
 
-    /// The selected cell of the grid the pane shows, as a mutable slot. Task 13 adds the Execute results.
+    /// The selected cell of the grid the pane shows, as a mutable slot.
     fn db_selection(ui: &mut DbPaneUi) -> &mut Option<CellAt> {
-        &mut ui.model.selected
+        match ui.model.area {
+            Area::Browse => &mut ui.model.selected,
+            Area::Execute => &mut ui.result_selected,
+        }
     }
 
     /// Rows and columns of the grid the pane shows.
     fn db_dims(ui: &DbPaneUi) -> (usize, usize) {
-        match &ui.model.page {
-            Load::Ready(page) => (page.rows.len(), page.columns.len()),
-            _ => (0, 0),
+        match ui.model.area {
+            Area::Browse => match &ui.model.page {
+                Load::Ready(page) => (page.rows.len(), page.columns.len()),
+                _ => (0, 0),
+            },
+            Area::Execute => match &ui.model.result {
+                Load::Ready(reply) => db_execute::shown_rows(reply)
+                    .map_or((0, 0), |shown| (shown.rows.len(), shown.columns.len())),
+                _ => (0, 0),
+            },
         }
     }
 
@@ -1075,13 +1106,17 @@ impl Shell {
             return;
         };
         let (rows, cols) = Self::db_dims(ui);
+        let area = ui.model.area;
         let slot = Self::db_selection(ui);
         let Some(next) = db_grid::step_selection(*slot, step, rows, cols) else {
             return;
         };
         *slot = Some(next);
-        ui.grid_scroll
-            .scroll_to_item(next.row, ScrollStrategy::Nearest);
+        let scroll = match area {
+            Area::Browse => &ui.grid_scroll,
+            Area::Execute => &ui.result_scroll,
+        };
+        scroll.scroll_to_item(next.row, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -1127,6 +1162,7 @@ impl Shell {
         };
         match kind {
             GridKind::Browse => ui.model.selected = Some(at),
+            GridKind::Result => ui.result_selected = Some(at),
         }
         // A click inside the open editor keeps the editor's keyboard.
         if ui.model.editing.is_none() {
@@ -1261,10 +1297,20 @@ impl Shell {
 
     /// Ctrl+C on the grid, and the menu's "Copy value": the selected cell's text.
     pub(crate) fn copy_db_cell(&mut self, id: Ulid, cx: &mut Context<'_, Self>) {
-        let text = self.dbs.get(&id).and_then(|ui| {
-            let at = ui.model.selected?;
-            let (cell, _) = ui.model.shown(at)?;
-            Some(db_grid::copy_text(cell))
+        let text = self.dbs.get(&id).and_then(|ui| match ui.model.area {
+            Area::Browse => {
+                let at = ui.model.selected?;
+                let (cell, _) = ui.model.shown(at)?;
+                Some(db_grid::copy_text(cell))
+            }
+            Area::Execute => {
+                let at = ui.result_selected?;
+                let Load::Ready(reply) = &ui.model.result else {
+                    return None;
+                };
+                let shown = db_execute::shown_rows(reply)?;
+                Some(db_grid::copy_text(shown.rows.get(at.row)?.get(at.col)?))
+            }
         });
         if let Some(text) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));

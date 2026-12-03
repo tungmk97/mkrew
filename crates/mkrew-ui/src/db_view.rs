@@ -656,7 +656,7 @@ fn same(a: &Cell, b: &Cell) -> bool {
 }
 
 /// The chars of the cell as drawn, counted up to `cap + 1` (a wider cell is cut anyway).
-fn cell_chars(cell: &Cell, cap: usize) -> usize {
+pub(crate) fn cell_chars(cell: &Cell, cap: usize) -> usize {
     match cell {
         Cell::Text(text) | Cell::Number(text) => text.chars().take(cap + 1).count(),
         // The head, and one char for the ellipsis.

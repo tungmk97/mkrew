@@ -75,15 +75,7 @@ impl Shell {
                     .into_any_element(),
                 ConnState::Ready => match ui.model.area {
                     Area::Browse => self.db_browse(id, theme, window, cx),
-                    // Replaced by the Execute area in Task 13 Step 6.
-                    Area::Execute => message(
-                        theme,
-                        None,
-                        "Execute opens in a later step of this build.".into(),
-                        None,
-                    )
-                    .flex_1()
-                    .into_any_element(),
+                    Area::Execute => self.render_db_execute(id, theme, window, cx),
                 },
             };
         div()
@@ -578,8 +570,7 @@ impl Shell {
             DbFocus::Goto => self.db_goto_key(id, event, window, cx),
             DbFocus::Grid => self.db_grid_key(id, event, window, cx),
             DbFocus::Cell => self.db_cell_key(id, event, cx),
-            // Task 13 takes the SQL editor.
-            DbFocus::Sql => {}
+            DbFocus::Sql => self.sql_key_down(id, event, window, cx),
         }
     }
 

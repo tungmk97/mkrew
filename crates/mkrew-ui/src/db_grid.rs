@@ -298,7 +298,7 @@ pub fn copy_text(cell: &Cell) -> String {
 }
 
 /// `text` cut to `max` characters, with a trailing `…` when it was cut.
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }

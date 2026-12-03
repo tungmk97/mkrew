@@ -4,14 +4,17 @@ use std::ops::Range;
 
 use crate::*;
 use mkrew_protocol::{Cell as DbCell, DbSort};
+use mkrew_ui::db_execute;
 use mkrew_ui::db_grid::{self, CellView};
-use mkrew_ui::db_view::{CellAt, Focus as DbFocus, Pending};
+use mkrew_ui::db_view::{CellAt, Focus as DbFocus, Load, Pending};
 
 /// Which rows a grid draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GridKind {
     /// The open table's page (`DbPane.page`).
     Browse,
+    /// The last statement with rows of the Execute result (`DbPane.result`), read-only.
+    Result,
 }
 
 /// A column as the grid draws it.
@@ -65,6 +68,10 @@ impl Shell {
             return div().into_any_element();
         };
         let browse = spec.kind == GridKind::Browse;
+        let (scroll, drag) = match spec.kind {
+            GridKind::Browse => (&ui.grid_scroll, &ui.grid_drag),
+            GridKind::Result => (&ui.result_scroll, &ui.result_drag),
+        };
         // The cells are drawn in the mono font at the body size: measure exactly that.
         let text_system = window.text_system();
         let body_size = font_size::BODY.to_pixels(window.rem_size());
@@ -119,7 +126,7 @@ impl Shell {
                             .collect()
                     }),
                 )
-                .track_scroll(&ui.grid_scroll)
+                .track_scroll(scroll)
                 .flex_1()
                 .min_h_0()
                 .into_any_element()
@@ -152,8 +159,8 @@ impl Shell {
             )
             .child(
                 scrollbar::bar(
-                    scrollbar::Source::Handle(ui.grid_scroll.0.borrow().base_handle.clone()),
-                    Rc::clone(&ui.grid_drag),
+                    scrollbar::Source::Handle(scroll.0.borrow().base_handle.clone()),
+                    Rc::clone(drag),
                     theme,
                 )
                 .top(theme::rems_px(above)),
@@ -169,7 +176,9 @@ impl Shell {
         theme: &Theme,
         cx: &Context<'_, Self>,
     ) -> gpui::Div {
-        let sort = (self.dbs.get(&spec.id)).and_then(|ui| ui.model.sort.clone());
+        let sort = (self.dbs.get(&spec.id))
+            .filter(|_| spec.kind == GridKind::Browse)
+            .and_then(|ui| ui.model.sort.clone());
         let (id, sortable) = (spec.id, spec.kind == GridKind::Browse);
         div()
             .flex()
@@ -312,6 +321,20 @@ impl Shell {
                     cell,
                     pending,
                     selected: ui.model.selected == Some(at),
+                })
+            }
+            GridKind::Result => {
+                let Load::Ready(reply) = &ui.model.result else {
+                    return None;
+                };
+                let cell = db_execute::shown_rows(reply)?
+                    .rows
+                    .get(at.row)?
+                    .get(at.col)?;
+                Some(GridCellView {
+                    cell,
+                    pending: None,
+                    selected: ui.result_selected == Some(at),
                 })
             }
         }
@@ -471,8 +494,11 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
                     shell.select_db_cell(id, kind, at, window, cx);
-                    if event.click_count >= 2 && kind == GridKind::Browse {
-                        shell.start_db_edit(id, at, window, cx);
+                    if event.click_count >= 2 {
+                        match kind {
+                            GridKind::Browse => shell.start_db_edit(id, at, window, cx),
+                            GridKind::Result => shell.toast_info(db_execute::RESULT_READ_ONLY, cx),
+                        }
                     }
                 }),
             )
