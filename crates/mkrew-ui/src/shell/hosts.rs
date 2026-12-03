@@ -436,6 +436,7 @@ impl Shell {
     /// windows are asked to quit.
     pub(crate) fn save_before_exit(&mut self, cx: &mut Context<'_, Self>) {
         self.save_windows(cx);
+        self.flush_db_saves(cx);
         self.close_machines();
     }
 

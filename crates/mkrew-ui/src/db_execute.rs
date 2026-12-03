@@ -7,7 +7,7 @@ use mkrew_protocol::{Cell, DbOutcome, DbQueryReply};
 
 use crate::db_grid::{clip, count_text};
 use crate::db_view::{DbPane, SqlTab, cell_chars};
-use crate::editor::{Editor, Pos};
+use crate::editor::Pos;
 
 /// What a double click on a result cell says: the results are a read-only view of a statement.
 pub const RESULT_READ_ONLY: &str = "Query results are read only";
@@ -59,19 +59,31 @@ pub fn sql_to_run(
     })
 }
 
-/// The log strip: a left bar in success (`ok`) or danger color, and its lines.
+/// The log strip: a left bar in success (`ok`), danger or, for a neutral note, muted color, and its lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Log {
     pub ok: bool,
+    /// Not an outcome of the SQL (the user pressed Stop): the bar is muted.
+    pub neutral: bool,
     pub lines: Vec<String>,
 }
 
 impl Log {
-    /// A request that failed as a whole (cancelled, connection lost).
+    /// A request that failed as a whole (connection lost).
     pub fn failed(message: &str) -> Log {
         Log {
             ok: false,
+            neutral: false,
             lines: vec![message.to_owned()],
+        }
+    }
+
+    /// The user stopped the run.
+    pub fn stopped() -> Log {
+        Log {
+            ok: true,
+            neutral: true,
+            lines: vec!["Stopped.".to_owned()],
         }
     }
 }
@@ -93,7 +105,7 @@ fn head(sql: &str) -> String {
 /// The log of a reply. The first line is `Execution finished without errors.` or the error;
 /// then one line per statement: `Result: N rows returned in Mms`, `N rows affected in Mms`, or for
 /// the failing one `At line L:` and its head. `first_line`: the editor line the sent text began on.
-/// A statement the reply's byte budget left without rows says so (`showing first 0 rows`).
+/// A statement the reply's byte budget cut says so (`showing first N rows`, or `rows not sent`).
 pub fn log(reply: &DbQueryReply, first_line: u32) -> Log {
     let failed = reply
         .statements
@@ -108,6 +120,15 @@ pub fn log(reply: &DbQueryReply, first_line: u32) -> Log {
     )];
     for statement in &reply.statements {
         match &statement.outcome {
+            // The reply's shared byte budget was spent before this statement: no row came.
+            DbOutcome::Rows {
+                rows,
+                truncated: true,
+                ..
+            } if rows.is_empty() => lines.push(format!(
+                "Result: rows not sent (reply size limit) in {}ms",
+                statement.millis
+            )),
             DbOutcome::Rows {
                 rows, truncated, ..
             } => {
@@ -137,6 +158,7 @@ pub fn log(reply: &DbQueryReply, first_line: u32) -> Log {
     }
     Log {
         ok: failed.is_none(),
+        neutral: false,
         lines,
     }
 }
@@ -162,13 +184,17 @@ pub struct ShownRows<'a> {
     pub truncated: bool,
 }
 
-/// The last statement of `reply` that returned rows: what a later `UPDATE` or error leaves on screen.
+/// The last statement of `reply` that sent rows: what a later `UPDATE` or error leaves on screen.
+/// A statement the reply's byte budget left without any row is skipped.
 pub fn shown_rows(reply: &DbQueryReply) -> Option<ShownRows<'_>> {
     reply
         .statements
         .iter()
         .rev()
         .find_map(|statement| match &statement.outcome {
+            DbOutcome::Rows {
+                rows, truncated, ..
+            } if rows.is_empty() && *truncated => None,
             DbOutcome::Rows {
                 columns,
                 rows,
@@ -199,21 +225,31 @@ pub fn result_widths(columns: &[String], rows: &[Vec<Cell>], max_chars: usize) -
         .collect()
 }
 
-/// `SQL n`, with `n` one above the highest `SQL k` among `titles`.
-pub fn next_tab_title(titles: &[&str]) -> String {
+/// The number of the next tab (`SQL n`): one above the highest `SQL k` among `titles`.
+pub fn next_tab_number(titles: &[&str]) -> usize {
     let highest = (titles.iter())
-        .filter_map(|title| title.strip_prefix("SQL ")?.parse::<u32>().ok())
+        .filter_map(|title| title.strip_prefix("SQL ")?.parse::<usize>().ok())
         .max()
         .unwrap_or(0);
-    format!("SQL {}", highest + 1)
+    highest + 1
+}
+
+/// Per column, whether the first rows hold numbers (and NULLs) only: its header sits right.
+pub fn number_columns(columns: usize, rows: &[Vec<Cell>]) -> Vec<bool> {
+    (0..columns)
+        .map(|col| {
+            let mut cells = (rows.iter().take(WIDTH_SAMPLE))
+                .filter_map(|row| row.get(col))
+                .filter(|cell| !matches!(cell, Cell::Null))
+                .peekable();
+            cells.peek().is_some() && cells.all(|cell| matches!(cell, Cell::Number(_)))
+        })
+        .collect()
 }
 
 fn fresh_tab(pane: &DbPane) -> SqlTab {
     let titles: Vec<&str> = pane.tabs.iter().map(|tab| tab.title.as_str()).collect();
-    SqlTab {
-        title: next_tab_title(&titles),
-        editor: Editor::new(""),
-    }
+    SqlTab::numbered(next_tab_number(&titles))
 }
 
 /// A new empty tab, shown.
@@ -300,12 +336,12 @@ mod tests {
 
     #[test]
     fn a_new_tab_is_numbered_after_the_highest_sql_n() {
-        assert_eq!(next_tab_title(&[]), "SQL 1");
-        assert_eq!(next_tab_title(&["SQL 1", "SQL 2"]), "SQL 3");
+        assert_eq!(next_tab_number(&[]), 1);
+        assert_eq!(next_tab_number(&["SQL 1", "SQL 2"]), 3);
         // A closed tab leaves a gap: the number is not reused under a higher one.
-        assert_eq!(next_tab_title(&["SQL 2"]), "SQL 3");
+        assert_eq!(next_tab_number(&["SQL 2"]), 3);
         // A title the user typed is not a number.
-        assert_eq!(next_tab_title(&["Report", "SQL x"]), "SQL 1");
+        assert_eq!(next_tab_number(&["Report", "SQL x"]), 1);
     }
 
     #[test]
@@ -432,6 +468,59 @@ mod tests {
         )]);
         assert!(shown_rows(&none).is_none());
         assert!(shown_rows(&reply(vec![])).is_none());
+    }
+
+    #[test]
+    fn a_statement_the_byte_budget_left_without_rows_hides_nothing() {
+        let starved = DbOutcome::Rows {
+            columns: vec!["n".into()],
+            rows: vec![],
+            truncated: true,
+        };
+        let reply = DbQueryReply {
+            statements: vec![
+                statement(1, "select * from big", 3, rows(2)),
+                statement(2, "select count(*) from t", 4, starved),
+            ],
+        };
+        assert_eq!(shown_rows(&reply).unwrap().rows.len(), 2);
+        assert_eq!(
+            log(&reply, 1).lines[1..],
+            [
+                "Result: 2 rows returned in 3ms",
+                "Result: rows not sent (reply size limit) in 4ms"
+            ]
+        );
+        // Cut but with rows: still shown, with its note.
+        let cut = DbQueryReply {
+            statements: vec![statement(
+                1,
+                "select 1",
+                1,
+                DbOutcome::Rows {
+                    columns: vec!["a".into()],
+                    rows: vec![vec![Cell::Number("1".into())]],
+                    truncated: true,
+                },
+            )],
+        };
+        assert!(shown_rows(&cut).unwrap().truncated);
+        assert_eq!(
+            log(&cut, 1).lines[1],
+            "Result: 1 row returned in 1ms, showing first 1 rows"
+        );
+    }
+
+    #[test]
+    fn a_column_of_numbers_is_right_aligned_and_a_stopped_run_is_not_an_error() {
+        let table = vec![
+            vec![Cell::Number("1".into()), Cell::Text("a".into()), Cell::Null],
+            vec![Cell::Null, Cell::Number("2".into()), Cell::Null],
+        ];
+        assert_eq!(number_columns(3, &table), [true, false, false]);
+        assert_eq!(number_columns(1, &[]), [false]);
+        assert!(Log::stopped().ok && Log::stopped().neutral);
+        assert_eq!(Log::stopped().lines, ["Stopped."]);
     }
 
     #[test]

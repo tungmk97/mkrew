@@ -89,7 +89,10 @@ impl SpaceWindow {
         let close = weak.clone();
         window.on_window_should_close(cx, move |window, cx| {
             close
-                .update(cx, |shell, cx| shell.space_should_close(key, window, cx))
+                .update(cx, |shell, cx| {
+                    shell.flush_db_saves(cx);
+                    shell.space_should_close(key, window, cx)
+                })
                 .unwrap_or(true)
         });
         Self {

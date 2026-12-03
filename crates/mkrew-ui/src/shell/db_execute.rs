@@ -83,7 +83,7 @@ impl Shell {
                 .text_size(font_size::BODY)
                 .text_color(rgb(if active { theme.text } else { theme.text_muted }))
                 .whitespace_nowrap()
-                .pressable(Look::Chip, true, theme)
+                .pressable_unless(active, Look::Chip, theme)
                 .child(tab.title.clone())
                 .child(close)
                 .on_press(
@@ -492,12 +492,13 @@ impl Shell {
             (Load::Idle, _) => note("Run a query to see its rows here."),
             (Load::Ready(_), None) => note("This script returned no rows."),
             (Load::Ready(_), Some(shown)) => {
-                let columns = (shown.columns.iter())
-                    .map(|name| GridColumn {
+                let numbers = db_execute::number_columns(shown.columns.len(), shown.rows);
+                let columns = (shown.columns.iter().zip(numbers))
+                    .map(|(name, number)| GridColumn {
                         name: name.clone(),
                         tip: name.clone(),
                         foreign: false,
-                        number: false,
+                        number,
                     })
                     .collect();
                 let body = if shown.rows.is_empty() {
@@ -534,35 +535,35 @@ impl Shell {
             .child(body)
     }
 
-    /// The mono log under the results: a left bar in success or danger color, the lines of `db_execute::log`.
+    /// The mono log under the results: a left bar in success, danger or (a note) muted color,
+    /// the lines of the log built when the run ended (`DbPaneUi::run_log`).
     fn db_log(&self, id: Ulid, theme: &Theme) -> gpui::Div {
         let Some(ui) = self.dbs.get(&id) else {
             return div();
         };
-        let (log, bar) = match &ui.model.result {
-            Load::Idle => return div(),
-            Load::Loading => (
-                Log {
-                    ok: true,
-                    lines: vec!["Running…".to_owned()],
-                },
-                theme.status_working,
-            ),
-            Load::Failed(message) => (Log::failed(message), theme.danger_text),
-            Load::Ready(reply) => {
-                let log = db_execute::log(reply, ui.run_first_line);
-                let bar = if log.ok {
-                    theme.success_text
-                } else {
-                    theme.danger_text
-                };
-                (log, bar)
-            }
+        let running = Log {
+            ok: true,
+            neutral: true,
+            lines: vec!["Running…".to_owned()],
+        };
+        let log = match (&ui.model.result, &ui.run_log) {
+            (Load::Idle, _) => return div(),
+            (Load::Loading, _) => &running,
+            (_, Some(log)) => log,
+            (_, None) => return div(),
+        };
+        let bar = if log.neutral {
+            theme.text_muted
+        } else if log.ok {
+            theme.success_text
+        } else {
+            theme.danger_text
         };
         div()
             .flex_none()
             .flex()
             .mx(px(space::L))
+            .mt(px(space::S))
             .mb(px(space::S))
             .rounded(px(radius::MEDIUM))
             .overflow_hidden()
@@ -586,9 +587,9 @@ impl Shell {
                     .py(px(space::S))
                     .font_family(theme.terminal_font_family.clone())
                     .text_size(font_size::META)
-                    .children(log.lines.into_iter().enumerate().map(|(index, line)| {
+                    .children(log.lines.iter().enumerate().map(|(index, line)| {
                         let color = if index == 0 { bar } else { theme.text_muted };
-                        div().text_color(rgb(color)).child(line)
+                        div().text_color(rgb(color)).child(line.clone())
                     })),
             )
     }
@@ -629,6 +630,8 @@ impl Shell {
         };
         let was_browse = ui.model.area != Area::Execute;
         ui.model.running = true;
+        ui.stopped = false;
+        ui.run_log = None;
         ui.model.result = Load::Loading;
         ui.result_selected = None;
         ui.run_serial += 1;
@@ -657,11 +660,22 @@ impl Shell {
                     return;
                 }
                 ui.model.running = false;
-                ui.model.result = match got {
-                    Ok(reply) => Load::Ready(reply),
-                    // Stop answers `cancelled`; the log shows it.
-                    Err(message) => Load::Failed(message),
-                };
+                let stopped = std::mem::take(&mut ui.stopped);
+                match got {
+                    Ok(reply) => {
+                        ui.run_log = Some(db_execute::log(&reply, ui.run_first_line));
+                        ui.model.result = Load::Ready(reply);
+                    }
+                    // Stop answers `cancelled`.
+                    Err(_) if stopped => {
+                        ui.run_log = Some(Log::stopped());
+                        ui.model.result = Load::Failed("Stopped.".to_owned());
+                    }
+                    Err(message) => {
+                        ui.run_log = Some(Log::failed(&message));
+                        ui.model.result = Load::Failed(message);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -681,6 +695,10 @@ impl Shell {
         let Some(connection) = self.connected_or_toast(cx) else {
             return;
         };
+        if let Some(ui) = self.dbs.get_mut(&id) {
+            // The `cancelled` answer is the user's own doing, not a failure.
+            ui.stopped = true;
+        }
         let call = connection.call::<()>(Request::DbCancel(DbCancelParams { pane: id }));
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = call.await {
@@ -756,12 +774,14 @@ impl Shell {
         };
         ui.save_serial += 1;
         let serial = ui.save_serial;
+        ui.save_due = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(theme::DB_SAVE_DELAY).await;
             let Ok(Some((connection, params))) = this.update(cx, |shell, _| {
                 let ui =
-                    (shell.dbs.get(&id)).filter(|ui| ui.save_serial == serial && ui.started)?;
+                    (shell.dbs.get_mut(&id)).filter(|ui| ui.save_serial == serial && ui.started)?;
                 let connection = shell.connection.clone()?;
+                ui.save_due = false;
                 let target = DbTarget {
                     pane: id,
                     connection: ui.connection,

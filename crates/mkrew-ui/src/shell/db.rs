@@ -3,9 +3,9 @@
 
 use gpui::ClipboardItem;
 use mkrew_protocol::{
-    Cell as DbCell, DbCloseParams, DbConnection, DbListParams, DbPage, DbPaneParams, DbPaneState,
-    DbSaveParams, DbTable, DbTableRef, DbTablesParams, DbTarget, DbWriteParams, DbWriteReply,
-    Secret,
+    Cell as DbCell, DbCloseParams, DbConnection, DbListParams, DbPage, DbPaneParams,
+    DbPaneSaveParams, DbPaneState, DbSaveParams, DbTable, DbTableRef, DbTablesParams, DbTarget,
+    DbWriteParams, DbWriteReply, Secret,
 };
 use mkrew_ui::db_execute;
 use mkrew_ui::db_grid::{self, GridKey, Jump, Step};
@@ -72,6 +72,12 @@ pub(crate) struct DbPaneUi {
     pub(crate) run_first_line: u32,
     /// The selected cell of the results grid.
     pub(crate) result_selected: Option<CellAt>,
+    /// A `db.pane_save` is waiting for its 1 s timer (`save_db_pane_state`).
+    pub(crate) save_due: bool,
+    /// Stop was pressed for the running query: its `cancelled` reply is not an error.
+    pub(crate) stopped: bool,
+    /// The log under the results, built once when the run ends.
+    pub(crate) run_log: Option<db_execute::Log>,
 }
 
 /// The right-click menu of a Browse cell (`Shell::db_cell_menu`).
@@ -89,6 +95,40 @@ pub(crate) enum DbMenu {
     Tables(Ulid),
     /// The header's `⋯`: Refresh schema, Edit connection, Disconnect.
     More(Ulid),
+}
+
+/// The run of pane `ui` ends without a reply (its connection or engine is gone): the run stops
+/// and a result still loading becomes a failure that says `why`.
+pub(crate) fn end_db_run(ui: &mut DbPaneUi, why: &str) {
+    ui.model.running = false;
+    ui.stopped = false;
+    if matches!(ui.model.result, Load::Loading) {
+        ui.model.result = Load::Failed(why.to_owned());
+        ui.run_log = Some(db_execute::Log::failed(why));
+    }
+}
+
+/// Sends `db.pane_save` of `ui` now, fire and forget (a failure is only logged).
+fn send_db_save(connection: &Connection, id: Ulid, ui: &DbPaneUi, cx: &App) {
+    let params = DbPaneSaveParams {
+        target: DbTarget {
+            pane: id,
+            connection: ui.connection,
+        },
+        state: ui.model.state(),
+    };
+    let reply = connection.request(Request::DbPaneSave(params));
+    cx.background_executor()
+        .spawn(async move {
+            match reply.await {
+                Ok(Outcome::Result(_)) => {}
+                Ok(Outcome::Error(body)) => {
+                    tracing::warn!(%id, "db.pane_save failed: {}", body.message);
+                }
+                Err(error) => tracing::warn!(%id, "db.pane_save failed: {error:#}"),
+            }
+        })
+        .detach();
 }
 
 impl Shell {
@@ -156,11 +196,7 @@ impl Shell {
             let _ = ui.model.next_seq();
             ui.page_pending = false;
             ui.restart = true;
-            ui.model.running = false;
-            // The reply of the dead connection never comes (`epoch`): the run ends here.
-            if matches!(ui.model.result, Load::Loading) {
-                ui.model.result = Load::Failed("The connection to the daemon was lost.".to_owned());
-            }
+            end_db_run(ui, "The connection to the daemon was lost.");
             if ui.model.conn != ConnState::Removed {
                 ui.model.conn = ConnState::Connecting;
             }
@@ -204,7 +240,16 @@ impl Shell {
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
-            self.dbs.remove(&id);
+            if let Some(ui) = self.dbs.remove(&id) {
+                // The 1 s save timer finds no pane any more: the last typed SQL goes now, ahead
+                // of the close (one connection answers in order).
+                if ui.started
+                    && ui.save_due
+                    && let Some(connection) = &self.connection
+                {
+                    send_db_save(connection, id, &ui, cx);
+                }
+            }
             self.send_db_close(id, false, cx);
         }
         for (id, (project, connection)) in leaves {
@@ -249,6 +294,9 @@ impl Shell {
                     run_serial: 0,
                     run_first_line: 1,
                     result_selected: None,
+                    save_due: false,
+                    stopped: false,
+                    run_log: None,
                 },
             );
             self.start_db_pane(id, window, cx);
@@ -573,6 +621,21 @@ impl Shell {
             Command::DbStop => self.stop_db_query(id, window, cx),
             // Not a database command.
             _ => {}
+        }
+    }
+}
+
+impl Shell {
+    /// Sends the saved state of every pane whose 1 s save timer is still waiting (the app or a
+    /// window is closing).
+    pub(crate) fn flush_db_saves(&mut self, cx: &App) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        for (id, ui) in &mut self.dbs {
+            if ui.started && std::mem::take(&mut ui.save_due) {
+                send_db_save(&connection, *id, ui, cx);
+            }
         }
     }
 }
@@ -947,6 +1010,7 @@ impl Shell {
         ui.model.next_seq();
         ui.page_pending = false;
         ui.epoch += 1;
+        end_db_run(ui, "Disconnected.");
         ui.model.conn = ConnState::Failed("Disconnected.".into());
         ui.model.tables = Load::Failed("Disconnected.".into());
         ui.model.page = Load::Idle;
