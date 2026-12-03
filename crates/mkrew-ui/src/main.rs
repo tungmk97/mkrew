@@ -815,6 +815,8 @@ struct Shell {
     page_events: async_channel::Sender<(Ulid, mkrew_ui::browser::PageEvent)>,
     /// Database panes' state, by leaf id (ADR 0123); follows the layouts (`sync_dbs`).
     dbs: HashMap<Ulid, shell::db::DbPaneUi>,
+    /// `db.pane_save` requests sent at quit whose answers `on_app_quit` waits for (`flush_db_saves`).
+    db_flushes: Vec<gpui::Task<()>>,
     /// Every saved connection of every workspace, as `db.list` last said (`set_db_connections`,
     /// called by `refresh_db_connections`); `None` until the first answer. The picker, the
     /// palette and the pane's tab title read it.

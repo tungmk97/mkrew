@@ -1454,7 +1454,7 @@ impl Theme {
             hunk_current_bg: 0x21212D,
             git_modified: 0xE4A452,
             git_untracked: 0xE4A452,
-            syntax_keyword: 0xC2C1FA,
+            syntax_keyword: 0xB69CF8,
             syntax_string: 0x9FD6AE,
             syntax_number: 0xE8B87A,
             syntax_type: 0x8FD8CC,

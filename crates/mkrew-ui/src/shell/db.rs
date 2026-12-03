@@ -108,8 +108,27 @@ pub(crate) fn end_db_run(ui: &mut DbPaneUi, why: &str) {
     }
 }
 
-/// Sends `db.pane_save` of `ui` now, fire and forget (a failure is only logged).
-fn send_db_save(connection: &Connection, id: Ulid, ui: &DbPaneUi, cx: &App) {
+/// Sends `request` and logs (`label`, pane `id`) a failure only. The task ends with the answer;
+/// dropping it cancels the wait, not the request.
+fn fire_db(
+    connection: &Connection,
+    request: Request,
+    label: &'static str,
+    id: Ulid,
+    cx: &App,
+) -> gpui::Task<()> {
+    let reply = connection.request(request);
+    cx.background_executor().spawn(async move {
+        match reply.await {
+            Ok(Outcome::Result(_)) => {}
+            Ok(Outcome::Error(body)) => tracing::warn!(%id, "{label} failed: {}", body.message),
+            Err(error) => tracing::warn!(%id, "{label} failed: {error:#}"),
+        }
+    })
+}
+
+/// Sends `db.pane_save` of `ui` now.
+fn send_db_save(connection: &Connection, id: Ulid, ui: &DbPaneUi, cx: &App) -> gpui::Task<()> {
     let params = DbPaneSaveParams {
         target: DbTarget {
             pane: id,
@@ -117,18 +136,13 @@ fn send_db_save(connection: &Connection, id: Ulid, ui: &DbPaneUi, cx: &App) {
         },
         state: ui.model.state(),
     };
-    let reply = connection.request(Request::DbPaneSave(params));
-    cx.background_executor()
-        .spawn(async move {
-            match reply.await {
-                Ok(Outcome::Result(_)) => {}
-                Ok(Outcome::Error(body)) => {
-                    tracing::warn!(%id, "db.pane_save failed: {}", body.message);
-                }
-                Err(error) => tracing::warn!(%id, "db.pane_save failed: {error:#}"),
-            }
-        })
-        .detach();
+    fire_db(
+        connection,
+        Request::DbPaneSave(params),
+        "db.pane_save",
+        id,
+        cx,
+    )
 }
 
 impl Shell {
@@ -247,7 +261,7 @@ impl Shell {
                     && ui.save_due
                     && let Some(connection) = &self.connection
                 {
-                    send_db_save(connection, id, &ui, cx);
+                    send_db_save(connection, id, &ui, cx).detach();
                 }
             }
             self.send_db_close(id, false, cx);
@@ -434,18 +448,14 @@ impl Shell {
         let Some(connection) = &self.connection else {
             return;
         };
-        let reply = connection.request(Request::DbClose(DbCloseParams { pane: id, forget }));
-        cx.background_executor()
-            .spawn(async move {
-                match reply.await {
-                    Ok(Outcome::Result(_)) => {}
-                    Ok(Outcome::Error(body)) => {
-                        tracing::warn!(%id, "db.close failed: {}", body.message);
-                    }
-                    Err(error) => tracing::warn!(%id, "db.close failed: {error:#}"),
-                }
-            })
-            .detach();
+        fire_db(
+            connection,
+            Request::DbClose(DbCloseParams { pane: id, forget }),
+            "db.close",
+            id,
+            cx,
+        )
+        .detach();
     }
 
     /// Unwritten edits of `pending` cells are about to be dropped: asks "Discard {n} unsaved
@@ -634,7 +644,8 @@ impl Shell {
         };
         for (id, ui) in &mut self.dbs {
             if ui.started && std::mem::take(&mut ui.save_due) {
-                send_db_save(&connection, *id, ui, cx);
+                // Kept, so `on_app_quit` can wait for the daemon's answer.
+                self.db_flushes.push(send_db_save(&connection, *id, ui, cx));
             }
         }
     }

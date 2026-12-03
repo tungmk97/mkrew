@@ -667,7 +667,7 @@ impl Shell {
                         ui.model.result = Load::Ready(reply);
                     }
                     // Stop answers `cancelled`.
-                    Err(_) if stopped => {
+                    Err(message) if stopped && message == "cancelled" => {
                         ui.run_log = Some(Log::stopped());
                         ui.model.result = Load::Failed("Stopped.".to_owned());
                     }

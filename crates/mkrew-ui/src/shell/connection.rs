@@ -439,6 +439,7 @@ impl Shell {
             browser_to_focus: None,
             page_events,
             dbs: HashMap::new(),
+            db_flushes: Vec::new(),
             db_connections: None,
             db_cell_menu: None,
             db_menu: None,
