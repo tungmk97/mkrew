@@ -93,14 +93,24 @@ impl Shell {
     pub(crate) fn set_db_connections(
         &mut self,
         connections: Vec<mkrew_protocol::DbConnection>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        for ui in self.dbs.values_mut() {
-            if !connections.iter().any(|c| c.id == ui.connection) {
+        let mut back = Vec::new();
+        for (id, ui) in &mut self.dbs {
+            let listed = connections.iter().any(|c| c.id == ui.connection);
+            if !listed {
                 ui.model.conn = ConnState::Removed;
+            } else if ui.model.conn == ConnState::Removed {
+                // Listed again (the pane was opened for a connection newer than the last list).
+                ui.model.conn = ConnState::Connecting;
+                back.push(*id);
             }
         }
         self.db_connections = Some(connections);
+        for id in back {
+            self.load_db_tables(id, window, cx);
+        }
         cx.notify();
     }
 
@@ -110,6 +120,8 @@ impl Shell {
         self.db_cell_menu = None;
         for ui in self.dbs.values_mut() {
             ui.epoch += 1;
+            // A page reply of the dead connection fails `accepts` too.
+            let _ = ui.model.next_seq();
             ui.restart = true;
             ui.model.running = false;
             if ui.model.conn != ConnState::Removed {
@@ -142,9 +154,15 @@ impl Shell {
                 }
             }
         }
-        let loading = &self.loading_tabs;
+        let (tabs, loading) = (&self.tabs, &self.loading_tabs);
         let gone: Vec<Ulid> = (self.dbs.iter())
-            .filter(|(id, ui)| !leaves.contains_key(id) && !loading.contains(&ui.project))
+            .filter(|(id, ui)| {
+                db_view::pane_is_gone(
+                    leaves.contains_key(id),
+                    tabs.contains_key(&ui.project),
+                    loading.contains(&ui.project),
+                )
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in gone {

@@ -113,6 +113,12 @@ impl ConnState {
     }
 }
 
+/// Whether a pane's state is dropped: its workspace's tabs are loaded (not cleared by a
+/// reconnect, not loading) and none of them has its leaf. Until then the pane waits.
+pub fn pane_is_gone(leaf_listed: bool, tabs_loaded: bool, tabs_loading: bool) -> bool {
+    !leaf_listed && tabs_loaded && !tabs_loading
+}
+
 /// A cell of the page on screen: row and column index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CellAt {
@@ -791,6 +797,18 @@ mod tests {
             env_key: None,
             has_password: false,
         }
+    }
+
+    #[test]
+    fn a_pane_is_gone_only_when_its_loaded_tabs_lack_its_leaf() {
+        // Tabs not loaded (a reconnect clears them) or loading: the pane waits.
+        assert!(!pane_is_gone(false, false, false));
+        assert!(!pane_is_gone(false, true, true));
+        assert!(!pane_is_gone(false, false, true));
+        // Loaded, and the leaf is there.
+        assert!(!pane_is_gone(true, true, false));
+        // Loaded, and the leaf is not.
+        assert!(pane_is_gone(false, true, false));
     }
 
     #[test]
