@@ -190,19 +190,22 @@ fn modifier_len(s: &str) -> Option<usize> {
     (b.get(j) == Some(&b')')).then_some(j + 1)
 }
 
-/// `postgres://user:***@host/db`: the password of the userinfo and a `password=` query value are
-/// replaced by `***`; a libpq `key=value` string has each `password=` value (quoted or not)
-/// replaced; anything else is kept.
-/// Every `password=` pair after a `?` or `&` is hidden wherever it sits.
-/// The userinfo ends at the last `@` of the URL, so a raw `@`, `/`, `?` or `#` in a password is
-/// still hidden.
-// ponytail: an `@` in a query value or the fragment reads as the userinfo end, so the text between
-// is hidden too (over-hiding, never a leak); parse the authority properly if that annoys.
+/// `postgres://user:***@host/db`: the password of the userinfo and every `password=` query value
+/// are replaced by `***`.
+/// Text that does not start with `postgres://` or `postgresql://` is read as a libpq `key=value`
+/// string (as tokio-postgres does) and has each `password` value replaced.
+/// The userinfo ends at the last `@` of the URL and a query value ends at `&` or the end (there
+/// is no fragment), so a raw `@`, `/`, `?` or `#` in a password is still hidden.
+// ponytail: an `@` in a query value reads as the userinfo end, so the text between is hidden too
+// (over-hiding, never a leak); parse the authority properly if that annoys.
 pub fn redact_url(url: &str) -> String {
-    let Some(scheme) = url.find("://").map(|at| at + 3) else {
+    let Some(tail) = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"))
+    else {
         return redact_key_values(url);
     };
-    let (head, tail) = url.split_at(scheme);
+    let head = &url[..url.len() - tail.len()];
     let mut out = String::with_capacity(url.len());
     out.push_str(head);
     match tail.rfind('@') {
@@ -222,41 +225,63 @@ pub fn redact_url(url: &str) -> String {
     redact_query_passwords(&out)
 }
 
+/// The length of a libpq value at the start of `value`: a `'..'` string (backslash escapes), else
+/// up to the first space that no backslash escapes.
+fn libpq_value_len(value: &str) -> usize {
+    if value.starts_with('\'') {
+        let b = value.as_bytes();
+        let mut j = 1;
+        while j < b.len() && b[j] != b'\'' {
+            j += if b[j] == b'\\' { 2 } else { 1 };
+        }
+        return (j + 1).min(b.len());
+    }
+    let mut escaped = false;
+    for (i, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c.is_whitespace() {
+            return i;
+        }
+    }
+    value.len()
+}
+
 /// Replaces the value of every `password` setting of a libpq `key=value` string (spaces around
-/// `=` allowed; a value in single quotes may hold spaces and `\'`).
+/// `=` allowed); other settings are copied as they are.
 fn redact_key_values(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    let mut at_token = true;
-    while let Some(c) = rest.chars().next() {
-        if at_token
-            && let Some(after) = rest.strip_prefix("password")
-            && let Some(value) = after.trim_start().strip_prefix('=')
-        {
-            let value = value.trim_start();
-            let end = if value.starts_with('\'') {
-                let b = value.as_bytes();
-                let mut j = 1;
-                while j < b.len() && b[j] != b'\'' {
-                    j += if b[j] == b'\\' { 2 } else { 1 };
-                }
-                (j + 1).min(b.len())
-            } else {
-                value.find(char::is_whitespace).unwrap_or(value.len())
-            };
-            out.push_str("password=***");
-            rest = &value[end..];
-            at_token = false;
+    while !rest.is_empty() {
+        let blank = rest.len() - rest.trim_start().len();
+        out.push_str(&rest[..blank]);
+        rest = &rest[blank..];
+        let key_end = rest
+            .find(|c: char| c == '=' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let (key, after) = rest.split_at(key_end);
+        let Some(value) = after.trim_start().strip_prefix('=') else {
+            // A word without `=`: copied, and the blanks after it are handled next round.
+            out.push_str(key);
+            rest = after;
+            continue;
+        };
+        let value = value.trim_start();
+        out.push_str(&rest[..rest.len() - value.len()]);
+        let len = libpq_value_len(value);
+        out.push_str(if key == "password" {
+            "***"
         } else {
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-            at_token = c.is_whitespace();
-        }
+            &value[..len]
+        });
+        rest = &value[len..];
     }
     out
 }
 
-/// Replaces the value of every `password=` pair after a `?` or `&` (up to `&`, `#` or the end).
+/// Replaces the value of every `password=` pair after a `?` or `&` (up to the next `&` or the end).
 fn redact_query_passwords(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
@@ -266,7 +291,7 @@ fn redact_query_passwords(s: &str) -> String {
         out.push_str(&s[i..value]);
         if matches!(s[..at].chars().next_back(), Some('?' | '&')) {
             out.push_str("***");
-            i = s[value..].find(['&', '#']).map_or(s.len(), |e| value + e);
+            i = s[value..].find('&').map_or(s.len(), |e| value + e);
         } else {
             i = value;
         }
