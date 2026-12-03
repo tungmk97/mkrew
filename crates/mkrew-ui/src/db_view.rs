@@ -4,7 +4,7 @@
 //! Pure and tested headlessly; `shell/db*.rs` draws it and talks to the daemon.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::fmt;
 
 use mkrew_protocol::{
     Cell, DB_PAGE_ROWS, DbBrowseState, DbConnection, DbEdit, DbFilter, DbPage, DbPageParams,
@@ -19,6 +19,9 @@ use crate::text_box::Input;
 
 /// The narrowest a grid column is drawn, in chars.
 const MIN_COLUMN_CHARS: usize = 4;
+
+/// Why a key column cannot be edited, for the cell's tooltip.
+pub const KEY_READ_ONLY: &str = "Key columns are read only";
 
 /// The part of the pane that is shown (Structure is a later part of the plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,7 +162,7 @@ impl SqlTab {
 }
 
 /// Everything the pane knows. The shell keeps one per database leaf.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DbPane {
     /// The connection the pane's leaf names.
     pub connection: Ulid,
@@ -188,12 +191,41 @@ pub struct DbPane {
     pub focus: Focus,
     /// The password typed for a pane whose keyring entry is gone.
     pub password: Input,
-    /// Number of the newest request that fills `page` or `result`.
+    /// Number of the newest `db.tables` or `db.page` request; only its reply fills the pane.
+    /// (Execute, `db.query`, has its own run serial.)
     pub seq: u64,
     /// Saved filters, held until the table list says which column each one belongs to.
     pub restored: Vec<DbFilter>,
-    /// The key column names of every table an edit was staged on (`edits`).
-    key_names: HashMap<DbTableRef, Vec<String>>,
+}
+
+/// Prints every field but hides the typed password: an `Input`'s `Debug` shows its text and its
+/// undo snapshots.
+impl fmt::Debug for DbPane {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbPane")
+            .field("connection", &self.connection)
+            .field("area", &self.area)
+            .field("conn", &self.conn)
+            .field("tables", &self.tables)
+            .field("table", &self.table)
+            .field("page", &self.page)
+            .field("offset", &self.offset)
+            .field("filters", &self.filters)
+            .field("global", &self.global)
+            .field("sort", &self.sort)
+            .field("selected", &self.selected)
+            .field("editing", &self.editing)
+            .field("pending", &self.pending)
+            .field("tabs", &self.tabs)
+            .field("current", &self.current)
+            .field("result", &self.result)
+            .field("running", &self.running)
+            .field("focus", &self.focus)
+            .field("password", &"***")
+            .field("seq", &self.seq)
+            .field("restored", &self.restored)
+            .finish()
+    }
 }
 
 impl DbPane {
@@ -237,7 +269,6 @@ impl DbPane {
             password: Input::default(),
             seq: 0,
             restored: browse.filters,
-            key_names: HashMap::new(),
         }
     }
 
@@ -312,6 +343,15 @@ impl DbPane {
     /// The table list arrived: the saved table stays when it is still there, else the first
     /// one is shown; the edits of tables that are gone are dropped, the edits of the others stay.
     pub fn set_tables(&mut self, tables: Vec<DbTable>) {
+        // What was typed, by column name, before the list replaces the definitions.
+        let filters = std::mem::take(&mut self.filters);
+        let typed: Vec<(String, Input)> = match self.table_def() {
+            Some(def) => (def.columns.iter())
+                .map(|column| column.name.clone())
+                .zip(filters)
+                .collect(),
+            None => Vec::new(),
+        };
         self.pending
             .retain(|(key, _)| tables.iter().any(|def| def.table == key.table));
         let kept = self
@@ -323,7 +363,7 @@ impl DbPane {
         match kept {
             Some(table) => {
                 self.table = Some(table);
-                self.size_filters();
+                self.size_filters(typed);
             }
             None => {
                 self.reset_view();
@@ -339,7 +379,7 @@ impl DbPane {
     pub fn select_table(&mut self, table: DbTableRef) {
         self.reset_view();
         self.table = Some(table);
-        self.size_filters();
+        self.size_filters(Vec::new());
     }
 
     fn reset_view(&mut self) {
@@ -354,23 +394,25 @@ impl DbPane {
     }
 
     /// One filter field per column of the shown table: the saved filters fill their columns
-    /// once, typed text stays when the same table is read again.
-    fn size_filters(&mut self) {
+    /// once, and `typed` (name, field) pairs of the table as it was carry their text over by
+    /// column name.
+    fn size_filters(&mut self, mut typed: Vec<(String, Input)>) {
         let Some(def) = self.table_def() else {
             return;
         };
-        if self.filters.len() == def.columns.len() && self.restored.is_empty() {
-            return;
-        }
         let filters = def
             .columns
             .iter()
             .map(|column| {
-                (self
+                if let Some(saved) = self
                     .restored
                     .iter()
-                    .find(|saved| saved.column == column.name))
-                .map_or_else(Input::default, |saved| Input::from(saved.text.as_str()))
+                    .find(|saved| saved.column == column.name)
+                {
+                    return Input::from(saved.text.as_str());
+                }
+                (typed.iter().position(|(name, _)| *name == column.name))
+                    .map_or_else(Input::default, |at| typed.swap_remove(at).1)
             })
             .collect();
         self.filters = filters;
@@ -378,9 +420,9 @@ impl DbPane {
     }
 
     /// Stages `text` (`None`: NULL) for the cell `at`. `false`, and nothing changes, when the
-    /// table cannot be edited (a view, no key), the column is a blob, the cell is a blob or a
-    /// cut long text, or the value is the one shown already. Typing the loaded value back
-    /// drops the edit.
+    /// table cannot be edited (a view, no key), the column is a key column (see
+    /// [`DbPane::read_only_reason`]) or a blob, the cell is a blob or a cut long text, or the
+    /// value is the one shown already. Typing the loaded value back drops the edit.
     pub fn stage(&mut self, at: CellAt, text: Option<String>) -> bool {
         let Some(def) = self.table_def() else {
             return false;
@@ -397,7 +439,11 @@ impl DbPane {
         ) else {
             return false;
         };
-        if !def.editable || column.blob || matches!(loaded, Cell::Blob(_) | Cell::Long(_)) {
+        if !def.editable
+            || column.key
+            || column.blob
+            || matches!(loaded, Cell::Blob(_) | Cell::Long(_))
+        {
             return false;
         }
         let new = match text {
@@ -410,7 +456,6 @@ impl DbPane {
             key: row.key.clone(),
             column: column.name.clone(),
         };
-        let names = key_names(def);
         let loaded = loaded.clone();
         let staged = self.pending.iter().position(|(staged, _)| *staged == key);
         let (old, shown) = match staged {
@@ -436,7 +481,6 @@ impl DbPane {
                 pending.conflict = None;
             }
             None => {
-                self.key_names.entry(key.table.clone()).or_insert(names);
                 self.pending.push((
                     key,
                     Pending {
@@ -448,6 +492,15 @@ impl DbPane {
             }
         }
         true
+    }
+
+    /// Why the cell `at` cannot be edited, for its tooltip: a key column is read only (a key
+    /// edit plus another edit of the same row can never be written).
+    pub fn read_only_reason(&self, at: CellAt) -> Option<&'static str> {
+        let name = self.page.ready()?.columns.get(at.col)?;
+        (self.table_def()?.columns.iter())
+            .any(|column| column.key && column.name == *name)
+            .then_some(KEY_READ_ONLY)
     }
 
     /// The cell `at` as drawn: its staged value when an edit of the same row (by key, so it
@@ -498,11 +551,14 @@ impl DbPane {
 
     /// The `db.write` payload, in staging order (the index a conflict reports).
     pub fn edits(&self) -> Vec<DbEdit> {
+        let defs = self.tables.ready().map(Vec::as_slice).unwrap_or_default();
         self.pending
             .iter()
             .map(|(key, pending)| DbEdit {
                 table: key.table.clone(),
-                key: (self.key_names.get(&key.table).cloned().unwrap_or_default())
+                key: (defs.iter().find(|def| def.table == key.table))
+                    .map(key_names)
+                    .unwrap_or_default()
                     .into_iter()
                     .zip(key.key.iter().cloned())
                     .collect(),
@@ -550,10 +606,11 @@ impl DbPane {
             .map(|(at, name)| {
                 let widest = (page.rows.iter())
                     .filter_map(|row| row.cells.get(at))
-                    .map(cell_chars)
+                    .map(|cell| cell_chars(cell, most))
                     .max()
                     .unwrap_or(0);
                 name.chars()
+                    .take(most + 1)
                     .count()
                     .max(widest)
                     .clamp(MIN_COLUMN_CHARS, most)
@@ -588,8 +645,14 @@ fn same(a: &Cell, b: &Cell) -> bool {
     text_of(a) == text_of(b)
 }
 
-fn cell_chars(cell: &Cell) -> usize {
-    cell_label(cell).chars().count()
+/// The chars of the cell as drawn, counted up to `cap + 1` (a wider cell is cut anyway).
+fn cell_chars(cell: &Cell, cap: usize) -> usize {
+    match cell {
+        Cell::Text(text) | Cell::Number(text) => text.chars().take(cap + 1).count(),
+        // The head, and one char for the ellipsis.
+        Cell::Long(head) => head.chars().take(cap + 1).count() + 1,
+        Cell::Null | Cell::Blob(_) => cell_label(cell).chars().count(),
+    }
 }
 
 /// What the grid draws for `cell`: `NULL`, the text, `<blob 1.2 KB>`, or a cut text with an
@@ -843,8 +906,21 @@ mod tests {
         let mut pane = pane_with(page(&[(1, "ann")]));
         assert!(pane.stage(at(0, 1), None));
         assert_eq!(pane.shown(at(0, 1)).unwrap().0, &Cell::Null);
-        assert!(pane.stage(at(0, 0), Some("10".into())));
+        // A number column of another table (the key column `id` is read only).
+        pane.select_table(table_ref("orders"));
+        pane.page = Load::Ready(DbPage {
+            columns: vec!["id".into(), "total".into()],
+            rows: vec![DbRow {
+                key: vec![Cell::Number("1".into())],
+                cells: vec![Cell::Number("1".into()), Cell::Number("5".into())],
+            }],
+            total: None,
+            truncated: false,
+        });
+        assert!(pane.stage(at(0, 1), Some("10".into())));
         assert_eq!(pane.edits()[1].new, Cell::Number("10".into()));
+        pane.select_table(table_ref("users"));
+        pane.page = Load::Ready(page(&[(1, "ann")]));
         // NULL typed over NULL changes nothing.
         assert!(!pane.stage(at(0, 1), None));
     }
@@ -1009,6 +1085,66 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn typed_filters_follow_their_column_name_when_the_columns_change() {
+        let mut pane = pane_with(page(&[(1, "ann")]));
+        pane.filters[1] = Input::from("a");
+        // Same column count, other order: the text stays with `name`.
+        let mut def = users(true);
+        def.columns.swap(0, 1);
+        pane.set_tables(vec![def, orders()]);
+        assert_eq!(pane.filters[0].as_str(), "a");
+        assert!(pane.filters[1..].iter().all(|filter| filter.is_empty()));
+    }
+
+    #[test]
+    fn edits_name_the_keys_of_the_table_as_it_is_now() {
+        let mut pane = pane_with(page(&[(1, "ann")]));
+        assert!(pane.stage(at(0, 1), Some("anna".into())));
+        let mut def = users(true);
+        def.columns[0].name = "uid".into();
+        pane.set_tables(vec![def, orders()]);
+        assert_eq!(
+            pane.edits()[0].key,
+            [("uid".to_owned(), Cell::Number("1".into()))]
+        );
+    }
+
+    #[test]
+    fn key_columns_are_read_only_and_say_why() {
+        let mut pane = pane_with(page(&[(1, "ann")]));
+        assert!(!pane.stage(at(0, 0), Some("10".into())));
+        assert_eq!(pane.pending_count(), 0);
+        assert_eq!(pane.read_only_reason(at(0, 0)), Some(KEY_READ_ONLY));
+        assert_eq!(pane.read_only_reason(at(0, 1)), None);
+    }
+
+    #[test]
+    fn debug_output_hides_the_typed_password() {
+        let mut pane = pane_with(page(&[(1, "ann")]));
+        pane.password = Input::from("hunter2");
+        pane.password.insert("-swordfish");
+        let shown = format!("{pane:?}");
+        assert!(!shown.contains("hunter2") && !shown.contains("swordfish"));
+        assert!(shown.contains("users"), "the other fields show");
+    }
+
+    #[test]
+    fn a_cut_text_is_one_char_wider_than_its_head() {
+        let mut pane = pane_with(page(&[(1, "ann")]));
+        pane.page = Load::Ready(DbPage {
+            columns: vec!["c".into()],
+            rows: vec![DbRow {
+                key: Vec::new(),
+                cells: vec![Cell::Long("abcdefgh".into())],
+            }],
+            total: None,
+            truncated: false,
+        });
+        assert_eq!(pane.column_widths(40), [9]);
+        assert_eq!(pane.column_widths(6), [6]);
     }
 
     #[test]

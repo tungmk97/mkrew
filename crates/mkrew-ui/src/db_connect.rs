@@ -2,6 +2,7 @@
 //! shows, what a filled form turns into (`db.save`, `db.test`), and what a saved connection
 //! fills back. Pure and tested headlessly; `shell/db_connect.rs` draws it.
 
+use std::fmt;
 use std::path::Path;
 
 use mkrew_protocol::{DbConnection, DbKind, DbSecret, DbSsl, Secret};
@@ -65,7 +66,7 @@ impl Field {
 }
 
 /// The open connection dialog: new, or editing a saved connection.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ConnectDialog {
     /// The connection being edited; `None` for a new one.
     pub editing: Option<Ulid>,
@@ -84,6 +85,36 @@ pub struct ConnectDialog {
     pub tested: Option<Result<(), String>>,
     /// The OS keyring can hold passwords (Windows and macOS).
     pub keyring: bool,
+}
+
+/// Prints every field but hides the typed password: an `Input`'s `Debug` shows its text and its
+/// undo snapshots.
+impl fmt::Debug for ConnectDialog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fields: Vec<&dyn fmt::Debug> = (self.fields.iter().enumerate())
+            .map(|(at, input)| {
+                if at == Field::Password.at() {
+                    &"***" as &dyn fmt::Debug
+                } else {
+                    input
+                }
+            })
+            .collect();
+        f.debug_struct("ConnectDialog")
+            .field("editing", &self.editing)
+            .field("project_id", &self.project_id)
+            .field("kind", &self.kind)
+            .field("ssl", &self.ssl)
+            .field("secret", &self.secret)
+            .field("read_only", &self.read_only)
+            .field("fields", &fields)
+            .field("focus", &self.focus)
+            .field("busy", &self.busy)
+            .field("error", &self.error)
+            .field("tested", &self.tested)
+            .field("keyring", &self.keyring)
+            .finish()
+    }
 }
 
 impl ConnectDialog {
@@ -220,12 +251,15 @@ impl ConnectDialog {
     /// A press on `field` at byte `at` of what the field draws (the dots, for a password).
     pub fn click(&mut self, field: Field, at: usize, extend: bool, clicks: usize) {
         self.focus = field;
-        let at = if field == Field::Password {
-            unmask_at(self.input(field).as_str(), at)
+        if field != Field::Password {
+            self.input_mut(field).click(at, extend, clicks);
+        } else if clicks >= 2 {
+            // A word of dots is the whole secret: a double click selects all of it.
+            self.input_mut(field).select_all();
         } else {
-            at
-        };
-        self.input_mut(field).click(at, extend, clicks);
+            let at = unmask_at(self.input(field).as_str(), at);
+            self.input_mut(field).click(at, extend, clicks);
+        }
     }
 
     /// The file picker chose `path`.
@@ -339,7 +373,7 @@ impl ConnectDialog {
                     connection.host = Some(some(Field::Host).ok_or("Enter the host.")?);
                     connection.database =
                         Some(some(Field::Database).ok_or("Enter the database name.")?);
-                    connection.user = some(Field::User);
+                    connection.user = Some(some(Field::User).ok_or("Enter the user name.")?);
                     connection.port = match text(Field::Port) {
                         "" => None,
                         port => Some(
@@ -378,8 +412,14 @@ pub fn mask(input: &Input) -> Input {
     let mut masked = Input::from(MASK.to_string().repeat(text.chars().count()));
     match input.selection() {
         Some(range) => {
-            masked.click(dots(range.start), false, 1);
-            masked.click(dots(range.end), true, 1);
+            // Press the end that is not the caret, then drag to the caret.
+            let anchor = if input.cursor() == range.start {
+                range.end
+            } else {
+                range.start
+            };
+            masked.click(dots(anchor), false, 1);
+            masked.click(dots(input.cursor()), true, 1);
         }
         None => masked.click(dots(input.cursor()), false, 1),
     }
@@ -445,6 +485,7 @@ mod tests {
         fill(&mut dialog, Field::Name, "main");
         fill(&mut dialog, Field::Host, "db.example.com");
         fill(&mut dialog, Field::Database, "app");
+        fill(&mut dialog, Field::User, "ann");
         dialog
     }
 
@@ -535,6 +576,8 @@ mod tests {
         fill(&mut dialog, Field::Host, "db.example.com");
         assert_eq!(dialog.build().unwrap_err(), "Enter the database name.");
         fill(&mut dialog, Field::Database, "app");
+        assert_eq!(dialog.build().unwrap_err(), "Enter the user name.");
+        fill(&mut dialog, Field::User, " ann ");
         for bad in ["abc", "0", "70000", "54 32"] {
             fill(&mut dialog, Field::Port, bad);
             assert_eq!(
@@ -548,7 +591,7 @@ mod tests {
         assert_eq!(connection.port, Some(6543));
         assert_eq!(connection.host.as_deref(), Some("db.example.com"));
         assert_eq!(connection.database.as_deref(), Some("app"));
-        assert_eq!(connection.user, None);
+        assert_eq!(connection.user.as_deref(), Some("ann"));
         fill(&mut dialog, Field::Port, "");
         assert_eq!(
             dialog.build().unwrap().0.port,
@@ -743,6 +786,34 @@ mod tests {
         dialog.click(Field::Password, 2 * dot, false, 1);
         assert_eq!(dialog.focus, Field::Password);
         assert_eq!(dialog.input(Field::Password).cursor(), 3);
+    }
+
+    #[test]
+    fn a_backward_selection_keeps_the_caret_at_its_own_end_and_a_double_click_selects_all() {
+        let dot = MASK.len_utf8();
+        // Dragged from byte 5 back to byte 1: the caret is the start.
+        let mut input = Input::from("pässwörd");
+        input.click(5, false, 1);
+        input.click(1, true, 1);
+        let masked = mask(&input);
+        assert_eq!(masked.selection(), Some(dot..4 * dot));
+        assert_eq!(masked.cursor(), dot);
+        let mut dialog = ConnectDialog::new(Ulid::new(), true);
+        dialog.set_kind(DbKind::Postgres);
+        fill(&mut dialog, Field::Password, "correct horse");
+        dialog.click(Field::Password, 2 * dot, false, 2);
+        assert!(dialog.input(Field::Password).all_selected());
+    }
+
+    #[test]
+    fn debug_output_hides_the_typed_password() {
+        let mut dialog = postgres(true);
+        dialog.focus = Field::Password;
+        dialog.insert("hunter2");
+        dialog.insert("-swordfish");
+        let shown = format!("{dialog:?}");
+        assert!(!shown.contains("hunter2") && !shown.contains("swordfish"));
+        assert!(shown.contains("db.example.com"), "the other fields show");
     }
 
     #[test]
