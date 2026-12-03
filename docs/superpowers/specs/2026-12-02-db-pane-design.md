@@ -1,7 +1,7 @@
 # Database pane (part 1: core, SQLite and PostgreSQL) - Design
 
 - Date: 2026-12-02
-- Status: approved by the user (2026-12-02). Plan: `docs/superpowers/plans/2026-12-02-db-pane.md`.
+- Status: implemented (2026-12-03); approved by the user (2026-12-02). Plan: `docs/superpowers/plans/2026-12-02-db-pane.md`.
 - ADR: 0123 (free at the time of writing; re-check `docs/decisions/` when the plan starts).
 - Protocol: 65 -> 66 (`db.*` requests, `Leaf::Db`). Migration: 0024 (`db_connection`, `db_pane`).
 - SPEC sections to update with the implementation: new §20N (Database pane), §5 (store), §7 (protocol), §10 (`+` row), §13 (new commands), §14 (new tokens, if any).
