@@ -18,6 +18,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Canonical paths without `\\?\`: an 8.3 / case variant of the project folder is still inside
 # it (plan links, hook edits); already in the tree through mkrew-cli.
 dunce = "1.0.5"
+# Reads the rows of a Database pane's Execute queries (`StreamExt::next`); already in the tree
+# through tokio-postgres, so no new package.
+futures-util = "0.3"
 # `fs.search` (Polish spec 2026-11-21 §8.3): ripgrep's own engine over the files `ignore` walks,
 # no index. `grep-matcher` is the `Matcher` trait that `grep-regex` implements (the match ranges
 # of a line); the three are released together.
@@ -27,6 +30,10 @@ grep-searcher = "0.1.17"
 # `.gitignore` matching for the project file watcher (SPEC §4).
 ignore = "0.4.33"
 interprocess = { version = "2.4.4", features = ["tokio"] }
+# Database passwords of the Database pane (ADR 0123): Windows Credential Manager and macOS
+# Keychain. No Linux backend, so no D-Bus stack joins the tree; `KeyringStore::available` is
+# false there.
+keyring = { version = "3.6", features = ["windows-native", "apple-native"] }
 # `port.list` (spec 2026-11-01): listening sockets with their pid on Windows, Linux and macOS
 # (ADR 0091).
 listeners = "0.6"
@@ -41,6 +48,10 @@ portable-pty = "0.9"
 # omp's `history.db` (its idle recaps), read-only for `session.transcript` (ADR 0105); same
 # version and features as mkrew-store, so the tree gains no package.
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+# TLS of the PostgreSQL engine (ADR 0123). The `ring` provider is the one already in the tree
+# (through ureq); default features off keep `aws-lc-rs` out. `std` is needed by the config
+# builder, `tls12` for servers that stop at TLS 1.2. No new package.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = "1"
 serde_json = "1"
 # `port.list` / `port.stop`: parent pid, start time, cwd and kill of other processes; 0.31 is
@@ -48,6 +59,12 @@ serde_json = "1"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "signal", "time", "process"] }
+# PostgreSQL driver of the Database pane (ADR 0123); adds postgres-protocol, postgres-types, phf
+# and tokio-util to the tree.
+tokio-postgres = "0.7.18"
+# Connects tokio-postgres through rustls; its `ring` feature is the only one on, so there is no
+# `aws-lc-rs` and no root store. Adds tokio-rustls, x509-cert and a second sha2 to the tree.
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
 tracing = "0.1"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

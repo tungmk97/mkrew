@@ -8,6 +8,7 @@ mod attachment;
 mod awake;
 mod backup;
 pub mod conpty;
+pub mod db;
 mod docs;
 mod emulator;
 mod file_ops;
