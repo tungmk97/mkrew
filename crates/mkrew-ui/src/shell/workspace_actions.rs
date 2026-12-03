@@ -801,6 +801,7 @@ impl Shell {
             .flat_map(|tabs| tabs.tabs())
             .map(|tab| (project_id, tab.id))
             .collect();
+        self.commit_db_editors_in(&all, cx);
         let pending = self.pending_db_edits_in(&all);
         if pending > 0 {
             return self.confirm_discard_db(

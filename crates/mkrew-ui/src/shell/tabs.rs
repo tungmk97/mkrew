@@ -700,6 +700,7 @@ impl Shell {
         }
         // Database panes with unwritten edits ask once for all the tabs, after the documents.
         // Discard goes straight to `close_tabs_confirmed`, so the question is not asked again.
+        self.commit_db_editors_in(&tabs, cx);
         let pending = self.pending_db_edits_in(&tabs);
         if pending > 0 {
             return self.confirm_discard_db(
@@ -722,6 +723,22 @@ impl Shell {
             );
         }
         self.close_tabs_confirmed(tabs, window, cx);
+    }
+
+    /// Commits the open cell editors of the database panes of `tabs`, so their text counts as pending.
+    pub(crate) fn commit_db_editors_in(
+        &mut self,
+        tabs: &[(Ulid, Ulid)],
+        cx: &mut Context<'_, Self>,
+    ) {
+        let ids: Vec<Ulid> = tabs
+            .iter()
+            .filter_map(|&(project, tab_id)| self.tabs.get(&project)?.tab(tab_id))
+            .flat_map(|tab| db_ids(&tab.keys()))
+            .collect();
+        for id in ids {
+            self.commit_db_edit(id, cx);
+        }
     }
 
     /// Unwritten cell edits in the database panes of the tabs `tabs` (workspace, tab).

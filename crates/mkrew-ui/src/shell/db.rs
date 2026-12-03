@@ -914,6 +914,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.commit_db_edit(id, cx);
         let Some(connection) = self.connected_or_toast(cx) else {
             return;
         };
