@@ -8,6 +8,7 @@
 //! skill, command and prompt files of an agent CLI in [`slash`].
 
 pub mod conflict;
+pub mod db;
 pub mod git;
 pub mod hook;
 pub mod jira;
