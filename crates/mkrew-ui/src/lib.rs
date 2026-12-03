@@ -32,6 +32,8 @@ pub mod confirm;
 pub mod conflicts;
 pub mod connect;
 pub mod context_menu;
+pub mod db_connect;
+pub mod db_view;
 pub mod desktop;
 pub mod detached;
 pub mod diagram;
