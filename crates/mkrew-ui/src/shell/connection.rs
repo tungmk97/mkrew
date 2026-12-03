@@ -432,6 +432,9 @@ impl Shell {
             browser_fallback_told: false,
             browser_to_focus: None,
             page_events,
+            dbs: HashMap::new(),
+            db_connections: Vec::new(),
+            db_cell_menu: None,
             doc_views: HashMap::new(),
             media: mkrew_ui::media::Cache::new(mkrew_ui::media::CACHE_BUDGET),
             media_panes: HashMap::new(),
@@ -843,6 +846,8 @@ impl Shell {
         self.attach_errors.clear();
         self.renaming = None;
         self.run_setup = None;
+        self.dbs.clear();
+        self.db_cell_menu = None;
         self.run_reveal = None;
         self.ports = Ports::default();
         self.plans = Plans::default();

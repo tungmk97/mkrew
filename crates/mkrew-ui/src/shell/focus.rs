@@ -332,6 +332,7 @@ impl Shell {
         self.prune_detached(cx);
         self.sync_documents(window, cx);
         self.sync_browsers(cx);
+        self.sync_dbs(window, cx);
         let hosted = self.hosted_sessions();
         let here = self.host_of(window);
         let visible: Vec<Ulid> = hosted.iter().map(|&(_, session)| session).collect();
@@ -477,6 +478,14 @@ impl Shell {
             if !browser.address_focus.is_focused(window) {
                 window.focus(&browser.focus, cx);
             }
+            return;
+        }
+        // A database pane keeps the keyboard on its pane; the pane's `model.focus` says which
+        // of its fields the keys reach.
+        if let Some(PaneKey::Db(id)) = self.focused_key(window)
+            && let Some(ui) = self.dbs.get(&id)
+        {
+            window.focus(&ui.focus, cx);
             return;
         }
         // The Git keyboard: the panel's list, or the diff pane itself while the panel's Git

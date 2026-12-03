@@ -59,6 +59,8 @@ pub enum PaneKey {
     Diff,
     /// A browser pane (ADR 0111), by its leaf's own id: two panes may show one URL.
     Web(Ulid),
+    /// A database pane (ADR 0123), by its leaf's own id: two panes may show one connection.
+    Db(Ulid),
 }
 
 impl PaneKey {
@@ -66,7 +68,7 @@ impl PaneKey {
     pub fn session(&self) -> Option<Ulid> {
         match self {
             PaneKey::Session(id) => Some(*id),
-            PaneKey::File(_) | PaneKey::Diff | PaneKey::Web(_) => None,
+            PaneKey::File(_) | PaneKey::Diff | PaneKey::Web(_) | PaneKey::Db(_) => None,
         }
     }
 }
@@ -106,6 +108,9 @@ pub enum Leaf {
     /// A browser pane (ADR 0111): `web` is the page it shows (`""` before the first load),
     /// `id` names the pane.
     Web { web: String, id: Ulid },
+    /// A database pane (ADR 0123): `db` is the connection it shows, `id` names the pane
+    /// (its saved state is keyed by it).
+    Db { db: Ulid, id: Ulid },
 }
 
 impl Leaf {
@@ -143,12 +148,21 @@ impl Leaf {
         }
     }
 
+    /// A new database pane on `connection`.
+    pub fn db(connection: Ulid) -> Leaf {
+        Leaf::Db {
+            db: connection,
+            id: Ulid::new(),
+        }
+    }
+
     pub fn key(&self) -> PaneKey {
         match self {
             Leaf::Session { session, .. } => PaneKey::Session(*session),
             Leaf::File { file, task, .. } => PaneKey::File(FileKey::new(file.clone(), *task)),
             Leaf::Diff { .. } => PaneKey::Diff,
             Leaf::Web { id, .. } => PaneKey::Web(*id),
+            Leaf::Db { id, .. } => PaneKey::Db(*id),
         }
     }
 
@@ -161,6 +175,7 @@ impl Leaf {
             }
             (Leaf::Diff { .. }, PaneKey::Diff) => true,
             (Leaf::Web { id, .. }, PaneKey::Web(key)) => id == key,
+            (Leaf::Db { id, .. }, PaneKey::Db(key)) => id == key,
             _ => false,
         }
     }
@@ -514,7 +529,7 @@ impl Node {
     pub fn chat_of(&self, session: Ulid) -> Option<bool> {
         match self.leaf_of(&PaneKey::Session(session))? {
             Leaf::Session { chat, .. } => *chat,
-            Leaf::File { .. } | Leaf::Diff { .. } | Leaf::Web { .. } => None,
+            Leaf::File { .. } | Leaf::Diff { .. } | Leaf::Web { .. } | Leaf::Db { .. } => None,
         }
     }
 
@@ -522,7 +537,7 @@ impl Node {
     pub fn tsp_of(&self, session: Ulid) -> Option<bool> {
         match self.leaf_of(&PaneKey::Session(session))? {
             Leaf::Session { tsp, .. } => *tsp,
-            Leaf::File { .. } | Leaf::Diff { .. } | Leaf::Web { .. } => None,
+            Leaf::File { .. } | Leaf::Diff { .. } | Leaf::Web { .. } | Leaf::Db { .. } => None,
         }
     }
 
@@ -1471,6 +1486,83 @@ mod tests {
         assert!(matches!(
             Node::from_json(&twice),
             Err(LayoutError::Duplicate(PaneKey::Web(_)))
+        ));
+    }
+
+    #[test]
+    fn a_db_leaf_round_trips_and_has_its_pane_id_as_key() {
+        let (connection, id) = (Ulid::new(), Ulid::new());
+        let stored = json!({"db": connection.to_string(), "id": id.to_string()});
+        let leaf: Leaf = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(leaf, Leaf::Db { db: connection, id });
+        assert_eq!(leaf.key(), PaneKey::Db(id));
+        assert!(leaf.has_key(&PaneKey::Db(id)));
+        assert!(!leaf.has_key(&PaneKey::Db(Ulid::new())));
+        assert!(
+            !leaf.has_key(&PaneKey::Db(connection)),
+            "the connection is not the pane"
+        );
+        assert!(!leaf.has_key(&PaneKey::Web(id)));
+        assert_eq!(serde_json::to_value(&leaf).unwrap(), stored);
+        assert_eq!(PaneKey::Db(id).session(), None);
+        // Two panes may show one connection: a fresh leaf gets a fresh pane id.
+        assert_ne!(Leaf::db(connection).key(), Leaf::db(connection).key());
+        assert!(matches!(Leaf::db(connection), Leaf::Db { db, .. } if db == connection));
+        // It survives a layout round trip next to a session.
+        let session = Ulid::new();
+        let layout = halves_json("vertical", pane_json(session), stored);
+        let node = Node::from_json(&layout).unwrap().expect("a layout");
+        assert_eq!(node.keys(), [k(session), PaneKey::Db(id)]);
+        assert_eq!(Node::to_json(Some(&node)), layout);
+    }
+
+    #[test]
+    fn a_db_leaf_is_never_a_web_leaf_and_the_other_way_round() {
+        let (connection, id) = (Ulid::new(), Ulid::new());
+        let db: Leaf =
+            serde_json::from_value(json!({"db": connection.to_string(), "id": id.to_string()}))
+                .unwrap();
+        assert!(matches!(db, Leaf::Db { .. }));
+        let web: Leaf =
+            serde_json::from_value(json!({"web": "https://x.dev", "id": id.to_string()})).unwrap();
+        assert!(matches!(web, Leaf::Web { .. }));
+        // Untagged: the first variant whose required keys are present wins, and Web is tried
+        // before Db, so a leaf with both keys is a web leaf and nothing is lost on a round trip.
+        let both =
+            json!({"web": "https://x.dev", "db": connection.to_string(), "id": id.to_string()});
+        assert!(matches!(
+            serde_json::from_value::<Leaf>(both).unwrap(),
+            Leaf::Web { .. }
+        ));
+        // `id` alone is nothing.
+        assert!(serde_json::from_value::<Leaf>(json!({"id": id.to_string()})).is_err());
+    }
+
+    #[test]
+    fn broken_db_leaves_are_dropped_and_the_same_pane_id_twice_is_refused() {
+        let [a] = ids();
+        let load = |value: serde_json::Value| Node::from_json(&value).unwrap();
+        let connection = Ulid::new().to_string();
+        for bad in [
+            json!({"db": 3, "id": Ulid::new().to_string()}),
+            json!({"db": connection}),
+            json!({"db": "bad", "id": Ulid::new().to_string()}),
+            json!({"db": connection, "id": "bad"}),
+        ] {
+            assert_eq!(
+                load(halves_json("vertical", pane_json(a), bad)),
+                Some(Node::pane(a))
+            );
+        }
+        let id = Ulid::new().to_string();
+        let twice = halves_json(
+            "vertical",
+            json!({"db": connection, "id": id}),
+            json!({"db": Ulid::new().to_string(), "id": id}),
+        );
+        assert!(matches!(
+            Node::from_json(&twice),
+            Err(LayoutError::Duplicate(PaneKey::Db(_)))
         ));
     }
 

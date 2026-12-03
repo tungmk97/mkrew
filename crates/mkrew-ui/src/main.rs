@@ -81,9 +81,9 @@ use mkrew_ui::inbox::{self, Entry, Jump, Viewed};
 use mkrew_ui::inspector::{self, PanelTab};
 use mkrew_ui::jira_board::{JiraView, Load, Source};
 use mkrew_ui::keymap::{
-    self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DOCS_CONTEXT,
-    EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError, MEDIA_CONTEXT,
-    MENU_CONTEXT, Os, Run,
+    self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DB_CONTEXT,
+    DOCS_CONTEXT, EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError,
+    MEDIA_CONTEXT, MENU_CONTEXT, Os, Run,
 };
 use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;
@@ -114,9 +114,9 @@ use mkrew_ui::split::{Axis, Direction, Divider, Edge, FileKey, Leaf, PaneKey, Pr
 use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
-    FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, diff_label, double_click_renames,
-    file_label, newest_unplaced, on_screen, rename_params, session_label, tab_icons, web_label,
-    web_place,
+    FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label, diff_label,
+    double_click_renames, file_label, newest_unplaced, on_screen, rename_params, session_label,
+    tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -813,6 +813,13 @@ struct Shell {
     browser_to_focus: Option<Ulid>,
     /// Page events of every browser pane (`wry` callbacks), read by one task (`page_event`).
     page_events: async_channel::Sender<(Ulid, mkrew_ui::browser::PageEvent)>,
+    /// Database panes' state, by leaf id (ADR 0123); follows the layouts (`sync_dbs`).
+    dbs: HashMap<Ulid, shell::db::DbPaneUi>,
+    /// Every saved connection of every workspace, as `db.list` last said (`refresh_db_connections`);
+    /// the picker, the palette and the pane's tab title read it.
+    db_connections: Vec<mkrew_protocol::DbConnection>,
+    /// The open context menu of a result cell (Task 12 fills it).
+    db_cell_menu: Option<shell::db::DbCellMenu>,
     /// The view state of each open file pane, keyed like the store.
     doc_views: HashMap<(Ulid, FileKey), DocView>,
     /// Decoded media files of every workspace (SPEC §12A, ADR 0122).

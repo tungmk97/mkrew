@@ -150,6 +150,7 @@ impl Shell {
                 .map_or("New browser", |browser| browser.page.label())
                 .to_owned()
                 .into(),
+            PaneKey::Db(id) => self.db_title(*id).to_owned().into(),
         }
     }
 
@@ -501,6 +502,9 @@ impl Shell {
             Leaf::Diff { .. } => self.open_diff(project_id, place, window, cx),
             Leaf::Web { web, id } => {
                 self.place_leaf(project_id, Leaf::Web { web, id }, place, window, cx);
+            }
+            Leaf::Db { db, id } => {
+                self.place_leaf(project_id, Leaf::Db { db, id }, place, window, cx);
             }
             Leaf::Session { .. } => {
                 tracing::warn!(%project_id, "a drop never places a session leaf");

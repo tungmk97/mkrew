@@ -289,6 +289,9 @@ pub const MEDIA_CONTEXT: &str = "Media";
 /// Key context of a browser pane (ADR 0111).
 pub const BROWSER_CONTEXT: &str = "Browser";
 
+/// Key context of a database pane (ADR 0123): its commands act only while it has the keyboard.
+pub const DB_CONTEXT: &str = "Database";
+
 /// Key context of the file tree in the right panel while it has the keyboard.
 pub const FILE_TREE_CONTEXT: &str = "FileTree";
 
@@ -891,6 +894,14 @@ impl Command {
     /// Whether `self` and `other` can both be live at once, so they must not share keys. Only
     /// a terminal and a file or media pane are known apart: no terminal has focus in them.
     fn shares_context(self, other: Command) -> bool {
+        // A database pane has the keyboard alone: it is exclusive with every other context,
+        // so its Ctrl+S / Ctrl+F / Ctrl+Enter may repeat the editor's and the Board's keys.
+        // Two database commands still share it.
+        if let (Some(a), Some(b)) = (self.context(), other.context())
+            && (a == DB_CONTEXT) != (b == DB_CONTEXT)
+        {
+            return false;
+        }
         !matches!(
             (self.context(), other.context()),
             (

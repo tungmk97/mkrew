@@ -227,6 +227,27 @@ mod tests {
         assert_eq!(without_session(&web(a), a), None);
     }
 
+    fn db_leaf(connection: Ulid, id: Ulid) -> Value {
+        json!({"db": connection.to_string(), "id": id.to_string()})
+    }
+
+    #[test]
+    fn db_leaves_are_kept_like_web_leaves() {
+        let [a, connection, pane] = [Ulid::new(), Ulid::new(), Ulid::new()];
+        assert!(layout_sessions(&db_leaf(connection, pane)).is_empty());
+        assert_eq!(
+            layout_sessions(&split("vertical", leaf(a), db_leaf(connection, pane))),
+            [a]
+        );
+        // The session goes, the database pane stays and its tab with it.
+        assert_eq!(
+            without_session(&split("vertical", leaf(a), db_leaf(connection, pane)), a),
+            Some(db_leaf(connection, pane))
+        );
+        // A database leaf whose pane id is the session's id is still a database leaf.
+        assert_eq!(without_session(&db_leaf(connection, a), a), None);
+    }
+
     #[test]
     fn layout_sessions_skips_file_and_diff_leaves() {
         let [a, b] = [Ulid::new(), Ulid::new()];

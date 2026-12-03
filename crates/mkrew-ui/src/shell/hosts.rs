@@ -221,6 +221,7 @@ impl Shell {
                     .and_then(|id| self.browsers.get(&id))
                     .map(|b| b.page.label())
             })
+            .or_else(|| db_label(tab).map(|id| self.db_title(id)))
             .or_else(|| session_label(tab, self.sidebar.sessions()))
             .unwrap_or(&tab.title);
         Some(format!("{label} - {name}"))

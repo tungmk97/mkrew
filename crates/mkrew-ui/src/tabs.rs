@@ -948,6 +948,8 @@ pub enum PaneIcon {
     Diff,
     /// A browser pane.
     Web,
+    /// A database pane.
+    Db,
 }
 
 /// What a tab chip shows in front of its title.
@@ -987,6 +989,7 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session]) -> TabIcons {
         PaneKey::File(file) => Some(PaneIcon::File(file.path.clone())),
         PaneKey::Diff => Some(PaneIcon::Diff),
         PaneKey::Web(_) => Some(PaneIcon::Web),
+        PaneKey::Db(_) => Some(PaneIcon::Db),
     });
     TabIcons { status, pane }
 }
@@ -1029,6 +1032,26 @@ pub fn web_label(tab: &Tab) -> Option<Ulid> {
         PaneKey::Web(id) if has_default_title(tab) => Some(*id),
         _ => None,
     }
+}
+
+/// The database pane whose connection names the tab: the focused pane is a database pane
+/// and the tab keeps its default name (a name the user gave always wins, like [`web_label`]).
+/// The caller looks the title up by the pane id.
+pub fn db_label(tab: &Tab) -> Option<Ulid> {
+    match tab.focused()? {
+        PaneKey::Db(id) if has_default_title(tab) => Some(*id),
+        _ => None,
+    }
+}
+
+/// The ids of the database panes among `keys` (the keys of tabs about to close).
+pub fn db_ids(keys: &[PaneKey]) -> Vec<Ulid> {
+    keys.iter()
+        .filter_map(|key| match key {
+            PaneKey::Db(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Where a web link clicked in a tab goes (spec 4.1).

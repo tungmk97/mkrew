@@ -56,6 +56,8 @@ pub(crate) mod browser;
 pub(crate) mod chat_view;
 mod composer;
 mod connection;
+pub(crate) mod db;
+mod db_pane;
 mod dialogs;
 mod focus;
 mod history;
