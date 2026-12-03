@@ -1,5 +1,5 @@
 //! The conformance suite every engine must pass (ADR 0123). SQLite runs it always; PostgreSQL
-//! runs it when `MKREW_TEST_PG_URL` is set (added in the PostgreSQL task).
+//! runs it when `MKREW_TEST_PG_URL` is set and skips with a printed note otherwise.
 
 use futures_util::FutureExt;
 use mkrew_core::db::{BuildError, Dialect};

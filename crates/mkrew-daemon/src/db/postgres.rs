@@ -8,13 +8,14 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use mkrew_core::db::{Dialect, Param, count_sql, page_sql, split_statements, text_cell};
 use mkrew_protocol::{
-    Cell, DB_QUERY_ROWS_MAX, DB_REPLY_BYTES_MAX, DbColumn, DbEdit, DbOutcome, DbPage, DbPageParams,
-    DbQueryReply, DbRow, DbSsl, DbStatement, DbTable, DbTableRef, DbWriteReply,
+    Cell, DB_CELL_BYTES_MAX, DB_QUERY_ROWS_MAX, DB_REPLY_BYTES_MAX, DbColumn, DbEdit, DbOutcome,
+    DbPage, DbPageParams, DbQueryReply, DbRow, DbSsl, DbStatement, DbTable, DbTableRef,
+    DbWriteReply,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
@@ -24,7 +25,7 @@ use tokio::sync::MutexGuard;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::error::{ErrorPosition, SqlState};
 use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::{CancelToken, Client, Config, NoTls, Row, SimpleQueryMessage};
+use tokio_postgres::{CancelToken, Client, Config, NoTls, Row, SimpleQueryMessage, Transaction};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::DbError;
@@ -150,6 +151,47 @@ async fn send_cancel(token: CancelToken, tls: Tls) {
     }
 }
 
+/// The SSL mode to try first and the one to retry with when that fails before the server
+/// answers: `Prefer` falls back to plain, `Require` never does.
+fn ssl_modes(ssl: DbSsl) -> (SslMode, Option<SslMode>) {
+    match ssl {
+        DbSsl::Disable => (SslMode::Disable, None),
+        DbSsl::Prefer => (SslMode::Prefer, Some(SslMode::Disable)),
+        DbSsl::Require => (SslMode::Require, None),
+    }
+}
+
+/// One connection attempt with the SSL mode `config` holds; the connection runs in its own
+/// task.
+async fn open(
+    config: &Config,
+    tls: &Tls,
+    closed: &Arc<AtomicBool>,
+) -> Result<Client, tokio_postgres::Error> {
+    match tls {
+        Tls::On(make) if config.get_ssl_mode() != SslMode::Disable => {
+            let (client, connection) = config.connect(make.clone()).await?;
+            drive(connection, Arc::clone(closed));
+            Ok(client)
+        }
+        _ => {
+            let (client, connection) = config.connect(NoTls).await?;
+            drive(connection, Arc::clone(closed));
+            Ok(client)
+        }
+    }
+}
+
+/// The start of a cell's text: its first `DB_CELL_BYTES_MAX + 4` bytes (on a char boundary),
+/// enough for `text_cell` to see the cell is too long without copying all of it.
+fn head(value: &str) -> String {
+    let mut cut = value.len().min(DB_CELL_BYTES_MAX + 4);
+    while !value.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    value[..cut].to_owned()
+}
+
 /// A PostgreSQL connection opened for one pane.
 pub struct PgEngine {
     client: tokio::sync::Mutex<Client>,
@@ -161,41 +203,37 @@ pub struct PgEngine {
 }
 
 impl PgEngine {
-    /// Connects (TLS as `ssl` says, 10 s in all); `read_only` makes the session refuse writes.
+    /// Connects (TLS as `ssl` says, 10 s in all); `read_only` makes every transaction of the
+    /// session read only, through the connection options so `RESET ALL` cannot undo it.
     pub async fn connect(mut config: Config, ssl: DbSsl, read_only: bool) -> Result<Self, DbError> {
-        config.ssl_mode(match ssl {
-            DbSsl::Disable => SslMode::Disable,
-            DbSsl::Prefer => SslMode::Prefer,
-            DbSsl::Require => SslMode::Require,
-        });
         config.connect_timeout(CONNECT_TIMEOUT);
+        if read_only {
+            let options = match config.get_options() {
+                Some(existing) => format!("{existing} -c default_transaction_read_only=on"),
+                None => "-c default_transaction_read_only=on".to_owned(),
+            };
+            config.options(options);
+        }
         let tls = tls_for(ssl)?;
         let closed = Arc::new(AtomicBool::new(false));
+        let (first, fallback) = ssl_modes(ssl);
         let connecting = async {
-            match &tls {
-                Tls::Off => {
-                    let (client, connection) = config.connect(NoTls).await?;
-                    drive(connection, Arc::clone(&closed));
-                    Ok::<_, tokio_postgres::Error>(client)
-                }
-                Tls::On(make) => {
-                    let (client, connection) = config.connect(make.clone()).await?;
-                    drive(connection, Arc::clone(&closed));
-                    Ok(client)
-                }
+            config.ssl_mode(first);
+            let mut opened = open(&config, &tls, &closed).await;
+            // libpq `prefer`: a failed TLS handshake (not a server error) retries in plain.
+            if let Some(plain) = fallback
+                && matches!(&opened, Err(e) if e.as_db_error().is_none())
+            {
+                config.ssl_mode(plain);
+                opened = open(&config, &tls, &closed).await;
             }
+            opened
         };
         // `connect_timeout` limits one address; this limits the whole attempt.
         let client = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
             .await
             .map_err(|_| DbError::Connect("The server did not answer in time.".into()))?
             .map_err(|e| DbError::Connect(describe(&e)))?;
-        if read_only {
-            client
-                .batch_execute("SET default_transaction_read_only = on")
-                .await
-                .map_err(|e| DbError::Connect(describe(&e)))?;
-        }
         let cancel = client.cancel_token();
         Ok(Self {
             client: tokio::sync::Mutex::new(client),
@@ -212,17 +250,14 @@ impl PgEngine {
     }
 
     /// Stops the request running now and every request already waiting for the client; each
-    /// fails with `Cancelled`. Requests made afterwards are not affected.
+    /// fails with `Cancelled`. Requests made afterwards are not affected. The server is asked
+    /// to cancel only while a request holds the client, so the cancel cannot reach a
+    /// statement of a later request.
     pub fn cancel(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        tokio::spawn(send_cancel(self.cancel.clone(), self.tls.clone()));
-    }
-
-    /// Like the cancel request of `cancel`, but waits until the server has it and leaves the
-    /// epoch alone, so it stops only the statement the engine itself gives up on (the row cap,
-    /// a page or count timeout) and cannot reach the next one.
-    async fn cancel_now(&self) {
-        send_cancel(self.cancel.clone(), self.tls.clone()).await;
+        if self.client.try_lock().is_err() {
+            tokio::spawn(send_cancel(self.cancel.clone(), self.tls.clone()));
+        }
     }
 
     /// Takes the client lock for a request; `start` is the epoch read before the wait.
@@ -252,6 +287,15 @@ impl PgEngine {
             DbError::Query(describe(e))
         }
     }
+
+    /// Like `error` for a page statement, which runs under `statement_timeout`: a
+    /// `query_canceled` with no Stop is the timeout.
+    fn page_error(&self, e: &tokio_postgres::Error, start: u64) -> DbError {
+        match self.error(e, start) {
+            DbError::Query(_) if e.code() == Some(&SqlState::QUERY_CANCELED) => DbError::Timeout,
+            other => other,
+        }
+    }
 }
 
 const COLUMNS_SQL: &str = r"
@@ -271,7 +315,7 @@ SELECT n.nspname::text, c.relname::text, a.attname::text
 FROM pg_constraint con
 JOIN pg_class c ON c.oid = con.conrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
-CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY k(attnum, ord)
+CROSS JOIN LATERAL unnest(con.conkey) AS k(attnum)
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
 WHERE con.contype = 'p'";
 
@@ -416,45 +460,54 @@ impl PgEngine {
         Ok(tables)
     }
 
-    /// One page of rows and the count behind the same filters. The clocks run only while the
-    /// page's own statements run (not while it waits for the client): the rows stop after
-    /// [`PAGE_TIMEOUT`] (`Timeout`), the count after [`COUNT_TIMEOUT`] (`total: None`). Either
-    /// timeout cancels that statement on the server and nothing else.
+    /// One page of rows and the count behind the same filters, in one read transaction. The
+    /// server's `statement_timeout` is set per statement, so the clocks run only while that
+    /// statement runs, not while the page waits for the client: the rows stop after
+    /// [`PAGE_TIMEOUT`] (`Timeout`), the count after [`COUNT_TIMEOUT`] (`total: None`). No
+    /// client-side cancel is involved, so a timeout cannot reach another statement.
     pub async fn page(&self, table: &DbTable, page: &DbPageParams) -> Result<DbPage, DbError> {
         let select = page_sql(Dialect::Postgres, table, page)?;
         let count = count_sql(Dialect::Postgres, table, page)?;
         let shape = page_shape(table);
         let keys = key_len(table);
-        let (client, start) = self.begin().await?;
+        let (mut client, start) = self.begin().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| self.error(&e, start))?;
 
+        self.limit(&tx, PAGE_TIMEOUT, start).await?;
         let bound = pg_params(&select.params);
-        let rows =
-            match tokio::time::timeout(PAGE_TIMEOUT, client.query(&select.text, &refs(&bound)))
-                .await
-            {
-                Ok(rows) => rows.map_err(|e| self.error(&e, start))?,
-                Err(_) => {
-                    self.cancel_now().await;
-                    return Err(DbError::Timeout);
-                }
-            };
+        let rows = tx
+            .query(&select.text, &refs(&bound))
+            .await
+            .map_err(|e| self.page_error(&e, start))?;
         let (rows, truncated) = pg_rows(&rows, &shape, keys)?;
         self.check(start)?;
 
         // The count of a huge table can be slow: past COUNT_TIMEOUT the page shows "of many".
+        self.limit(&tx, COUNT_TIMEOUT, start).await?;
         let bound = pg_params(&count.params);
-        let counted = tokio::time::timeout(COUNT_TIMEOUT, async {
-            let row = client.query_one(&count.text, &refs(&bound)).await?;
-            row.try_get::<_, i64>(0)
-        })
-        .await;
+        let counted = tx.query_one(&count.text, &refs(&bound)).await;
         let total = match counted {
-            Ok(n) => Some(u64::try_from(n.map_err(|e| self.error(&e, start))?).unwrap_or(0)),
-            Err(_) => {
-                self.cancel_now().await;
-                None
+            Ok(row) => {
+                let n: i64 = row
+                    .try_get(0)
+                    .map_err(|e| DbError::Internal(format!("count: {e}")))?;
+                Some(u64::try_from(n).unwrap_or(0))
             }
+            Err(e) => match self.page_error(&e, start) {
+                DbError::Timeout => None,
+                other => return Err(other),
+            },
         };
+        // After a timeout the transaction is aborted: roll back, else commit (read only).
+        let ended = if total.is_some() {
+            tx.commit().await
+        } else {
+            tx.rollback().await
+        };
+        ended.map_err(|e| self.error(&e, start))?;
         let columns = table.columns.iter().map(|c| c.name.clone()).collect();
         Ok(DbPage {
             columns,
@@ -462,6 +515,21 @@ impl PgEngine {
             total,
             truncated,
         })
+    }
+
+    /// `SET LOCAL statement_timeout` for the next statement of `tx`.
+    async fn limit(
+        &self,
+        tx: &Transaction<'_>,
+        after: Duration,
+        start: u64,
+    ) -> Result<(), DbError> {
+        tx.batch_execute(&format!(
+            "SET LOCAL statement_timeout = {}",
+            after.as_millis()
+        ))
+        .await
+        .map_err(|e| self.error(&e, start))
     }
 
     /// Runs a script statement by statement and stops after the first error. `bytes` is one
@@ -496,11 +564,10 @@ impl PgEngine {
         Ok(DbQueryReply { statements })
     }
 
-    /// One statement through the simple protocol (text values, any type), streamed. At the row
-    /// or byte cap the rest is cancelled on the server and drained, so the connection is clean
-    /// for the next statement.
-    // ponytail: a data-changing statement with RETURNING that passes the cap is cancelled and
-    // rolls back; a drain without the cancel would read every row. Revisit if it bites.
+    /// One statement through the simple protocol (text values, any type), streamed. Past the
+    /// row or byte cap the remaining rows are read and dropped, so the statement finishes
+    /// normally (a `RETURNING` write is not rolled back) and the connection is clean for the
+    /// next one; Stop ends a runaway statement.
     async fn run_statement(
         &self,
         client: &Client,
@@ -512,22 +579,24 @@ impl PgEngine {
         let mut columns: Option<Vec<String>> = None;
         let mut rows: Vec<Vec<Cell>> = Vec::new();
         let (mut affected, mut truncated) = (0u64, false);
+        // An error ends the loop (`?`), so a closed connection cannot spin it.
         while let Some(message) = stream.next().await {
             match message? {
                 SimpleQueryMessage::RowDescription(described) => {
                     columns = Some(described.iter().map(|c| c.name().to_owned()).collect());
                 }
                 SimpleQueryMessage::Row(row) => {
+                    if truncated {
+                        continue;
+                    }
                     if rows.len() >= DB_QUERY_ROWS_MAX || *bytes > DB_REPLY_BYTES_MAX {
                         truncated = true;
-                        self.cancel_now().await;
-                        while stream.next().await.is_some() {}
-                        break;
+                        continue;
                     }
                     let cells = (0..row.len())
                         .map(|i| {
                             row.try_get(i)
-                                .map(|v| v.map_or(Cell::Null, |v| text_cell(v.to_owned())))
+                                .map(|v| v.map_or(Cell::Null, |v| text_cell(head(v))))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     *bytes += cells_bytes(&cells);
@@ -616,6 +685,11 @@ mod tests {
 
     use super::{AcceptAnyCert, Tls, error_line, tls_for, uses_verifier};
 
+    use mkrew_protocol::DB_CELL_BYTES_MAX;
+    use tokio_postgres::config::SslMode;
+
+    use super::{head, ssl_modes};
+
     #[test]
     fn the_verifier_is_used_only_for_prefer_and_require() {
         assert!(!uses_verifier(DbSsl::Disable));
@@ -648,5 +722,24 @@ mod tests {
         assert_eq!(error_line(5, text, 13), 6);
         assert_eq!(error_line(5, text, 3), 5);
         assert_eq!(error_line(5, text, 0), 5);
+    }
+
+    #[test]
+    fn prefer_retries_without_tls_and_the_others_do_not() {
+        assert_eq!(
+            ssl_modes(DbSsl::Prefer),
+            (SslMode::Prefer, Some(SslMode::Disable))
+        );
+        assert_eq!(ssl_modes(DbSsl::Require), (SslMode::Require, None));
+        assert_eq!(ssl_modes(DbSsl::Disable), (SslMode::Disable, None));
+    }
+
+    #[test]
+    fn a_head_keeps_a_char_boundary_just_past_the_cell_limit() {
+        let text = "é".repeat(DB_CELL_BYTES_MAX);
+        let cut = head(&text);
+        assert!(cut.len() > DB_CELL_BYTES_MAX && cut.len() <= DB_CELL_BYTES_MAX + 4);
+        assert!(text.starts_with(&cut));
+        assert_eq!(head("short"), "short");
     }
 }
