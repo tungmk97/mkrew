@@ -1147,19 +1147,15 @@ fn a_url_shows_only_its_scheme() {
             "postgresql+psycopg2://app:s3cret@db/app",
             "postgresql+psycopg2://***",
         ),
-        (
-            "jdbc:postgresql://me:pw@h/db?password=x",
-            "jdbc:postgresql://***",
-        ),
-        (
-            "jdbc:sqlserver://h;user=me;password=s3cret",
-            "jdbc:sqlserver://***",
-        ),
+        ("jdbc:postgresql://me:pw@h/db?password=x", "***"),
+        ("jdbc:sqlserver://h;user=me;password=s3cret", "***"),
         (
             "host=db password=pw url=postgres://u:s3cret@h/d",
-            "host=db password=pw url=postgres://***",
+            "host=*** password=*** url=***",
         ),
-        ("://s3cret", "://***"),
+        ("://s3cret", "***"),
+        ("user:secret://x", "***"),
+        ("me:s3cret@localhost/db?sslmode=require", "***"),
     ] {
         assert_eq!(redact_url(url), shown, "{url}");
     }
@@ -1205,6 +1201,12 @@ fn no_password_character_survives_redaction() {
         ("host=db PASSWORD=s3cret", &["s3cret"]),
         ("Server=db;User Id=me;Password=s3cret;", &["s3cret"]),
         ("me:s3cret@localhost/db", &["s3cret"]),
+        ("me:s3cret@localhost/db?sslmode=require", &["s3cret"]),
+        ("user:secret://x", &["secret"]),
+        (
+            "host=db password=pw url=postgres://u:s3cret@h/d",
+            &["pw", "s3cret"],
+        ),
         ("password='a b' host=db", &["a b"]),
         ("password = s3cret", &["s3cret"]),
     ] {

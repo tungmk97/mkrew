@@ -192,14 +192,21 @@ fn modifier_len(s: &str) -> Option<usize> {
 
 /// Hides a connection string that could not be parsed, for any input: nothing after a secret
 /// can be printed, so this keeps only the shape.
-/// If the text contains `://`, the output is `<scheme>://***`, where `<scheme>` is the text before
-/// the first `://` as typed.
-/// Otherwise the text is split on whitespace: a `key=value` token (spaces around `=` and a quoted
-/// value are allowed) prints as `key=***`, and every token without `=` prints as `***`; keys stay
-/// as typed.
+/// If the text before the first `://` is shaped like a scheme (`[A-Za-z][A-Za-z0-9+.-]*`), the
+/// output is `<scheme>://***`, with the scheme as typed.
+/// Anything else (a `jdbc:` prefix, `key=value` text, a secret before the `://`) takes the branch
+/// below.
+/// The text is split on whitespace: a `key=value` token (spaces around `=` and a quoted value are
+/// allowed) whose key matches `[A-Za-z0-9_]+` prints as `key=***`, and every other token prints
+/// as `***`; keys stay as typed.
 /// Empty text or text of only spaces is returned as it is.
 pub fn redact_url(text: &str) -> String {
-    if let Some((scheme, _)) = text.split_once("://") {
+    if let Some((scheme, _)) = text.split_once("://")
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    {
         return format!("{scheme}://***");
     }
     if text.trim().is_empty() {
@@ -218,8 +225,12 @@ pub fn redact_url(text: &str) -> String {
         rest = match after.trim_start().strip_prefix('=') {
             Some(value) => {
                 let value = value.trim_start();
-                out.push_str(key);
-                out.push_str("=***");
+                if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    out.push_str(key);
+                    out.push_str("=***");
+                } else {
+                    out.push_str("***");
+                }
                 value[libpq_value_len(value)..].trim_start()
             }
             None => {
