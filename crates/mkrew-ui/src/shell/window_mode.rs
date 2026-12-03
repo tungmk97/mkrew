@@ -878,7 +878,7 @@ impl Shell {
                 .flex_col()
                 .gap(px(space::S))
                 .child(search_box(
-                    caret_field(
+                    caret_field_bare(
                         "split-filter",
                         picker.filter_input(),
                         "Filter workspaces",

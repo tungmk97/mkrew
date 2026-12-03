@@ -5,7 +5,7 @@ use mkrew_protocol::{
     Cell, DB_PAGE_ROWS, DbConnection, DbKind, DbSecret, DbSort, DbTableRef, ErrorCode,
 };
 
-use crate::db_view::{CellAt, ConnState, DbPane, Focus};
+use crate::db_view::{CellAt, ConnState, DbPane, Focus, cell_label};
 use crate::theme;
 use crate::tsp_picker::group_thousands;
 
@@ -64,11 +64,11 @@ pub fn count_text(n: u64) -> String {
 
 /// The footer's `1 - 500 of 12,480`. `total` is `None` when the count timed out
 /// (PostgreSQL): `of many`, unless the page is short, which means it is the end.
-pub fn footer_label(offset: u64, shown: usize, total: Option<u64>) -> String {
+pub fn footer_label(offset: u64, shown: usize, total: Option<u64>, truncated: bool) -> String {
     let last = offset + shown as u64;
     let total = match total {
         Some(total) => Some(total),
-        None if (shown as u64) < PAGE => Some(last),
+        None if !truncated && (shown as u64) < PAGE => Some(last),
         None => None,
     };
     let of = total.map_or_else(|| "many".to_owned(), count_text);
@@ -88,10 +88,10 @@ pub struct Paging {
 }
 
 /// The buttons that can act on the page at `offset` showing `shown` rows of `total`.
-pub fn paging(offset: u64, shown: usize, total: Option<u64>) -> Paging {
+pub fn paging(offset: u64, shown: usize, total: Option<u64>, truncated: bool) -> Paging {
     let next = match total {
-        Some(total) => offset + PAGE < total,
-        None => shown as u64 >= PAGE,
+        Some(total) => offset + if truncated { shown as u64 } else { PAGE } < total,
+        None => truncated || shown as u64 >= PAGE,
     };
     Paging {
         first: offset > 0,
@@ -120,10 +120,18 @@ pub fn last_offset(total: u64) -> u64 {
 }
 
 /// Where `jump` goes from `offset` (the last page needs a known total).
-pub fn jump_offset(jump: Jump, offset: u64, total: Option<u64>) -> u64 {
+pub fn jump_offset(
+    jump: Jump,
+    offset: u64,
+    shown: usize,
+    total: Option<u64>,
+    truncated: bool,
+) -> u64 {
     match jump {
         Jump::First => 0,
         Jump::Prev => offset.saturating_sub(PAGE),
+        // A page cut by the reply size leaves rows out: the next page starts where it ended.
+        Jump::Next if truncated => offset + shown as u64,
         Jump::Next => offset + PAGE,
         Jump::Last => total.map_or(offset, last_offset),
     }
@@ -144,19 +152,6 @@ pub fn next_sort(current: Option<&(String, DbSort)>, column: &str) -> Option<(St
         Some((name, DbSort::Asc)) if name == column => Some((column.to_owned(), DbSort::Desc)),
         Some((name, DbSort::Desc)) if name == column => None,
         _ => Some((column.to_owned(), DbSort::Asc)),
-    }
-}
-
-/// `<blob 1.2 KB>`.
-pub fn blob_label(len: u64) -> String {
-    const KB: f64 = 1024.0;
-    let n = len as f64;
-    if len < 1024 {
-        format!("<blob {len} B>")
-    } else if n < KB * KB {
-        format!("<blob {:.1} KB>", n / KB)
-    } else {
-        format!("<blob {:.1} MB>", n / (KB * KB))
     }
 }
 
@@ -192,7 +187,7 @@ pub fn cell_view(cell: &Cell) -> CellView {
         Cell::Null => CellView::Null,
         Cell::Text(text) => CellView::Text(one_line(text)),
         Cell::Number(text) => CellView::Number(text.clone()),
-        Cell::Blob(len) => CellView::Blob(blob_label(*len)),
+        Cell::Blob(_) => CellView::Blob(cell_label(cell).into_owned()),
         Cell::Long(head) => CellView::Long(format!("{}…", one_line(head))),
     }
 }
@@ -442,34 +437,40 @@ mod tests {
 
     #[test]
     fn the_footer_counts_rows_and_says_many_only_when_the_total_is_unknown() {
-        assert_eq!(footer_label(0, 500, Some(12_480)), "1 - 500 of 12,480");
         assert_eq!(
-            footer_label(500, 500, Some(12_480)),
+            footer_label(0, 500, Some(12_480), false),
+            "1 - 500 of 12,480"
+        );
+        assert_eq!(
+            footer_label(500, 500, Some(12_480), false),
             "501 - 1,000 of 12,480"
         );
-        assert_eq!(footer_label(0, 500, None), "1 - 500 of many");
+        assert_eq!(footer_label(0, 500, None, false), "1 - 500 of many");
         // A short page without a count is the end: the total is what is on screen.
-        assert_eq!(footer_label(1000, 12, None), "1,001 - 1,012 of 1,012");
-        assert_eq!(footer_label(0, 0, Some(0)), "0 of 0");
-        assert_eq!(footer_label(0, 0, None), "0 of 0");
+        assert_eq!(
+            footer_label(1000, 12, None, false),
+            "1,001 - 1,012 of 1,012"
+        );
+        assert_eq!(footer_label(0, 0, Some(0), false), "0 of 0");
+        assert_eq!(footer_label(0, 0, None, false), "0 of 0");
     }
 
     #[test]
     fn the_paging_buttons_follow_the_page_and_the_count() {
-        let p = paging(0, 500, Some(1200));
+        let p = paging(0, 500, Some(1200), false);
         assert_eq!(
             (p.first, p.prev, p.next, p.last),
             (false, false, true, true)
         );
-        let p = paging(500, 500, Some(1000));
+        let p = paging(500, 500, Some(1000), false);
         assert_eq!(
             (p.first, p.prev, p.next, p.last),
             (true, true, false, false)
         );
         // Without a count a full page may have a next one, but "last" is unknown.
-        let p = paging(0, 500, None);
+        let p = paging(0, 500, None, false);
         assert_eq!((p.next, p.last), (true, false));
-        assert!(!paging(0, 40, None).next);
+        assert!(!paging(0, 40, None, false).next);
     }
 
     #[test]
@@ -478,12 +479,23 @@ mod tests {
         assert_eq!(last_offset(500), 0);
         assert_eq!(last_offset(501), 500);
         assert_eq!(last_offset(12_480), 12_000);
-        assert_eq!(jump_offset(Jump::First, 1500, Some(3000)), 0);
-        assert_eq!(jump_offset(Jump::Prev, 1500, Some(3000)), 1000);
-        assert_eq!(jump_offset(Jump::Prev, 200, Some(3000)), 0);
-        assert_eq!(jump_offset(Jump::Next, 1500, Some(3000)), 2000);
-        assert_eq!(jump_offset(Jump::Last, 0, Some(3000)), 2500);
-        assert_eq!(jump_offset(Jump::Last, 500, None), 500);
+        assert_eq!(jump_offset(Jump::First, 1500, 500, Some(3000), false), 0);
+        assert_eq!(jump_offset(Jump::Prev, 1500, 500, Some(3000), false), 1000);
+        assert_eq!(jump_offset(Jump::Prev, 200, 500, Some(3000), false), 0);
+        assert_eq!(jump_offset(Jump::Next, 1500, 500, Some(3000), false), 2000);
+        assert_eq!(jump_offset(Jump::Last, 0, 500, Some(3000), false), 2500);
+        assert_eq!(jump_offset(Jump::Last, 500, 500, None, false), 500);
+    }
+
+    #[test]
+    fn a_page_cut_by_the_reply_size_continues_where_it_ended_and_is_never_the_end() {
+        // 300 rows came, the reply stopped at its size limit.
+        assert_eq!(jump_offset(Jump::Next, 500, 300, Some(3000), true), 800);
+        assert_eq!(jump_offset(Jump::Prev, 800, 300, Some(3000), true), 300);
+        assert!(paging(0, 300, None, true).next);
+        assert!(paging(0, 300, Some(3000), true).next);
+        assert!(!paging(2700, 300, Some(3000), true).next);
+        assert_eq!(footer_label(0, 300, None, true), "1 - 300 of many");
     }
 
     #[test]
@@ -537,8 +549,14 @@ mod tests {
             panic!("text stays text");
         };
         assert!(head.chars().count() <= 256);
-        assert_eq!(blob_label(1229), "<blob 1.2 KB>");
-        assert_eq!(blob_label(3 * 1024 * 1024), "<blob 3.0 MB>");
+        assert_eq!(
+            cell_view(&Cell::Blob(1229)),
+            CellView::Blob("<blob 1.2 KB>".into())
+        );
+        assert_eq!(
+            cell_view(&Cell::Blob(3 * 1024 * 1024)),
+            CellView::Blob("<blob 3.0 MB>".into())
+        );
     }
 
     #[test]

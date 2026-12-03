@@ -60,6 +60,13 @@ pub(crate) struct DbPaneUi {
     pub(crate) goto: Input,
     /// After the next page arrives, select this row (index in the page) of column 0.
     pub(crate) goto_row: Option<usize>,
+    /// The offset the page on screen was loaded at (the gutter, footer and paging read it;
+    /// `model.offset` is where the next request goes).
+    pub(crate) page_offset: u64,
+    /// A `db.page` request, or a filter timer that will send one, is out: jumps wait.
+    pub(crate) page_pending: bool,
+    /// Characters per column of the page on screen, counted once per page.
+    pub(crate) col_widths: Vec<usize>,
 }
 
 /// The open context menu of a result cell: which pane, which cell, where the pointer was.
@@ -109,7 +116,7 @@ impl Shell {
 
     /// Stores the connections `db.list` answered and marks the pane of every connection it no
     /// longer lists `Removed`. A failed load says the same through `db_tables_loaded`, so the
-    /// order of the two replies does not matter (`ConnState::of_failure` never says it).
+    /// order of the two replies does not matter (`db_grid::conn_failure` says it for a load that failed).
     pub(crate) fn set_db_connections(
         &mut self,
         connections: Vec<mkrew_protocol::DbConnection>,
@@ -142,6 +149,7 @@ impl Shell {
             ui.epoch += 1;
             // A page reply of the dead connection fails `accepts` too.
             let _ = ui.model.next_seq();
+            ui.page_pending = false;
             ui.restart = true;
             ui.model.running = false;
             if ui.model.conn != ConnState::Removed {
@@ -223,6 +231,9 @@ impl Shell {
                     save_serial: 0,
                     goto: Input::default(),
                     goto_row: None,
+                    page_offset: 0,
+                    page_pending: false,
+                    col_widths: Vec::new(),
                 },
             );
             self.start_db_pane(id, window, cx);
@@ -281,9 +292,10 @@ impl Shell {
         if ui.model.conn == ConnState::Removed {
             return;
         }
-        ui.model.tables = Load::Loading;
-        // A refresh keeps the grid on screen: only a pane that is not up shows the orbit.
+        // A refresh keeps the grid, the table definition and the typed filters: only a pane
+        // that is not up shows the orbit.
         if ui.model.conn != ConnState::Ready {
+            ui.model.tables = Load::Loading;
             ui.model.conn = ConnState::Connecting;
         }
         let (epoch, target) = (
@@ -325,8 +337,8 @@ impl Shell {
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
-        // A Disconnect while the request was out: its answer is not wanted.
-        if !matches!(ui.model.tables, Load::Loading) {
+        // Removed is sticky: a late failure must not turn it back into a retryable one.
+        if ui.model.conn == ConnState::Removed {
             return;
         }
         match reply {
@@ -342,6 +354,9 @@ impl Shell {
                     known.as_ref(),
                     cache_loaded,
                 );
+                if ui.model.conn == ConnState::NeedsPassword {
+                    ui.model.focus = DbFocus::Password;
+                }
                 ui.model.tables = Load::Failed(failure.message);
             }
         }
@@ -578,7 +593,8 @@ impl Shell {
         let Some(params) = ui.model.page_params(target) else {
             return;
         };
-        let (seq, epoch) = (ui.model.next_seq(), ui.epoch);
+        let (seq, epoch, offset) = (ui.model.next_seq(), ui.epoch, ui.model.offset);
+        ui.page_pending = true;
         // The rows on screen stay while the next page loads; only an empty grid says Loading.
         if !matches!(ui.model.page, Load::Ready(_)) {
             ui.model.page = Load::Loading;
@@ -588,7 +604,7 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let got = call.await.map_err(|error| format!("{error:#}"));
             let _ = Shell::answer(&this, cx, |shell, _, cx| {
-                shell.db_page_loaded(id, (seq, epoch), got, cx);
+                shell.db_page_loaded(id, (seq, epoch, offset), got, cx);
             });
         })
         .detach();
@@ -597,7 +613,7 @@ impl Shell {
     fn db_page_loaded(
         &mut self,
         id: Ulid,
-        (seq, epoch): (u64, u64),
+        (seq, epoch, offset): (u64, u64, u64),
         got: Result<DbPage, String>,
         cx: &mut Context<'_, Self>,
     ) {
@@ -607,10 +623,16 @@ impl Shell {
         if ui.epoch != epoch || !ui.model.accepts(seq) {
             return;
         }
+        ui.page_pending = false;
         match got {
             Ok(page) => {
                 let rows = page.rows.len();
+                ui.page_offset = offset;
                 ui.model.page = Load::Ready(page);
+                ui.col_widths = ui.model.column_widths(theme::DB_COLUMN_MAX_CHARS);
+                for chars in &mut ui.col_widths {
+                    *chars = (*chars).max(theme::DB_COLUMN_MIN_CHARS);
+                }
                 // A cell being edited belongs to the rows that were just replaced.
                 ui.model.editing = None;
                 if ui.model.focus == DbFocus::Cell {
@@ -660,6 +682,12 @@ impl Shell {
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
+        // The filter decides the rows: whatever page was shown, the next one is the first.
+        // Jumps wait for the timer's request (`page_pending`).
+        ui.model.offset = 0;
+        ui.model.selected = None;
+        ui.goto_row = None;
+        ui.page_pending = true;
         let seq = ui.model.next_seq();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(theme::DB_FILTER_DELAY).await;
@@ -728,11 +756,14 @@ impl Shell {
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
-        let (shown, total) = match &ui.model.page {
-            Load::Ready(page) => (page.rows.len(), page.total),
+        if ui.page_pending {
+            return;
+        }
+        let (shown, total, truncated) = match &ui.model.page {
+            Load::Ready(page) => (page.rows.len(), page.total, page.truncated),
             _ => return,
         };
-        let allowed = db_grid::paging(ui.model.offset, shown, total);
+        let allowed = db_grid::paging(ui.page_offset, shown, total, truncated);
         let ok = match jump {
             Jump::First => allowed.first,
             Jump::Prev => allowed.prev,
@@ -742,7 +773,7 @@ impl Shell {
         if !ok {
             return;
         }
-        ui.model.offset = db_grid::jump_offset(jump, ui.model.offset, total);
+        ui.model.offset = db_grid::jump_offset(jump, ui.page_offset, shown, total, truncated);
         ui.model.selected = None;
         ui.goto_row = None;
         self.load_db_page(id, window, cx);
@@ -758,6 +789,9 @@ impl Shell {
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
+        if ui.page_pending {
+            return;
+        }
         let (rows, total) = match &ui.model.page {
             Load::Ready(page) => (page.rows.len(), page.total),
             _ => return,
@@ -766,7 +800,7 @@ impl Shell {
             return;
         };
         ui.model.focus = DbFocus::Grid;
-        if offset == ui.model.offset {
+        if offset == ui.page_offset {
             // The row is on this page: select it, no request.
             if index < rows {
                 ui.model.selected = Some(CellAt { row: index, col: 0 });
@@ -864,6 +898,7 @@ impl Shell {
         // Bumping `seq` drops the page replies still on their way; the epoch is bumped too so a
         // `db.tables` reply of the closed engine is dropped.
         ui.model.next_seq();
+        ui.page_pending = false;
         ui.epoch += 1;
         ui.model.conn = ConnState::Failed("Disconnected.".into());
         ui.model.tables = Load::Failed("Disconnected.".into());

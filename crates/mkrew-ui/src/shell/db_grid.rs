@@ -65,9 +65,22 @@ impl Shell {
             return div().into_any_element();
         };
         let browse = spec.kind == GridKind::Browse;
-        let cell_width = f32::from(mkrew_ui::terminal::view::cell_size(window, theme).0);
+        // The cells are drawn in the mono font at the body size: measure exactly that.
+        let text_system = window.text_system();
+        let body_size = font_size::BODY.to_pixels(window.rem_size());
+        let cell_width = text_system
+            .advance(
+                text_system.resolve_font(&mkrew_ui::terminal::view::terminal_font(theme)),
+                body_size,
+                'm',
+            )
+            // Whole pixels: a glyph is drawn on the pixel grid, a fraction short cuts the last one.
+            .map_or(f32::from(body_size) * 0.6, |advance| {
+                f32::from(advance.width).ceil()
+            });
+        // The cell's right border takes one pixel of its width.
         let widths: Vec<f32> = (spec.widths.iter())
-            .map(|chars| db_grid::column_px(*chars, cell_width))
+            .map(|chars| db_grid::column_px(*chars, cell_width) + theme::BORDER_WIDTH)
             .collect();
         let total = widths.iter().sum::<f32>() + theme::DB_GUTTER_WIDTH;
         let header = self.db_grid_header(&spec, &widths, theme, cx);
@@ -187,6 +200,8 @@ impl Shell {
                             .justify_between()
                             .gap(px(space::XS))
                             .px(px(theme::DB_CELL_PAD))
+                            .border_r(px(theme::BORDER_WIDTH))
+                            .border_color(rgb(theme.divider))
                             .text_size(font_size::BODY)
                             .font_weight(FontWeight(weight::MEDIUM))
                             .text_color(rgb(theme.text_dim))
@@ -261,6 +276,7 @@ impl Shell {
                 .min_h(px(0.0))
                 .h(theme::rems_px(theme::DB_ROW_HEIGHT - space::S))
                 .py_0()
+                .rounded(px(radius::SMALL))
                 .text_size(font_size::META)
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -280,6 +296,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .px(px(space::XS))
+                    .border_r(px(theme::BORDER_WIDTH))
+                    .border_color(rgb(theme.divider))
                     .child(field)
             }))
     }
@@ -320,6 +338,8 @@ impl Shell {
             .items_center()
             .justify_end()
             .pr(px(theme::DB_CELL_PAD))
+            .border_b(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.divider))
             .font_family(theme.terminal_font_family.clone())
             .text_size(font_size::META)
             .text_color(rgb(theme.text_subtle))
@@ -373,9 +393,6 @@ impl Shell {
             CellView::Number(text) => div()
                 .min_w_0()
                 .truncate()
-                .font_family(theme.terminal_font_family.clone())
-                // The column is sized in cells of this font (`column_px`).
-                .text_size(px(theme.terminal_font_size))
                 .text_color(rgb(theme.text))
                 .child(text)
                 .into_any_element(),
@@ -402,6 +419,8 @@ impl Shell {
             .px(px(theme::DB_CELL_PAD))
             .overflow_hidden()
             .whitespace_nowrap()
+            // Every cell is mono, like the terminal and Tern's grid (`column_px` measures it).
+            .font_family(theme.terminal_font_family.clone())
             .text_size(font_size::BODY)
             .border_b(px(theme::BORDER_WIDTH))
             .border_r(px(theme::BORDER_WIDTH))

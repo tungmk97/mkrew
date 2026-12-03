@@ -1468,7 +1468,7 @@ impl Shell {
                     .child(title)
             }))
             .child(search_box(
-                caret_field(
+                caret_field_bare(
                     "palette-query",
                     palette.query(),
                     if picking_theme {

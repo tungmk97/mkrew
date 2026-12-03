@@ -322,11 +322,9 @@ impl Shell {
                 number: column.number,
             })
             .collect();
-        let mut widths = ui.model.column_widths(theme::DB_COLUMN_MAX_CHARS);
+        // Counted once per page (`db_page_loaded`); a table list that changed meanwhile pads it.
+        let mut widths = ui.col_widths.clone();
         widths.resize(columns.len(), theme::DB_COLUMN_MIN_CHARS);
-        for chars in &mut widths {
-            *chars = (*chars).max(theme::DB_COLUMN_MIN_CHARS);
-        }
         let body = match &ui.model.page {
             Load::Ready(page) if page.rows.is_empty() => GridBody::Note {
                 text: "No rows.".into(),
@@ -348,7 +346,7 @@ impl Shell {
             columns,
             widths,
             body,
-            first_row: ui.model.offset,
+            first_row: ui.page_offset,
         };
         div()
             .flex_1()
@@ -413,7 +411,7 @@ impl Shell {
             disabled_button("db-clear-filters", "Clear filters", theme, false).into_any_element()
         };
         let focused = ui.focus.is_focused(window) && ui.model.focus == DbFocus::Global;
-        let global = caret_field(
+        let global = caret_field_bare(
             "db-global",
             &ui.model.global,
             "Filter in any column",
@@ -469,11 +467,11 @@ impl Shell {
         let Some(ui) = self.dbs.get(&id) else {
             return div();
         };
-        let (shown, total) = match &ui.model.page {
-            Load::Ready(page) => (page.rows.len(), page.total),
-            _ => (0, None),
+        let (shown, total, truncated) = match &ui.model.page {
+            Load::Ready(page) => (page.rows.len(), page.total, page.truncated),
+            _ => (0, None, false),
         };
-        let nav = db_grid::paging(ui.model.offset, shown, total);
+        let nav = db_grid::paging(ui.page_offset, shown, total, truncated);
         let jump_button = |name: &'static str, label: &'static str, jump: Jump, enabled: bool| {
             if enabled {
                 quiet_button(name, label, theme)
@@ -527,7 +525,12 @@ impl Shell {
                 div()
                     .text_size(font_size::META)
                     .text_color(rgb(theme.text_muted))
-                    .child(db_grid::footer_label(ui.model.offset, shown, total)),
+                    .child(db_grid::footer_label(
+                        ui.page_offset,
+                        shown,
+                        total,
+                        truncated,
+                    )),
             )
             .child(div().flex_1())
             .child(
