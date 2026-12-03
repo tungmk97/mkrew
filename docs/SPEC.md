@@ -632,7 +632,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `fs.find` | `project_id`, `query`, `limit` | fuzzy file matches |
 | `fs.search` | `project_id`, `worktree_task_id?`, `query`, `regex?` (default false), `limit?` (default 200) | `{hits: SearchHit[], truncated}`; a `SearchHit` is `{path, line, preview, ranges: [[start, end]]}` (byte ranges in `preview`, at most 200 chars of the line, trimmed); text files up to 2 MiB under the root, smart case (case-insensitive unless the query has an upper-case letter), `invalid_request` for an invalid regex; runs beside the read loop, and a newer `fs.search` on the same connection stops an older one, which answers `invalid_state` |
 | `db.list` | `project_id?` (none = every workspace) | `DbConnection[]` by workspace then position, each with `has_password`; a secret is never returned (ADR 0123) |
-| `db.save` | `connection`, `password?` | the saved `DbConnection`; `password` only with `secret = keyring` and a typed password, stored in the OS keyring under `mkrew` / `db/<id>`; `already_exists` for a name taken in the workspace, `invalid_request` for a config the daemon rejects (a PostgreSQL connection without a user, unless `env_url`) |
+| `db.save` | `connection`, `password?` | the saved `DbConnection`; `password` only with `secret = keyring` and a typed password, stored in the OS keyring under `mkrew` / `db/<id>`; `already_exists` for a name taken in the workspace, `invalid_request` for a config the daemon rejects (a PostgreSQL connection without a host or user, unless `env_url`) |
 | `db.remove` | `id` | `null` - deletes the connection, its keyring entry and its pane states; `not_found` for an unknown id |
 | `db.test` | `connection`, `password?` | `null` or the error; connects with the dialog's values without saving (a draft with `secret = keyring` and no typed password uses the stored password); runs beside the read loop |
 | `db.tables` | `pane`, `connection` | `DbTable[]`: tables and views with their columns (type, key, foreign key), `editable` and `rowid`; opens the pane's engine on first use; runs beside the read loop |
@@ -3292,7 +3292,7 @@ Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
    At the row or byte cap PostgreSQL reads and discards the rest instead of cancelling.
    Stop cancels the running request and every request already waiting for the connection, and the log says "Stopped." in a neutral color.
    A cell is at most 16 KiB; a longer one arrives as a read-only `Long` cell.
-   A `BEGIN` left open by an Execute script is committed or rolled back by the next Browse page or write (known limitation).
+   A page or write refuses while an Execute transaction is open.
 4. **Writing.**
    Double-click or Enter opens the editor in a cell; it commits on blur (Enter too, Esc cancels); Tab and Shift+Tab commit and move right and left; a cleared number cell is NULL.
    A staged cell has an accent tint and a mark; the cell menu has Set NULL and Revert cell.
@@ -3301,6 +3301,7 @@ Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
    Revert drops every staged edit and asks first.
    Closing a pane, a tab or a workspace with staged edits asks "Discard {n} unsaved changes?"; quitting the app loses them.
    A read-only connection opens SQLite read-only and sets `default_transaction_read_only=on` for PostgreSQL.
+   PostgreSQL read-only guards against mistakes; a read-only database role enforces it.
 5. **Storage and secrets.**
    Connections are rows of `db_connection` (migration 0024); `db_pane` keeps a pane's SQL tabs and Browse state, saved 1 s after typing and when a pane leaves or the app quits, and restored after a restart.
    The daemon deletes `db_pane` rows no saved layout references at start and daily; removing a connection deletes its pane rows and keyring entry; archiving a workspace keeps them.

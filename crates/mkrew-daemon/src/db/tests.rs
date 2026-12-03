@@ -879,6 +879,49 @@ async fn a_changed_value_under_an_untyped_key_is_a_conflict_not_a_missing_row() 
     );
 }
 
+#[tokio::test]
+async fn a_write_refuses_while_an_execute_transaction_is_open() {
+    let (_dir, _path, engine) =
+        sqlite_with("CREATE TABLE t (id INTEGER PRIMARY KEY, v); INSERT INTO t VALUES (1, 'a');")
+            .await;
+    let tables = engine.tables().await.unwrap();
+    run_ok(&engine, "BEGIN; UPDATE t SET v = 'x' WHERE id = 1").await;
+    let edit = DbEdit {
+        table: DbTableRef {
+            schema: None,
+            name: "t".into(),
+        },
+        key: vec![("id".into(), num("1"))],
+        column: "v".into(),
+        old: text("x"),
+        new: text("y"),
+    };
+    let refused = engine.write(&tables, &[edit]).await.unwrap_err();
+    assert!(
+        matches!(&refused, DbError::Query(m) if m.contains("still open")),
+        "{refused:?}"
+    );
+    let reply = engine.query("SELECT v FROM t").await.unwrap();
+    let DbOutcome::Rows { rows, .. } = &reply.statements[0].outcome else {
+        panic!("rows")
+    };
+    assert_eq!(
+        rows,
+        &[vec![text("x")]],
+        "the uncommitted change is still there"
+    );
+    run_ok(&engine, "ROLLBACK").await;
+    let reply = engine.query("SELECT v FROM t").await.unwrap();
+    let DbOutcome::Rows { rows, .. } = &reply.statements[0].outcome else {
+        panic!("rows")
+    };
+    assert_eq!(
+        rows,
+        &[vec![text("a")]],
+        "the transaction was never committed"
+    );
+}
+
 /// The fixture in PostgreSQL's dialect; created in a fresh schema (`search_path` is set).
 pub(crate) const PG_FIXTURE: &str = r#"
 CREATE TABLE artists (id integer PRIMARY KEY, name text NOT NULL, country text);

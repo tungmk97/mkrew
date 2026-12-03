@@ -142,7 +142,7 @@ pub fn json_len(text: &str) -> usize {
 
 /// A declared type as a CAST target: numeric modifiers removed (`character varying(5)` ->
 /// `character varying`), because an explicit cast to `varchar(n)` truncates and `numeric(p,s)`
-/// rounds. An empty name reads as `text`.
+/// rounds; `character` and `bit` become `bpchar` and `bit varying`. An empty name reads as `text`.
 fn cast_type(type_name: &str) -> String {
     if type_name.is_empty() {
         return "text".to_owned();
@@ -160,7 +160,16 @@ fn cast_type(type_name: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    // Bare `character` and `bit` mean `char(1)` and `bit(1)` as a cast target, which cut a longer
+    // value: `bpchar` and `bit varying` take any length (the column's own length is checked on
+    // assignment).
+    let base = out.trim_end_matches("[]");
+    let replacement = match base {
+        "character" => "bpchar",
+        "bit" => "bit varying",
+        _ => return out,
+    };
+    format!("{replacement}{}", &out[base.len()..])
 }
 
 /// The length of a leading `(digits)` or `(digits, digits)` (spaces allowed), if `s` starts with one.

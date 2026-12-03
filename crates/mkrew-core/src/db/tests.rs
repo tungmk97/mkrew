@@ -1091,6 +1091,9 @@ fn a_cast_drops_the_length_and_precision_of_the_declared_type() {
         ("timestamp(0) with time zone", "timestamp with time zone"),
         ("character varying(5)[]", "character varying[]"),
         ("bit varying(x)", "bit varying(x)"),
+        ("character(5)", "bpchar"),
+        ("character(5)[]", "bpchar[]"),
+        ("bit(8)", "bit varying"),
     ] {
         assert_eq!(cast_type(declared), cast, "{declared:?}");
     }

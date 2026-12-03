@@ -649,6 +649,22 @@ impl Shell {
             }
         }
     }
+
+    /// Closes every pane's daemon connection as the app quits (`forget: false`: the saved state
+    /// stays). Kept in `db_flushes` after the saves, which the daemon handles in order.
+    pub(crate) fn close_dbs(&mut self, cx: &App) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        for id in self.dbs.keys() {
+            let request = Request::DbClose(DbCloseParams {
+                pane: *id,
+                forget: false,
+            });
+            self.db_flushes
+                .push(fire_db(&connection, request, "db.close", *id, cx));
+        }
+    }
 }
 
 impl Shell {

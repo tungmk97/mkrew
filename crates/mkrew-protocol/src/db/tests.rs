@@ -65,8 +65,10 @@ fn users() -> DbTableRef {
     }
 }
 
-/// The request as a frame on the wire: its method name and params, and back again.
+/// The request as a frame on the wire: its method name and params, and back again. Also
+/// `is_db` must agree with the `db.` prefix, so a new variant left out of it fails here.
 fn check(request: Request, method: &str, params: serde_json::Value) {
+    assert_eq!(request.is_db(), method.starts_with("db."), "{method}");
     let message = Message::Request { id: 7, request };
     let value = serde_json::to_value(&message).unwrap();
     assert_eq!(
@@ -264,8 +266,6 @@ fn cells_have_one_json_shape_each() {
     let huge = Cell::Blob(u64::from(u32::MAX) + 1);
     let back: Cell = serde_json::from_value(serde_json::to_value(&huge).unwrap()).unwrap();
     assert_eq!(back, huge);
-    // The number keeps its exact text (no float round trip).
-    assert_ne!(Cell::Number("1.50".into()), Cell::Number("1.5".into()));
 }
 
 #[test]

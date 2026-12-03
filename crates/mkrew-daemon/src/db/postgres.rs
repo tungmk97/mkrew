@@ -30,8 +30,8 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::DbError;
 use super::engine::{
-    CONNECT_TIMEOUT, COUNT_TIMEOUT, PAGE_TIMEOUT, Shape, WriteStep, cells_bytes, key_len,
-    page_shape, write_steps,
+    CONNECT_TIMEOUT, COUNT_TIMEOUT, OPEN_TRANSACTION, PAGE_TIMEOUT, Shape, WriteStep, cells_bytes,
+    key_len, page_shape, write_steps,
 };
 
 /// Accepts every server certificate, like libpq's `sslmode=require` (contract decision 6):
@@ -268,6 +268,27 @@ impl PgEngine {
         Ok((client, start))
     }
 
+    /// Refuses while a transaction started in Execute holds writes or is aborted: `BEGIN` would
+    /// only warn, and the commit or rollback after it would end the user's transaction. This
+    /// runs before `transaction()`, whose drop sends `ROLLBACK`. A transaction with no xid has
+    /// written nothing, so ending it loses nothing.
+    async fn refuse_open_transaction(&self, client: &Client, start: u64) -> Result<(), DbError> {
+        let open = match client
+            .simple_query("SELECT txid_current_if_assigned() IS NOT NULL")
+            .await
+        {
+            Ok(messages) => messages
+                .iter()
+                .any(|m| matches!(m, SimpleQueryMessage::Row(row) if row.get(0) == Some("t"))),
+            Err(e) if e.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => true,
+            Err(e) => return Err(self.error(&e, start)),
+        };
+        if open {
+            return Err(DbError::Query(OPEN_TRANSACTION.to_owned()));
+        }
+        Ok(())
+    }
+
     /// `Cancelled` when a Stop came after the request was made.
     fn check(&self, start: u64) -> Result<(), DbError> {
         if self.epoch.load(Ordering::SeqCst) == start {
@@ -471,6 +492,7 @@ impl PgEngine {
         let shape = page_shape(table);
         let keys = key_len(table);
         let (mut client, start) = self.begin().await?;
+        self.refuse_open_transaction(&client, start).await?;
         let tx = client
             .transaction()
             .await
@@ -625,6 +647,7 @@ impl PgEngine {
     ) -> Result<DbWriteReply, DbError> {
         let steps = write_steps(Dialect::Postgres, tables, edits)?;
         let (mut client, start) = self.begin().await?;
+        self.refuse_open_transaction(&client, start).await?;
         let tx = client
             .transaction()
             .await

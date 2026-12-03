@@ -437,6 +437,7 @@ impl Shell {
     pub(crate) fn save_before_exit(&mut self, cx: &mut Context<'_, Self>) {
         self.save_windows(cx);
         self.flush_db_saves(cx);
+        self.close_dbs(cx);
         self.close_machines();
     }
 

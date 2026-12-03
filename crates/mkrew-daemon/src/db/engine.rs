@@ -14,8 +14,11 @@ use super::{DbError, Resolved};
 
 /// A Browse page (rows and count) must finish within this.
 pub const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
-/// PostgreSQL counts past this answer `total: None` ("of many").
+/// Counts past this answer `total: None` ("of many").
 pub const COUNT_TIMEOUT: Duration = Duration::from_secs(2);
+/// The refusal of a page or write while a transaction started in Execute is open.
+pub const OPEN_TRANSACTION: &str =
+    "A transaction started in Execute is still open. Run COMMIT or ROLLBACK first.";
 /// Connecting must finish within this.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 

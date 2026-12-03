@@ -48,6 +48,7 @@ ADR 0108 made a pane a typed leaf of the split tree, so a database can be one mo
   The cell editor commits on blur (Tab and Shift+Tab move to the next cell); a cleared number cell is NULL.
 - **Read-only connections.**
   SQLite opens with `SQLITE_OPEN_READ_ONLY`; PostgreSQL sets `default_transaction_read_only=on` in the connection options, so `RESET ALL` does not undo it.
+  PostgreSQL read-only guards against mistakes; a read-only database role enforces it.
 - **SSL.**
   `prefer` tries TLS and, after a failed handshake, retries once without it.
   `require` never falls back, encrypts, and does not verify the certificate (libpq's meaning).
@@ -78,6 +79,6 @@ ADR 0108 made a pane a typed leaf of the split tree, so a database can be one mo
   Size change of `mkrew-daemon.exe`: not measured (disk); a HUMAN_CHECKS item measures it.
 - Linux has no keyring (env or none only): the dialog hides the Password choice there.
 - Staged cell edits are lost when the app quits.
-- Known limitation: a `BEGIN` left open by an Execute script is committed or rolled back by the next Browse page or write on that connection.
+- A page or write refuses while an Execute transaction is open.
 - The PostgreSQL path (catalog queries, TLS, timeouts) was never run against a server during the build; `postgres_conforms` runs with `MKREW_TEST_PG_URL` and a HUMAN_CHECKS item asks for it.
 - Not built: MySQL, SQL Server, MongoDB, the Structure area, New Record, row delete, export, undo after Write (spec section 11).

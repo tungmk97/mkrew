@@ -329,14 +329,14 @@ impl Daemon {
             Ok(saved) => saved,
             Err(e) => return store_outcome::<()>(Err(e)),
         };
-        // Panes on this connection reconnect with the new settings.
-        self.db.close_connection(saved.id);
         let hub = Arc::clone(&self.db);
         let stored_for = saved.clone();
         let stored = tokio::task::spawn_blocking(move || {
             keyring_after_save(hub.secrets(), &stored_for, password.as_ref())
         })
         .await;
+        // Panes on this connection reconnect with the new settings and the stored password.
+        self.db.close_connection(saved.id);
         match stored {
             Ok(Ok(has_password)) => {
                 saved.has_password = has_password;

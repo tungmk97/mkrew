@@ -64,8 +64,8 @@ pub fn count_text(n: u64) -> String {
     group_thousands(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
-/// The footer's `1 - 500 of 12,480`. `total` is `None` when the count timed out
-/// (PostgreSQL): `of many`, unless the page is short, which means it is the end.
+/// The footer's `1 - 500 of 12,480`. `total` is `None` when the count timed out:
+/// `of many`, unless the page is short, which means it is the end.
 pub fn footer_label(offset: u64, shown: usize, total: Option<u64>, truncated: bool) -> String {
     let last = offset + shown as u64;
     let total = match total {

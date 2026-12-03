@@ -17,7 +17,9 @@ use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, InterruptHandle, OpenFlags, OptionalExtension, params_from_iter};
 
 use super::DbError;
-use super::engine::{COUNT_TIMEOUT, PAGE_TIMEOUT, cells_bytes, key_len, write_steps};
+use super::engine::{
+    COUNT_TIMEOUT, OPEN_TRANSACTION, PAGE_TIMEOUT, cells_bytes, key_len, write_steps,
+};
 
 /// VM instructions between two looks of the progress handler at the clock and the epoch.
 const PROGRESS_OPS: i32 = 1000;
@@ -237,6 +239,9 @@ impl SqliteEngine {
     ) -> Result<DbWriteReply, DbError> {
         let steps = write_steps(Dialect::Sqlite, tables, edits)?;
         self.run(move |conn, request| {
+            if !conn.is_autocommit() {
+                return Err(DbError::Query(OPEN_TRANSACTION.to_owned()));
+            }
             let tx = conn.transaction().map_err(|e| request.err(e))?;
             for (index, step) in steps.iter().enumerate() {
                 request.check()?;
