@@ -451,7 +451,7 @@ impl Shell {
                     let removed = call.await.map_err(|error| format!("{error:#}"));
                     let _ = Shell::answer(&this, cx, |shell, window, cx| match removed {
                         Ok(()) => {
-                            if shell.dialog_serial == serial {
+                            if shell.dialog_serial == serial && shell.db_dialog.is_some() {
                                 shell.close_db_dialog(window, cx);
                             }
                             shell.refresh_db_connections(window, cx);
@@ -654,15 +654,25 @@ impl Shell {
             Ok(()) => notice(theme.success_text, "Connection works.".to_owned()).into_any_element(),
             Err(error) => error_note(error.clone(), theme).into_any_element(),
         });
-        let body = dialog_body()
-            .children(name_row)
-            .child(kinds)
-            .children(rows)
-            .children(secrets)
-            .children(ssl)
-            .child(read_only)
-            .children(tested)
-            .children(dialog.error.clone().map(|error| error_note(error, theme)));
+        // Taller than the window: the body scrolls, the head and the foot stay.
+        let max_height = (window.viewport_size().height - px(space::XXL * 2.0)).max(px(0.0));
+        let body = dialog_body().child(
+            div()
+                .id("db-dialog-body")
+                .flex()
+                .flex_col()
+                .gap(px(space::L))
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(name_row)
+                .child(kinds)
+                .children(rows)
+                .children(secrets)
+                .children(ssl)
+                .child(read_only)
+                .children(tested)
+                .children(dialog.error.clone().map(|error| error_note(error, theme))),
+        );
         let editing = dialog.editing.is_some();
         let foot = dialog_foot(theme)
             .children(editing.then(|| {
@@ -704,6 +714,7 @@ impl Shell {
         let panel = dialog_frame(
             floating_panel("db-dialog", theme)
                 .w(px(theme::DIALOG_WIDTH))
+                .max_h(max_height)
                 .dialog_root(
                     &self.dialog_focus,
                     true,
@@ -747,7 +758,8 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(space::S))
-            .px(px(space::XS))
+            // The box lines up with the fields' left edge (the row's own border is outside it).
+            .ml(px(-theme::BORDER_WIDTH))
             .py(px(space::XS))
             .rounded(px(radius::SMALL))
             .border(px(theme::BORDER_WIDTH))
