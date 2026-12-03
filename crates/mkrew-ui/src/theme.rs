@@ -420,6 +420,8 @@ pub const DROP_INDICATOR_HEIGHT: f32 = 2.0;
 
 /// A dialog's width (the task dialog).
 pub const DIALOG_WIDTH: f32 = 560.0;
+/// The port field beside the host in the database connection dialog.
+pub const DB_PORT_WIDTH: f32 = 120.0;
 /// A dialog head's icon tile (Tern `.mdl-ic`, 34 px rounded to the 4 px grid).
 pub const DIALOG_ICON_TILE: f32 = 32.0;
 /// The primary button of a dialog is at least this wide (room for its key hint).

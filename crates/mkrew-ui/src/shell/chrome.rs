@@ -127,7 +127,6 @@ impl Shell {
                 "Database",
                 act(|shell, window, cx| shell.start_db_picker(None, window, cx)),
             )
-            .lead(Lead::Icon(Icon::Database))
             .row(),
         );
         rows.push(

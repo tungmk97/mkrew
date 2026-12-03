@@ -51,15 +51,17 @@ impl Shell {
         else {
             return;
         };
-        if !self
-            .db_connections
-            .iter()
-            .flatten()
-            .any(|c| c.project_id == project_id)
+        // The picker rebuilds its rows each frame, so it fills in when `db.list` answers.
+        if (self.db_connections.as_ref())
+            .is_some_and(|list| !list.iter().any(|c| c.project_id == project_id))
         {
             return self.open_db_dialog_then(DbThen { at }, window, cx);
         }
-        let position = window.mouse_position();
+        let position = if window.last_input_was_keyboard() {
+            self.menu_anchor(&Anchor::Switcher, window, cx)
+        } else {
+            window.mouse_position()
+        };
         self.begin_menu(window, cx);
         self.db_picker = Some(DbPicker {
             project_id,
@@ -185,6 +187,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // Dialogs are drawn by the primary Space window only.
+        if self.host_of(window) != self.primary_host() {
+            return self.in_window(self.primary_host(), cx, move |shell, window, cx| {
+                window.activate_window();
+                shell.show_db_dialog(dialog, then, window, cx);
+            });
+        }
         self.close_menus();
         self.db_dialog = Some(dialog);
         self.db_dialog_then = then;
@@ -237,7 +246,7 @@ impl Shell {
         match key {
             DialogKey::Cancel => return self.close_db_dialog(window, cx),
             DialogKey::Save | DialogKey::Enter => return self.save_db_dialog(window, cx),
-            DialogKey::SwitchField => dialog.step(true),
+            DialogKey::SwitchField => dialog.step(!event.keystroke.modifiers.shift),
             DialogKey::Paste => {
                 if let Some(text) = paste {
                     dialog.insert(&text);
@@ -356,22 +365,26 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let saved = call.await.map_err(|error| format!("{error:#}"));
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                if shell.dialog_serial != serial || shell.db_dialog.is_none() {
-                    if let Err(error) = saved {
-                        tracing::warn!("db.save failed: {error}");
-                    }
-                    return;
-                }
+                let open = shell.dialog_serial == serial && shell.db_dialog.is_some();
                 match saved {
                     Err(error) => {
-                        if let Some(dialog) = shell.db_dialog.as_mut() {
-                            dialog.failed(error);
+                        if open {
+                            if let Some(dialog) = shell.db_dialog.as_mut() {
+                                dialog.failed(error);
+                            }
+                            cx.notify();
+                        } else {
+                            tracing::warn!("db.save failed: {error}");
                         }
-                        cx.notify();
                     }
                     Ok(saved) => {
-                        let then = shell.db_dialog_then.take();
-                        shell.close_db_dialog(window, cx);
+                        let then = if open {
+                            let then = shell.db_dialog_then.take();
+                            shell.close_db_dialog(window, cx);
+                            then
+                        } else {
+                            None
+                        };
                         let id = saved.id;
                         shell.refresh_db_connections_then(
                             Some(Box::new(move |shell, window, cx| {
@@ -438,7 +451,9 @@ impl Shell {
                     let removed = call.await.map_err(|error| format!("{error:#}"));
                     let _ = Shell::answer(&this, cx, |shell, window, cx| match removed {
                         Ok(()) => {
-                            shell.close_db_dialog(window, cx);
+                            if shell.dialog_serial == serial {
+                                shell.close_db_dialog(window, cx);
+                            }
                             shell.refresh_db_connections(window, cx);
                         }
                         Err(error) => {
@@ -529,38 +544,55 @@ impl Shell {
                         .flex()
                         .gap(px(space::M))
                         .child(div().flex_1().min_w_0().child(field(DbField::Host, cx)))
-                        .child(div().w(px(120.0)).child(field(DbField::Port, cx)))
+                        .child(
+                            div()
+                                .w(px(theme::DB_PORT_WIDTH))
+                                .child(field(DbField::Port, cx)),
+                        )
                         .into_any_element(),
                 ),
                 other => rows.push(field(other, cx).into_any_element()),
             }
         }
-        let kind =
-            |id: &'static str, target: DbKind, label: &'static str, cx: &mut Context<'_, Self>| {
-                segment(id, dialog.kind == target, theme)
-                    .child(label)
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(dialog) = shell.db_dialog.as_mut() {
-                            dialog.set_kind(target);
-                        }
-                        cx.notify();
-                    }))
-            };
+        let kind = |id: &'static str,
+                    index: usize,
+                    target: DbKind,
+                    label: &'static str,
+                    cx: &mut Context<'_, Self>| {
+            segment(id, dialog.kind == target, theme)
+                .child(label)
+                .focusable_bordered(theme)
+                .chip_arrows(index, 2)
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    if let Some(dialog) = shell.db_dialog.as_mut() {
+                        dialog.set_kind(target);
+                    }
+                    cx.notify();
+                }))
+        };
         let kinds = div()
             .flex()
             .flex_col()
+            .items_start()
             .gap(px(space::XS))
             .child(caption("Type"))
             .child(
                 segmented(theme)
-                    .child(kind("db-kind-sqlite", DbKind::Sqlite, "SQLite", cx))
-                    .child(kind("db-kind-postgres", DbKind::Postgres, "PostgreSQL", cx)),
+                    .child(kind("db-kind-sqlite", 0, DbKind::Sqlite, "SQLite", cx))
+                    .child(kind(
+                        "db-kind-postgres",
+                        1,
+                        DbKind::Postgres,
+                        "PostgreSQL",
+                        cx,
+                    )),
             );
         // A Postgres connection picks where its password comes from; the keyring one is the
         // `Password` field, the env ones the two env fields (all in `rows` above).
         let secrets = (dialog.kind == DbKind::Postgres).then(|| {
             let mut bar = segmented(theme);
-            for secret in dialog.secrets() {
+            let secrets = dialog.secrets();
+            for (index, secret) in secrets.iter().copied().enumerate() {
                 bar = bar.child(
                     segment(
                         ("db-secret", secret as usize),
@@ -568,6 +600,8 @@ impl Shell {
                         theme,
                     )
                     .child(ConnectDialog::secret_label(secret))
+                    .focusable_bordered(theme)
+                    .chip_arrows(index, secrets.len())
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(dialog) = shell.db_dialog.as_mut() {
                             dialog.set_secret(secret);
@@ -579,20 +613,26 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
+                .items_start()
                 .gap(px(space::XS))
                 .child(caption("Password source"))
                 .child(bar)
         });
         let ssl = dialog.shows_ssl().then(|| {
             let mut bar = segmented(theme);
-            for (mode, label) in [
+            for (index, (mode, label)) in [
                 (DbSsl::Disable, "Disable"),
                 (DbSsl::Prefer, "Prefer"),
                 (DbSsl::Require, "Require"),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 bar = bar.child(
                     segment(("db-ssl", mode as usize), dialog.ssl == mode, theme)
                         .child(label)
+                        .focusable_bordered(theme)
+                        .chip_arrows(index, 3)
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             if let Some(dialog) = shell.db_dialog.as_mut() {
                                 dialog.ssl = mode;
@@ -604,6 +644,7 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
+                .items_start()
                 .gap(px(space::XS))
                 .child(caption("SSL"))
                 .child(bar)
