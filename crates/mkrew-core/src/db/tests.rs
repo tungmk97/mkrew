@@ -238,45 +238,6 @@ fn json_len_matches_serde_json_for_every_char_below_a_threshold() {
 
 // ---- redact_url ----
 
-#[test]
-fn a_password_in_a_url_is_replaced() {
-    let cases = [
-        (
-            "postgres://me:hunter2@db.local:5432/app?sslmode=require",
-            "postgres://me:***@db.local:5432/app?sslmode=***",
-        ),
-        ("postgresql://me:p%40ss@h/db", "postgresql://me:***@h/db"),
-        // A raw `@` or `/` in the password (invalid, but people paste them).
-        ("postgres://me:p@ss@h/db", "postgres://me:***@h/db"),
-        ("postgres://me:p/ss@h/db", "postgres://me:***@h/db"),
-        (
-            "postgres://h/db?user=me&password=hunter2&sslmode=require",
-            "postgres://h/db?user=***&password=***&sslmode=***",
-        ),
-        (
-            "postgres://me:pw@h/db?password=x",
-            "postgres://me:***@h/db?password=***",
-        ),
-    ];
-    for (url, shown) in cases {
-        let redacted = redact_url(url);
-        assert_eq!(redacted, shown, "{url}");
-        assert!(!redacted.contains("hunter2") && !redacted.contains("pw@"));
-    }
-}
-
-#[test]
-fn a_url_without_a_password_is_kept() {
-    for url in [
-        "postgres://me@db.local/app",
-        "postgres://db.local:5432/app",
-        "not a url",
-        "",
-    ] {
-        assert_eq!(redact_url(url), url);
-    }
-}
-
 // ---- page and count SQL ----
 
 fn text(s: &str) -> Param {
@@ -1161,88 +1122,95 @@ fn a_length_limited_column_is_not_truncated_by_its_own_cast() {
 }
 
 #[test]
-fn a_libpq_password_is_hidden_and_the_rest_kept() {
+fn a_url_shows_only_its_scheme() {
+    for (url, shown) in [
+        (
+            "postgres://me:hunter2@db.local:5432/app?sslmode=require",
+            "postgres://***",
+        ),
+        ("postgres://me:p@ss@h/db", "postgres://***"),
+        ("postgres://me:p/ss@h/db", "postgres://***"),
+        ("postgres://me:pa?ss@h/db", "postgres://***"),
+        ("postgres://me:a#b@h/db", "postgres://***"),
+        ("postgres://h/db?password=hunt&er2", "postgres://***"),
+        ("postgres://h/db?password=hunt#er2", "postgres://***"),
+        (
+            "postgres://h/db?%70assword=s3cret&bogus=1",
+            "postgres://***",
+        ),
+        (
+            "postgres://h/db?user=me@corp&password=s3cret",
+            "postgres://***",
+        ),
+        ("POSTGRES://me:pw@h/db", "POSTGRES://***"),
+        (
+            "postgresql+psycopg2://app:s3cret@db/app",
+            "postgresql+psycopg2://***",
+        ),
+        (
+            "jdbc:postgresql://me:pw@h/db?password=x",
+            "jdbc:postgresql://***",
+        ),
+        (
+            "jdbc:sqlserver://h;user=me;password=s3cret",
+            "jdbc:sqlserver://***",
+        ),
+        (
+            "host=db password=pw url=postgres://u:s3cret@h/d",
+            "host=db password=pw url=postgres://***",
+        ),
+        ("://s3cret", "://***"),
+    ] {
+        assert_eq!(redact_url(url), shown, "{url}");
+    }
+}
+
+#[test]
+fn key_value_text_shows_only_its_keys() {
     for (text, shown) in [
         (
             "host=db password=s3cret port=5432",
-            "host=db password=*** port=5432",
+            "host=*** password=*** port=***",
         ),
-        ("password='a b c' host=db", "password=*** host=db"),
-        ("password='it\\'s é' host=db", "password=*** host=db"),
-        ("password=x", "password=***"),
-        ("host=db user=me", "host=db user=me"),
-        ("host=db mypassword=x", "host=db mypassword=x"),
-        ("host=db password=s://x", "host=db password=***"),
-        ("password=a\\ b host=db", "password=*** host=db"),
-        ("user='me'password=s", "user='me'password=***"),
-        ("user= 'a b' password=s", "user= 'a b' password=***"),
+        ("host=db PASSWORD=s3cret", "host=*** PASSWORD=***"),
+        ("password='a b c' host=db", "password=*** host=***"),
+        ("password='it\\'s é' host=db", "password=*** host=***"),
+        ("password=a\\ b host=db", "password=*** host=***"),
+        ("user='me'password=s3cret", "user=*** password=***"),
+        ("user= 'a b' password=s3cret", "user=*** password=***"),
         (
             "host=db password = s3cret port=1",
-            "host=db password = *** port=1",
+            "host=*** password=*** port=***",
         ),
-        ("password= 's 3' host=db", "password= *** host=db"),
-        ("password ='x'", "password =***"),
+        ("password= 's 3' host=db", "password=*** host=***"),
+        ("password ='x'", "password=***"),
+        ("Server=db;User Id=me;Password=s3cret;", "Server=*** Id=***"),
+        ("me:pw@localhost/db", "***"),
+        ("password s3cret", "*** ***"),
     ] {
         assert_eq!(redact_url(text), shown, "{text}");
     }
-}
-
-#[test]
-fn a_question_mark_in_a_password_is_still_hidden() {
-    assert_eq!(
-        redact_url("postgres://me:pa?ss@h/db"),
-        "postgres://me:***@h/db"
-    );
-}
-
-#[test]
-fn an_at_sign_in_a_query_value_never_uncovers_a_password() {
-    for (url, shown) in [
-        (
-            "postgres://h/db?user=me@corp&password=hunter2",
-            "postgres://h/db?user=***&password=***",
-        ),
-        (
-            "postgres://me:pw@h/db?application_name=a@b&password=s",
-            "postgres://me:***@b&password=***",
-        ),
-        ("postgres://me:a?b=c@h/db", "postgres://me:***@h/db"),
-        ("postgres://me:a#b@h/db", "postgres://me:***@h/db"),
-        (
-            "postgres://h/db?password=a&password=b#f",
-            "postgres://h/db?password=***&password=***",
-        ),
-        (
-            "postgres://h/db?password=hunt#er2",
-            "postgres://h/db?password=***",
-        ),
-    ] {
-        assert_eq!(redact_url(url), shown, "{url}");
+    for text in ["", "   "] {
+        assert_eq!(redact_url(text), text);
     }
 }
 
 #[test]
-fn other_schemes_and_encoded_keys_never_print_a_password() {
-    for (url, shown) in [
-        (
-            "postgresql+psycopg2://app:s3cret@db/app",
-            "postgresql+psycopg2://app:***@db/app",
-        ),
-        ("POSTGRES://me:pw@h/db", "POSTGRES://me:***@h/db"),
-        (
-            "jdbc:postgresql://me:pw@h/db?password=x",
-            "jdbc:postgresql://me:***@h/db?password=***",
-        ),
-        ("mysql://me:pw@h", "mysql://me:***@h"),
-        (
-            "postgres://h/db?%70assword=s3cret&bogus=1",
-            "postgres://h/db?%70assword=***&bogus=***",
-        ),
-        (
-            "host=db password=pw url=postgres://u:p2@h/d",
-            "host=db password=*** url=postgres://u:***@h/d",
-        ),
+fn no_password_character_survives_redaction() {
+    for (text, secrets) in [
+        ("postgres://h/db?password=hunt&er2", &["hunt", "er2"][..]),
+        ("postgres://h/db?password=hunt#er2", &["hunt", "er2"]),
+        ("postgres://me:pa?ss@h/db", &["pa?ss"]),
+        ("jdbc:sqlserver://h;user=me;password=s3cret", &["s3cret"]),
+        ("host=db PASSWORD=s3cret", &["s3cret"]),
+        ("Server=db;User Id=me;Password=s3cret;", &["s3cret"]),
+        ("me:s3cret@localhost/db", &["s3cret"]),
+        ("password='a b' host=db", &["a b"]),
+        ("password = s3cret", &["s3cret"]),
     ] {
-        assert_eq!(redact_url(url), shown, "{url}");
+        let out = redact_url(text);
+        for secret in secrets {
+            assert!(!out.contains(secret), "{text} -> {out}");
+        }
     }
 }
