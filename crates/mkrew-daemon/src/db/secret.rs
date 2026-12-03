@@ -132,6 +132,13 @@ mod tests {
         assert_eq!(store.get(other).unwrap(), Some(Secret("c".into())));
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_keyring_store_is_on_where_there_is_a_backend() {
+        // No call reaches the real credential store.
+        assert!(super::KeyringStore.available());
+    }
+
     #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn the_keyring_store_is_off_where_there_is_no_backend() {

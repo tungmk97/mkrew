@@ -59,11 +59,11 @@ serde_json = "1"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "signal", "time", "process"] }
-# PostgreSQL driver of the Database pane (ADR 0123); adds postgres-protocol, postgres-types, phf
-# and tokio-util to the tree.
+# PostgreSQL driver of the Database pane (ADR 0123); adds postgres-protocol, postgres-types,
+# tokio-util, whoami, stringprep, hmac, md-5, fallible-iterator and a second sha2.
 tokio-postgres = "0.7.18"
 # Connects tokio-postgres through rustls; its `ring` feature is the only one on, so there is no
-# `aws-lc-rs` and no root store. Adds tokio-rustls, x509-cert and a second sha2 to the tree.
+# `aws-lc-rs` and no root store. Adds tokio-rustls and x509-cert to the tree.
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
 tracing = "0.1"
 tracing-appender = "0.2.5"

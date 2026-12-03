@@ -192,6 +192,11 @@ fn env_key(connection: &DbConnection) -> Result<&str, DbError> {
 fn env_value(connection: &DbConnection, project_dir: &Path, key: &str) -> Result<String, DbError> {
     let value = match non_empty(&connection.env_file) {
         Some(file) => {
+            if !run::inside(file) {
+                return Err(DbError::FileNotFound(
+                    "The env file must be a relative path inside the project.".into(),
+                ));
+            }
             let path = project_dir.join(file);
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| DbError::Missing(format!("Cannot read {}: {e}", path.display())))?;
@@ -390,6 +395,28 @@ mod resolve_tests {
             resolve(&c, dir.path(), &secrets, None),
             Err(DbError::Missing(_))
         ));
+    }
+
+    #[test]
+    fn an_env_file_outside_the_project_is_refused_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("x.env"), "PGPASSWORD=leaked\n").unwrap();
+        let mut c = postgres(DbSecret::EnvPassword);
+        c.env_key = Some("PGPASSWORD".into());
+        let secrets = MemoryStore::default();
+
+        let absolute = elsewhere.path().join("x.env");
+        for file in [absolute.to_str().unwrap(), "../x.env", "a/../../x.env"] {
+            c.env_file = Some(file.into());
+            let error = resolve(&c, dir.path(), &secrets, None).unwrap_err();
+            assert!(matches!(error, DbError::FileNotFound(_)), "{file}: {error}");
+            assert_eq!(
+                error.to_string(),
+                "The env file must be a relative path inside the project."
+            );
+            assert_eq!(error.code(), ErrorCode::InvalidRequest);
+        }
     }
 
     #[test]
