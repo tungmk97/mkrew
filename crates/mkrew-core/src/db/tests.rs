@@ -315,7 +315,7 @@ fn filters_sort_and_paging_come_in_that_order_with_numbered_params() {
     assert_eq!(
         pg.text,
         format!(
-            r#"{PG_USERS} WHERE "name"::text ILIKE $1 ESCAPE '\' AND "age" BETWEEN CAST($2::text AS integer) AND CAST($3::text AS integer) ORDER BY "name" DESC, "id" LIMIT $4 OFFSET $5"#
+            r#"{PG_USERS} WHERE "name"::text ILIKE $1 AND "age" BETWEEN CAST($2::text AS integer) AND CAST($3::text AS integer) ORDER BY "name" DESC, "id" LIMIT $4 OFFSET $5"#
         )
     );
     assert_eq!(
@@ -358,7 +358,7 @@ fn the_count_uses_the_same_where_and_params_without_order_or_paging() {
     let pg = count_sql(Dialect::Postgres, &t, &p).unwrap();
     assert_eq!(
         pg.text,
-        r#"SELECT count(*) FROM "users" WHERE "name"::text ILIKE $1 ESCAPE '\' AND "age" >= CAST($2::text AS integer) AND ("id"::text ILIKE $3 ESCAPE '\' OR "name"::text ILIKE $3 ESCAPE '\' OR "age"::text ILIKE $3 ESCAPE '\')"#
+        r#"SELECT count(*) FROM "users" WHERE "name"::text ILIKE $1 AND "age" >= CAST($2::text AS integer) AND ("id"::text ILIKE $3 OR "name"::text ILIKE $3 OR "age"::text ILIKE $3)"#
     );
     assert_eq!(pg.params, [text("%ann%"), text("18"), text("%x%")]);
     let lite = count_sql(Dialect::Sqlite, &t, &p).unwrap();
@@ -381,7 +381,7 @@ fn the_global_filter_is_one_param_over_every_column_but_blobs() {
     let pg = count_sql(Dialect::Postgres, &t, &p).unwrap();
     assert_eq!(
         pg.text,
-        r#"SELECT count(*) FROM "users" WHERE ("id"::text ILIKE $1 ESCAPE '\' OR "name"::text ILIKE $1 ESCAPE '\' OR "age"::text ILIKE $1 ESCAPE '\')"#
+        r#"SELECT count(*) FROM "users" WHERE ("id"::text ILIKE $1 OR "name"::text ILIKE $1 OR "age"::text ILIKE $1)"#
     );
     assert_eq!(pg.params, [text("%a\\_b%")]);
     // A table of nothing but blobs has nothing to search: no WHERE.
@@ -476,7 +476,7 @@ fn like_patterns_escape_percent_underscore_and_backslash() {
         p.filters = vec![filter("name", input)];
         for dialect in [Dialect::Postgres, Dialect::Sqlite] {
             let sql = count_sql(dialect, &t, &p).unwrap();
-            assert!(sql.text.contains(r"ESCAPE '\'"), "{}", sql.text);
+            assert_eq!(sql.text.contains(r"ESCAPE '\'"), dialect == Dialect::Sqlite);
             assert_eq!(sql.params, [text(pattern)], "{input:?} {dialect:?}");
         }
     }
@@ -601,7 +601,7 @@ fn hostile_names_are_quoted_in_every_clause() {
     let pg = page_sql(Dialect::Postgres, &items, &p).unwrap();
     assert_eq!(
         pg.text,
-        r#"SELECT "select"::text, left("select"::text, 16385), left("a""b"::text, 16385) FROM "Order Items" WHERE "a""b"::text ILIKE $1 ESCAPE '\' ORDER BY "a""b" ASC, "select" LIMIT $2 OFFSET $3"#
+        r#"SELECT "select"::text, left("select"::text, 16385), left("a""b"::text, 16385) FROM "Order Items" WHERE "a""b"::text ILIKE $1 ORDER BY "a""b" ASC, "select" LIMIT $2 OFFSET $3"#
     );
     assert_eq!(pg.params, [text("%x%"), Param::Int(500), Param::Int(0)]);
     let lite = page_sql(Dialect::Sqlite, &items, &p).unwrap();
@@ -630,7 +630,7 @@ fn mixed_case_and_non_ascii_names_keep_their_exact_spelling() {
     let pg = page_sql(Dialect::Postgres, &viet, &p).unwrap();
     assert_eq!(
         pg.text,
-        r#"SELECT "mã"::text, left("mã"::text, 16385), left("tên"::text, 16385) FROM "bảng" WHERE "tên"::text ILIKE $1 ESCAPE '\' ORDER BY "mã" LIMIT $2 OFFSET $3"#
+        r#"SELECT "mã"::text, left("mã"::text, 16385), left("tên"::text, 16385) FROM "bảng" WHERE "tên"::text ILIKE $1 ORDER BY "mã" LIMIT $2 OFFSET $3"#
     );
     assert_eq!(pg.params[0], text("%ạ%"));
     let lite = page_sql(Dialect::Sqlite, &viet, &p).unwrap();
@@ -1118,4 +1118,70 @@ fn the_statement_at_the_caret_is_the_one_holding_it_or_the_last_before_it() {
     assert_eq!(&lead[statement_at(lead, 0).unwrap().range], "select 1");
     assert_eq!(statement_at("", 0), None);
     assert_eq!(statement_at(" ; -- c", 3), None);
+}
+
+#[test]
+fn a_cast_drops_the_length_and_precision_of_the_declared_type() {
+    for (declared, cast) in [
+        ("integer", "integer"),
+        ("", "text"),
+        ("character varying(5)", "character varying"),
+        ("numeric(10,2)", "numeric"),
+        ("numeric( 10 , 2 )", "numeric"),
+        ("timestamp(0) with time zone", "timestamp with time zone"),
+        ("character varying(5)[]", "character varying[]"),
+        ("bit varying(x)", "bit varying(x)"),
+    ] {
+        assert_eq!(cast_type(declared), cast, "{declared:?}");
+    }
+}
+
+#[test]
+fn a_length_limited_column_is_not_truncated_by_its_own_cast() {
+    let codes = table(
+        None,
+        "codes",
+        vec![key("id", "integer"), col("code", "character varying(5)")],
+    );
+    let mut p = page(&codes);
+    p.filters = vec![filter("code", "=abcdefgh")];
+    assert_eq!(
+        count_sql(Dialect::Postgres, &codes, &p).unwrap().text,
+        r#"SELECT count(*) FROM "codes" WHERE "code" = CAST($1::text AS character varying)"#
+    );
+    let e = edit(
+        vec![("id", number("1"))],
+        "code",
+        cell_text("a"),
+        cell_text("b"),
+    );
+    assert_eq!(
+        update_sql(Dialect::Postgres, &codes, &e).unwrap().text,
+        r#"UPDATE "codes" SET "code" = CAST($1::text AS character varying) WHERE "id" = CAST($2::text AS integer) AND "code"::text IS NOT DISTINCT FROM $3"#
+    );
+}
+
+#[test]
+fn a_libpq_password_is_hidden_and_the_rest_kept() {
+    for (text, shown) in [
+        (
+            "host=db password=s3cret port=5432",
+            "host=db password=*** port=5432",
+        ),
+        ("password='a b c' host=db", "password=*** host=db"),
+        ("password='it\\'s é' host=db", "password=*** host=db"),
+        ("password=x", "password=***"),
+        ("host=db user=me", "host=db user=me"),
+        ("host=db mypassword=x", "host=db mypassword=x"),
+    ] {
+        assert_eq!(redact_url(text), shown, "{text}");
+    }
+}
+
+#[test]
+fn a_question_mark_in_a_password_is_still_hidden() {
+    assert_eq!(
+        redact_url("postgres://me:pa?ss@h/db"),
+        "postgres://me:***@h/db"
+    );
 }

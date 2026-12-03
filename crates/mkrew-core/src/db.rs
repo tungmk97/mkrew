@@ -140,20 +140,72 @@ pub fn json_len(text: &str) -> usize {
         .sum()
 }
 
+/// A declared type as a CAST target: numeric modifiers removed (`character varying(5)` ->
+/// `character varying`), because an explicit cast to `varchar(n)` truncates and `numeric(p,s)`
+/// rounds. An empty name reads as `text`.
+fn cast_type(type_name: &str) -> String {
+    if type_name.is_empty() {
+        return "text".to_owned();
+    }
+    let mut out = String::with_capacity(type_name.len());
+    let mut rest = type_name;
+    while let Some(at) = rest.find('(') {
+        out.push_str(&rest[..at]);
+        match modifier_len(&rest[at..]) {
+            Some(len) => rest = &rest[at + len..],
+            None => {
+                out.push('(');
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The length of a leading `(digits)` or `(digits, digits)` (spaces allowed), if `s` starts with one.
+fn modifier_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut j = 1;
+    let skip = |j: &mut usize, pred: fn(&u8) -> bool| {
+        let from = *j;
+        while *j < b.len() && pred(&b[*j]) {
+            *j += 1;
+        }
+        *j > from
+    };
+    skip(&mut j, u8::is_ascii_whitespace);
+    if !skip(&mut j, u8::is_ascii_digit) {
+        return None;
+    }
+    skip(&mut j, u8::is_ascii_whitespace);
+    if b.get(j) == Some(&b',') {
+        j += 1;
+        skip(&mut j, u8::is_ascii_whitespace);
+        if !skip(&mut j, u8::is_ascii_digit) {
+            return None;
+        }
+        skip(&mut j, u8::is_ascii_whitespace);
+    }
+    (b.get(j) == Some(&b')')).then_some(j + 1)
+}
+
 /// `postgres://user:***@host/db`: the password of the userinfo and a `password=` query value are
-/// replaced by `***`, anything else is kept.
-/// The userinfo ends at the last `@` before the query, so a raw `@` or `/` in a password is still
-/// hidden.
-// ponytail: a raw `?` or `#` in a password (invalid in a URL) is not found; add when a user pastes one.
+/// replaced by `***`; a libpq `key=value` string has each `password=` value (quoted or not)
+/// replaced; anything else is kept.
+/// The userinfo ends at the last `@` before the `#`, so a raw `@`, `/` or `?` in a password is
+/// still hidden.
+// ponytail: a raw `#` in a password is not found, and an `@` in a query value reads as the
+// userinfo end; add when a user pastes one.
 pub fn redact_url(url: &str) -> String {
     let Some(scheme) = url.find("://").map(|at| at + 3) else {
-        return url.to_owned();
+        return redact_key_values(url);
     };
     let (head, tail) = url.split_at(scheme);
-    let (main, rest) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
+    let (main, fragment) = tail.split_at(tail.find('#').unwrap_or(tail.len()));
     let mut out = String::with_capacity(url.len());
     out.push_str(head);
-    match main.rfind('@') {
+    let rest = match main.rfind('@') {
         Some(at) => {
             let (userinfo, host) = main.split_at(at);
             match userinfo.split_once(':') {
@@ -163,27 +215,55 @@ pub fn redact_url(url: &str) -> String {
                 }
                 None => out.push_str(userinfo),
             }
-            out.push_str(host);
+            host
         }
-        None => out.push_str(main),
-    }
-    match rest.strip_prefix('?') {
-        Some(query) => {
-            let (pairs, fragment) = query.split_at(query.find('#').unwrap_or(query.len()));
-            out.push('?');
-            for (n, pair) in pairs.split('&').enumerate() {
-                if n > 0 {
-                    out.push('&');
-                }
-                out.push_str(if pair.starts_with("password=") {
-                    "password=***"
-                } else {
-                    pair
-                });
+        None => main,
+    };
+    let (path, query) = rest.split_at(rest.find('?').unwrap_or(rest.len()));
+    out.push_str(path);
+    if let Some(query) = query.strip_prefix('?') {
+        out.push('?');
+        for (n, pair) in query.split('&').enumerate() {
+            if n > 0 {
+                out.push('&');
             }
-            out.push_str(fragment);
+            out.push_str(if pair.starts_with("password=") {
+                "password=***"
+            } else {
+                pair
+            });
         }
-        None => out.push_str(rest),
+    }
+    out.push_str(fragment);
+    out
+}
+
+/// Replaces the value of every `password=` token of a libpq `key=value` string (a value in single
+/// quotes may hold spaces and `\'`).
+fn redact_key_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut at_token = true;
+    while let Some(c) = rest.chars().next() {
+        if at_token && let Some(value) = rest.strip_prefix("password=") {
+            let end = if value.starts_with('\'') {
+                let b = value.as_bytes();
+                let mut j = 1;
+                while j < b.len() && b[j] != b'\'' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                (j + 1).min(b.len())
+            } else {
+                value.find(char::is_whitespace).unwrap_or(value.len())
+            };
+            out.push_str("password=***");
+            rest = &value[end..];
+            at_token = false;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            at_token = c.is_whitespace();
+        }
     }
     out
 }
@@ -249,12 +329,10 @@ impl Builder {
         let placeholder = self.bind(param);
         match self.dialect {
             Dialect::Postgres => {
-                let ty = if column.type_name.is_empty() {
-                    "text"
-                } else {
-                    &column.type_name
-                };
-                format!("CAST({placeholder}::text AS {ty})")
+                format!(
+                    "CAST({placeholder}::text AS {})",
+                    cast_type(&column.type_name)
+                )
             }
             Dialect::Sqlite => placeholder,
         }
@@ -322,7 +400,9 @@ fn column<'a>(table: &'a DbTable, name: &str) -> Result<&'a DbColumn, BuildError
 
 fn contains_sql(dialect: Dialect, name: &str, placeholder: &str) -> String {
     match dialect {
-        Dialect::Postgres => format!(r"{name}::text ILIKE {placeholder} ESCAPE '\'"),
+        // Backslash is PostgreSQL's default LIKE escape; `ESCAPE '\'` would not parse with
+        // `standard_conforming_strings` off.
+        Dialect::Postgres => format!("{name}::text ILIKE {placeholder}"),
         Dialect::Sqlite => format!(r"{name} LIKE {placeholder} ESCAPE '\'"),
     }
 }
