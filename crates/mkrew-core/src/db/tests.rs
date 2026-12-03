@@ -1173,6 +1173,12 @@ fn a_libpq_password_is_hidden_and_the_rest_kept() {
         ("password=x", "password=***"),
         ("host=db user=me", "host=db user=me"),
         ("host=db mypassword=x", "host=db mypassword=x"),
+        (
+            "host=db password = s3cret port=1",
+            "host=db password=*** port=1",
+        ),
+        ("password= 's 3' host=db", "password=*** host=db"),
+        ("password ='x'", "password=***"),
     ] {
         assert_eq!(redact_url(text), shown, "{text}");
     }
@@ -1184,4 +1190,25 @@ fn a_question_mark_in_a_password_is_still_hidden() {
         redact_url("postgres://me:pa?ss@h/db"),
         "postgres://me:***@h/db"
     );
+}
+
+#[test]
+fn an_at_sign_in_a_query_value_never_uncovers_a_password() {
+    for (url, shown) in [
+        (
+            "postgres://h/db?user=me@corp&password=hunter2",
+            "postgres://h/db?user=me@corp&password=***",
+        ),
+        (
+            "postgres://me:pw@h/db?application_name=a@b&password=s",
+            "postgres://me:***@b&password=***",
+        ),
+        ("postgres://me:a#b@h/db", "postgres://me:***@h/db"),
+        (
+            "postgres://h/db?password=a&password=b#f",
+            "postgres://h/db?password=***&password=***#f",
+        ),
+    ] {
+        assert_eq!(redact_url(url), shown, "{url}");
+    }
 }

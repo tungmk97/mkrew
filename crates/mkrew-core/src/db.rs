@@ -193,21 +193,21 @@ fn modifier_len(s: &str) -> Option<usize> {
 /// `postgres://user:***@host/db`: the password of the userinfo and a `password=` query value are
 /// replaced by `***`; a libpq `key=value` string has each `password=` value (quoted or not)
 /// replaced; anything else is kept.
-/// The userinfo ends at the last `@` before the `#`, so a raw `@`, `/` or `?` in a password is
+/// Every `password=` pair after a `?` or `&` is hidden wherever it sits.
+/// The userinfo ends at the last `@` of the URL, so a raw `@`, `/`, `?` or `#` in a password is
 /// still hidden.
-// ponytail: a raw `#` in a password is not found, and an `@` in a query value reads as the
-// userinfo end; add when a user pastes one.
+// ponytail: an `@` in a query value or the fragment reads as the userinfo end, so the text between
+// is hidden too (over-hiding, never a leak); parse the authority properly if that annoys.
 pub fn redact_url(url: &str) -> String {
     let Some(scheme) = url.find("://").map(|at| at + 3) else {
         return redact_key_values(url);
     };
     let (head, tail) = url.split_at(scheme);
-    let (main, fragment) = tail.split_at(tail.find('#').unwrap_or(tail.len()));
     let mut out = String::with_capacity(url.len());
     out.push_str(head);
-    let rest = match main.rfind('@') {
+    match tail.rfind('@') {
         Some(at) => {
-            let (userinfo, host) = main.split_at(at);
+            let (userinfo, host) = tail.split_at(at);
             match userinfo.split_once(':') {
                 Some((user, _)) => {
                     out.push_str(user);
@@ -215,37 +215,25 @@ pub fn redact_url(url: &str) -> String {
                 }
                 None => out.push_str(userinfo),
             }
-            host
+            out.push_str(host);
         }
-        None => main,
-    };
-    let (path, query) = rest.split_at(rest.find('?').unwrap_or(rest.len()));
-    out.push_str(path);
-    if let Some(query) = query.strip_prefix('?') {
-        out.push('?');
-        for (n, pair) in query.split('&').enumerate() {
-            if n > 0 {
-                out.push('&');
-            }
-            out.push_str(if pair.starts_with("password=") {
-                "password=***"
-            } else {
-                pair
-            });
-        }
+        None => out.push_str(tail),
     }
-    out.push_str(fragment);
-    out
+    redact_query_passwords(&out)
 }
 
-/// Replaces the value of every `password=` token of a libpq `key=value` string (a value in single
-/// quotes may hold spaces and `\'`).
+/// Replaces the value of every `password` setting of a libpq `key=value` string (spaces around
+/// `=` allowed; a value in single quotes may hold spaces and `\'`).
 fn redact_key_values(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut at_token = true;
     while let Some(c) = rest.chars().next() {
-        if at_token && let Some(value) = rest.strip_prefix("password=") {
+        if at_token
+            && let Some(after) = rest.strip_prefix("password")
+            && let Some(value) = after.trim_start().strip_prefix('=')
+        {
+            let value = value.trim_start();
             let end = if value.starts_with('\'') {
                 let b = value.as_bytes();
                 let mut j = 1;
@@ -265,6 +253,25 @@ fn redact_key_values(text: &str) -> String {
             at_token = c.is_whitespace();
         }
     }
+    out
+}
+
+/// Replaces the value of every `password=` pair after a `?` or `&` (up to `&`, `#` or the end).
+fn redact_query_passwords(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while let Some(off) = s[i..].find("password=") {
+        let at = i + off;
+        let value = at + "password=".len();
+        out.push_str(&s[i..value]);
+        if matches!(s[..at].chars().next_back(), Some('?' | '&')) {
+            out.push_str("***");
+            i = s[value..].find(['&', '#']).map_or(s.len(), |e| value + e);
+        } else {
+            i = value;
+        }
+    }
+    out.push_str(&s[i..]);
     out
 }
 
@@ -407,7 +414,8 @@ fn contains_sql(dialect: Dialect, name: &str, placeholder: &str) -> String {
     }
 }
 
-/// `%text%` with `\`, `%` and `_` taken literally (the SQL says `ESCAPE '\'`).
+/// `%text%` with `\`, `%` and `_` taken literally: `\` is the escape of PostgreSQL's LIKE by
+/// default, and the SQLite SQL says `ESCAPE '\'`.
 fn like_pattern(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('%');
@@ -576,8 +584,8 @@ fn cell_param(dialect: Dialect, cell: &Cell) -> Result<Param, BuildError> {
 }
 
 /// `UPDATE t SET c = <new> WHERE <key = ..> AND c IS NOT DISTINCT FROM <old>` (SQLite: `IS`).
-/// PostgreSQL casts the new value and the key with `CAST($n::text AS <type_name>)` and compares
-/// the old value as `c::text`.
+/// PostgreSQL casts the new value and the key with `CAST($n::text AS <base type>)` (the declared
+/// type without its length or precision, see `cast_type`) and compares the old value as `c::text`.
 /// The key columns are matched by name and written in table order; rowid tables are keyed by a
 /// single `("rowid", value)`.
 /// A view, a table without a key, a blob column, a blob or cut-text value and a partial key are
