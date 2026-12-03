@@ -102,6 +102,15 @@ impl ConnState {
             ConnState::Failed(failure.message.clone())
         }
     }
+
+    /// [`Self::of_failure`] for connection `id` against the last `db.list` (`None`: it has
+    /// not arrived yet). A connection the arrived list lacks is `Removed`.
+    pub fn of_failure_in(failure: &Failure, list: Option<&[DbConnection]>, id: Ulid) -> ConnState {
+        match list {
+            Some(list) if !list.iter().any(|c| c.id == id) => ConnState::Removed,
+            _ => ConnState::of_failure(failure, list.and_then(|l| l.iter().find(|c| c.id == id))),
+        }
+    }
 }
 
 /// A cell of the page on screen: row and column index.
@@ -782,6 +791,30 @@ mod tests {
             env_key: None,
             has_password: false,
         }
+    }
+
+    #[test]
+    fn a_failure_of_a_connection_the_list_lacks_is_removed() {
+        let failure = Failure {
+            code: None,
+            message: "boom".into(),
+        };
+        let kept = connection(DbSecret::Keyring);
+        let list = [kept.clone()];
+        let gone = Ulid::new();
+        assert_eq!(
+            ConnState::of_failure_in(&failure, Some(&list), gone),
+            ConnState::Removed
+        );
+        assert_eq!(
+            ConnState::of_failure_in(&failure, Some(&list), kept.id),
+            ConnState::Failed("boom".into())
+        );
+        // The list has not arrived: nobody is removed yet.
+        assert_eq!(
+            ConnState::of_failure_in(&failure, None, gone),
+            ConnState::Failed("boom".into())
+        );
     }
 
     #[test]

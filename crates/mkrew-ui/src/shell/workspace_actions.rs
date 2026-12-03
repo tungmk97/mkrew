@@ -795,6 +795,34 @@ impl Shell {
                 Box::new(move |shell, window, cx| shell.archive_workspace(project_id, window, cx));
             return self.leave_documents(project_id, unsaved, again, window, cx);
         }
+        // Its database panes' unwritten edits go with it too: one question, asked once (Discard
+        // continues at `archive_workspace_confirmed`, so nothing is asked twice).
+        let all: Vec<(Ulid, Ulid)> = (self.tabs.get(&project_id).into_iter())
+            .flat_map(|tabs| tabs.tabs())
+            .map(|tab| (project_id, tab.id))
+            .collect();
+        let pending = self.pending_db_edits_in(&all);
+        if pending > 0 {
+            return self.confirm_discard_db(
+                pending,
+                move |shell| shell.tabs.contains_key(&project_id),
+                Box::new(move |shell, window, cx| {
+                    shell.archive_workspace_confirmed(project_id, window, cx);
+                }),
+                window,
+                cx,
+            );
+        }
+        self.archive_workspace_confirmed(project_id, window, cx);
+    }
+
+    /// The rest of [`Self::archive_workspace`], once the file and database questions are answered.
+    fn archive_workspace_confirmed(
+        &mut self,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.workspace_menu = None;
         cx.notify();
         let Some(connection) = self.connection.clone() else {

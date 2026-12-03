@@ -705,6 +705,7 @@ impl Shell {
             let alive = tabs.clone();
             return self.confirm_discard_db(
                 pending,
+                // The tabs must all still be there: a tab that went meanwhile cancels the close.
                 move |shell| {
                     alive.iter().all(|&(project, tab_id)| {
                         (shell.tabs.get(&project)).is_some_and(|t| t.tab(tab_id).is_some())
@@ -719,7 +720,7 @@ impl Shell {
     }
 
     /// Unwritten cell edits in the database panes of the tabs `tabs` (workspace, tab).
-    fn pending_db_edits_in(&self, tabs: &[(Ulid, Ulid)]) -> usize {
+    pub(crate) fn pending_db_edits_in(&self, tabs: &[(Ulid, Ulid)]) -> usize {
         tabs.iter()
             .filter_map(|&(project, tab_id)| self.tabs.get(&project)?.tab(tab_id))
             .flat_map(|tab| db_ids(&tab.keys()))

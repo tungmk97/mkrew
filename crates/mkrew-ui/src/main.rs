@@ -815,9 +815,10 @@ struct Shell {
     page_events: async_channel::Sender<(Ulid, mkrew_ui::browser::PageEvent)>,
     /// Database panes' state, by leaf id (ADR 0123); follows the layouts (`sync_dbs`).
     dbs: HashMap<Ulid, shell::db::DbPaneUi>,
-    /// Every saved connection of every workspace, as `db.list` last said (`refresh_db_connections`);
-    /// the picker, the palette and the pane's tab title read it.
-    db_connections: Vec<mkrew_protocol::DbConnection>,
+    /// Every saved connection of every workspace, as `db.list` last said (`set_db_connections`,
+    /// called by `refresh_db_connections`); `None` until the first answer. The picker, the
+    /// palette and the pane's tab title read it.
+    db_connections: Option<Vec<mkrew_protocol::DbConnection>>,
     /// The open context menu of a result cell (Task 12 fills it).
     db_cell_menu: Option<shell::db::DbCellMenu>,
     /// The view state of each open file pane, keyed like the store.

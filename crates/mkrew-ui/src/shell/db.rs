@@ -22,6 +22,14 @@ type DiscardThen = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shel
 pub(crate) struct DbPaneUi {
     /// The workspace whose tabs hold the pane.
     pub(crate) project: Ulid,
+    /// `db.pane` answered Ok and `model` holds the saved state. Task 11's
+    /// `save_db_pane_state` must return until it is set: a save of the default state would
+    /// overwrite the stored one. A failed `db.pane` leaves it false.
+    pub(crate) started: bool,
+    /// The daemon connection was replaced: `sync_dbs` reloads the pane once.
+    pub(crate) restart: bool,
+    /// Bumped with every replaced daemon connection; a reply of an older one is dropped.
+    pub(crate) epoch: u64,
     /// The connection the pane's leaf names.
     pub(crate) connection: Ulid,
     pub(crate) model: db_view::DbPane,
@@ -70,25 +78,46 @@ impl Shell {
     /// What the tab and the drag chip of pane `id` say: its connection's name.
     pub(crate) fn db_title(&self, id: Ulid) -> &str {
         (self.dbs.get(&id))
-            .and_then(|ui| self.db_connections.iter().find(|c| c.id == ui.connection))
+            .and_then(|ui| {
+                (self.db_connections.as_deref())?
+                    .iter()
+                    .find(|c| c.id == ui.connection)
+            })
             .map_or("Database", |connection| connection.name.as_str())
     }
 
     /// Stores the connections `db.list` answered and marks the pane of every connection it no
-    /// longer lists `Removed` (a failed request never says so: `ConnState::of_failure`).
+    /// longer lists `Removed`. A failed load says the same through `db_tables_loaded`, so the
+    /// order of the two replies does not matter (`ConnState::of_failure` never says it).
     #[expect(dead_code, reason = "called by `refresh_db_connections` of Task 10")]
     pub(crate) fn set_db_connections(
         &mut self,
         connections: Vec<mkrew_protocol::DbConnection>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.db_connections = connections;
         for ui in self.dbs.values_mut() {
-            if !(self.db_connections.iter()).any(|c| c.id == ui.connection) {
+            if !connections.iter().any(|c| c.id == ui.connection) {
                 ui.model.conn = ConnState::Removed;
             }
         }
+        self.db_connections = Some(connections);
         cx.notify();
+    }
+
+    /// A new daemon connection: every pane keeps its state (unwritten edits, typed SQL), drops
+    /// what waited on the dead connection and reloads on the new one (`sync_dbs`).
+    pub(crate) fn restart_db_panes(&mut self) {
+        self.db_cell_menu = None;
+        for ui in self.dbs.values_mut() {
+            ui.epoch += 1;
+            ui.restart = true;
+            ui.model.running = false;
+            if ui.model.conn != ConnState::Removed {
+                ui.model.conn = ConnState::Connecting;
+            }
+            ui.model.tables = db_view::Load::Idle;
+            ui.model.page = db_view::Load::Idle;
+        }
     }
 
     /// Every database leaf of every layout has its state, and only those: a pane whose leaf
@@ -126,6 +155,14 @@ impl Shell {
             // A pane dragged to another workspace keeps its state.
             if let Some(ui) = self.dbs.get_mut(&id) {
                 ui.project = project;
+                // A new daemon connection (`restart_db_panes`): the pane reloads on it once.
+                if std::mem::take(&mut ui.restart) {
+                    if ui.started {
+                        self.load_db_tables(id, window, cx);
+                    } else {
+                        self.start_db_pane(id, window, cx);
+                    }
+                }
                 continue;
             }
             self.dbs.insert(
@@ -134,6 +171,9 @@ impl Shell {
                     project,
                     connection,
                     model: db_view::DbPane::new(connection, DbPaneState::default()),
+                    started: false,
+                    restart: false,
+                    epoch: 0,
                     focus: cx.focus_handle(),
                     grid_scroll: UniformListScrollHandle::new(),
                     grid_drag: scrollbar::Drag::default(),
@@ -156,7 +196,7 @@ impl Shell {
             return;
         };
         let Some(ui) = self.dbs.get(&id) else { return };
-        let connection_id = ui.connection;
+        let (connection_id, epoch) = (ui.connection, ui.epoch);
         let call = connection.call::<DbPaneState>(Request::DbPane(DbPaneParams { pane: id }));
         cx.spawn_in(window, async move |this, cx| {
             let state = call.await;
@@ -164,8 +204,17 @@ impl Shell {
                 let Some(ui) = shell.dbs.get_mut(&id) else {
                     return;
                 };
+                // A reply of a connection that was replaced meanwhile: its pane starts over.
+                if ui.epoch != epoch {
+                    return;
+                }
                 match state {
-                    Ok(state) => ui.model = db_view::DbPane::new(connection_id, state),
+                    // A pane that started already keeps its live state.
+                    Ok(state) if !ui.started => {
+                        ui.model = db_view::DbPane::new(connection_id, state);
+                        ui.started = true;
+                    }
+                    Ok(_) => {}
                     Err(error) => tracing::warn!(%id, "db.pane failed: {error:#}"),
                 }
                 shell.load_db_tables(id, window, cx);
@@ -175,7 +224,8 @@ impl Shell {
         .detach();
     }
 
-    /// Reads the table list of pane `id` (`db.tables`), which also connects it.
+    /// Reads the table list of pane `id` (`db.tables`), which also connects it. A pane whose
+    /// connection is removed loads nothing.
     pub(crate) fn load_db_tables(
         &mut self,
         id: Ulid,
@@ -188,25 +238,33 @@ impl Shell {
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
+        if ui.model.conn == ConnState::Removed {
+            return;
+        }
         ui.model.tables = db_view::Load::Loading;
         ui.model.conn = ConnState::Connecting;
-        let target = DbTarget {
-            pane: id,
-            connection: ui.connection,
-        };
+        let (epoch, target) = (
+            ui.epoch,
+            DbTarget {
+                pane: id,
+                connection: ui.connection,
+            },
+        );
         let call = connection.request(Request::DbTables(DbTablesParams { target }));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let reply = db_view::reply_of::<Vec<DbTable>>(call.await);
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                shell.db_tables_loaded(id, reply, window, cx);
+                if shell.dbs.get(&id).is_some_and(|ui| ui.epoch == epoch) {
+                    shell.db_tables_loaded(id, reply, window, cx);
+                }
             });
         })
         .detach();
     }
 
-    /// `db.tables` answered. A missing keyring password asks for it; any other failure is shown
-    /// in the pane.
+    /// `db.tables` answered. A missing keyring password asks for it, a connection the list
+    /// lacks is removed; any other failure is shown in the pane.
     fn db_tables_loaded(
         &mut self,
         id: Ulid,
@@ -223,8 +281,11 @@ impl Shell {
                 ui.model.set_tables(tables);
             }
             Err(failure) => {
-                let listed = self.db_connections.iter().find(|c| c.id == ui.connection);
-                ui.model.conn = ConnState::of_failure(&failure, listed);
+                ui.model.conn = ConnState::of_failure_in(
+                    &failure,
+                    self.db_connections.as_deref(),
+                    ui.connection,
+                );
                 ui.model.tables = db_view::Load::Failed(failure.message);
             }
         }
