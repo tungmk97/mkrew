@@ -137,12 +137,17 @@ pub fn jump_offset(
     }
 }
 
+/// The 1-based row "Go to row" `text` names (commas and spaces allowed), clamped to `total`.
+pub fn row_number(text: &str, total: Option<u64>) -> Option<u64> {
+    let digits: String = text.chars().filter(|c| !matches!(c, ',' | ' ')).collect();
+    let row: u64 = digits.parse().ok().filter(|row| *row >= 1)?;
+    Some(total.map_or(row, |total| row.min(total.max(1))))
+}
+
 /// "Go to row" `text` (1-based; commas and spaces allowed): the page offset and the row's
 /// index in that page. A row past the end goes to the last one.
 pub fn row_target(text: &str, total: Option<u64>) -> Option<(u64, usize)> {
-    let digits: String = text.chars().filter(|c| !matches!(c, ',' | ' ')).collect();
-    let row: u64 = digits.parse().ok().filter(|row| *row >= 1)?;
-    let row = total.map_or(row, |total| row.min(total.max(1)));
+    let row = row_number(text, total)?;
     Some(((row - 1) / PAGE * PAGE, ((row - 1) % PAGE) as usize))
 }
 
@@ -496,6 +501,13 @@ mod tests {
         assert!(paging(0, 300, Some(3000), true).next);
         assert!(!paging(2700, 300, Some(3000), true).next);
         assert_eq!(footer_label(0, 300, None, true), "1 - 300 of many");
+    }
+
+    #[test]
+    fn go_to_row_numbers_ignore_separators_and_clamp() {
+        assert_eq!(row_number(" 1,300 ", Some(1200)), Some(1200));
+        assert_eq!(row_number("42", None), Some(42));
+        assert_eq!(row_number("0", None), None);
     }
 
     #[test]

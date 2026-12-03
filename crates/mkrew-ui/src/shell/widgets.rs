@@ -972,7 +972,7 @@ pub(crate) fn search_box(
             theme::ICON_SIZE_SMALL,
             theme.text_subtle,
         ))
-        .child(field.flex_1().min_w_0().flex().items_center())
+        .child(field.flex_1().min_w_0().h_full().flex().items_center())
         .children(trailing)
 }
 

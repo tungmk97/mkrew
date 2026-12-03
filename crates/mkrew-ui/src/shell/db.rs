@@ -155,7 +155,8 @@ impl Shell {
             if ui.model.conn != ConnState::Removed {
                 ui.model.conn = ConnState::Connecting;
             }
-            ui.model.tables = db_view::Load::Idle;
+            // The table list stays: the reload (`restart`) swaps it through `set_tables`, which
+            // keeps the typed filters by column name.
             ui.model.page = db_view::Load::Idle;
         }
     }
@@ -294,8 +295,10 @@ impl Shell {
         }
         // A refresh keeps the grid, the table definition and the typed filters: only a pane
         // that is not up shows the orbit.
-        if ui.model.conn != ConnState::Ready {
+        if !matches!(ui.model.tables, Load::Ready(_)) {
             ui.model.tables = Load::Loading;
+        }
+        if ui.model.conn != ConnState::Ready {
             ui.model.conn = ConnState::Connecting;
         }
         let (epoch, target) = (
@@ -792,23 +795,32 @@ impl Shell {
         if ui.page_pending {
             return;
         }
-        let (rows, total) = match &ui.model.page {
-            Load::Ready(page) => (page.rows.len(), page.total),
+        let (rows, total, truncated) = match &ui.model.page {
+            Load::Ready(page) => (page.rows.len(), page.total, page.truncated),
             _ => return,
         };
-        let Some((offset, index)) = db_grid::row_target(ui.goto.as_str(), total) else {
+        let Some(row) = db_grid::row_number(ui.goto.as_str(), total) else {
             return;
         };
         ui.model.focus = DbFocus::Grid;
-        if offset == ui.page_offset {
+        let at = row - 1;
+        let shown = ui.page_offset..ui.page_offset + rows as u64;
+        if shown.contains(&at) {
             // The row is on this page: select it, no request.
-            if index < rows {
-                ui.model.selected = Some(CellAt { row: index, col: 0 });
-                ui.grid_scroll.scroll_to_item(index, ScrollStrategy::Center);
-            }
+            let index = (at - ui.page_offset) as usize;
+            ui.model.selected = Some(CellAt { row: index, col: 0 });
+            ui.grid_scroll.scroll_to_item(index, ScrollStrategy::Center);
             cx.notify();
             return;
         }
+        // A page cut by the reply size does not start on a page boundary: ask from the row itself.
+        let (offset, index) = if truncated {
+            (at, 0)
+        } else if let Some(target) = db_grid::row_target(ui.goto.as_str(), total) {
+            target
+        } else {
+            return;
+        };
         ui.model.offset = offset;
         ui.goto_row = Some(index);
         self.load_db_page(id, window, cx);
