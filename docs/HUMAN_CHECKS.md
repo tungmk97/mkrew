@@ -21,6 +21,14 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-03 Database pane Browse (ADR 0123)
+
+Screenshots: docs/screenshots/db-pane-browse-*.png, db-pane-filters-*.png, db-pane-failed-*.png
+
+- [ ] Narrow the window to 800 px (the smoke sandbox cannot go below its minimum width): the grid scrolls sideways (Shift+wheel) and the footer keeps one row.
+- [ ] Open a pane right after `Database: Open`: the orbit and `Connecting to shop…` show for a moment (too short to capture on SQLite).
+- [ ] Rename the open `.db` file while the pane is up (Linux or macOS; Windows locks it): `Refresh schema` shows `Cannot connect` with `File not found`.
+
 ### To verify - 2026-12-01 media preview in Files (ADR 0122)
 
 Screenshots: docs/screenshots/m7-media-floating-dark.png, m7-media-floating-light.png, m7-media-pane-*.png, m7-media-hover-*.png

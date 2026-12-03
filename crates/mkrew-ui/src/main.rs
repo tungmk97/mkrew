@@ -821,6 +821,8 @@ struct Shell {
     db_connections: Option<Vec<mkrew_protocol::DbConnection>>,
     /// The open context menu of a result cell (Task 12 fills it).
     db_cell_menu: Option<shell::db::DbCellMenu>,
+    /// The open popover of a Database pane header (Task 11).
+    db_menu: Option<shell::db::DbMenu>,
     /// The open connection picker of the `+` row (ADR 0123).
     db_picker: Option<shell::db_connect::DbPicker>,
     /// The open connection dialog.

@@ -134,6 +134,7 @@ impl Shell {
         self.fan_out = None;
         self.card_menu = None;
         self.git_menu = None;
+        self.db_menu = None;
         self.db_picker = None;
         self.menu_return = None;
         self.menu_selected = None;
@@ -335,6 +336,7 @@ impl Shell {
         self.sync_documents(window, cx);
         self.sync_browsers(cx);
         self.sync_dbs(window, cx);
+        self.start_db_loads(window, cx);
         let hosted = self.hosted_sessions();
         let here = self.host_of(window);
         let visible: Vec<Ulid> = hosted.iter().map(|&(_, session)| session).collect();

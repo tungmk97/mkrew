@@ -172,8 +172,14 @@ impl Shell {
                     // The recording meter has its own faster redraw (`toggle_voice`).
                     let transcribing = matches!(shell.voice, voice::State::Transcribing);
                     let jira_busy = shell.jira.values().any(JiraView::busy);
-                    let due =
-                        board_due || shell.starting_pane.is_some() || transcribing || jira_busy;
+                    let db_busy = (shell.dbs.values()).any(|ui| {
+                        matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
+                    });
+                    let due = board_due
+                        || shell.starting_pane.is_some()
+                        || transcribing
+                        || jira_busy
+                        || db_busy;
                     if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
                         cx.notify();
                     } else {
@@ -435,6 +441,7 @@ impl Shell {
             dbs: HashMap::new(),
             db_connections: None,
             db_cell_menu: None,
+            db_menu: None,
             db_picker: None,
             db_dialog: None,
             db_dialog_then: None,

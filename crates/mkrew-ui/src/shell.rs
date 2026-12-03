@@ -58,6 +58,7 @@ mod composer;
 mod connection;
 pub(crate) mod db;
 pub(crate) mod db_connect;
+mod db_grid;
 mod db_pane;
 mod dialogs;
 mod focus;

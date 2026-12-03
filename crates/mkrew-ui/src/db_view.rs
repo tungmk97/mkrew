@@ -7,9 +7,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use mkrew_protocol::{
-    Cell, DB_PAGE_ROWS, DbBrowseState, DbConnection, DbEdit, DbFilter, DbPage, DbPageParams,
-    DbPaneState, DbQueryReply, DbSecret, DbSort, DbSqlTab, DbTable, DbTableRef, DbTarget,
-    ErrorCode, Outcome, ResponseError,
+    Cell, DB_PAGE_ROWS, DbBrowseState, DbEdit, DbFilter, DbPage, DbPageParams, DbPaneState,
+    DbQueryReply, DbSort, DbSqlTab, DbTable, DbTableRef, DbTarget, ErrorCode, Outcome,
+    ResponseError,
 };
 use serde::de::DeserializeOwned;
 use ulid::Ulid;
@@ -87,30 +87,6 @@ pub enum ConnState {
     NeedsPassword,
     /// The daemon no longer lists the connection.
     Removed,
-}
-
-impl ConnState {
-    /// What a failed request leaves: a missing keyring secret (`NotFound` for a connection
-    /// that is still listed and keeps its password in the keyring) asks for the password,
-    /// anything else is shown as the failure it is.
-    pub fn of_failure(failure: &Failure, connection: Option<&DbConnection>) -> ConnState {
-        let missing_password = failure.code == Some(ErrorCode::NotFound)
-            && connection.is_some_and(|connection| connection.secret == DbSecret::Keyring);
-        if missing_password {
-            ConnState::NeedsPassword
-        } else {
-            ConnState::Failed(failure.message.clone())
-        }
-    }
-
-    /// [`Self::of_failure`] for connection `id` against the last `db.list` (`None`: it has
-    /// not arrived yet). A connection the arrived list lacks is `Removed`.
-    pub fn of_failure_in(failure: &Failure, list: Option<&[DbConnection]>, id: Ulid) -> ConnState {
-        match list {
-            Some(list) if !list.iter().any(|c| c.id == id) => ConnState::Removed,
-            _ => ConnState::of_failure(failure, list.and_then(|l| l.iter().find(|c| c.id == id))),
-        }
-    }
 }
 
 /// Whether a pane's state is dropped: its workspace's tabs are loaded (not cleared by a
@@ -698,7 +674,7 @@ fn size_label(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::{DbColumn, DbKind, DbRow, DbSsl};
+    use mkrew_protocol::{DbColumn, DbRow};
 
     use super::*;
 
@@ -779,26 +755,6 @@ mod tests {
         CellAt { row, col }
     }
 
-    fn connection(secret: DbSecret) -> DbConnection {
-        DbConnection {
-            id: Ulid::new(),
-            project_id: Ulid::new(),
-            name: "main".into(),
-            kind: DbKind::Postgres,
-            path: None,
-            host: Some("localhost".into()),
-            port: None,
-            database: Some("app".into()),
-            user: None,
-            ssl: DbSsl::default(),
-            read_only: false,
-            secret,
-            env_file: None,
-            env_key: None,
-            has_password: false,
-        }
-    }
-
     #[test]
     fn a_pane_is_gone_only_when_its_loaded_tabs_lack_its_leaf() {
         // Tabs not loaded (a reconnect clears them) or loading: the pane waits.
@@ -809,30 +765,6 @@ mod tests {
         assert!(!pane_is_gone(true, true, false));
         // Loaded, and the leaf is not.
         assert!(pane_is_gone(false, true, false));
-    }
-
-    #[test]
-    fn a_failure_of_a_connection_the_list_lacks_is_removed() {
-        let failure = Failure {
-            code: None,
-            message: "boom".into(),
-        };
-        let kept = connection(DbSecret::Keyring);
-        let list = [kept.clone()];
-        let gone = Ulid::new();
-        assert_eq!(
-            ConnState::of_failure_in(&failure, Some(&list), gone),
-            ConnState::Removed
-        );
-        assert_eq!(
-            ConnState::of_failure_in(&failure, Some(&list), kept.id),
-            ConnState::Failed("boom".into())
-        );
-        // The list has not arrived: nobody is removed yet.
-        assert_eq!(
-            ConnState::of_failure_in(&failure, None, gone),
-            ConnState::Failed("boom".into())
-        );
     }
 
     #[test]
@@ -1215,37 +1147,6 @@ mod tests {
             (None, 0, None)
         );
         assert_eq!(pane.page, Load::Idle);
-    }
-
-    #[test]
-    fn a_missing_keyring_secret_asks_for_the_password_and_everything_else_fails() {
-        let keyring = connection(DbSecret::Keyring);
-        let env = connection(DbSecret::EnvPassword);
-        let missing = Failure {
-            code: Some(ErrorCode::NotFound),
-            message: "no password saved".into(),
-        };
-        assert_eq!(
-            ConnState::of_failure(&missing, Some(&keyring)),
-            ConnState::NeedsPassword
-        );
-        // Typing a password does not bring back a missing env var.
-        assert_eq!(
-            ConnState::of_failure(&missing, Some(&env)),
-            ConnState::Failed("no password saved".into())
-        );
-        assert_eq!(
-            ConnState::of_failure(&missing, None),
-            ConnState::Failed("no password saved".into())
-        );
-        let refused = Failure {
-            code: Some(ErrorCode::InvalidState),
-            message: "connection refused".into(),
-        };
-        assert_eq!(
-            ConnState::of_failure(&refused, Some(&keyring)),
-            ConnState::Failed("connection refused".into())
-        );
     }
 
     #[test]

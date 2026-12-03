@@ -400,6 +400,33 @@ pub const SCROLLBAR_MIN_THUMB: f32 = space::XL;
 /// The Files editor highlights its text again this long after the last keystroke.
 pub const REHIGHLIGHT_DELAY: Duration = Duration::from_millis(150);
 
+/// A Database filter field asks `db.page` this long after the last keystroke (spec 8.1).
+pub const DB_FILTER_DELAY: Duration = Duration::from_millis(200);
+
+/// The Database pane saves its SQL tabs and Browse state this long after the last change.
+pub const DB_SAVE_DELAY: Duration = Duration::from_secs(1);
+
+/// One row of the Database grid (header, filter row and data rows; `uniform_list` rows share one height).
+pub const DB_ROW_HEIGHT: f32 = 26.0;
+
+/// Width of the grid's row-number gutter.
+pub const DB_GUTTER_WIDTH: f32 = 48.0;
+
+/// Horizontal padding inside a grid cell.
+pub const DB_CELL_PAD: f32 = space::S;
+
+/// A grid column is at most this many mono characters wide (`DbPane::column_widths`).
+pub const DB_COLUMN_MAX_CHARS: usize = 40;
+
+/// A Browse column is at least this many mono characters wide, so its filter field shows its placeholder.
+pub const DB_COLUMN_MIN_CHARS: usize = 7;
+
+/// Width of the table picker, the "Filter in any column" box, the "Go to row" field and the password field.
+pub const DB_PICKER_WIDTH: f32 = 220.0;
+pub const DB_SEARCH_WIDTH: f32 = 280.0;
+pub const DB_GOTO_WIDTH: f32 = 96.0;
+pub const DB_PASSWORD_WIDTH: f32 = 260.0;
+
 /// The palette's Files scope asks `fs.find` this long after the last keystroke (spec 7.2).
 pub const PALETTE_FILES_DELAY: Duration = Duration::from_millis(80);
 

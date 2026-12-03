@@ -2,10 +2,13 @@
 //! it (`db.pane`, `db.tables`), and what closing a pane asks and tells the daemon.
 
 use mkrew_protocol::{
-    DbCloseParams, DbConnection, DbListParams, DbPaneParams, DbPaneState, DbTable, DbTablesParams,
-    DbTarget,
+    DbCloseParams, DbConnection, DbListParams, DbPage, DbPaneParams, DbPaneState, DbSaveParams,
+    DbTable, DbTableRef, DbTablesParams, DbTarget, Secret,
 };
-use mkrew_ui::db_view::{self, ConnState, Failure};
+use mkrew_ui::db_grid::{self, GridKey, Jump, Step};
+use mkrew_ui::db_view::{self, Area, CellAt, ConnState, Failure, Focus as DbFocus, Load};
+
+use super::db_grid::GridKind;
 
 use crate::*;
 
@@ -53,6 +56,10 @@ pub(crate) struct DbPaneUi {
     /// Bumped by every change of the saved state; a save sent 1 s later runs only if it is
     /// still the newest (`save_db_pane_state`).
     pub(crate) save_serial: u64,
+    /// The footer's "Go to row" field.
+    pub(crate) goto: Input,
+    /// After the next page arrives, select this row (index in the page) of column 0.
+    pub(crate) goto_row: Option<usize>,
 }
 
 /// The open context menu of a result cell: which pane, which cell, where the pointer was.
@@ -61,6 +68,15 @@ pub(crate) struct DbCellMenu {
     pub(crate) pane: Ulid,
     pub(crate) at: db_view::CellAt,
     pub(crate) position: gpui::Point<Pixels>,
+}
+
+/// A popover of a Database pane's header (`Shell::db_menu`); the payload is the pane id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DbMenu {
+    /// The Browse table / view picker.
+    Tables(Ulid),
+    /// The header's `⋯`: Refresh schema, Edit connection, Disconnect.
+    More(Ulid),
 }
 
 impl Shell {
@@ -205,6 +221,8 @@ impl Shell {
                     result_drag: scrollbar::Drag::default(),
                     text_left: Rc::new(Cell::new(px(0.0))),
                     save_serial: 0,
+                    goto: Input::default(),
+                    goto_row: None,
                 },
             );
             self.start_db_pane(id, window, cx);
@@ -263,8 +281,11 @@ impl Shell {
         if ui.model.conn == ConnState::Removed {
             return;
         }
-        ui.model.tables = db_view::Load::Loading;
-        ui.model.conn = ConnState::Connecting;
+        ui.model.tables = Load::Loading;
+        // A refresh keeps the grid on screen: only a pane that is not up shows the orbit.
+        if ui.model.conn != ConnState::Ready {
+            ui.model.conn = ConnState::Connecting;
+        }
         let (epoch, target) = (
             ui.epoch,
             DbTarget {
@@ -291,24 +312,37 @@ impl Shell {
         &mut self,
         id: Ulid,
         reply: Result<Vec<DbTable>, Failure>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let Some(connection_id) = self.dbs.get(&id).map(|ui| ui.connection) else {
+            return;
+        };
+        let known = (self.db_connections.iter().flatten())
+            .find(|c| c.id == connection_id)
+            .cloned();
+        let cache_loaded = self.db_connections.is_some();
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
+        // A Disconnect while the request was out: its answer is not wanted.
+        if !matches!(ui.model.tables, Load::Loading) {
+            return;
+        }
         match reply {
             Ok(tables) => {
                 ui.model.conn = ConnState::Ready;
                 ui.model.set_tables(tables);
+                self.load_db_page(id, window, cx);
             }
             Err(failure) => {
-                ui.model.conn = ConnState::of_failure_in(
-                    &failure,
-                    self.db_connections.as_deref(),
-                    ui.connection,
+                ui.model.conn = db_grid::conn_failure(
+                    failure.code,
+                    failure.message.clone(),
+                    known.as_ref(),
+                    cache_loaded,
                 );
-                ui.model.tables = db_view::Load::Failed(failure.message);
+                ui.model.tables = Load::Failed(failure.message);
             }
         }
         cx.notify();
@@ -485,13 +519,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if command == Command::DbNewConnection {
+            return self.open_db_dialog(None, window, cx);
+        }
+        let Some(id) = self.focused_db(window) else {
+            return;
+        };
         match command {
-            Command::DbNewConnection => self.open_db_dialog(None, window, cx),
-            // Task 11: the Browse view.
-            Command::DbFilter
-            | Command::DbRefresh
-            | Command::DbShowBrowse
-            | Command::DbShowExecute => {}
+            Command::DbFilter => self.db_filter_command(id, window, cx),
+            Command::DbRefresh => self.load_db_page(id, window, cx),
+            Command::DbShowBrowse => self.db_set_area(id, Area::Browse, window, cx),
+            Command::DbShowExecute => self.db_set_area(id, Area::Execute, window, cx),
             // Task 12: cell edits.
             Command::DbWrite | Command::DbRevert => {}
             // Task 13: Execute.
@@ -499,5 +537,529 @@ impl Shell {
             // Not a database command.
             _ => {}
         }
+    }
+}
+
+impl Shell {
+    /// Loads the tables of every pane of the shown workspace that has not asked yet (called from
+    /// `sync_panes`). Other workspaces' panes connect when their workspace shows.
+    pub(crate) fn start_db_loads(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let shown = self.workspace_in(window);
+        let idle: Vec<Ulid> = (self.dbs.iter())
+            .filter(|(_, ui)| {
+                Some(ui.project) == shown && ui.started && matches!(ui.model.tables, Load::Idle)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in idle {
+            self.load_db_tables(id, window, cx);
+        }
+    }
+
+    /// `db.page` for the pane's table, filters, sort and offset. Every call bumps the model's
+    /// `seq`, so an older reply (or a pending filter timer) is dropped; a reply of a replaced
+    /// daemon connection is dropped by the epoch.
+    pub(crate) fn load_db_page(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let target = DbTarget {
+            pane: id,
+            connection: ui.connection,
+        };
+        let Some(params) = ui.model.page_params(target) else {
+            return;
+        };
+        let (seq, epoch) = (ui.model.next_seq(), ui.epoch);
+        // The rows on screen stay while the next page loads; only an empty grid says Loading.
+        if !matches!(ui.model.page, Load::Ready(_)) {
+            ui.model.page = Load::Loading;
+        }
+        let call = connection.call::<DbPage>(Request::DbPage(params));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let got = call.await.map_err(|error| format!("{error:#}"));
+            let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                shell.db_page_loaded(id, (seq, epoch), got, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn db_page_loaded(
+        &mut self,
+        id: Ulid,
+        (seq, epoch): (u64, u64),
+        got: Result<DbPage, String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        if ui.epoch != epoch || !ui.model.accepts(seq) {
+            return;
+        }
+        match got {
+            Ok(page) => {
+                let rows = page.rows.len();
+                ui.model.page = Load::Ready(page);
+                // A cell being edited belongs to the rows that were just replaced.
+                ui.model.editing = None;
+                if ui.model.focus == DbFocus::Cell {
+                    ui.model.focus = DbFocus::Grid;
+                }
+                let wanted = ui.goto_row.take().filter(|row| *row < rows);
+                ui.model.selected = match wanted {
+                    Some(row) => Some(CellAt { row, col: 0 }),
+                    None => ui.model.selected.filter(|at| at.row < rows),
+                };
+                if let Some(at) = ui.model.selected {
+                    ui.grid_scroll
+                        .scroll_to_item(at.row, ScrollStrategy::Nearest);
+                }
+            }
+            Err(message) => {
+                ui.goto_row = None;
+                ui.model.page = Load::Failed(message);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The table, a filter, the sort or the global filter changed: back to the first page.
+    pub(crate) fn db_browse_changed(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.dbs.get_mut(&id) {
+            ui.model.offset = 0;
+            ui.model.selected = None;
+            ui.goto_row = None;
+        }
+        self.load_db_page(id, window, cx);
+    }
+
+    /// A filter field changed: the page reloads 200 ms after the last keystroke. The timer
+    /// remembers the model's `seq`; any newer keystroke or load bumps it, so only the last timer loads.
+    pub(crate) fn db_filter_edited(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let seq = ui.model.next_seq();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(theme::DB_FILTER_DELAY).await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if shell.dbs.get(&id).is_some_and(|ui| ui.model.accepts(seq)) {
+                    shell.db_browse_changed(id, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A pick in the table menu.
+    pub(crate) fn pick_db_table(
+        &mut self,
+        id: Ulid,
+        table: DbTableRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        if ui.model.table.as_ref() != Some(&table) {
+            ui.model.select_table(table);
+            ui.model.focus = DbFocus::Grid;
+            self.db_browse_changed(id, window, cx);
+        }
+    }
+
+    /// A click on a column header: ascending, descending, off.
+    pub(crate) fn db_sort_column(
+        &mut self,
+        id: Ulid,
+        column: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.dbs.get_mut(&id) {
+            ui.model.sort = db_grid::next_sort(ui.model.sort.as_ref(), &column);
+        }
+        self.db_browse_changed(id, window, cx);
+    }
+
+    /// Clear filters: every field empties, one reload.
+    pub(crate) fn db_clear_filters(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.dbs.get_mut(&id) {
+            db_grid::clear_filters(&mut ui.model);
+        }
+        self.db_browse_changed(id, window, cx);
+    }
+
+    /// A footer button, or PageUp / PageDown.
+    pub(crate) fn db_jump(
+        &mut self,
+        id: Ulid,
+        jump: Jump,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let (shown, total) = match &ui.model.page {
+            Load::Ready(page) => (page.rows.len(), page.total),
+            _ => return,
+        };
+        let allowed = db_grid::paging(ui.model.offset, shown, total);
+        let ok = match jump {
+            Jump::First => allowed.first,
+            Jump::Prev => allowed.prev,
+            Jump::Next => allowed.next,
+            Jump::Last => allowed.last,
+        };
+        if !ok {
+            return;
+        }
+        ui.model.offset = db_grid::jump_offset(jump, ui.model.offset, total);
+        ui.model.selected = None;
+        ui.goto_row = None;
+        self.load_db_page(id, window, cx);
+    }
+
+    /// Enter in the "Go to row" field: the page holding the row loads, the row's first cell is selected.
+    pub(crate) fn db_goto_row(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let (rows, total) = match &ui.model.page {
+            Load::Ready(page) => (page.rows.len(), page.total),
+            _ => return,
+        };
+        let Some((offset, index)) = db_grid::row_target(ui.goto.as_str(), total) else {
+            return;
+        };
+        ui.model.focus = DbFocus::Grid;
+        if offset == ui.model.offset {
+            // The row is on this page: select it, no request.
+            if index < rows {
+                ui.model.selected = Some(CellAt { row: index, col: 0 });
+                ui.grid_scroll.scroll_to_item(index, ScrollStrategy::Center);
+            }
+            cx.notify();
+            return;
+        }
+        ui.model.offset = offset;
+        ui.goto_row = Some(index);
+        self.load_db_page(id, window, cx);
+    }
+
+    /// Browse / Execute.
+    pub(crate) fn db_set_area(
+        &mut self,
+        id: Ulid,
+        area: Area,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        ui.model.area = area;
+        ui.model.focus = match area {
+            Area::Browse => DbFocus::Grid,
+            Area::Execute => DbFocus::Sql,
+        };
+        window.focus(&ui.focus, cx);
+        cx.notify();
+    }
+
+    /// Gives the pane's keyboard to `focus` (a field or the grid).
+    pub(crate) fn db_focus_field(
+        &mut self,
+        id: Ulid,
+        focus: DbFocus,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        ui.model.focus = focus;
+        window.focus(&ui.focus, cx);
+        cx.notify();
+    }
+
+    /// `DbFilter` (Ctrl+F): the Browse area, the global filter focused with its text selected.
+    pub(crate) fn db_filter_command(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.db_set_area(id, Area::Browse, window, cx);
+        if let Some(ui) = self.dbs.get_mut(&id) {
+            ui.model.global.select_all();
+        }
+        self.db_focus_field(id, DbFocus::Global, window, cx);
+    }
+
+    /// The header's "Edit connection".
+    pub(crate) fn edit_db_connection(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection_id) = self.dbs.get(&id).map(|ui| ui.connection) else {
+            return;
+        };
+        let found = (self.db_connections.iter().flatten())
+            .find(|c| c.id == connection_id)
+            .cloned();
+        if let Some(connection) = found {
+            self.open_db_dialog(Some(connection), window, cx);
+        }
+    }
+
+    /// The header's "Disconnect": the engine closes, the pane offers Retry. Pending edits stay.
+    pub(crate) fn disconnect_db(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        // Bumping `seq` drops the page replies still on their way; the epoch is bumped too so a
+        // `db.tables` reply of the closed engine is dropped.
+        ui.model.next_seq();
+        ui.epoch += 1;
+        ui.model.conn = ConnState::Failed("Disconnected.".into());
+        ui.model.tables = Load::Failed("Disconnected.".into());
+        ui.model.page = Load::Idle;
+        let call = connection.call::<()>(Request::DbClose(DbCloseParams {
+            pane: id,
+            forget: false,
+        }));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(error) = call.await {
+                let message = format!("{error:#}");
+                let _ = Shell::answer(&this, cx, |shell, _, cx| shell.toast_error(message, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The password form: `db.save` with the typed password (the daemon stores it in the
+    /// keyring), then the tables load again.
+    pub(crate) fn submit_db_password(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let Some(ui) = self.dbs.get(&id) else {
+            return;
+        };
+        let typed = ui.model.password.as_str().to_owned();
+        let saved = (self.db_connections.iter().flatten())
+            .find(|c| c.id == ui.connection)
+            .cloned();
+        let Some(saved) = saved.filter(|_| !typed.is_empty()) else {
+            return;
+        };
+        let call = connection.call::<DbConnection>(Request::DbSave(DbSaveParams {
+            connection: saved,
+            password: Some(Secret(typed)),
+        }));
+        cx.spawn_in(window, async move |this, cx| {
+            let got = call.await.map_err(|error| format!("{error:#}"));
+            let _ = Shell::answer(&this, cx, |shell, window, cx| match got {
+                Ok(_) => {
+                    if let Some(ui) = shell.dbs.get_mut(&id) {
+                        ui.model.password.clear();
+                    }
+                    shell.load_db_tables(id, window, cx);
+                }
+                Err(message) => shell.toast_error(message, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a header popover (the table picker or `⋯`).
+    pub(crate) fn open_db_menu(
+        &mut self,
+        menu: DbMenu,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.begin_menu(window, cx);
+        self.db_menu = Some(menu);
+        self.finish_menu(window.last_input_was_keyboard(), window, cx);
+    }
+
+    /// The rows of a header popover.
+    pub(crate) fn db_menu_rows(&self, menu: DbMenu) -> Rows {
+        match menu {
+            DbMenu::Tables(id) => {
+                let Some(ui) = self.dbs.get(&id) else {
+                    return vec![MenuRow::Note("This pane is gone.".into())];
+                };
+                let Load::Ready(tables) = &ui.model.tables else {
+                    return vec![MenuRow::Note("Loading tables…".into())];
+                };
+                let mut rows: Rows = Vec::new();
+                for (heading, views) in [("TABLES", false), ("VIEWS", true)] {
+                    let group: Vec<&DbTable> = tables.iter().filter(|t| t.view == views).collect();
+                    if group.is_empty() {
+                        continue;
+                    }
+                    if !rows.is_empty() {
+                        rows.push(MenuRow::Separator);
+                    }
+                    rows.push(MenuRow::Heading(heading.into()));
+                    for table in group {
+                        let open = ui.model.table.as_ref() == Some(&table.table);
+                        let picked = table.table.clone();
+                        rows.push(
+                            MenuItem::new(
+                                db_grid::table_label(&table.table),
+                                act(move |shell, window, cx| {
+                                    shell.pick_db_table(id, picked.clone(), window, cx);
+                                }),
+                            )
+                            .checked(open)
+                            .row(),
+                        );
+                    }
+                }
+                rows
+            }
+            DbMenu::More(id) => vec![
+                MenuItem::new(
+                    "Refresh schema",
+                    act(move |shell, window, cx| shell.load_db_tables(id, window, cx)),
+                )
+                .lead(Lead::Icon(Icon::RotateCw))
+                .row(),
+                MenuItem::new(
+                    "Edit connection",
+                    act(move |shell, window, cx| shell.edit_db_connection(id, window, cx)),
+                )
+                .lead(Lead::Icon(Icon::Pencil))
+                .row(),
+                MenuRow::Separator,
+                MenuItem::new(
+                    "Disconnect",
+                    act(move |shell, window, cx| shell.disconnect_db(id, window, cx)),
+                )
+                .lead(Lead::Icon(Icon::Unlink))
+                .row(),
+            ],
+        }
+    }
+
+    /// The selected cell of the grid the pane shows, as a mutable slot. Task 13 adds the Execute results.
+    fn db_selection(ui: &mut DbPaneUi) -> &mut Option<CellAt> {
+        &mut ui.model.selected
+    }
+
+    /// Rows and columns of the grid the pane shows.
+    fn db_dims(ui: &DbPaneUi) -> (usize, usize) {
+        match &ui.model.page {
+            Load::Ready(page) => (page.rows.len(), page.columns.len()),
+            _ => (0, 0),
+        }
+    }
+
+    /// Arrow keys, Home and End.
+    fn db_move_selection(&mut self, id: Ulid, step: Step, cx: &mut Context<'_, Self>) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let (rows, cols) = Self::db_dims(ui);
+        let slot = Self::db_selection(ui);
+        let Some(next) = db_grid::step_selection(*slot, step, rows, cols) else {
+            return;
+        };
+        *slot = Some(next);
+        ui.grid_scroll
+            .scroll_to_item(next.row, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// Keys of the grid: arrows move the selection, PageUp / PageDown page the data.
+    pub(crate) fn db_grid_key(
+        &mut self,
+        id: Ulid,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(key) = db_grid::grid_key(&event.keystroke) else {
+            return;
+        };
+        cx.stop_propagation();
+        match key {
+            GridKey::Move(step) => self.db_move_selection(id, step, cx),
+            GridKey::PageUp => self.db_jump(id, Jump::Prev, window, cx),
+            GridKey::PageDown => self.db_jump(id, Jump::Next, window, cx),
+        }
+    }
+
+    /// A click on a grid cell: it is selected and the grid has the keyboard.
+    pub(crate) fn select_db_cell(
+        &mut self,
+        id: Ulid,
+        kind: GridKind,
+        at: CellAt,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        match kind {
+            GridKind::Browse => ui.model.selected = Some(at),
+        }
+        ui.model.focus = DbFocus::Grid;
+        window.focus(&ui.focus, cx);
+        cx.notify();
     }
 }
