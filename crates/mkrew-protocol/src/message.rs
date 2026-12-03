@@ -16,6 +16,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+use crate::db::{
+    DbCancelParams, DbCloseParams, DbListParams, DbPageParams, DbPaneParams, DbPaneSaveParams,
+    DbQueryParams, DbRemoveParams, DbSaveParams, DbTablesParams, DbTestParams, DbWriteParams,
+};
 use crate::files::{
     AiGenerateParams, AiGeneratedEvent, FsCreateParams, FsFindParams, FsIgnoreParams, FsListParams,
     FsNewNoteParams, FsReadBytesParams, FsReadParams, FsSearchParams, FsWriteParams,
@@ -271,6 +275,44 @@ pub enum Request {
     /// Returns [`FsBytes`] (ADR 0122).
     #[serde(rename = "fs.read_bytes")]
     FsReadBytes(FsReadBytesParams),
+    /// Returns `DbConnection[]` of one project (all when `project_id` is `null`), by workspace
+    /// then position; `has_password` is set, no secret is ever returned (spec 2026-12-02 §6).
+    #[serde(rename = "db.list")]
+    DbList(DbListParams),
+    /// Inserts or updates a connection and, for `secret = keyring`, stores the typed password.
+    /// Returns the saved [`DbConnection`].
+    #[serde(rename = "db.save")]
+    DbSave(DbSaveParams),
+    /// Deletes a connection, its keyring entry and its pane states; returns `null`.
+    #[serde(rename = "db.remove")]
+    DbRemove(DbRemoveParams),
+    /// Connects with the dialog's values without saving; returns `null` or the error.
+    #[serde(rename = "db.test")]
+    DbTest(DbTestParams),
+    /// Returns `DbTable[]` (tables and views with their columns).
+    #[serde(rename = "db.tables")]
+    DbTables(DbTablesParams),
+    /// Returns [`DbPage`].
+    #[serde(rename = "db.page")]
+    DbPage(DbPageParams),
+    /// Returns [`DbQueryReply`].
+    #[serde(rename = "db.query")]
+    DbQuery(DbQueryParams),
+    /// Stops the pane's running page or query; returns `null`.
+    #[serde(rename = "db.cancel")]
+    DbCancel(DbCancelParams),
+    /// Returns [`DbWriteReply`].
+    #[serde(rename = "db.write")]
+    DbWrite(DbWriteParams),
+    /// Returns the pane's saved [`DbPaneState`] (the default when none was saved).
+    #[serde(rename = "db.pane")]
+    DbPane(DbPaneParams),
+    /// Saves a pane's state; returns `null`.
+    #[serde(rename = "db.pane_save")]
+    DbPaneSave(DbPaneSaveParams),
+    /// Closes the pane's engine (`forget`: and deletes its saved state); returns `null`.
+    #[serde(rename = "db.close")]
+    DbClose(DbCloseParams),
     /// Returns [`FsWritten`] (ADR 0028).
     #[serde(rename = "fs.write")]
     FsWrite(FsWriteParams),

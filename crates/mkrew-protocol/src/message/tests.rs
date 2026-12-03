@@ -1207,7 +1207,7 @@ fn read_bytes_carries_base64_data() {
     assert_eq!(value, json!({"data": "aGk=", "size": 2, "version": "2-7"}));
     assert_eq!(serde_json::from_value::<FsBytes>(value).unwrap(), bytes);
     assert_eq!(FS_READ_BYTES_MAX, 8 * 1024 * 1024);
-    assert_eq!(crate::PROTOCOL_VERSION, 65);
+    assert_eq!(crate::PROTOCOL_VERSION, 66);
 }
 
 #[test]
