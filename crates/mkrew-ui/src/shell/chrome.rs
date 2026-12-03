@@ -124,6 +124,14 @@ impl Shell {
         }
         rows.push(
             MenuItem::new(
+                "Database",
+                act(|shell, window, cx| shell.start_db_picker(None, window, cx)),
+            )
+            .lead(Lead::Icon(Icon::Database))
+            .row(),
+        );
+        rows.push(
+            MenuItem::new(
                 "Empty tab",
                 act(|shell, window, cx| shell.open_new_tab(None, window, cx)),
             )

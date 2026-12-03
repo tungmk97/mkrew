@@ -251,6 +251,12 @@ impl Shell {
                             .map(|setup| self.render_run_setup(setup, window, &theme, cx)),
                     )
                     .children(
+                        self.db_dialog
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .map(|dialog| self.render_db_dialog(dialog, window, &theme, cx)),
+                    )
+                    .children(
                         self.broadcast
                             .as_ref()
                             .filter(|_| dialogs)
@@ -356,6 +362,16 @@ impl Shell {
                                     && self.menu_host == host
                             })
                             .map(|menu| self.render_share_menu(menu, &theme, cx)),
+                    )
+                    .children(
+                        self.db_picker
+                            .as_ref()
+                            .filter(|_| {
+                                self.view(self.space_host(window)) == View::Terminals
+                                    && !self.modal_open()
+                                    && self.menu_host == host
+                            })
+                            .map(|picker| self.render_db_picker(picker, &theme, cx)),
                     )
                     .children(
                         (self.file_menu.as_ref())

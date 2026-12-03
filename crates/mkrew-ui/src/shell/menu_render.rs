@@ -329,6 +329,7 @@ impl Shell {
             || self.run_with.is_some()
             || self.fan_out.is_some()
             || self.card_menu.is_some()
+            || self.db_picker.is_some()
             || self.git_menu.is_some()
     }
 
@@ -366,6 +367,9 @@ impl Shell {
         }
         if self.new_menu {
             return Some(self.new_menu_rows(self.space_host(window)));
+        }
+        if let Some(picker) = &self.db_picker {
+            return Some(self.db_picker_rows(picker));
         }
         if let Some(menu) = &self.card_menu {
             return Some(self.card_menu_rows(menu));

@@ -1,7 +1,10 @@
 //! Database panes (ADR 0123): the Shell's state per database leaf, the daemon calls that fill
 //! it (`db.pane`, `db.tables`), and what closing a pane asks and tells the daemon.
 
-use mkrew_protocol::{DbCloseParams, DbPaneParams, DbPaneState, DbTable, DbTablesParams, DbTarget};
+use mkrew_protocol::{
+    DbCloseParams, DbConnection, DbListParams, DbPaneParams, DbPaneState, DbTable, DbTablesParams,
+    DbTarget,
+};
 use mkrew_ui::db_view::{self, ConnState, Failure};
 
 use crate::*;
@@ -11,6 +14,9 @@ const DISCARD_ANSWERS: [&str; 2] = ["Discard", "Cancel"];
 
 /// What runs once "Discard" was answered.
 type DiscardThen = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>)>;
+
+/// What runs once `db.list` answered (it also runs when the list could not be read).
+pub(crate) type DbListThen = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>)>;
 
 /// One database pane's live state, keyed by its leaf id in `Shell.dbs`.
 // The scroll handles and the save counter are read from Task 11 on; Task 13, the last to read
@@ -67,7 +73,6 @@ impl Shell {
     }
 
     /// The database pane that has the focus of `window`.
-    #[expect(dead_code, reason = "called by the keys of Tasks 10 to 13")]
     pub(crate) fn focused_db(&self, window: &Window) -> Option<Ulid> {
         match self.focused_key(window)? {
             PaneKey::Db(id) => Some(id),
@@ -89,7 +94,6 @@ impl Shell {
     /// Stores the connections `db.list` answered and marks the pane of every connection it no
     /// longer lists `Removed`. A failed load says the same through `db_tables_loaded`, so the
     /// order of the two replies does not matter (`ConnState::of_failure` never says it).
-    #[expect(dead_code, reason = "called by `refresh_db_connections` of Task 10")]
     pub(crate) fn set_db_connections(
         &mut self,
         connections: Vec<mkrew_protocol::DbConnection>,
@@ -397,5 +401,103 @@ impl Shell {
         self.send_db_close(id, true, cx);
         self.dbs.remove(&id);
         self.remove_leaf(project_id, PaneKey::Db(id), window, cx);
+    }
+
+    /// Reads every saved connection of every workspace (`db.list`) into `Shell.db_connections`.
+    /// Called right after connecting (before any pane loads: `db.list` is sent before the
+    /// layouts are asked for, and the daemon answers inline requests in the order they came,
+    /// so the cache is there when `sync_dbs` first runs) and after each save or remove.
+    pub(crate) fn refresh_db_connections(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.refresh_db_connections_then(None, window, cx);
+    }
+
+    /// [`Self::refresh_db_connections`], then `then` (also when the list could not be read).
+    pub(crate) fn refresh_db_connections_then(
+        &mut self,
+        then: Option<DbListThen>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let call = connection
+            .call::<Vec<DbConnection>>(Request::DbList(DbListParams { project_id: None }));
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = call.await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                match listed {
+                    Ok(list) => shell.set_db_connections(list, window, cx),
+                    Err(error) => tracing::warn!("db.list failed: {error:#}"),
+                }
+                cx.notify();
+                if let Some(then) = then {
+                    then(shell, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A new database pane on `connection`: in a new tab right after the active one, or on
+    /// that edge of that pane (`at`), like [`Self::new_browser`].
+    pub(crate) fn new_db_pane(
+        &mut self,
+        connection: Ulid,
+        at: Option<(Ulid, PaneKey, Edge)>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(project_id) = (at.as_ref().map(|(project, ..)| *project))
+            .or_else(|| self.tab_scope(window).map(|(project, _)| project))
+            .or(self.workspace_in(window))
+        else {
+            return;
+        };
+        let place = match at {
+            Some((_, key, edge)) => documents::Place::Split(key, edge),
+            None => {
+                if !self.acts_here(project_id, window) {
+                    return self.in_workspace(project_id, window, cx, move |shell, window, cx| {
+                        shell.new_db_pane(connection, None, window, cx);
+                    });
+                }
+                self.views.insert(project_id, View::Terminals);
+                if self.workspace_in(window) != Some(project_id) {
+                    self.activate_workspace(self.space_host(window), project_id, window, cx);
+                }
+                documents::Place::NewTab
+            }
+        };
+        self.place_leaf(project_id, Leaf::db(connection), place, window, cx);
+        cx.notify();
+    }
+
+    /// The database commands (the keymap's and the palette's). Task 10 routes only
+    /// `DbNewConnection`; the arms below are filled by the task named on each.
+    pub(crate) fn db_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match command {
+            Command::DbNewConnection => self.open_db_dialog(None, window, cx),
+            // Task 11: the Browse view.
+            Command::DbFilter
+            | Command::DbRefresh
+            | Command::DbShowBrowse
+            | Command::DbShowExecute => {}
+            // Task 12: cell edits.
+            Command::DbWrite | Command::DbRevert => {}
+            // Task 13: Execute.
+            Command::DbExecute | Command::DbExecuteLine | Command::DbStop => {}
+            // Not a database command.
+            _ => {}
+        }
     }
 }

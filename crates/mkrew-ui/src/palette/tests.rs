@@ -14,6 +14,7 @@ fn context(view: View) -> Context {
         workspaces: 2,
         tabs: 2,
         web_pane: false,
+        db_pane: false,
         browser: true,
         file_pane: false,
         media_pane: false,
@@ -120,6 +121,89 @@ fn split_browser_is_listed_only_where_pages_show() {
     assert!(commands(&context).contains(&Command::SplitBrowser));
     context.browser = false;
     assert!(!commands(&context).contains(&Command::SplitBrowser));
+}
+
+#[test]
+fn database_commands_need_a_database_pane() {
+    let per_pane = [
+        Command::DbWrite,
+        Command::DbRevert,
+        Command::DbExecute,
+        Command::DbExecuteLine,
+        Command::DbStop,
+        Command::DbFilter,
+        Command::DbRefresh,
+        Command::DbShowBrowse,
+        Command::DbShowExecute,
+    ];
+    let mut context = context(View::Terminals);
+    let listed = commands(&context);
+    for command in per_pane {
+        assert!(!listed.contains(&command), "{command:?} needs the pane");
+    }
+    assert!(listed.contains(&Command::DbNewConnection), "any workspace");
+    context.db_pane = true;
+    let listed = commands(&context);
+    for command in per_pane {
+        assert!(listed.contains(&command), "{command:?}");
+    }
+    context.workspace = false;
+    assert!(!commands(&context).contains(&Command::DbNewConnection));
+    assert_eq!(title(Command::DbNewConnection), "Database: New connection…");
+    assert_eq!(
+        title(Command::DbExecuteLine),
+        "Database: Execute current statement"
+    );
+    assert_eq!(title(Command::DbFilter), "Database: Filter in any column");
+}
+
+#[test]
+fn database_entries_list_the_connections_of_the_active_workspace_by_cache_index() {
+    use mkrew_protocol::{DbConnection, DbKind, DbSecret, DbSsl};
+    let (mine, other) = (Ulid::new(), Ulid::new());
+    let connection = |project_id, name: &str| DbConnection {
+        id: Ulid::new(),
+        project_id,
+        name: name.to_owned(),
+        kind: DbKind::Sqlite,
+        path: Some("a.db".to_owned()),
+        host: None,
+        port: None,
+        database: None,
+        user: None,
+        ssl: DbSsl::Prefer,
+        read_only: false,
+        secret: DbSecret::None,
+        env_file: None,
+        env_key: None,
+        has_password: false,
+    };
+    let cache = [
+        connection(other, "theirs"),
+        connection(mine, "app"),
+        connection(mine, "logs"),
+    ];
+    let context = context(View::Terminals);
+    let listed: Vec<(String, Action)> = db_entries(&context, Some(mine), &cache)
+        .into_iter()
+        .map(|entry| (entry.title, entry.action))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("Database: Open app".to_owned(), Action::DbOpen(1)),
+            ("Database: Open logs".to_owned(), Action::DbOpen(2)),
+        ]
+    );
+    assert!(db_entries(&context, None, &cache).is_empty());
+    let no_workspace = Context {
+        workspace: false,
+        ..context
+    };
+    assert!(db_entries(&no_workspace, Some(mine), &cache).is_empty());
+    // A detached window lists no connection (its pane would need a dialog window).
+    assert!(!acts_in_detached_window(&Action::DbOpen(1)));
+    assert_eq!(Action::DbOpen(1).scope(), Scope::Commands);
 }
 
 /// The Terminals view with the Diff pane focused and Git on screen: the Git keys and the diff
@@ -229,6 +313,7 @@ fn commands(context: &Context) -> Vec<Command> {
             | Action::NewAgentPane(_)
             | Action::RunCommand(..)
             | Action::OpenMachine(_)
+            | Action::DbOpen(_)
             | Action::OpenFile { .. }
             | Action::OpenSearchHit { .. }
             | Action::Checkout { .. }
@@ -937,7 +1022,7 @@ fn palette_only_actions_follow_the_view_and_state() {
             Action::Theme(_) => 3,
             Action::NewAgentPane(_) => 4,
             Action::RunCommand(..) => 5,
-            Action::OpenMachine(_) => 6,
+            Action::OpenMachine(_) | Action::DbOpen(_) => 6,
             Action::OpenFile { .. }
             | Action::OpenSearchHit { .. }
             | Action::Checkout { .. }

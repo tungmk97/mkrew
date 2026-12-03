@@ -435,6 +435,9 @@ impl Shell {
             dbs: HashMap::new(),
             db_connections: None,
             db_cell_menu: None,
+            db_picker: None,
+            db_dialog: None,
+            db_dialog_then: None,
             doc_views: HashMap::new(),
             media: mkrew_ui::media::Cache::new(mkrew_ui::media::CACHE_BUDGET),
             media_panes: HashMap::new(),
@@ -847,6 +850,9 @@ impl Shell {
         self.renaming = None;
         self.run_setup = None;
         self.restart_db_panes();
+        self.db_picker = None;
+        self.db_dialog = None;
+        self.db_dialog_then = None;
         self.run_reveal = None;
         self.ports = Ports::default();
         self.plans = Plans::default();
@@ -995,6 +1001,7 @@ impl Shell {
                             shell.git.retain(|id, _| known(id));
                         }
                         shell.sync_attention(cx);
+                        shell.refresh_db_connections(window, cx);
                         shell.load_usage(window, cx);
                         shell.load_ports(window, cx);
                         shell.load_plans(window, cx);

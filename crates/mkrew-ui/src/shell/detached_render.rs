@@ -109,6 +109,9 @@ impl Shell {
             overlays.extend(
                 (self.share_menu.as_ref()).map(|menu| self.render_share_menu(menu, theme, cx)),
             );
+            overlays.extend(
+                (self.db_picker.as_ref()).map(|picker| self.render_db_picker(picker, theme, cx)),
+            );
         }
         if self.palette_host == host {
             overlays.extend(

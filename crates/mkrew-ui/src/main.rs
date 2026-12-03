@@ -821,6 +821,13 @@ struct Shell {
     db_connections: Option<Vec<mkrew_protocol::DbConnection>>,
     /// The open context menu of a result cell (Task 12 fills it).
     db_cell_menu: Option<shell::db::DbCellMenu>,
+    /// The open connection picker of the `+` row (ADR 0123).
+    db_picker: Option<shell::db_connect::DbPicker>,
+    /// The open connection dialog.
+    db_dialog: Option<mkrew_ui::db_connect::ConnectDialog>,
+    /// Where the pane goes once the dialog has saved a new connection (the `+` row asked for a
+    /// pane); `None` = the dialog only edits connections.
+    db_dialog_then: Option<shell::db_connect::DbThen>,
     /// The view state of each open file pane, keyed like the store.
     doc_views: HashMap<(Ulid, FileKey), DocView>,
     /// Decoded media files of every workspace (SPEC §12A, ADR 0122).

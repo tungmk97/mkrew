@@ -80,6 +80,24 @@ pub enum Command {
     BrowserReload,
     /// The browser pane's page in the system browser.
     BrowserOpenExternal,
+    /// Open the connection dialog for the workspace (ADR 0123).
+    DbNewConnection,
+    /// Write the pane's staged cell edits.
+    DbWrite,
+    /// Drop the pane's staged cell edits.
+    DbRevert,
+    /// Run the SQL tab (the selection, else all of it).
+    DbExecute,
+    /// Run the statement under the caret.
+    DbExecuteLine,
+    /// Cancel the running query.
+    DbStop,
+    /// Focus the Browse view's "Filter in any column" field.
+    DbFilter,
+    /// Read the shown table again.
+    DbRefresh,
+    DbShowBrowse,
+    DbShowExecute,
     /// Lay the active tab out as a preset (SPEC §10), starting the panes it lacks.
     Layout(Preset),
     /// Give every pane of the active tab an equal share.
@@ -445,6 +463,16 @@ impl Command {
             Command::CombineWindows,
             Command::GitToggleWrap,
             Command::OpenKept,
+            Command::DbNewConnection,
+            Command::DbWrite,
+            Command::DbRevert,
+            Command::DbExecute,
+            Command::DbExecuteLine,
+            Command::DbStop,
+            Command::DbFilter,
+            Command::DbRefresh,
+            Command::DbShowBrowse,
+            Command::DbShowExecute,
         ]);
         all.extend(CardKey::ALL.map(Command::Card));
         all
@@ -475,6 +503,16 @@ impl Command {
             Command::BrowserForward => "browser_forward".into(),
             Command::BrowserReload => "browser_reload".into(),
             Command::BrowserOpenExternal => "browser_open_external".into(),
+            Command::DbNewConnection => "db_new_connection".into(),
+            Command::DbWrite => "db_write".into(),
+            Command::DbRevert => "db_revert".into(),
+            Command::DbExecute => "db_execute".into(),
+            Command::DbExecuteLine => "db_execute_line".into(),
+            Command::DbStop => "db_stop".into(),
+            Command::DbFilter => "db_filter".into(),
+            Command::DbRefresh => "db_refresh".into(),
+            Command::DbShowBrowse => "db_show_browse".into(),
+            Command::DbShowExecute => "db_show_execute".into(),
             Command::Layout(preset) => format!("layout_{}", preset.name()),
             Command::EqualizePanes => "equalize_panes".into(),
             Command::Focus(Direction::Left) => "focus_left".into(),
@@ -613,6 +651,10 @@ impl Command {
             Command::SplitShell => "cmd-alt-s",
             Command::SplitBrowser => "cmd-alt-b",
             Command::BrowserAddress => "cmd-l",
+            Command::DbWrite => "cmd-s",
+            Command::DbExecute => "cmd-enter",
+            Command::DbExecuteLine => "cmd-alt-enter",
+            Command::DbFilter => "cmd-f",
             Command::Layout(preset) => match preset {
                 Preset::Columns2 => "cmd-alt-1",
                 Preset::Rows2 => "cmd-alt-2",
@@ -712,11 +754,21 @@ impl Command {
             Command::SplitShell => "alt-shift-s".into(),
             Command::SplitBrowser => "alt-shift-b".into(),
             Command::BrowserAddress => "ctrl-l".into(),
+            Command::DbWrite => "ctrl-s".into(),
+            Command::DbExecute => "ctrl-enter".into(),
+            Command::DbExecuteLine => "ctrl-alt-enter".into(),
+            Command::DbFilter => "ctrl-f".into(),
             // Palette only: an empty default binds nothing.
             Command::BrowserBack
             | Command::BrowserForward
             | Command::BrowserReload
             | Command::BrowserOpenExternal
+            | Command::DbNewConnection
+            | Command::DbRevert
+            | Command::DbStop
+            | Command::DbRefresh
+            | Command::DbShowBrowse
+            | Command::DbShowExecute
             | Command::TogglePanelSide
             | Command::SplitWindows
             | Command::CombineWindows => String::new(),
@@ -872,6 +924,15 @@ impl Command {
             | Command::BrowserForward
             | Command::BrowserReload
             | Command::BrowserOpenExternal => Some(BROWSER_CONTEXT),
+            Command::DbWrite
+            | Command::DbRevert
+            | Command::DbExecute
+            | Command::DbExecuteLine
+            | Command::DbStop
+            | Command::DbFilter
+            | Command::DbRefresh
+            | Command::DbShowBrowse
+            | Command::DbShowExecute => Some(DB_CONTEXT),
             Command::GitToggleMode
             | Command::GitToggleHistory
             | Command::GitNextHunk
@@ -1511,6 +1572,68 @@ mod tests {
     }
 
     #[test]
+    fn database_commands_have_their_keys_and_context() {
+        let keymap = Keymap::defaults_for(Os::Windows);
+        for (command, label) in [
+            (Command::DbWrite, "Ctrl+S"),
+            (Command::DbExecute, "Ctrl+Enter"),
+            (Command::DbExecuteLine, "Ctrl+Alt+Enter"),
+            (Command::DbFilter, "Ctrl+F"),
+        ] {
+            assert_eq!(keymap.label(command), label, "{command:?}");
+            assert_eq!(command.context(), Some(DB_CONTEXT), "{command:?}");
+        }
+        assert_eq!(Command::DbWrite.default_keys_for(Os::Mac), "cmd-s");
+        assert_eq!(Command::DbExecute.default_keys_for(Os::Mac), "cmd-enter");
+        assert_eq!(
+            Command::DbExecuteLine.default_keys_for(Os::Mac),
+            "cmd-alt-enter"
+        );
+        assert_eq!(Command::DbFilter.default_keys_for(Os::Mac), "cmd-f");
+        // Palette only.
+        for command in [
+            Command::DbRevert,
+            Command::DbStop,
+            Command::DbRefresh,
+            Command::DbShowBrowse,
+            Command::DbShowExecute,
+        ] {
+            assert_eq!(keymap.label(command), "", "{command:?} is palette only");
+            assert_eq!(command.context(), Some(DB_CONTEXT), "{command:?}");
+        }
+        // New connection works anywhere in the window.
+        assert_eq!(Command::DbNewConnection.context(), None);
+        assert_eq!(keymap.label(Command::DbNewConnection), "");
+        assert_eq!(Command::DbNewConnection.name(), "db_new_connection");
+        assert_eq!(
+            Command::from_name("db_execute_line"),
+            Some(Command::DbExecuteLine)
+        );
+    }
+
+    #[test]
+    fn the_database_context_is_exclusive_with_every_other_context() {
+        // Its Ctrl+S, Ctrl+F, Ctrl+Enter and Ctrl+Alt+Enter repeat the editor's, the Board's
+        // and the comments' keys: only because no other context is live with it.
+        assert!(!Command::DbWrite.shares_context(Command::SaveFile));
+        assert!(!Command::SaveFile.shares_context(Command::DbWrite));
+        assert!(!Command::DbFilter.shares_context(Command::FindInFile));
+        assert!(!Command::DbExecute.shares_context(Command::RunTask));
+        assert!(!Command::DbExecuteLine.shares_context(Command::ResolveComment));
+        assert!(!Command::DbWrite.shares_context(Command::Copy));
+        // Two of its own commands still clash, and a global one clashes with it.
+        assert!(Command::DbWrite.shares_context(Command::DbExecute));
+        assert!(Command::DbWrite.shares_context(Command::NewShellTab));
+        // The defaults still parse and stay unique (the existing clash test runs over them).
+        let keymap = Keymap::defaults_for(Os::Windows);
+        assert_eq!(
+            keymap.command_for(&keystroke("ctrl-s")),
+            Some(Command::SaveFile),
+            "an editor keeps its Save"
+        );
+    }
+
+    #[test]
     fn new_note_has_its_own_global_keys() {
         let keymap = Keymap::defaults_for(Os::Windows);
         assert_eq!(
@@ -1933,7 +2056,13 @@ mod tests {
                     || !letter
                     || matches!(
                         command.context(),
-                        Some(EDITOR_CONTEXT | FILE_PANE_CONTEXT | BROWSER_CONTEXT | MEDIA_CONTEXT)
+                        Some(
+                            EDITOR_CONTEXT
+                                | FILE_PANE_CONTEXT
+                                | BROWSER_CONTEXT
+                                | MEDIA_CONTEXT
+                                | DB_CONTEXT
+                        )
                     ),
                 "{command:?}"
             );

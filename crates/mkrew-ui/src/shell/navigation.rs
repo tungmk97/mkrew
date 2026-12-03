@@ -361,6 +361,7 @@ impl Shell {
             file_tree: self.file_tree_shown(self.space_host(window)),
             web_pane: self.focused_web(window).is_some(),
             browser: mkrew_ui::browser::available().is_ok(),
+            db_pane: self.focused_db(window).is_some(),
             terminal: terminal.is_some(),
             discard,
             git: self.git_shown(self.space_host(window)),
@@ -440,6 +441,11 @@ impl Shell {
         entries.extend(palette::machine_entries(&context, &self.machine_names()));
         if workspace.is_some() {
             entries.extend(palette::run_entries(&run_state));
+            entries.extend(palette::db_entries(
+                &context,
+                workspace,
+                self.db_connections.as_deref().unwrap_or_default(),
+            ));
         }
         // A detached window lists what acts there.
         if window_key.is_some() {
@@ -855,6 +861,16 @@ impl Shell {
             palette::Action::Extra(Extra::SidebarToggleAll) => {
                 self.sidebar.toggle_all();
                 cx.notify();
+            }
+            palette::Action::DbOpen(index) => {
+                // The entry is resolved now: a connection removed meanwhile is simply not found.
+                let Some(connection) = (self.db_connections.as_deref())
+                    .and_then(|list| list.get(index))
+                    .map(|c| c.id)
+                else {
+                    return;
+                };
+                self.new_db_pane(connection, None, window, cx);
             }
             palette::Action::RunCommand(action, index) => {
                 let Some(project_id) = workspace else {

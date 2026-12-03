@@ -336,6 +336,16 @@ pub fn handles(command: Command) -> bool {
             | Command::BrowserForward
             | Command::BrowserReload
             | Command::BrowserOpenExternal
+            | Command::DbNewConnection
+            | Command::DbWrite
+            | Command::DbRevert
+            | Command::DbExecute
+            | Command::DbExecuteLine
+            | Command::DbStop
+            | Command::DbFilter
+            | Command::DbRefresh
+            | Command::DbShowBrowse
+            | Command::DbShowExecute
             | Command::Layout(_)
             | Command::EqualizePanes
             | Command::Focus(_)

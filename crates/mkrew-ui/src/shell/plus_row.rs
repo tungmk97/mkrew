@@ -193,6 +193,9 @@ impl Shell {
             RowItem::Browser => {
                 icon_svg(Icon::Globe, theme::ICON_SIZE, theme.text_muted).into_any_element()
             }
+            RowItem::Database => {
+                icon_svg(Icon::Database, theme::ICON_SIZE, theme.text_muted).into_any_element()
+            }
             RowItem::More => icon_svg(Icon::ChevronDown, theme::ICON_SIZE_SMALL, theme.text_muted)
                 .into_any_element(),
         };
@@ -327,6 +330,7 @@ impl Shell {
             }
             (NewKind::Note, at) => self.new_note(at, window, cx),
             (NewKind::Browser, at) => self.new_browser(at, window, cx),
+            (NewKind::Database, at) => self.start_db_picker(at, window, cx),
         }
     }
 

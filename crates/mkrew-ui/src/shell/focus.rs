@@ -26,6 +26,7 @@ impl Shell {
             || self.prompt_picker.is_some()
             || self.slash_picker.is_some()
             || self.run_setup.is_some()
+            || self.db_dialog.is_some()
             || self.settings_dialog.is_some()
             || self.open_ask.is_some()
             || self.split_picker.is_some()
@@ -133,6 +134,7 @@ impl Shell {
         self.fan_out = None;
         self.card_menu = None;
         self.git_menu = None;
+        self.db_picker = None;
         self.menu_return = None;
         self.menu_selected = None;
         self.menu_swatch = 0;
