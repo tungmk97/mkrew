@@ -97,6 +97,21 @@ impl Shell {
             .on_key_down(cx.listener(Self::db_key_down))
             .child(self.db_header(id, connection, theme, cx))
             .child(body)
+            .children(
+                self.db_cell_menu
+                    .filter(|menu| menu.pane == id)
+                    .map(|menu| {
+                        render_menu(
+                            self.menu_state(),
+                            "db-cell-menu",
+                            self.db_cell_menu_rows(&menu),
+                            None,
+                            Place::At(menu.position),
+                            theme,
+                            cx,
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -562,8 +577,9 @@ impl Shell {
             DbFocus::Global => self.db_filter_key(id, None, event, window, cx),
             DbFocus::Goto => self.db_goto_key(id, event, window, cx),
             DbFocus::Grid => self.db_grid_key(id, event, window, cx),
-            // Tasks 12 (cell editor) and 13 (SQL editor) take these two.
-            DbFocus::Cell | DbFocus::Sql => {}
+            DbFocus::Cell => self.db_cell_key(id, event, cx),
+            // Task 13 takes the SQL editor.
+            DbFocus::Sql => {}
         }
     }
 

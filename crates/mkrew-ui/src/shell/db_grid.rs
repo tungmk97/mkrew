@@ -379,6 +379,9 @@ impl Shell {
         theme: &Theme,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
+        if let Some(editor) = self.db_cell_editor(id, kind, at, width, theme, cx) {
+            return editor;
+        }
         let view = db_grid::cell_view(cell.cell);
         let right = column.number || matches!(view, CellView::Number(_));
         let conflict = cell
@@ -407,6 +410,16 @@ impl Shell {
                 .child(label)
                 .into_any_element(),
         };
+        // A conflict explains itself; any other cell that cannot be edited says why. While the
+        // cell menu is open no tooltip covers its rows.
+        let tip: Option<String> = (kind == GridKind::Browse && self.db_cell_menu.is_none())
+            .then(
+                || match cell.pending.and_then(|pending| pending.conflict.as_ref()) {
+                    Some(current) => Some(db_grid::conflict_tip(current)),
+                    None => self.db_cell_reason(id, at).map(str::to_owned),
+                },
+            )
+            .flatten();
         div()
             .id(("db-cell", (at.row << 12) | at.col))
             .relative()
@@ -453,12 +466,87 @@ impl Shell {
                         .border_color(rgb(theme.accent)),
                 )
             })
+            .when_some(tip, |el, text| el.tooltip(tooltip(theme, &text, "")))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |shell, _: &MouseDownEvent, window, cx| {
+                cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
                     shell.select_db_cell(id, kind, at, window, cx);
+                    if event.click_count >= 2 && kind == GridKind::Browse {
+                        shell.start_db_edit(id, at, window, cx);
+                    }
                 }),
             )
+            .when(kind == GridKind::Browse, |el| {
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
+                        shell.open_db_cell_menu(id, at, event.position, window, cx);
+                    }),
+                )
+            })
             .into_any_element()
+    }
+}
+
+impl Shell {
+    /// The cell as a field while it is being edited (Enter stages, Esc cancels). It keeps the
+    /// cell's font, size and text position, so the text does not move when editing starts.
+    fn db_cell_editor(
+        &self,
+        id: Ulid,
+        kind: GridKind,
+        at: CellAt,
+        width: f32,
+        theme: &Theme,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        if kind != GridKind::Browse {
+            return None;
+        }
+        let ui = self.dbs.get(&id)?;
+        let (editing, input) = ui.model.editing.as_ref()?;
+        if *editing != at {
+            return None;
+        }
+        let field = caret_field(
+            "db-cell-edit",
+            input,
+            "",
+            true,
+            theme,
+            cx,
+            move |shell, caret| {
+                let input = (shell.dbs.get_mut(&id)).and_then(|ui| ui.model.editing.as_mut());
+                if let Some((_, input)) = input {
+                    input.click(caret.at, caret.extend, caret.clicks);
+                }
+            },
+        )
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .min_h(px(0.0))
+        .py_0()
+        // The field's own border takes one pixel: the text stays where the cell drew it.
+        .px(px(theme::DB_CELL_PAD - theme::BORDER_WIDTH))
+        .rounded(px(0.0))
+        .font_family(theme.terminal_font_family.clone())
+        .text_size(font_size::BODY)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .relative()
+        .flex()
+        .items_center()
+        .child(self.typing(&ui.focus, Self::db_key_down, cx));
+        Some(
+            div()
+                .id(("db-cell", (at.row << 12) | at.col))
+                .flex_none()
+                .w(px(width))
+                .h_full()
+                .flex()
+                .child(field)
+                .into_any_element(),
+        )
     }
 }

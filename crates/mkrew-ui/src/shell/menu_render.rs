@@ -332,6 +332,7 @@ impl Shell {
             || self.db_picker.is_some()
             || self.git_menu.is_some()
             || self.db_menu.is_some()
+            || self.db_cell_menu.is_some()
     }
 
     /// The rows of the open menu, rebuilt: the keyboard decides on the same rows the screen
@@ -374,6 +375,9 @@ impl Shell {
         }
         if let Some(menu) = self.db_menu {
             return Some(self.db_menu_rows(menu));
+        }
+        if let Some(menu) = self.db_cell_menu {
+            return Some(self.db_cell_menu_rows(&menu));
         }
         if let Some(menu) = &self.card_menu {
             return Some(self.card_menu_rows(menu));

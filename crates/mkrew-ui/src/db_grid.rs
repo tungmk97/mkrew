@@ -2,10 +2,12 @@
 
 use gpui::Keystroke;
 use mkrew_protocol::{
-    Cell, DB_PAGE_ROWS, DbConnection, DbKind, DbSecret, DbSort, DbTableRef, ErrorCode,
+    Cell, DB_PAGE_ROWS, DbColumn, DbConnection, DbKind, DbSecret, DbSort, DbTable, DbTableRef,
+    ErrorCode,
 };
 
-use crate::db_view::{CellAt, ConnState, DbPane, Focus, cell_label};
+use crate::db_view::{CellAt, ConnState, DbPane, Focus, Load, cell_label};
+use crate::task_dialog::{DialogKey, dialog_key};
 use crate::theme;
 use crate::tsp_picker::group_thousands;
 
@@ -240,16 +242,23 @@ pub fn step_selection(at: Option<CellAt>, step: Step, rows: usize, cols: usize) 
     })
 }
 
-/// What a key does while the grid has the keyboard (Task 12 adds Enter and Copy).
+/// What a key does while the grid has the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GridKey {
     Move(Step),
     PageUp,
     PageDown,
+    /// Enter: edit the selected cell.
+    Enter,
+    /// Ctrl+C (Cmd+C): copy the selected cell.
+    Copy,
 }
 
-/// The grid meaning of `keystroke`: plain navigation keys only, so window shortcuts go on to the keymap.
+/// The grid meaning of `keystroke`: Copy and plain navigation keys, so window shortcuts go on to the keymap.
 pub fn grid_key(keystroke: &Keystroke) -> Option<GridKey> {
+    if dialog_key(keystroke) == Some(DialogKey::Copy) {
+        return Some(GridKey::Copy);
+    }
     let m = keystroke.modifiers;
     if m.control || m.alt || m.platform || m.shift {
         return None;
@@ -263,8 +272,99 @@ pub fn grid_key(keystroke: &Keystroke) -> Option<GridKey> {
         "end" => GridKey::Move(Step::RowEnd),
         "pageup" => GridKey::PageUp,
         "pagedown" => GridKey::PageDown,
+        "enter" => GridKey::Enter,
         _ => return None,
     })
+}
+
+/// The buttons of the Revert question.
+pub const DISCARD_ANSWERS: [&str; 2] = ["Discard", "Cancel"];
+
+/// `Discard 3 unsaved changes?`
+pub fn discard_message(count: usize) -> String {
+    if count == 1 {
+        "Discard 1 unsaved change?".to_owned()
+    } else {
+        format!("Discard {count} unsaved changes?")
+    }
+}
+
+/// The text Copy puts on the clipboard: `NULL` for NULL, a blob as its label, a long text as its head.
+pub fn copy_text(cell: &Cell) -> String {
+    match cell {
+        Cell::Text(text) | Cell::Number(text) | Cell::Long(text) => text.clone(),
+        Cell::Null | Cell::Blob(_) => cell_label(cell).into_owned(),
+    }
+}
+
+/// `text` cut to `max` characters, with a trailing `…` when it was cut.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    text.chars().take(max).chain(std::iter::once('…')).collect()
+}
+
+/// The tooltip of a conflicting cell: the value the database holds now (`None`: the row is gone).
+pub fn conflict_tip(current: &Option<Cell>) -> String {
+    match current {
+        Some(cell) => format!("Changed since loaded: now {}", clip(&copy_text(cell), 100)),
+        None => "This row no longer exists.".to_owned(),
+    }
+}
+
+/// Why the cell cannot be edited, or `None`. The first reason that applies wins.
+pub fn read_only_reason(
+    connection: &DbConnection,
+    table: &DbTable,
+    column: &DbColumn,
+    cell: &Cell,
+) -> Option<&'static str> {
+    if connection.read_only {
+        return Some("This connection is read-only.");
+    }
+    if table.view {
+        return Some("Views cannot be edited.");
+    }
+    if !table.editable {
+        return Some("This table has no key, so its rows cannot be told apart.");
+    }
+    match cell {
+        Cell::Blob(_) => Some("Binary values cannot be edited."),
+        _ if column.blob => Some("Binary values cannot be edited."),
+        Cell::Long(_) => Some("Long text cannot be edited here."),
+        Cell::Text(text) if text.contains(['\n', '\r']) => {
+            Some("Multi-line text cannot be edited here.")
+        }
+        _ => None,
+    }
+}
+
+/// The text the inline editor starts with.
+pub fn edit_start_text(cell: &Cell) -> String {
+    match cell {
+        Cell::Null | Cell::Blob(_) => String::new(),
+        other => copy_text(other),
+    }
+}
+
+/// What Enter stages from the editor: `None` (nothing) when a NULL cell was opened and left
+/// empty, so a stray Enter does not turn NULL into an empty string.
+pub fn edit_text(was_null: bool, text: &str) -> Option<String> {
+    (!(was_null && text.is_empty())).then(|| text.to_owned())
+}
+
+/// The position in `pane.pending` (the order the edits are written) of the edit on cell `at`.
+pub fn pending_index(pane: &DbPane, at: CellAt) -> Option<usize> {
+    let Load::Ready(page) = &pane.page else {
+        return None;
+    };
+    let table = pane.table.as_ref()?;
+    let row = page.rows.get(at.row)?;
+    let column = page.columns.get(at.col)?;
+    pane.pending
+        .iter()
+        .position(|(edit, _)| edit.table == *table && edit.column == *column && edit.key == row.key)
 }
 
 /// The pane state a failed load becomes. `cache_loaded`: `Shell.db_connections` has been
@@ -346,8 +446,8 @@ pub fn has_filters(pane: &DbPane) -> bool {
 mod tests {
     use gpui::Keystroke;
     use mkrew_protocol::{
-        Cell, DbColumn, DbConnection, DbKind, DbPaneState, DbSecret, DbSort, DbSsl, DbTable,
-        DbTableRef, ErrorCode,
+        Cell, DbColumn, DbConnection, DbKind, DbPage, DbPaneState, DbRow, DbSecret, DbSort, DbSsl,
+        DbTable, DbTableRef, ErrorCode,
     };
     use ulid::Ulid;
 
@@ -674,5 +774,154 @@ mod tests {
         assert_eq!(pane.filters.len(), 1);
         assert_eq!(pane.sort, None);
         assert_eq!(pane.offset, 0);
+    }
+
+    fn editable_pane() -> DbPane {
+        let mut definition = table("t", &["id", "name"]);
+        definition.columns[0].key = true;
+        definition.rowid = false;
+        let mut pane = DbPane::new(Ulid::new(), DbPaneState::default());
+        pane.tables = Load::Ready(vec![definition]);
+        pane.table = Some(table_ref("t"));
+        pane.page = Load::Ready(DbPage {
+            columns: vec!["id".into(), "name".into()],
+            rows: vec![
+                DbRow {
+                    key: vec![Cell::Number("1".into())],
+                    cells: vec![Cell::Number("1".into()), Cell::Text("ann".into())],
+                },
+                DbRow {
+                    key: vec![Cell::Number("2".into())],
+                    cells: vec![Cell::Number("2".into()), Cell::Null],
+                },
+            ],
+            total: Some(2),
+            truncated: false,
+        });
+        pane
+    }
+
+    #[test]
+    fn copy_text_is_what_the_cell_holds() {
+        assert_eq!(copy_text(&Cell::Null), "NULL");
+        assert_eq!(copy_text(&Cell::Text("a b".into())), "a b");
+        assert_eq!(copy_text(&Cell::Number("1.5".into())), "1.5");
+        assert_eq!(copy_text(&Cell::Blob(2048)), "<blob 2.0 KB>");
+        // The grid flattens line breaks to draw one line; the clipboard keeps them.
+        assert_eq!(copy_text(&Cell::Text("a\nb".into())), "a\nb");
+    }
+
+    #[test]
+    fn the_conflict_tooltip_names_the_current_value_and_cuts_a_long_one() {
+        assert_eq!(
+            conflict_tip(&Some(Cell::Text("bob".into()))),
+            "Changed since loaded: now bob"
+        );
+        assert_eq!(
+            conflict_tip(&Some(Cell::Null)),
+            "Changed since loaded: now NULL"
+        );
+        assert_eq!(conflict_tip(&None), "This row no longer exists.");
+        let long = conflict_tip(&Some(Cell::Text("x".repeat(500))));
+        assert!(long.chars().count() < 160, "{long}");
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_cell_says_why_it_cannot_be_edited() {
+        let mut conn = connection(DbKind::Sqlite);
+        let mut definition = table("t", &["id", "name"]);
+        let name = definition.columns[1].clone();
+        let text = Cell::Text("ann".into());
+        let reason = |conn: &DbConnection, definition: &DbTable, column: &DbColumn, cell: &Cell| {
+            read_only_reason(conn, definition, column, cell)
+        };
+        assert_eq!(reason(&conn, &definition, &name, &text), None);
+
+        conn.read_only = true;
+        assert_eq!(
+            reason(&conn, &definition, &name, &text),
+            Some("This connection is read-only.")
+        );
+        conn.read_only = false;
+
+        definition.view = true;
+        definition.editable = false;
+        assert_eq!(
+            reason(&conn, &definition, &name, &text),
+            Some("Views cannot be edited.")
+        );
+        definition.view = false;
+        assert_eq!(
+            reason(&conn, &definition, &name, &text),
+            Some("This table has no key, so its rows cannot be told apart.")
+        );
+        definition.editable = true;
+
+        let mut blob = name.clone();
+        blob.blob = true;
+        assert_eq!(
+            reason(&conn, &definition, &blob, &Cell::Blob(3)),
+            Some("Binary values cannot be edited.")
+        );
+        assert_eq!(
+            reason(&conn, &definition, &blob, &Cell::Null),
+            Some("Binary values cannot be edited.")
+        );
+        assert_eq!(
+            reason(&conn, &definition, &name, &Cell::Long("abc".into())),
+            Some("Long text cannot be edited here.")
+        );
+        assert_eq!(
+            reason(&conn, &definition, &name, &Cell::Text("a\nb".into())),
+            Some("Multi-line text cannot be edited here.")
+        );
+        assert_eq!(reason(&conn, &definition, &name, &Cell::Null), None);
+    }
+
+    #[test]
+    fn enter_on_an_untouched_null_cell_stages_nothing() {
+        assert_eq!(edit_start_text(&Cell::Null), "");
+        assert_eq!(edit_start_text(&Cell::Text("ann".into())), "ann");
+        assert_eq!(edit_text(true, ""), None, "NULL stays NULL");
+        assert_eq!(edit_text(true, "x"), Some("x".into()));
+        assert_eq!(
+            edit_text(false, ""),
+            Some(String::new()),
+            "an empty string is a value"
+        );
+    }
+
+    #[test]
+    fn the_discard_question_counts_the_changes() {
+        assert_eq!(discard_message(1), "Discard 1 unsaved change?");
+        assert_eq!(discard_message(3), "Discard 3 unsaved changes?");
+    }
+
+    #[test]
+    fn a_pending_edit_is_found_by_its_cell_and_the_index_follows_a_revert() {
+        let mut pane = editable_pane();
+        let first = CellAt { row: 0, col: 1 };
+        let second = CellAt { row: 1, col: 1 };
+        assert_eq!(pending_index(&pane, first), None);
+        assert!(pane.stage(first, Some("bob".into())));
+        assert!(pane.stage(second, Some("cy".into())));
+        assert_eq!(pending_index(&pane, first), Some(0));
+        assert_eq!(pending_index(&pane, second), Some(1));
+        assert_eq!(pending_index(&pane, CellAt { row: 0, col: 0 }), None);
+        pane.revert_cell(first);
+        assert_eq!(pending_index(&pane, second), Some(0));
+    }
+
+    #[test]
+    fn enter_and_copy_are_grid_keys() {
+        assert_eq!(key("enter"), Some(GridKey::Enter));
+        let copy = if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        };
+        assert_eq!(key(copy), Some(GridKey::Copy));
+        assert_eq!(key("c"), None);
     }
 }

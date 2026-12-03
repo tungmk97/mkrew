@@ -135,6 +135,7 @@ impl Shell {
         self.card_menu = None;
         self.git_menu = None;
         self.db_menu = None;
+        self.db_cell_menu = None;
         self.db_picker = None;
         self.menu_return = None;
         self.menu_selected = None;

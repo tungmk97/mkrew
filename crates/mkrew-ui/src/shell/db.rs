@@ -1,9 +1,11 @@
 //! Database panes (ADR 0123): the Shell's state per database leaf, the daemon calls that fill
 //! it (`db.pane`, `db.tables`), and what closing a pane asks and tells the daemon.
 
+use gpui::ClipboardItem;
 use mkrew_protocol::{
-    DbCloseParams, DbConnection, DbListParams, DbPage, DbPaneParams, DbPaneState, DbSaveParams,
-    DbTable, DbTableRef, DbTablesParams, DbTarget, Secret,
+    Cell as DbCell, DbCloseParams, DbConnection, DbListParams, DbPage, DbPaneParams, DbPaneState,
+    DbSaveParams, DbTable, DbTableRef, DbTablesParams, DbTarget, DbWriteParams, DbWriteReply,
+    Secret,
 };
 use mkrew_ui::db_grid::{self, GridKey, Jump, Step};
 use mkrew_ui::db_view::{self, Area, CellAt, ConnState, Failure, Focus as DbFocus, Load};
@@ -11,9 +13,6 @@ use mkrew_ui::db_view::{self, Area, CellAt, ConnState, Failure, Focus as DbFocus
 use super::db_grid::GridKind;
 
 use crate::*;
-
-/// The answers of the question asked when a pane with unwritten edits closes.
-const DISCARD_ANSWERS: [&str; 2] = ["Discard", "Cancel"];
 
 /// What runs once "Discard" was answered.
 type DiscardThen = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>)>;
@@ -67,13 +66,15 @@ pub(crate) struct DbPaneUi {
     pub(crate) page_pending: bool,
     /// Characters per column of the page on screen, counted once per page.
     pub(crate) col_widths: Vec<usize>,
+    /// A `db.write` is out: no new edit may start, so `written()` cannot clear a later one.
+    pub(crate) writing: bool,
 }
 
-/// The open context menu of a result cell: which pane, which cell, where the pointer was.
-#[expect(dead_code, reason = "read by the cell menu of Task 12")]
+/// The right-click menu of a Browse cell (`Shell::db_cell_menu`).
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct DbCellMenu {
     pub(crate) pane: Ulid,
-    pub(crate) at: db_view::CellAt,
+    pub(crate) at: CellAt,
     pub(crate) position: gpui::Point<Pixels>,
 }
 
@@ -235,6 +236,7 @@ impl Shell {
                     page_offset: 0,
                     page_pending: false,
                     col_widths: Vec::new(),
+                    writing: false,
                 },
             );
             self.start_db_pane(id, window, cx);
@@ -399,9 +401,9 @@ impl Shell {
     ) {
         let answer = window.prompt(
             PromptLevel::Critical,
-            &format!("Discard {pending} unsaved changes?"),
+            &db_grid::discard_message(pending),
             None,
-            &DISCARD_ANSWERS,
+            &db_grid::DISCARD_ANSWERS,
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -548,8 +550,8 @@ impl Shell {
             Command::DbRefresh => self.load_db_page(id, window, cx),
             Command::DbShowBrowse => self.db_set_area(id, Area::Browse, window, cx),
             Command::DbShowExecute => self.db_set_area(id, Area::Execute, window, cx),
-            // Task 12: cell edits.
-            Command::DbWrite | Command::DbRevert => {}
+            Command::DbWrite => self.write_db(id, window, cx),
+            Command::DbRevert => self.revert_db(id, window, cx),
             // Task 13: Execute.
             Command::DbExecute | Command::DbExecuteLine | Command::DbStop => {}
             // Not a database command.
@@ -1087,6 +1089,8 @@ impl Shell {
             GridKey::Move(step) => self.db_move_selection(id, step, cx),
             GridKey::PageUp => self.db_jump(id, Jump::Prev, window, cx),
             GridKey::PageDown => self.db_jump(id, Jump::Next, window, cx),
+            GridKey::Enter => self.db_enter_cell(id, window, cx),
+            GridKey::Copy => self.copy_db_cell(id, cx),
         }
     }
 
@@ -1099,14 +1103,356 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // Clicking another cell ends the edit in progress, like Enter.
+        let leaving = (self.dbs.get(&id))
+            .and_then(|ui| ui.model.editing.as_ref())
+            .is_some_and(|(editing, _)| *editing != at);
+        if leaving {
+            self.commit_db_edit(id, cx);
+        }
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
         match kind {
             GridKind::Browse => ui.model.selected = Some(at),
         }
-        ui.model.focus = DbFocus::Grid;
+        // A click inside the open editor keeps the editor's keyboard.
+        if ui.model.editing.is_none() {
+            ui.model.focus = DbFocus::Grid;
+        }
         window.focus(&ui.focus, cx);
+        cx.notify();
+    }
+}
+
+impl Shell {
+    /// Why cell `at` cannot be edited right now, or `None`.
+    pub(crate) fn db_cell_reason(&self, id: Ulid, at: CellAt) -> Option<&'static str> {
+        let ui = self.dbs.get(&id)?;
+        if ui.writing {
+            return Some("Writing the changes…");
+        }
+        let connection = (self.db_connections.iter().flatten()).find(|c| c.id == ui.connection)?;
+        let table = ui.model.table_def()?;
+        let column = table.columns.get(at.col)?;
+        let (cell, _) = ui.model.shown(at)?;
+        db_grid::read_only_reason(connection, table, column, cell)
+            .or_else(|| ui.model.read_only_reason(at))
+    }
+
+    /// Double-click or Enter: the cell becomes a field with its value selected. A read-only
+    /// cell says why instead.
+    pub(crate) fn start_db_edit(
+        &mut self,
+        id: Ulid,
+        at: CellAt,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(reason) = self.db_cell_reason(id, at) {
+            return self.toast_info(reason, cx);
+        }
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let Some((cell, _)) = ui.model.shown(at) else {
+            return;
+        };
+        let mut input = Input::from(db_grid::edit_start_text(cell));
+        input.select_all();
+        ui.model.selected = Some(at);
+        ui.model.editing = Some((at, input));
+        ui.model.focus = DbFocus::Cell;
+        window.focus(&ui.focus, cx);
+        cx.notify();
+    }
+
+    /// Enter in the editor (or a click elsewhere): the typed text is staged, the grid has the keyboard.
+    pub(crate) fn commit_db_edit(&mut self, id: Ulid, cx: &mut Context<'_, Self>) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let Some((at, input)) = ui.model.editing.take() else {
+            return;
+        };
+        if ui.model.focus == DbFocus::Cell {
+            ui.model.focus = DbFocus::Grid;
+        }
+        let was_null = (ui.model.shown(at)).is_some_and(|(cell, _)| matches!(cell, DbCell::Null));
+        if let Some(text) = db_grid::edit_text(was_null, input.as_str()) {
+            // `false` (unchanged, or not editable): nothing to mark.
+            let _ = ui.model.stage(at, Some(text));
+        }
+        cx.notify();
+    }
+
+    /// Esc in the editor.
+    pub(crate) fn cancel_db_edit(&mut self, id: Ulid, cx: &mut Context<'_, Self>) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        ui.model.editing = None;
+        if ui.model.focus == DbFocus::Cell {
+            ui.model.focus = DbFocus::Grid;
+        }
+        cx.notify();
+    }
+
+    /// Keys of the inline editor: text edits, Enter stages, Esc cancels.
+    pub(crate) fn db_cell_key(
+        &mut self,
+        id: Ulid,
+        event: &KeyDownEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        cx.stop_propagation();
+        let keystroke = &event.keystroke;
+        if let Some(edit) = field_edit(keystroke, cx) {
+            let input = (self.dbs.get_mut(&id)).and_then(|ui| ui.model.editing.as_mut());
+            if let Some((_, input)) = input {
+                edit.apply(input, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if keystroke.modifiers.modified() {
+            return;
+        }
+        match keystroke.key.as_str() {
+            "enter" => self.commit_db_edit(id, cx),
+            "escape" => self.cancel_db_edit(id, cx),
+            _ => {}
+        }
+    }
+
+    /// Enter on the grid: edit the selected cell of the Browse area.
+    fn db_enter_cell(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let at = (self.dbs.get(&id))
+            .filter(|ui| ui.model.area == Area::Browse)
+            .and_then(|ui| ui.model.selected);
+        if let Some(at) = at {
+            self.start_db_edit(id, at, window, cx);
+        }
+    }
+
+    /// Ctrl+C on the grid, and the menu's "Copy value": the selected cell's text.
+    pub(crate) fn copy_db_cell(&mut self, id: Ulid, cx: &mut Context<'_, Self>) {
+        let text = self.dbs.get(&id).and_then(|ui| {
+            let at = ui.model.selected?;
+            let (cell, _) = ui.model.shown(at)?;
+            Some(db_grid::copy_text(cell))
+        });
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// `DbWrite` (Ctrl+S) and the Write Changes button: every pending edit in one `db.write`.
+    /// The daemon runs them in a transaction: all or nothing.
+    pub(crate) fn write_db(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // An edit still open is part of what the user sees as typed.
+        self.commit_db_edit(id, cx);
+        if self
+            .dbs
+            .get(&id)
+            .is_none_or(|ui| ui.writing || ui.model.pending_count() == 0)
+        {
+            return;
+        }
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        let params = DbWriteParams {
+            target: DbTarget {
+                pane: id,
+                connection: ui.connection,
+            },
+            edits: ui.model.edits(),
+        };
+        ui.writing = true;
+        let call = connection.call::<DbWriteReply>(Request::DbWrite(params));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let got = call.await.map_err(|error| format!("{error:#}"));
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                shell.db_written(id, got, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn db_written(
+        &mut self,
+        id: Ulid,
+        got: Result<DbWriteReply, String>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.dbs.get_mut(&id) else {
+            return;
+        };
+        ui.writing = false;
+        match got {
+            Ok(DbWriteReply::Written) => {
+                ui.model.written();
+                // The page shows what is stored now; no toast, the tint going away says it.
+                self.reload_db_page_here(id, window, cx);
+            }
+            Ok(DbWriteReply::Conflict { index, current }) => {
+                ui.model.conflict(index, current);
+                self.toast_error(
+                    "A value changed since it was loaded. Nothing was written.",
+                    cx,
+                );
+            }
+            Err(message) => self.toast_error(message, cx),
+        }
+        cx.notify();
+    }
+
+    /// Reads the page on screen again (same offset, filters and sort); the selection stays.
+    fn reload_db_page_here(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(ui) = self.dbs.get_mut(&id) {
+            ui.model.offset = ui.page_offset;
+        }
+        self.load_db_page(id, window, cx);
+    }
+
+    /// `DbRevert` and the Revert button: asks, then every pending edit is dropped.
+    pub(crate) fn revert_db(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(ui) = self.dbs.get(&id) else {
+            return;
+        };
+        if ui.writing {
+            return;
+        }
+        let count = ui.model.pending_count();
+        if count == 0 {
+            // Nothing to discard: Revert closes a cell editor that is open.
+            return self.cancel_db_edit(id, cx);
+        }
+        self.confirm_discard_db(
+            count,
+            move |shell| shell.dbs.contains_key(&id),
+            Box::new(move |shell, _, cx| {
+                if let Some(ui) = shell.dbs.get_mut(&id) {
+                    ui.model.revert_all();
+                    ui.model.editing = None;
+                    if ui.model.focus == DbFocus::Cell {
+                        ui.model.focus = DbFocus::Grid;
+                    }
+                }
+                cx.notify();
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Right click on a Browse cell: the cell is selected and its menu opens at the pointer.
+    pub(crate) fn open_db_cell_menu(
+        &mut self,
+        id: Ulid,
+        at: CellAt,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.select_db_cell(id, GridKind::Browse, at, window, cx);
+        self.begin_menu(window, cx);
+        self.db_cell_menu = Some(DbCellMenu {
+            pane: id,
+            at,
+            position,
+        });
+        self.finish_menu(window.last_input_was_keyboard(), window, cx);
+    }
+
+    /// Set NULL, Revert cell, Copy value; a conflicting cell adds Reload row and (when the row
+    /// still exists) Keep mine.
+    pub(crate) fn db_cell_menu_rows(&self, menu: &DbCellMenu) -> Rows {
+        let (id, at) = (menu.pane, menu.at);
+        let Some(ui) = self.dbs.get(&id) else {
+            return vec![MenuRow::Note("This pane is gone.".into())];
+        };
+        let shown = ui.model.shown(at);
+        let is_null = shown.is_some_and(|(cell, _)| matches!(cell, DbCell::Null));
+        let pending = shown.and_then(|(_, pending)| pending);
+        let editable = shown.is_some() && self.db_cell_reason(id, at).is_none();
+        let mut rows: Rows = vec![
+            MenuItem::new(
+                "Set NULL",
+                act(move |shell, _, cx| shell.db_set_null(id, at, cx)),
+            )
+            .enabled(editable && !is_null)
+            .row(),
+            MenuItem::new(
+                "Revert cell",
+                act(move |shell, _, cx| shell.db_revert_cell(id, at, cx)),
+            )
+            .enabled(pending.is_some() && !ui.writing)
+            .row(),
+            MenuItem::new(
+                "Copy value",
+                act(move |shell, _, cx| shell.copy_db_cell(id, cx)),
+            )
+            .row(),
+        ];
+        if let Some(conflict) = pending.and_then(|pending| pending.conflict.as_ref()) {
+            rows.push(MenuRow::Separator);
+            rows.push(
+                MenuItem::new(
+                    "Reload row",
+                    act(move |shell, window, cx| {
+                        // Drop my change to the cell and read the row again.
+                        shell.db_revert_cell(id, at, cx);
+                        shell.reload_db_page_here(id, window, cx);
+                    }),
+                )
+                .row(),
+            );
+            // A row that is gone has no value to keep.
+            if conflict.is_some()
+                && let Some(index) = db_grid::pending_index(&ui.model, at)
+            {
+                rows.push(
+                    MenuItem::new(
+                        "Keep mine",
+                        act(move |shell, _, cx| shell.db_keep_mine(id, index, cx)),
+                    )
+                    .row(),
+                );
+            }
+        }
+        rows
+    }
+
+    fn db_set_null(&mut self, id: Ulid, at: CellAt, cx: &mut Context<'_, Self>) {
+        if let Some(ui) = self.dbs.get_mut(&id) {
+            let _ = ui.model.stage(at, None);
+        }
+        cx.notify();
+    }
+
+    fn db_revert_cell(&mut self, id: Ulid, at: CellAt, cx: &mut Context<'_, Self>) {
+        if let Some(ui) = self.dbs.get_mut(&id)
+            && !ui.writing
+        {
+            ui.model.revert_cell(at);
+        }
+        cx.notify();
+    }
+
+    /// "Keep mine": the edit stays, with the value the database holds now as its `old`, so the next write compares against it.
+    fn db_keep_mine(&mut self, id: Ulid, index: usize, cx: &mut Context<'_, Self>) {
+        if let Some(ui) = self.dbs.get_mut(&id)
+            && !ui.writing
+        {
+            ui.model.keep_mine(index);
+        }
         cx.notify();
     }
 }
