@@ -1,6 +1,8 @@
 //! The Database pane's backend (ADR 0123): connection resolution, secrets and the engines.
 
+pub mod engine;
 pub mod secret;
+pub mod sqlite;
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -491,3 +493,6 @@ mod resolve_tests {
         assert_eq!(DbError::Cancelled.to_string(), "cancelled");
     }
 }
+
+#[cfg(test)]
+mod tests;
