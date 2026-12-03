@@ -1667,7 +1667,7 @@ With `[terminal] option_as_meta = true` Option sends ESC plus the key (Option+B 
 Keys that are not text keep their xterm form with Option as Alt (Option+←, Option+Backspace).
 The setting has no effect on Windows and Linux (ADR 0099).
 The input method (macOS dead keys and Option characters, Windows Telex, CJK) types into a terminal or field as key presses: composing text is typed in place and erased and retyped when the input method revises it (by range on macOS).
-With an input mode that is not ASCII-capable (Japanese kana, Chinese, Korean), printable keys reach the input method first; ASCII-capable modes (Telex, VNI, Romaji) get plain letters as typed.
+On macOS printable keys reach the input method first in every input mode (Telex, VNI, Romaji, Japanese kana, Chinese, Korean); text that an input method posts in a key event (EVKey, OpenKey) is typed as posted, not as the key code's letter (ADR 0124).
 Every text field of the app (task title and prompt, composer, follow-up, commit box, run setup,
 comments, broadcast, peek reply, the palette, Ask AI, Settings, the filters and
 find bars, the inline rename) edits like a normal text box (ADR 0075): ←/→, Ctrl+←/→ by word,

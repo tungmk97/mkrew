@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.11.0"
@@ -17,3 +18,8 @@ unwrap_used = "warn"
 expect_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
+
+# GPUI's macOS backend with Vietnamese input fixes (ADR 0124); edits are marked `MKREW:`.
+# Drop it when a gpui-pre release has both fixes.
+[patch.crates-io]
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }

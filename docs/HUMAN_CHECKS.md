@@ -21,6 +21,13 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-03 Vietnamese input on macOS (ADR 0124)
+
+- [ ] **EVKey (Telex, Unicode) on a Mac:** in a terminal pane (shell and an agent), the composer and a find bar, `tieengs Vieetj` types `tiếng Việt`, `aa` types `â`, `dduowngf` types `đường`; Backspace after a word still erases one character.
+- [ ] **macOS's own Vietnamese Telex:** the same words type the same text; the composing word is retyped in place, and Space or Enter ends it.
+- [ ] **Nothing else changed:** with the ABC / US layout, plain letters, Shift, Caps Lock (capitals), held keys repeating, Option+E then E (é), Option as Meta, Cmd shortcuts and Ctrl+C in a terminal behave as before.
+- [ ] `cargo test --manifest-path vendor/gpui-pre-macos/Cargo.toml --features test-support events::tests` passes (copy the crate's `Cargo.lock` from the registry first, or let cargo make one).
+
 ### To verify - 2026-12-01 media preview in Files (ADR 0122)
 
 Screenshots: docs/screenshots/m7-media-floating-dark.png, m7-media-floating-light.png, m7-media-pane-*.png, m7-media-hover-*.png

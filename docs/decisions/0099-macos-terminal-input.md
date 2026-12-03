@@ -1,7 +1,7 @@
 # 0099 - macOS terminal input, selection, scroll and IME
 
 - Date: 2026-11-22
-- Status: accepted
+- Status: accepted; the IME routing of ASCII-capable modes is changed by ADR 0124
 - Milestone: macOS audit 2026-11-22
 
 ## Context

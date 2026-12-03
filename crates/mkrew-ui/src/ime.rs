@@ -245,10 +245,10 @@ impl<V: 'static> InputHandler for Typing<V> {
         self.marked.marked_for(&self.focus).clear();
     }
 
-    /// With an input mode that is not ASCII-capable (Japanese kana, Chinese, Korean) printable
-    /// keys reach the input method first, as they must to compose; it types through
-    /// `replace_text_in_range`. GPUI does not offer keys first to ASCII-capable modes such as
-    /// Telex, VNI or Romaji. With a plain layout this changes nothing.
+    /// With an input mode (Telex, VNI, Romaji, Japanese kana, Chinese, Korean) printable keys
+    /// reach the input method first, as they must to compose; it types through
+    /// `replace_text_in_range`. Only GPUI's macOS backend asks, and only our patched copy offers
+    /// keys first to ASCII-capable modes (ADR 0124). With a plain layout this changes nothing.
     fn prefers_ime_for_printable_keys(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
         true
     }
