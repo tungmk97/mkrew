@@ -47,7 +47,7 @@ nucleo-matcher = "0.3.1"
 portable-pty = "0.9"
 # omp's `history.db` (its idle recaps), read-only for `session.transcript` (ADR 0105); same
 # version and features as mkrew-store, so the tree gains no package.
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "hooks"] }
 # TLS of the PostgreSQL engine (ADR 0123). The `ring` provider is the one already in the tree
 # (through ureq); default features off keep `aws-lc-rs` out. `std` is needed by the config
 # builder, `tls12` for servers that stop at TLS 1.2. No new package.

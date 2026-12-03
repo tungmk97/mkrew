@@ -1216,3 +1216,32 @@ fn no_password_character_survives_redaction() {
         }
     }
 }
+
+#[test]
+fn the_conflict_select_uses_the_key_of_the_update_and_reads_the_cell_as_a_page_does() {
+    let t = users();
+    let e = edit(
+        vec![("id", number("7"))],
+        "name",
+        cell_text("Ann"),
+        cell_text("Anna"),
+    );
+    let pg = current_sql(Dialect::Postgres, &t, &e).unwrap();
+    assert_eq!(
+        pg.text,
+        format!(
+            r#"SELECT left("name"::text, {}) FROM "users" WHERE "id" = CAST($1::text AS integer)"#,
+            DB_CELL_BYTES_MAX + 1
+        )
+    );
+    assert_eq!(pg.params, [text("7")]);
+    let lite = current_sql(Dialect::Sqlite, &t, &e).unwrap();
+    assert_eq!(lite.text, r#"SELECT "name" FROM "users" WHERE "id" = ?1"#);
+    // A number binds as a number, as in the UPDATE, so an untyped key column matches.
+    assert_eq!(lite.params, [Param::Int(7)]);
+    let nope = edit(vec![("id", number("7"))], "nope", Cell::Null, Cell::Null);
+    assert!(matches!(
+        current_sql(Dialect::Sqlite, &t, &nope),
+        Err(BuildError::UnknownColumn(_))
+    ));
+}

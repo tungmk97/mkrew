@@ -2,7 +2,7 @@
 //! runs it when `MKREW_TEST_PG_URL` is set (added in the PostgreSQL task).
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mkrew_core::db::{BuildError, Dialect};
 use mkrew_protocol::{
@@ -12,6 +12,7 @@ use mkrew_protocol::{
 use ulid::Ulid;
 
 use super::engine::Engine;
+use super::sqlite::SqliteEngine;
 use super::{DbError, Resolved};
 
 /// How one engine's database is reached.
@@ -584,23 +585,18 @@ async fn execute(engine: &Engine, fx: &Fixture) {
     assert!(bytes <= DB_REPLY_BYTES_MAX + 16_000 * 2, "{bytes} bytes");
 }
 
-/// Stop works no matter when it lands: it is repeated until the query ends, so a cancel that
-/// arrives before the statement starts cannot leave the query (and the test) running forever.
+/// One Stop while the query runs ends it, wherever it lands: a Stop that arrives before the
+/// statement starts still cancels it. The timeout keeps a regression from hanging the suite.
 async fn cancel(engine: &Engine) {
     let slow =
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c";
-    let started = Instant::now();
-    let stopper = async {
-        loop {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            engine.cancel();
-        }
-    };
     let stopped = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::select! {
-            reply = engine.query(slow) => reply,
-            () = stopper => unreachable!("the stopper never ends"),
-        }
+        let stopper = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            engine.cancel();
+        };
+        let (reply, ()) = tokio::join!(engine.query(slow), stopper);
+        reply
     })
     .await
     .expect("cancel stops the query within 10 s");
@@ -608,7 +604,6 @@ async fn cancel(engine: &Engine) {
         matches!(stopped, Err(DbError::Cancelled)),
         "a cancelled query is Cancelled"
     );
-    assert!(started.elapsed() < Duration::from_secs(10));
 
     // The engine is usable afterwards.
     let reply = engine.query("SELECT 1").await.unwrap();
@@ -697,4 +692,186 @@ async fn sqlite_conforms() {
         },
     };
     suite(&engine, fixture).await;
+    assert!(
+        !dir.path().join("gone.db").exists(),
+        "connecting never creates a file"
+    );
+}
+
+/// A SQLite file with `sql` run in it, and an engine on it.
+async fn sqlite_with(sql: &str) -> (tempfile::TempDir, std::path::PathBuf, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    let engine = Engine::connect(Resolved::Sqlite {
+        path: path.clone(),
+        read_only: false,
+    })
+    .await
+    .unwrap();
+    (dir, path, engine)
+}
+
+const SLOW: &str =
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c";
+
+#[tokio::test]
+async fn a_script_of_wide_selects_shares_one_reply_budget() {
+    let (_dir, _path, engine) = sqlite_with(SQLITE_FIXTURE).await;
+    let wide = "SELECT replace(hex(zeroblob(8000)), '0', 'a') FROM big";
+    let reply = engine
+        .query(&format!("{wide};\n{wide};\n{wide}"))
+        .await
+        .unwrap();
+    assert_eq!(reply.statements.len(), 3, "later statements still run");
+    let mut bytes = 0;
+    for (i, statement) in reply.statements.iter().enumerate() {
+        let DbOutcome::Rows {
+            rows, truncated, ..
+        } = &statement.outcome
+        else {
+            panic!()
+        };
+        assert!(*truncated, "statement {i}");
+        if i > 0 {
+            assert!(
+                rows.is_empty(),
+                "the budget is spent: statement {i} returns no rows"
+            );
+        }
+        bytes += rows
+            .iter()
+            .map(|row| super::engine::cells_bytes(row))
+            .sum::<usize>();
+    }
+    assert!(bytes <= DB_REPLY_BYTES_MAX + 16_100, "{bytes} bytes");
+    let json = serde_json::to_vec(&reply).unwrap();
+    assert!(
+        json.len() < mkrew_protocol::MAX_FRAME_LEN,
+        "{} bytes",
+        json.len()
+    );
+}
+
+#[tokio::test]
+async fn a_page_stops_at_the_byte_budget() {
+    let (_dir, _path, engine) = sqlite_with(
+        "CREATE TABLE wide (id INTEGER PRIMARY KEY, a TEXT, b TEXT, c TEXT);
+         WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 500)
+           INSERT INTO wide SELECT n, replace(hex(zeroblob(8192)), '0', 'a'),
+             replace(hex(zeroblob(8192)), '0', 'b'), replace(hex(zeroblob(8192)), '0', 'c') FROM s;",
+    )
+    .await;
+    let tables = engine.tables().await.unwrap();
+    let wide = &tables[0];
+    let fx = Fixture {
+        dialect: Dialect::Sqlite,
+        schema: None,
+        read_only: Resolved::Sqlite {
+            path: "unused".into(),
+            read_only: true,
+        },
+        missing: Resolved::Sqlite {
+            path: "unused".into(),
+            read_only: true,
+        },
+    };
+    let page = engine
+        .page(wide, &params(&fx, "wide", 0, 500))
+        .await
+        .unwrap();
+    assert!(
+        page.truncated && page.rows.len() < 500,
+        "{} rows",
+        page.rows.len()
+    );
+    assert_eq!(page.total, Some(500), "the count is not cut");
+}
+
+#[tokio::test]
+async fn stop_cancels_the_running_request_and_the_ones_waiting_behind_it() {
+    let (_dir, _path, engine) = sqlite_with(SQLITE_FIXTURE).await;
+    let (running, waiting) = tokio::time::timeout(Duration::from_secs(10), async {
+        let first = engine.query(SLOW);
+        tokio::pin!(first);
+        let second = engine.query("SELECT 1");
+        tokio::pin!(second);
+        // The first request holds the connection before the second one is made.
+        tokio::select! { _ = &mut first => panic!("ended early"), () = tokio::time::sleep(Duration::from_millis(200)) => {} }
+        tokio::select! { _ = &mut second => panic!("ran early"), () = tokio::time::sleep(Duration::from_millis(200)) => {} }
+        engine.cancel();
+        (first.await, second.await)
+    })
+    .await
+    .expect("Stop ends both requests");
+    assert!(matches!(running, Err(DbError::Cancelled)), "{running:?}");
+    assert!(matches!(waiting, Err(DbError::Cancelled)), "{waiting:?}");
+
+    // A request made after the Stop is not affected by it.
+    let reply = engine.query("SELECT 1").await.unwrap();
+    assert!(matches!(
+        reply.statements[0].outcome,
+        DbOutcome::Rows { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_page_timeout_ends_that_page_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = sqlite_file(dir.path());
+    let sqlite = SqliteEngine::connect(path, false).await.unwrap();
+    let engine = Engine::Sqlite(sqlite.with_page_timeout(Duration::ZERO));
+    let tables = engine.tables().await.unwrap();
+    let fx = Fixture {
+        dialect: Dialect::Sqlite,
+        schema: None,
+        read_only: Resolved::Sqlite {
+            path: "unused".into(),
+            read_only: true,
+        },
+        missing: Resolved::Sqlite {
+            path: "unused".into(),
+            read_only: true,
+        },
+    };
+    let mut p = params(&fx, "big", 0, 500);
+    p.global = "zzz".into(); // scans all 30,000 rows
+    let (page, other) = tokio::join!(
+        engine.page(find(&tables, &fx, "big"), &p),
+        engine.query("SELECT 1")
+    );
+    assert!(matches!(page, Err(DbError::Timeout)), "{page:?}");
+    assert!(
+        other.is_ok(),
+        "the timeout did not cancel the other request: {other:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_value_under_an_untyped_key_is_a_conflict_not_a_missing_row() {
+    let (_dir, _path, engine) =
+        sqlite_with("CREATE TABLE t (k PRIMARY KEY, v); INSERT INTO t VALUES (1, 'a');").await;
+    let tables = engine.tables().await.unwrap();
+    engine.query("UPDATE t SET v = 'c'").await.unwrap();
+    let stale = DbEdit {
+        table: DbTableRef {
+            schema: None,
+            name: "t".into(),
+        },
+        key: vec![("k".into(), num("1"))],
+        column: "v".into(),
+        old: text("a"),
+        new: text("b"),
+    };
+    let reply = engine.write(&tables, &[stale]).await.unwrap();
+    assert_eq!(
+        reply,
+        DbWriteReply::Conflict {
+            index: 0,
+            current: Some(text("c"))
+        }
+    );
 }

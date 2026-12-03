@@ -460,15 +460,7 @@ fn select_list(dialect: Dialect, table: &DbTable) -> String {
             if table.editable {
                 items.extend(key_columns(table).map(|c| format!("{}::text", quote_ident(&c.name))));
             }
-            items.extend(table.columns.iter().map(|c| {
-                let name = quote_ident(&c.name);
-                if c.blob {
-                    format!("octet_length({name})")
-                } else {
-                    // One char past the limit tells `text_cell` the value was cut.
-                    format!("left({name}::text, {})", DB_CELL_BYTES_MAX + 1)
-                }
-            }));
+            items.extend(table.columns.iter().map(|c| column_select(dialect, c)));
         }
         Dialect::Sqlite => {
             if table.editable && table.rowid {
@@ -480,6 +472,17 @@ fn select_list(dialect: Dialect, table: &DbTable) -> String {
         }
     }
     items.join(", ")
+}
+
+/// One column as a page selects it: PostgreSQL cuts text one char past the limit (which tells
+/// `text_cell` the value was cut) and reads a blob as its length; SQLite selects the column.
+fn column_select(dialect: Dialect, column: &DbColumn) -> String {
+    let name = quote_ident(&column.name);
+    match dialect {
+        Dialect::Postgres if column.blob => format!("octet_length({name})"),
+        Dialect::Postgres => format!("left({name}::text, {})", DB_CELL_BYTES_MAX + 1),
+        Dialect::Sqlite => name,
+    }
 }
 
 /// The ORDER BY items: the sort column, then the key (or `rowid`) so pages are stable.
@@ -574,24 +577,15 @@ fn cell_param(dialect: Dialect, cell: &Cell) -> Result<Param, BuildError> {
     })
 }
 
-/// `UPDATE t SET c = <new> WHERE <key = ..> AND c IS NOT DISTINCT FROM <old>` (SQLite: `IS`).
-/// PostgreSQL casts the new value and the key with `CAST($n::text AS <base type>)` (the declared
-/// type without its length or precision, see `cast_type`) and compares the old value as `c::text`.
-/// The key columns are matched by name and written in table order; rowid tables are keyed by a
-/// single `("rowid", value)`.
-/// A view, a table without a key, a blob column, a blob or cut-text value and a partial key are
+/// The `key = value` conditions of an edit: the rowid, or every key column in table order
+/// (PostgreSQL casts the bound text to the key's type). A partial or foreign key is
 /// `NotEditable`; a name that is not a column is `UnknownColumn`.
-pub fn update_sql(dialect: Dialect, table: &DbTable, edit: &DbEdit) -> Result<Sql, BuildError> {
-    if !table.editable {
-        return Err(BuildError::NotEditable);
-    }
-    let target = column(table, &edit.column)?;
-    if target.blob {
-        return Err(BuildError::NotEditable);
-    }
-    let mut builder = Builder::new(dialect);
-    let name = quote_ident(&target.name);
-    let new = builder.operand(target, cell_param(dialect, &edit.new)?);
+fn key_conditions(
+    builder: &mut Builder,
+    table: &DbTable,
+    edit: &DbEdit,
+) -> Result<Vec<String>, BuildError> {
+    let dialect = builder.dialect;
     let mut conditions = Vec::new();
     if table.rowid {
         match edit.key.as_slice() {
@@ -617,6 +611,28 @@ pub fn update_sql(dialect: Dialect, table: &DbTable, edit: &DbEdit) -> Result<Sq
             conditions.push(format!("{} = {value}", quote_ident(&key.name)));
         }
     }
+    Ok(conditions)
+}
+
+/// `UPDATE t SET c = <new> WHERE <key = ..> AND c IS NOT DISTINCT FROM <old>` (SQLite: `IS`).
+/// PostgreSQL casts the new value and the key with `CAST($n::text AS <base type>)` (the declared
+/// type without its length or precision, see `cast_type`) and compares the old value as `c::text`.
+/// The key columns are matched by name and written in table order; rowid tables are keyed by a
+/// single `("rowid", value)`.
+/// A view, a table without a key, a blob column, a blob or cut-text value and a partial key are
+/// `NotEditable`; a name that is not a column is `UnknownColumn`.
+pub fn update_sql(dialect: Dialect, table: &DbTable, edit: &DbEdit) -> Result<Sql, BuildError> {
+    if !table.editable {
+        return Err(BuildError::NotEditable);
+    }
+    let target = column(table, &edit.column)?;
+    if target.blob {
+        return Err(BuildError::NotEditable);
+    }
+    let mut builder = Builder::new(dialect);
+    let name = quote_ident(&target.name);
+    let new = builder.operand(target, cell_param(dialect, &edit.new)?);
+    let mut conditions = key_conditions(&mut builder, table, edit)?;
     let old = builder.bind(cell_param(dialect, &edit.old)?);
     conditions.push(match dialect {
         Dialect::Postgres => format!("{name}::text IS NOT DISTINCT FROM {old}"),
@@ -625,6 +641,27 @@ pub fn update_sql(dialect: Dialect, table: &DbTable, edit: &DbEdit) -> Result<Sq
     Ok(Sql {
         text: format!(
             "UPDATE {} SET {name} = {new} WHERE {}",
+            table_sql(&table.table),
+            conditions.join(" AND ")
+        ),
+        params: builder.params,
+    })
+}
+
+/// `SELECT <column as a page selects it> FROM t WHERE <the key of the edit>`: the cell's current
+/// value after a conflict, found by the same key predicate and casts as [`update_sql`].
+/// No row means the row is gone.
+pub fn current_sql(dialect: Dialect, table: &DbTable, edit: &DbEdit) -> Result<Sql, BuildError> {
+    if !table.editable {
+        return Err(BuildError::NotEditable);
+    }
+    let target = column(table, &edit.column)?;
+    let mut builder = Builder::new(dialect);
+    let conditions = key_conditions(&mut builder, table, edit)?;
+    Ok(Sql {
+        text: format!(
+            "SELECT {} FROM {} WHERE {}",
+            column_select(dialect, target),
             table_sql(&table.table),
             conditions.join(" AND ")
         ),

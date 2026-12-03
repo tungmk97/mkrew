@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use mkrew_core::db::{Dialect, Param, Sql, json_len, quote_ident, table_sql, update_sql};
+use mkrew_core::db::{Dialect, Sql, current_sql, json_len, update_sql};
 use mkrew_protocol::{
     Cell, DbColumn, DbEdit, DbPage, DbPageParams, DbQueryReply, DbTable, DbWriteReply,
 };
@@ -44,19 +44,12 @@ impl Engine {
         }
     }
 
-    /// One Browse page, stopped after [`PAGE_TIMEOUT`].
+    /// One Browse page: its rows stop after [`PAGE_TIMEOUT`] (`Timeout`), its count after
+    /// [`COUNT_TIMEOUT`] (`total: None`). The clock runs while the statement runs, not while the
+    /// page waits for an earlier request, and a timeout stops nothing else.
     pub async fn page(&self, table: &DbTable, page: &DbPageParams) -> Result<DbPage, DbError> {
-        let work = async {
-            match self {
-                Engine::Sqlite(e) => e.page(table, page).await,
-            }
-        };
-        match tokio::time::timeout(PAGE_TIMEOUT, work).await {
-            Ok(result) => result,
-            Err(_) => {
-                self.cancel();
-                Err(DbError::Timeout)
-            }
+        match self {
+            Engine::Sqlite(e) => e.page(table, page).await,
         }
     }
 
@@ -80,7 +73,8 @@ impl Engine {
         }
     }
 
-    /// Stops the running request, which then fails with [`DbError::Cancelled`].
+    /// Stops the request running now and every request already waiting for the engine; each
+    /// fails with [`DbError::Cancelled`]. Requests made afterwards are not affected.
     pub fn cancel(&self) {
         match self {
             Engine::Sqlite(e) => e.cancel(),
@@ -194,43 +188,11 @@ pub(crate) fn write_steps(
             );
             Ok(WriteStep {
                 update,
-                current: current_sql(dialect, edit),
+                current: current_sql(dialect, table, edit)?,
                 shape,
             })
         })
         .collect()
-}
-
-/// `SELECT <column> FROM <table> WHERE <key> = <value> AND ..`. PostgreSQL compares and reads
-/// as text, so every key type works with one text parameter; SQLite applies the column's
-/// affinity to the bound text.
-fn current_sql(dialect: Dialect, edit: &DbEdit) -> Sql {
-    let mut params = Vec::with_capacity(edit.key.len());
-    let mut conditions = Vec::with_capacity(edit.key.len());
-    for (i, (column, cell)) in edit.key.iter().enumerate() {
-        let n = i + 1;
-        params.push(match cell {
-            Cell::Text(s) | Cell::Number(s) | Cell::Long(s) => Param::Text(s.clone()),
-            Cell::Null | Cell::Blob(_) => Param::Null,
-        });
-        conditions.push(match dialect {
-            Dialect::Sqlite => format!("{} = ?{n}", quote_ident(column)),
-            Dialect::Postgres => format!("{}::text = ${n}", quote_ident(column)),
-        });
-    }
-    let column = quote_ident(&edit.column);
-    let select = match dialect {
-        Dialect::Sqlite => column,
-        Dialect::Postgres => format!("{column}::text"),
-    };
-    Sql {
-        text: format!(
-            "SELECT {select} FROM {} WHERE {}",
-            table_sql(&edit.table),
-            conditions.join(" AND ")
-        ),
-        params,
-    }
 }
 
 #[cfg(test)]
@@ -287,35 +249,5 @@ mod tests {
         // Four characters that each need an escape take more than four bytes on the wire.
         assert!(escaped > 16 + 4, "{escaped}");
         assert_eq!(cells_bytes(&[Cell::Null, Cell::Blob(9)]), 32);
-    }
-
-    #[test]
-    fn the_conflict_select_binds_the_key_and_quotes_every_name() {
-        let edit = DbEdit {
-            table: DbTableRef {
-                schema: Some("s".into()),
-                name: "Order Items".into(),
-            },
-            key: vec![
-                ("id".into(), Cell::Number("7".into())),
-                ("a\"b".into(), Cell::Text("x".into())),
-            ],
-            column: "select".into(),
-            old: Cell::Null,
-            new: Cell::Null,
-        };
-        let sqlite = current_sql(Dialect::Sqlite, &edit);
-        assert_eq!(
-            sqlite.text,
-            r#"SELECT "select" FROM "s"."Order Items" WHERE "id" = ?1 AND "a""b" = ?2"#
-        );
-        assert!(
-            matches!(sqlite.params.as_slice(), [Param::Text(a), Param::Text(b)] if a == "7" && b == "x")
-        );
-        let pg = current_sql(Dialect::Postgres, &edit);
-        assert_eq!(
-            pg.text,
-            r#"SELECT "select"::text FROM "s"."Order Items" WHERE "id"::text = $1 AND "a""b"::text = $2"#
-        );
     }
 }
