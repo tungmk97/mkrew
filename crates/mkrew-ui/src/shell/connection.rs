@@ -598,7 +598,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |shell, cx| {
+                // An update stops the daemon on its way out: starting one now would start the
+                // old version under the new app (ADR 0071).
                 if shell.connect_gen == generation
+                    && !shell.updating
                     && matches!(
                         shell.status,
                         Status::Failed(_) | Status::Unreachable { .. } | Status::Disconnected

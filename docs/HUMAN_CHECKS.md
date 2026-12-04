@@ -21,6 +21,12 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-04 update leaves no old daemon (ADR 0125)
+
+- [ ] **In-app update on a Mac with a running agent:** the new window connects without "client speaks protocol ..."; the agent resumes in its conversation. Try it twice, once with Files edits left unsaved (the old window asks before it quits).
+- [ ] **Old daemon left running:** with an older Mkrew's daemon running (`mk daemon status` shows its protocol), open the newer app: it connects within ~10 s and `mk daemon status` shows the new protocol. The other way round (newer daemon, older app) the old window shows the message and leaves the daemon running.
+- [ ] **Why it happened:** if it shows up again, send the lines with `hello refused` and `daemon starting` from `<data>/logs/daemon*.log` around the update time.
+
 ### To verify - 2026-12-03 Database pane (ADR 0123, plan docs/superpowers/plans/2026-12-02-db-pane.md)
 
 Screenshots: docs/screenshots/db-pane-*-dark.png and -light.png (browse, filters, failed, error, edit, cell-editor, cell-menu, conflict, execute, dialog, picker).

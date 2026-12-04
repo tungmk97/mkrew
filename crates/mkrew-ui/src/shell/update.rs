@@ -178,8 +178,7 @@ impl Shell {
             shell.apply_update(again_kind, again_file, window, cx);
         });
         if self.ask_unsaved(again, window, cx) {
-            self.updating = false;
-            cx.notify();
+            self.end_update(cx);
             return;
         }
         self.updating = true;
@@ -219,9 +218,19 @@ impl Shell {
     }
 
     fn update_failed(&mut self, error: &anyhow::Error, cx: &mut Context<'_, Self>) {
-        self.updating = false;
+        self.end_update(cx);
         self.start_machines();
         self.toast_error(format!("Update failed: {error:#}"), cx);
+    }
+
+    /// The app stays: connect again if the daemon went away meanwhile, since no retry runs
+    /// while `updating` (an update may have stopped the daemon).
+    fn end_update(&mut self, cx: &mut Context<'_, Self>) {
+        self.updating = false;
+        if self.connection.is_none() {
+            self.connect(cx);
+        }
+        cx.notify();
     }
 
     /// Palette "Global: Install mk command" (macOS app): links the (untranslocated) bundle's `mk`

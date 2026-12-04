@@ -710,7 +710,9 @@ double-width (`wide`) chars. Output frames sent after a snapshot continue from i
 snapshot scrolls `history` into the client terminal's scrollback before it draws the screen.
 
 Rules: on
-`protocol_version` mismatch the daemon replies `version_mismatch` and the UI asks to restart the daemon.
+`protocol_version` mismatch the daemon replies `version_mismatch` (its text names both versions).
+This computer's window then stops an older daemon (greeting it with its own version, then `daemon.stop`), waits for its lock and starts its own; a newer daemon is left running and the window shows the message (ADR 0125).
+While an in-app update installs, the window does not reconnect, so it never starts the old daemon again under the new app.
 
 v2 adds requests and events in §20; each milestone that changes the protocol bumps `PROTOCOL_VERSION`.
 

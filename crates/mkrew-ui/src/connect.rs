@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use mkrew_core::Paths;
 use mkrew_core::paths::{ENV_CONFIG_DIR, ENV_DATA_DIR, ENV_SOCKET};
-use mkrew_daemon::EXIT_ALREADY_RUNNING;
-use mkrew_protocol::Project;
+use mkrew_daemon::{EXIT_ALREADY_RUNNING, InstanceLock, LockError};
+use mkrew_protocol::{PROTOCOL_VERSION, Project};
 use ulid::Ulid;
 
 use crate::client::{Connection, Endpoint, OpenError};
@@ -139,8 +139,21 @@ impl Launcher for DaemonLauncher {
 /// The app's startup path: the daemon next to `mkrew` (or on `PATH`), default timeouts.
 pub fn connect(paths: &Paths) -> anyhow::Result<Connection> {
     let exe = mkrew_daemon::spawn::daemon_exe()?;
-    let mut launcher = DaemonLauncher::new(paths.clone(), exe);
-    let connected = connect_or_spawn(&mut launcher, TIMEOUT, POLL).with_context(|| {
+    connect_with(DaemonLauncher::new(paths.clone(), exe), paths)
+}
+
+/// [`connect`] with `launcher`. A daemon older than this UI (left running by an update, or by a
+/// new app put over a running one) refuses its `hello` and nothing else would ever replace it:
+/// it is stopped and `launcher`'s started; its agents resume there (SPEC §8). A newer daemon is
+/// left alone (this app is the old one).
+pub fn connect_with(mut launcher: DaemonLauncher, paths: &Paths) -> anyhow::Result<Connection> {
+    let mut connected = connect_or_spawn(&mut launcher, TIMEOUT, POLL);
+    if let Some(older) = connected.as_ref().err().and_then(older_daemon) {
+        tracing::info!(protocol = older, "an older daemon is running: stopping it");
+        connected =
+            stop_older(paths, older).and_then(|()| connect_or_spawn(&mut launcher, TIMEOUT, POLL));
+    }
+    let connected = connected.with_context(|| {
         format!(
             "connect to the Mkrew daemon; see the logs in {}",
             paths.logs_dir().display()
@@ -153,6 +166,39 @@ pub fn connect(paths: &Paths) -> anyhow::Result<Connection> {
         });
     }
     connected
+}
+
+/// The protocol of a daemon that refused `hello` for being older than this UI.
+fn older_daemon(error: &anyhow::Error) -> Option<u32> {
+    let Some(OpenError::Version { message }) = error.downcast_ref::<OpenError>() else {
+        return None;
+    };
+    // The daemon's words since protocol 1: "client speaks protocol A, daemon speaks B; ...".
+    let (_, after) = message.split_once("daemon speaks ")?;
+    let digits = after.split(|c: char| !c.is_ascii_digit()).next()?;
+    let speaks: u32 = digits.parse().ok()?;
+    (speaks < PROTOCOL_VERSION).then_some(speaks)
+}
+
+/// How long a stopping daemon gets to stop its sessions (`KILL_GRACE` and then some) and
+/// release its lock.
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Stops the daemon that speaks `protocol` and returns once it released its instance lock,
+/// so the next start never races the exiting daemon (like `mk daemon stop`).
+fn stop_older(paths: &Paths, protocol: u32) -> anyhow::Result<()> {
+    crate::client::stop_daemon(&paths.socket, protocol).context("stop the older daemon")?;
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while let Err(error) = InstanceLock::acquire(&paths.lock_file()) {
+        if !matches!(error, LockError::AlreadyRunning(_)) {
+            return Err(error.into());
+        }
+        if Instant::now() >= deadline {
+            bail!("the older daemon did not stop");
+        }
+        std::thread::sleep(POLL);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +286,30 @@ mod tests {
         let secs: Vec<u64> = (0..7).map(|n| backoff(n).as_secs()).collect();
         assert_eq!(secs, [1, 2, 5, 10, 30, 30, 30]);
         assert_eq!(backoff(u32::MAX).as_secs(), 30);
+    }
+
+    fn refused(message: &str) -> anyhow::Error {
+        OpenError::Version {
+            message: message.to_owned(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn only_an_older_daemon_is_replaced() {
+        let older = PROTOCOL_VERSION - 1;
+        let words = |daemon: u32| {
+            format!(
+                "client speaks protocol {PROTOCOL_VERSION}, daemon speaks {daemon}; restart the daemon"
+            )
+        };
+        assert_eq!(older_daemon(&refused(&words(older))), Some(older));
+        assert_eq!(older_daemon(&refused(&words(PROTOCOL_VERSION + 1))), None);
+        assert_eq!(older_daemon(&refused("something else")), None);
+        // Through `connect`'s context, as `connect_or_spawn` returns it.
+        let wrapped = Err::<(), _>(refused(&words(older))).context("connect");
+        assert_eq!(older_daemon(&wrapped.unwrap_err()), Some(older));
+        assert_eq!(older_daemon(&anyhow::anyhow!("daemon speaks 1")), None);
     }
 
     fn project(name: &str) -> Project {

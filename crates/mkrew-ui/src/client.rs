@@ -386,7 +386,7 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     ready: std::sync::mpsc::Sender<Opened>,
 ) {
     let mut decoder = FrameDecoder::new();
-    let hello = match greet(&mut rx, &mut tx, &mut decoder).await {
+    let hello = match greet(&mut rx, &mut tx, &mut decoder, PROTOCOL_VERSION).await {
         Ok(hello) => hello,
         Err(mut error) => {
             if let Some((child, tail)) = program.as_mut()
@@ -433,14 +433,51 @@ async fn connect(socket: &str) -> io::Result<Stream> {
     Stream::connect(mkrew_daemon::ipc::name(socket)?).await
 }
 
+/// Stops the daemon on `socket` that speaks `protocol_version`: an older daemon refuses this
+/// UI's own `hello`. `hello` and `daemon.stop` have kept their wire form since protocol 1.
+/// Returns once the daemon accepted; it exits on its own after stopping its sessions.
+pub fn stop_daemon(socket: &str, protocol_version: u32) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let (mut rx, mut tx) = connect(socket).await?.split();
+        let mut decoder = FrameDecoder::new();
+        greet(&mut rx, &mut tx, &mut decoder, protocol_version).await?;
+        let id = HELLO_ID + 1;
+        let stop = Frame::Message(Message::Request {
+            id,
+            request: Request::DaemonStop,
+        });
+        tx.write_all(&encode(&stop)?).await?;
+        let mut buf = vec![0u8; READ_BUFFER];
+        loop {
+            // A greeted client gets every event: skip them.
+            while let Some(frame) = decoder.next_frame()? {
+                if let Frame::Message(Message::Response { id: got, outcome }) = frame
+                    && got == id
+                {
+                    return into_result::<()>(outcome);
+                }
+            }
+            let n = rx.read(&mut buf).await?;
+            if n == 0 {
+                bail!("the daemon closed the connection before it answered daemon.stop");
+            }
+            decoder.push(&buf[..n]);
+        }
+    })
+}
+
 async fn greet<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     rx: &mut R,
     tx: &mut W,
     decoder: &mut FrameDecoder,
+    protocol_version: u32,
 ) -> anyhow::Result<HelloResult> {
     let hello = Request::Hello(HelloParams {
         client: ClientKind::Ui,
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version,
     });
     let frame = Frame::Message(Message::Request {
         id: HELLO_ID,
