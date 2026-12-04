@@ -342,11 +342,12 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 `0017_session_plan.sql` adds `session.plan_path TEXT` (the linked plan `.md`: relative to the project folder with `/` when inside, else absolute; NULL = none; ADR 0039).
 `0021_project_jira_keys.sql` adds `project.jira_keys TEXT` (JSON array of Jira project keys, NULL = none; §20I, ADR 0066).
 `0022_viewed_files.sql` adds table `viewed_file(project_id, worktree_task_id, repo, list, path, hash, marked_at)`, one row per file the user marked as viewed in the Git tab (§12B, ADR 0065).
+`0024_db.sql` adds tables `db_connection(id, project_id, position, name, kind, path, host, port, database, user, ssl, read_only, secret, env_file, env_key)`, one row per database connection of a workspace (`kind` = `sqlite` or `postgres`, `secret` = `none`, `keyring`, `env_password` or `env_url`, `UNIQUE (project_id, name)`, never a password), and `db_pane(id, connection_id, tabs, active_tab, browse)`, the saved state of a database pane: the SQL tabs as JSON, the index of the tab in front, and the Browse table, filters and sort as JSON (§20N, ADR 0123).
 
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff or web pages (ADR 0108, 0111): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}` and `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL).
+Leaves are sessions, files, the diff, web pages or databases (ADR 0108, 0111, 0123): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required).
 A key (a session, a file's path with its `task`, the diff, a web page's `id`) appears at most once in a tab, and a file or the diff at most once per workspace; the same path in the project folder and in a worktree are two files.
 The daemon reads only the leaves with a `session` key (`cut`, `layout_sessions`) and keeps the others as they are; a leaf the UI cannot parse is dropped with a warning and the rest of the tab loads.
 
@@ -630,6 +631,18 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `fs.ignore` | `project_id`, `worktree_task_id?`, `path`, `is_dir` | `null` — appends `/path` (`/path/` for a folder) to the root `.gitignore`, creating it, keeping its line endings, not twice. `invalid_request` for a path outside the root or inside `.git` |
 | `fs.find` | `project_id`, `query`, `limit` | fuzzy file matches |
 | `fs.search` | `project_id`, `worktree_task_id?`, `query`, `regex?` (default false), `limit?` (default 200) | `{hits: SearchHit[], truncated}`; a `SearchHit` is `{path, line, preview, ranges: [[start, end]]}` (byte ranges in `preview`, at most 200 chars of the line, trimmed); text files up to 2 MiB under the root, smart case (case-insensitive unless the query has an upper-case letter), `invalid_request` for an invalid regex; runs beside the read loop, and a newer `fs.search` on the same connection stops an older one, which answers `invalid_state` |
+| `db.list` | `project_id?` (none = every workspace) | `DbConnection[]` by workspace then position, each with `has_password`; a secret is never returned (ADR 0123) |
+| `db.save` | `connection`, `password?` | the saved `DbConnection`; `password` only with `secret = keyring` and a typed password, stored in the OS keyring under `mkrew` / `db/<id>`; `already_exists` for a name taken in the workspace, `invalid_request` for a config the daemon rejects (a PostgreSQL connection without a host or user, unless `env_url`) |
+| `db.remove` | `id` | `null` - deletes the connection, its keyring entry and its pane states; `not_found` for an unknown id |
+| `db.test` | `connection`, `password?` | `null` or the error; connects with the dialog's values without saving (a draft with `secret = keyring` and no typed password uses the stored password); runs beside the read loop |
+| `db.tables` | `pane`, `connection` | `DbTable[]`: tables and views with their columns (type, key, foreign key), `editable` and `rowid`; opens the pane's engine on first use; runs beside the read loop |
+| `db.page` | `pane`, `connection`, `table`, `offset`, `limit` (at most 500), `filters`, `global`, `sort` | `DbPage {columns, rows, total?, truncated}`; `total` is `null` when the count passed 2 s; a page past 30 s is `timeout`; runs beside the read loop |
+| `db.query` | `pane`, `connection`, `sql` | `DbQueryReply {statements}`: per statement its line, text, milliseconds and `rows` (at most 10,000, `truncated`), `affected` or `error`; one 8 MiB budget per reply; no timeout; runs beside the read loop |
+| `db.cancel` | `pane` | `null` - stops the running request of the pane and every request already waiting for it; the stopped ones answer `invalid_state` ("cancelled") |
+| `db.write` | `pane`, `connection`, `edits` | `written`, or `conflict {index, current?}` after rolling every edit back; one transaction, each cell checked against the loaded value; runs beside the read loop |
+| `db.pane` | `pane` | the saved `DbPaneState` (the default when none) |
+| `db.pane_save` | `pane`, `connection`, `state` | `null` |
+| `db.close` | `pane`, `forget?` | `null` - closes the pane's engine; `forget` also deletes its saved state |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
 | `git.diff` | `project_id`, `path`, `mode`, `staged?` (working mode: index side), `commit?`, `since?` (base mode, as in `git.status`) | `binary`, `too_large`, `added`/`removed`, `hunks[]` (`old/new_start/lines`, `header`, `lines[]` with `kind`, `text`, `old_line?`/`new_line?`, `no_newline`, `crlf`) |
 | `git.viewed` | the params of `git.status` | `ViewedFile[]` (`path`, `staged`): the files of that list (`working` / `base` / the `since` checkpoint) whose viewed mark still stands (ADR 0065). Re-hashes the marked files through the diff cache and deletes marks whose diff text changed |
@@ -730,6 +743,8 @@ Protocol 61 (ADR 0107): requests `tsp.snapshot` and `tsp.event`, event `tsp.upda
 Protocol 62 (ADR 0111): a tab layout's leaves can be browser panes (`{"web": "<url>", "id": "<ulid>"}`); an older UI would drop the leaf and write the layout back without it.
 
 Protocol 65 (ADR 0122): request `fs.read_bytes`.
+
+Protocol 66 (ADR 0123): `db.*` requests; a layout leaf can be a database pane.
 
 Protocol 41: `session.move` and `Session.position`.
 
@@ -945,11 +960,11 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     Only the drag space moves the window, so a click on a tab never does.
     A tab shows a status icon, pane icons (see Terminals below), 📌 when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
   - **`+` row** (ADR 0108): the button is a `+`.
-    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [▾]`.
+    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [▾]`.
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
-    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N) and `▾`.
+    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N) and `▾`.
     A click on an agent, shell or note item opens a new tab right after the active one; a drag starts the same thing as a leaf at the drop edge of a pane (see Drops below) or a new tab on the tab area.
-    `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Empty tab; each row opens a new tab; it is not draggable.
+    `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Empty tab; each row opens a new tab; it is not draggable.
     Keyboard: Tab reaches `+`, ← / → move between the items, Enter picks, Esc collapses.
     While a session starts the row shows the starting spinner (loading dots) instead.
     Every item is a `Look::Icon` button with a focus ring.
@@ -1737,6 +1752,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Panes | New browser pane (split right, empty, address field focused; global, also while a page has the keyboard; not offered where the browser is unavailable, §20M) | Alt+Shift+B |
 | Browser pane | Focus the address field (selects all; Esc gives the keyboard back to the page) | Ctrl+L |
 | Browser pane | Back, Forward, Reload, Open in system browser | command palette only |
+| Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
 | Terminal | Copy / paste | Ctrl+Shift+C (or Ctrl+C while text is selected) / Ctrl+V or Ctrl+Shift+V |
 | Terminal / Editor / Docs | Find in scrollback / in the opened file / filter the Docs list | Ctrl+Shift+F |
 | Terminal | Page up / down | Shift+PgUp / Shift+PgDn |
@@ -1792,6 +1808,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | New shell tab / new agent tab / rename tab / close tab | ⌘T / ⇧⌘A / ⇧⌘R / ⇧⌘W |
 | Split right / split down / split with agent / split with shell | ⌘D / ⇧⌘D / ⌥⌘A / ⌥⌘S |
 | New browser pane / focus address (browser pane) | ⌥⌘B / ⌘L |
+| Database pane: write changes / execute / execute current statement / filter | ⌘S / ⌘↩ / ⌥⌘↩ / ⌘F |
 | Layouts 1-5 / equalize panes | ⌥⌘1-5 / ⌥⌘0 |
 | Focus pane ← → ↑ ↓ / resize pane | ⌥⌘ arrows / ⌥⇧⌘ arrows |
 | Zoom pane / close pane / rename pane | ⇧⌘M / ⇧⌘X / ⌥⌘R |
@@ -1998,6 +2015,9 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - Docs preview (ADR 0021, 0117, 0119): body 15 px, line height 1.65, headings 32/22/17/15/15/15 px with no rule (h2 `space::XXL` above, h3 `space::XL`, h4 `space::L`), code 13 px at 1.6, block gap 16, a centered column of at most 720 px (ADR 0083); paragraph and list text `text_muted` in dark themes and `text` in light, bold `text`, headings and bullets `accent`. A drawn Mermaid diagram shows "Expand" at
   its bottom-right on hover: a dialog of 90% of the window shows it as wide as fits, up to 2x
   its natural size (a tall one scrolls); Esc or Close closes it.
+- Database pane (ADR 0123): colors, spacing and radius from the tokens above; a grid row is `DB_ROW_HEIGHT` (26 px), the row-number gutter `DB_GUTTER_WIDTH`, a cell pads `DB_CELL_PAD`, a column is `DB_COLUMN_MIN_CHARS` to `DB_COLUMN_MAX_CHARS` characters wide; the table picker is `DB_PICKER_WIDTH`, "Filter in any column" `DB_SEARCH_WIDTH`, "Go to row" `DB_GOTO_WIDTH`, the pane's password field `DB_PASSWORD_WIDTH`, the dialog's port field `DB_PORT_WIDTH`, the SQL editor at least `DB_EDITOR_MIN_HEIGHT` and the log strip at most `DB_LOG_MAX_HEIGHT` tall; a filter waits `DB_FILTER_DELAY` (200 ms) and the pane state saves after `DB_SAVE_DELAY` (1 s).
+  Every grid cell, text and number, is drawn in the mono font at body size; cells are a selection surface with no hover color (mkrew-ui-design rule 11).
+  The dark `syntax_keyword` is `0xB69CF8` (SQL keywords, and the Files editor).
 - Terminal font defaults: JetBrains Mono → Cascadia Code → Cascadia Mono → Consolas (Windows),
   JetBrains Mono → SF Mono → Menlo
   (macOS), JetBrains Mono → DejaVu Sans Mono (Linux): the first installed one, 13 px;
@@ -3239,3 +3259,57 @@ Windows and macOS show the page with the OS web view; Linux and machines without
    A `localhost` page is the UI machine's localhost, not a remote daemon's.
 8. **Not done.**
    Picture in picture cards, agents reading or driving the page, an element picker, screenshots into the composer, a browser on Linux, port forwarding of a remote machine, back / forward history across a restart, a setting that sends links to the system browser, find in page, bookmarks, a tab strip inside the pane and a download panel.
+
+### §20N Database pane (outside the milestones, ADR 0123)
+
+A database connection as a fifth kind of pane, next to sessions, files, the diff and web pages (§5, §10).
+Part 1 has two engines, SQLite and PostgreSQL; the daemon runs the drivers and the UI draws the pane.
+Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
+
+1. **Opening.**
+   Hovering `+` shows a database item after Browser (tooltip "New database pane"); the `▾` menu has a "Database" row.
+   A click opens a menu of the workspace's connections (kind icon, name, host or path) and "New connection…"; a connection opens a new tab (a split in a detached window), a drag splits at the drop edge.
+   With no connection saved, the click opens the connection dialog.
+   The palette has "Database: New connection…" and one "Database: Open <name>" per connection of the workspace, besides Write changes, Revert changes, Execute, Execute current statement, Stop, Filter in any column, Refresh, Show Browse and Show Execute.
+   The dialog has `SQLite · PostgreSQL`, a name, then a path with Browse… and Read-only (SQLite), or host, port (5432), database, user, password source, SSL and Read-only (PostgreSQL).
+   Password source is Password (not on Linux), From env var, Full URL from env var, or None; the user is required unless the source is the full URL.
+   "Test connection" shows its result on one line, "Save" stores the connection; a detached window's dialog opens in the Space window.
+   A tab chip shows the database icon and the connection name; the layout key is the pane's `id`.
+2. **The pane.**
+   Header: the database icon, the muted host or folder and the database name, a `Browse · Execute` control, Revert, "Write Changes · N" (disabled with nothing staged) and a `⋯` menu (Refresh schema, Edit connection, Disconnect).
+   Browse: a table / view picker, Refresh, Clear filters and "Filter in any column"; a grid with a row-number gutter, column names (sort cycles ascending, descending, off), one filter field per column, numbers right-aligned, `NULL` muted and italic, `<blob 1.2 KB>` for blobs; a footer with first, previous, next, last, `1 - 500 of 12,480` and "Go to row".
+   Execute: SQL tabs (`SQL 1`, `+`), an editor with SQL highlighting, Execute (Ctrl+Enter runs the selection or the whole text), Execute current statement (Ctrl+Alt+Enter, Cmd+Alt+Enter on macOS), Stop while a query runs, "Results · N rows" over a read-only grid, and a log strip with one line per statement and "Execution finished without errors." at the end.
+   The log of a failure starts with the error and names the line of the failing statement; a statement that was cut says "showing first 10,000 rows".
+   States: "Connecting to <name>…", a failure with Retry and Edit connection, "Enter the password for <name>." (keyring entry gone), "No tables in this database.", "Connection removed." with Close.
+   Layout, spacing and colors follow §14; the grid scrolls sideways with Shift+wheel and has no horizontal bar.
+3. **Data flow.**
+   One connection per pane, opened on the first request and closed with the pane; the next request after a drop opens it again.
+   Pages are 500 rows, ordered by the sort column then the key (or `rowid`); a filter waits 200 ms and a reply older than the newest request is dropped.
+   Filters: `abc` contains (case-insensitive), `=x`, `!=x`, `>x`, `<x`, `>=x`, `<=x`, `a~b` between, `NULL`, `!NULL`; `%` and `_` match literally; a value the database refuses shows its error in the grid.
+   PostgreSQL selects every column as text and casts back on write.
+   The count of a page shows `of many` when it takes more than 2 s (both engines); a PostgreSQL page and count run in a transaction with `SET LOCAL statement_timeout` (30 s and 2 s).
+   Execute splits the text into statements (quotes, comments and `$tag$` bodies are understood), runs them in order with autocommit and no timeout, and reads at most 10,000 rows per statement and 8 MiB per reply: a statement that got no rows from the budget says "rows not sent (reply size limit)".
+   At the row or byte cap PostgreSQL reads and discards the rest instead of cancelling.
+   Stop cancels the running request and every request already waiting for the connection, and the log says "Stopped." in a neutral color.
+   A cell is at most 16 KiB; a longer one arrives as a read-only `Long` cell.
+   A page or write refuses while an Execute transaction has written something (PostgreSQL 10 or newer: `txid_current_if_assigned()`); a transaction that has written nothing is ended by the page, so its snapshot, advisory locks and `SET LOCAL` values are lost.
+4. **Writing.**
+   Double-click or Enter opens the editor in a cell; it commits on blur (Enter too, Esc cancels); Tab and Shift+Tab commit and move right and left; a cleared number cell is NULL.
+   A staged cell has an accent tint and a mark; the cell menu has Set NULL and Revert cell.
+   A cell is read only, with a tooltip saying why, in a view, a table without a key, a blob or long cell, a multi-line text cell, a read-only connection, and a key column ("Key columns are read only"; SQLite `rowid` too).
+   Write Changes (Ctrl+S) sends every staged edit in one transaction; each `UPDATE` checks the loaded value (`IS NOT DISTINCT FROM`); one conflict rolls all back, the cell turns red with "Changed since loaded: now <value>" and two actions, "Reload row" and "Keep mine"; the page reloads after a write.
+   Revert drops every staged edit and asks first.
+   Closing a pane, a tab or a workspace with staged edits asks "Discard {n} unsaved changes?"; quitting the app loses them.
+   A read-only connection opens SQLite read-only and sets `default_transaction_read_only=on` for PostgreSQL.
+   PostgreSQL read-only guards against mistakes; a read-only database role enforces it.
+5. **Storage and secrets.**
+   Connections are rows of `db_connection` (migration 0024); `db_pane` keeps a pane's SQL tabs and Browse state, saved 1 s after typing and when a pane leaves or the app quits, and restored after a restart.
+   The daemon deletes `db_pane` rows no saved layout references at start and daily; removing a connection deletes its pane rows and keyring entry; archiving a workspace keeps them.
+   Secret sources: the OS keyring (service `mkrew`, user `db/<id>`; Windows Credential Manager and macOS Keychain, not Linux), a variable of the workspace env file (`env_password`), a whole URL in one (`env_url`), or none.
+   A secret is never in the store, the layout, `db.list`, a log, a toast or an error; an error shows `<scheme>://***` or `key=***` only.
+   SQLite opens without creating the file ("File not found: <path>") and waits 5 s on a lock.
+   SSL: `disable` never uses TLS; `prefer` tries TLS and retries once without it after a failed handshake; `require` never falls back and does not verify the certificate.
+   Connect times out after 10 s.
+   `mk web` refuses every `db.*` request.
+6. **Not done.**
+   MySQL and SQL Server, MongoDB, the Structure area and Pragmas, New Record, deleting rows, export to CSV or JSON, undo after Write, certificate verification (`verify-full`), a keyring on Linux, a horizontal scroll bar, saving staged edits across a quit.

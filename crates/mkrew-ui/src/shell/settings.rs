@@ -318,7 +318,7 @@ impl Shell {
                         .children(tabs.iter().map(|&tab| tab_item(tab)))
                 }));
         let find = search_box(
-            caret_field(
+            caret_field_bare(
                 "settings-find",
                 &dialog.find,
                 "Search",

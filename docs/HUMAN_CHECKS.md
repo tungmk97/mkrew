@@ -21,6 +21,28 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-03 Database pane (ADR 0123, plan docs/superpowers/plans/2026-12-02-db-pane.md)
+
+Screenshots: docs/screenshots/db-pane-*-dark.png and -light.png (browse, filters, failed, error, edit, cell-editor, cell-menu, conflict, execute, dialog, picker).
+
+- [ ] **A real PostgreSQL:** connect with SSL `require` to a hosted database and with `disable` to a local one; Browse a table of more than 100,000 rows (footer says `of many` if the count is slow); edit two cells and Write; an agent updates the same row before Write and the conflict shows with Keep mine and Reload row.
+- [ ] **`postgres_conforms`:** run `MKREW_TEST_PG_URL=postgres://... cargo test -p mkrew-daemon postgres_conforms` against a real server, once with `sslmode=require` and once with `sslmode=prefer`. The whole PostgreSQL path (catalog queries, TLS, timeouts, cancel) never ran against a server while it was built.
+- [ ] **`.env` connection:** a workspace whose `.env` has `DATABASE_URL`; the connection with "Full URL from env var" connects; the URL never appears in a toast or the log (`<data>/logs/daemon*.log`).
+- [ ] **Keyring (Windows):** save a password, restart Mkrew and the daemon, the pane connects without asking; list the credentials (Credential Manager shows `mkrew` / `db/<id>`); delete the connection and check the entry is gone.
+- [ ] **RAM:** daemon working set before opening a database pane, with three panes open (one PostgreSQL, two SQLite), and after closing them (Task Manager, details tab); write the three numbers here.
+- [ ] **Daemon size:** `cargo build -p mkrew-daemon --release` on master and on the branch, compare `target/release/mkrew-daemon.exe`; write the difference into ADR 0123 Consequences ("not measured (disk)" there now).
+- [ ] **Side by side with Tern:** header, Browse grid, filter row, Execute log in dark and light; spacing and colors are Mkrew's.
+- [ ] **Read-only reasons:** hover a cell of a view, a blob, a multi-line text, a cell of a read-only connection and a key column (`Key columns are read only`): each tooltip names its reason and the cell does not open.
+- [ ] **Discard asked:** open a cell editor, then close the tab, and again archive the workspace: both ask `Discard {n} unsaved changes?`; Cancel keeps the edit.
+- [ ] **Quit keeps SQL:** type in an Execute tab and quit within 1 s; the text is back after the restart. Staged cell edits are lost on quit (known).
+- [ ] **Dark tints:** a pending cell and a conflict cell in a dark theme: the tints are readable next to normal cells (retune the Task 11 tokens if not).
+- [ ] **Wide table:** a table wider than the pane scrolls sideways with Shift+wheel (there is no horizontal bar); at 800 px wide the footer keeps one row (the smoke sandbox cannot go below its minimum width).
+- [ ] **Connecting state:** open a pane right after `Database: Open`: the orbit and `Connecting to shop…` show for a moment (too short to capture on SQLite).
+- [ ] **Detached window:** `New connection…` and Save from a detached window: the dialog opens in the Space window and the new pane opens in the detached window or the Space window as expected (the primary window may stay in front).
+- [ ] **Dark Files editor:** the code keyword colour (`syntax_keyword` 0xB69CF8) reads well in the Files editor in dark, not only in Execute.
+- [ ] Rename the open `.db` file while the pane is up (Linux or macOS; Windows locks it): `Refresh schema` shows `Cannot connect` with `File not found`.
+- [ ] **macOS:** keyring (Keychain prompt), Cmd+S, Cmd+Enter, Cmd+Alt+Enter.
+
 ### To verify - 2026-12-03 Vietnamese input on macOS (ADR 0124)
 
 - [ ] **EVKey (Telex, Unicode) on a Mac:** in a terminal pane (shell and an agent), the composer and a find bar, `tieengs Vieetj` types `tiếng Việt`, `aa` types `â`, `dduowngf` types `đường`; Backspace after a word still erases one character.

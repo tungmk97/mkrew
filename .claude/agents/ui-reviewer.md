@@ -22,7 +22,7 @@ Check:
    A new `.on_click(` or `.on_mouse_down(` sits on a widget or on `.pressable(..)` plus `.on_press(..)`.
    A selected or picked row uses `pressable_unless`, never `enabled = false`.
    A widget plus `.pressable(..)` on one element is a BLOCKER (a second hover panics).
-   Exempt: resize grips, terminal surfaces, drop zones, the scrim, text fields, text-selection surfaces.
+   Exempt: resize grips, terminal surfaces, drop zones, the scrim, text fields, text-selection surfaces, data grid cells (a selection surface, no per-cell hover).
 
 Output (≤ 25 lines): `VERDICT: PASS | FIX_BLOCKERS`, then `BLOCKER/SHOULD/NIT: <file:line> <issue> → <fix>`.
 Do not edit files.

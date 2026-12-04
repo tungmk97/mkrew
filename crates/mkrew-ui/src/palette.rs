@@ -15,8 +15,8 @@ use std::time::Duration;
 use gpui::Keystroke;
 use mkrew_core::settings::FeatureSettings;
 use mkrew_protocol::{
-    Branch, Commit, FsFindParams, FsMatch, FsSearchParams, FsSearchResult, GitBranchesParams,
-    GitLogParams, Project, SearchHit, Session, SessionKind, SessionState, Task,
+    Branch, Commit, DbConnection, FsFindParams, FsMatch, FsSearchParams, FsSearchResult,
+    GitBranchesParams, GitLogParams, Project, SearchHit, Session, SessionKind, SessionState, Task,
 };
 use ulid::Ulid;
 
@@ -54,6 +54,8 @@ pub struct Context {
     pub web_pane: bool,
     /// Pages can show in Mkrew (`browser::available`).
     pub browser: bool,
+    /// A database pane is focused: its commands act on it.
+    pub db_pane: bool,
     /// A terminal pane had the keyboard (copy, paste, find… act on it).
     pub terminal: bool,
     /// The Git list's selected file can be discarded (unstaged or untracked).
@@ -520,6 +522,9 @@ pub enum Action {
     /// "Machine: Open <name>": the `usize`-th machine of the shell's list (see
     /// [`machine_entries`]).
     OpenMachine(usize),
+    /// "Database: Open <name>": a new pane on the `usize`-th connection of the shell's cache
+    /// (see [`db_entries`]).
+    DbOpen(usize),
     /// Files scope: open the file in the Files view (`@` insert mode types its path instead).
     OpenFile {
         path: String,
@@ -553,7 +558,8 @@ impl Action {
             | Action::Theme(_)
             | Action::NewAgentPane(_)
             | Action::RunCommand(..)
-            | Action::OpenMachine(_) => Scope::Commands,
+            | Action::OpenMachine(_)
+            | Action::DbOpen(_) => Scope::Commands,
             Action::GoTo(_) => Scope::Sessions,
             Action::OpenFile { .. } => Scope::Files,
             Action::OpenSearchHit { .. } => Scope::Search,
@@ -649,6 +655,16 @@ pub fn title(command: Command) -> String {
         Command::BrowserForward => "Browser: Forward".into(),
         Command::BrowserReload => "Browser: Reload".into(),
         Command::BrowserOpenExternal => "Browser: Open in system browser".into(),
+        Command::DbNewConnection => "Database: New connection…".into(),
+        Command::DbWrite => "Database: Write changes".into(),
+        Command::DbRevert => "Database: Revert changes".into(),
+        Command::DbExecute => "Database: Execute".into(),
+        Command::DbExecuteLine => "Database: Execute current statement".into(),
+        Command::DbStop => "Database: Stop".into(),
+        Command::DbFilter => "Database: Filter in any column".into(),
+        Command::DbRefresh => "Database: Refresh".into(),
+        Command::DbShowBrowse => "Database: Show Browse".into(),
+        Command::DbShowExecute => "Database: Show Execute".into(),
         Command::Layout(preset) => format!("Panes: Layout {}", preset.label()),
         Command::EqualizePanes => "Panes: Equalize pane sizes".into(),
         Command::Focus(d) => format!("Panes: Move focus {}", direction(d)),
@@ -804,6 +820,16 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::BrowserForward
         | Command::BrowserReload => context.web_pane && context.browser,
         Command::BrowserOpenExternal => context.web_pane,
+        Command::DbNewConnection => context.workspace,
+        Command::DbWrite
+        | Command::DbRevert
+        | Command::DbExecute
+        | Command::DbExecuteLine
+        | Command::DbStop
+        | Command::DbFilter
+        | Command::DbRefresh
+        | Command::DbShowBrowse
+        | Command::DbShowExecute => context.db_pane,
         Command::RenameTab
         | Command::CloseTab
         | Command::Focus(_)
@@ -994,6 +1020,31 @@ pub fn machine_entries(context: &Context, names: &[String]) -> Vec<Entry> {
             Entry::new(
                 Action::OpenMachine(index),
                 format!("Machine: Open {name}"),
+                "",
+            )
+        })
+        .collect()
+}
+
+/// "Database: Open <name>", one entry per connection of the active workspace. `connections` is
+/// the shell's cache of every workspace's; the `usize` is the entry's place there, resolved
+/// again when picked.
+pub fn db_entries(
+    context: &Context,
+    project: Option<Ulid>,
+    connections: &[DbConnection],
+) -> Vec<Entry> {
+    let Some(project) = project.filter(|_| context.workspace) else {
+        return Vec::new();
+    };
+    connections
+        .iter()
+        .enumerate()
+        .filter(|(_, connection)| connection.project_id == project)
+        .map(|(index, connection)| {
+            Entry::new(
+                Action::DbOpen(index),
+                format!("Database: Open {}", connection.name),
                 "",
             )
         })

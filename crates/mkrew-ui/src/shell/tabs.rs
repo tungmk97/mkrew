@@ -673,7 +673,8 @@ impl Shell {
         self.close_tabs(vec![(project_id, tab_id)], window, cx);
     }
 
-    /// `tab.close` for each (workspace, tab) of `tabs`. The daemon removes the sessions
+    /// `tab.close` for each (workspace, tab) of `tabs`. Files with unsaved text, then database
+    /// panes with unwritten edits, ask first. The daemon removes the sessions
     /// of their panes too (ADR 0041), so a running agent among them asks once first (also across
     /// workspaces); closing the last tab of a workspace leaves a fresh empty one.
     pub(crate) fn close_tabs(
@@ -697,6 +698,66 @@ impl Shell {
                 Box::new(move |shell, window, cx| shell.close_tabs(tabs, window, cx));
             return self.leave_documents(project_id, dirty, again, window, cx);
         }
+        // Database panes with unwritten edits ask once for all the tabs, after the documents.
+        // Discard goes straight to `close_tabs_confirmed`, so the question is not asked again.
+        self.commit_db_editors_in(&tabs, cx);
+        let pending = self.pending_db_edits_in(&tabs);
+        if pending > 0 {
+            return self.confirm_discard_db(
+                pending,
+                None,
+                |_| true,
+                // A tab that went while the question was open is skipped: the others close.
+                Box::new(move |shell, window, cx| {
+                    let alive: Vec<(Ulid, Ulid)> = (tabs.into_iter())
+                        .filter(|&(project, tab_id)| {
+                            (shell.tabs.get(&project)).is_some_and(|t| t.tab(tab_id).is_some())
+                        })
+                        .collect();
+                    if !alive.is_empty() {
+                        shell.close_tabs_confirmed(alive, window, cx);
+                    }
+                }),
+                window,
+                cx,
+            );
+        }
+        self.close_tabs_confirmed(tabs, window, cx);
+    }
+
+    /// Commits the open cell editors of the database panes of `tabs`, so their text counts as pending.
+    pub(crate) fn commit_db_editors_in(
+        &mut self,
+        tabs: &[(Ulid, Ulid)],
+        cx: &mut Context<'_, Self>,
+    ) {
+        let ids: Vec<Ulid> = tabs
+            .iter()
+            .filter_map(|&(project, tab_id)| self.tabs.get(&project)?.tab(tab_id))
+            .flat_map(|tab| db_ids(&tab.keys()))
+            .collect();
+        for id in ids {
+            self.commit_db_edit(id, cx);
+        }
+    }
+
+    /// Unwritten cell edits in the database panes of the tabs `tabs` (workspace, tab).
+    pub(crate) fn pending_db_edits_in(&self, tabs: &[(Ulid, Ulid)]) -> usize {
+        tabs.iter()
+            .filter_map(|&(project, tab_id)| self.tabs.get(&project)?.tab(tab_id))
+            .flat_map(|tab| db_ids(&tab.keys()))
+            .filter_map(|id| self.dbs.get(&id))
+            .map(|ui| ui.model.pending_count())
+            .sum()
+    }
+
+    /// The rest of [`Self::close_tabs`], once every question was answered.
+    fn close_tabs_confirmed(
+        &mut self,
+        tabs: Vec<(Ulid, Ulid)>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(connection) = self.connection.clone() else {
             return;
         };
@@ -810,6 +871,7 @@ impl Shell {
                 }
             }
             Some(PaneKey::Web(id)) => self.close_web_pane(id, window, cx),
+            Some(PaneKey::Db(id)) => self.close_db_pane(id, window, cx),
             None => {}
         }
     }

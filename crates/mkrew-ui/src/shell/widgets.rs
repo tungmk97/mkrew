@@ -972,16 +972,7 @@ pub(crate) fn search_box(
             theme::ICON_SIZE_SMALL,
             theme.text_subtle,
         ))
-        .child(
-            field
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .p_0()
-                .border_0()
-                .bg(gpui::transparent_black()),
-        )
+        .child(field.flex_1().min_w_0().h_full().flex().items_center())
         .children(trailing)
 }
 
@@ -1136,6 +1127,35 @@ pub(crate) fn caret_field_for(
         layout,
         on_caret,
     )
+}
+
+/// A [`caret_field`] without frame, fill or halo, for a box that draws them itself
+/// ([`search_box`]); `focused` only shows the caret.
+pub(crate) fn caret_field_bare(
+    id: &'static str,
+    input: &Input,
+    placeholder: &'static str,
+    focused: bool,
+    theme: &Theme,
+    cx: &Context<'_, Shell>,
+    on_caret: impl Fn(&mut Shell, Caret) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let (text, layout) = caret_text(
+        input.as_str(),
+        input.cursor(),
+        input.selection(),
+        placeholder,
+        focused,
+        theme,
+    );
+    let frame = div()
+        .id(id)
+        .relative()
+        .text_size(font_size::BODY)
+        .text_color(rgb(theme.text))
+        .cursor(CursorStyle::IBeam)
+        .child(text);
+    caret_mouse(frame, &cx.entity(), layout, on_caret)
 }
 
 /// A field's frame: `layer[0]` fill, 1 px `layer[1]` ring, `INPUT_HEIGHT` at least; while `focused`

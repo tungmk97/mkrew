@@ -527,7 +527,7 @@ impl Shell {
         let focused = self.jira_filter_focus.is_focused(window);
         let empty = Input::default();
         let filter = view.map_or(&empty, |v| &v.filter);
-        let field = caret_field(
+        let field = caret_field_bare(
             "jira-filter",
             filter,
             "Filter issues",

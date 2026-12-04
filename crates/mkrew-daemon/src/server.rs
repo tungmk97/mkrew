@@ -39,6 +39,7 @@ mod ai;
 mod attachment;
 mod clone;
 mod comment;
+mod db;
 mod doc;
 mod fanout;
 mod fs;
@@ -69,6 +70,8 @@ pub struct Daemon {
     shutdown: watch::Sender<bool>,
     /// Serializes run starts and restarts, so a command never runs twice.
     run_starting: tokio::sync::Mutex<()>,
+    /// Database panes' engines and the keyring (ADR 0123).
+    db: Arc<crate::db::DbHub>,
 }
 
 /// Where and to what `task.undo` resets (ADR 0005).
@@ -104,6 +107,9 @@ impl Daemon {
             started_at: now_ms(),
             shutdown: watch::channel(false).0,
             run_starting: tokio::sync::Mutex::new(()),
+            db: Arc::new(crate::db::DbHub::new(Arc::new(
+                crate::db::secret::KeyringStore,
+            ))),
         })
     }
 
@@ -182,8 +188,8 @@ impl Daemon {
     }
 
     /// The first request must be `hello`. Replies normally follow request order; `fs.search`
-    /// answers from its own task, so match replies by id. Once greeted, the
-    /// client also receives every event (`session.state`, `session.exited`, …).
+    /// and the long `db.*` requests answer from their own task, so match replies by id. Once
+    /// greeted, the client also receives every event (`session.state`, `session.exited`, …).
     ///
     /// The read loop is never cancelled (racing a pipe read against events in `select!`
     /// loses requests on Windows); replies and events reach the socket through one writer task.
@@ -235,6 +241,34 @@ impl Daemon {
                     });
                     continue;
                 }
+                // The long `db.*` requests also run beside the read loop: a slow query must
+                // not block the client's other requests, and `db.cancel` has to be read while
+                // it runs. The inner spawn turns a panic into an `internal` reply instead of
+                // a request that never answers.
+                let request = if conn.greeted {
+                    match self.db_job(request) {
+                        Ok(job) => {
+                            let out = out.clone();
+                            tokio::spawn(async move {
+                                let outcome = tokio::spawn(job).await.unwrap_or_else(|e| {
+                                    Outcome::error(
+                                        ErrorCode::Internal,
+                                        format!("db request failed: {e}"),
+                                    )
+                                });
+                                if let Ok(bytes) =
+                                    encode(&Frame::Message(Message::Response { id, outcome }))
+                                {
+                                    let _ = out.send(bytes.into()).await;
+                                }
+                            });
+                            continue;
+                        }
+                        Err(request) => request,
+                    }
+                } else {
+                    request
+                };
                 let (outcome, after) = self.handle(&mut conn, request).await;
                 if conn.greeted && forwarder.is_none() {
                     // Subscribed before the hello reply goes out: no event is missed.
@@ -476,6 +510,15 @@ impl Daemon {
             Request::FsList(params) => (self.fs_list(params).await, After::Continue),
             Request::FsRead(params) => (self.fs_read(params).await, After::Continue),
             Request::FsReadBytes(params) => (self.fs_read_bytes(params).await, After::Continue),
+            // `db.test`, `db.tables`, `db.page`, `db.query` and `db.write` are jobs served from
+            // `connection`; they never reach this match.
+            Request::DbList(params) => (self.db_list(params).await, After::Continue),
+            Request::DbSave(params) => (self.db_save(params).await, After::Continue),
+            Request::DbRemove(params) => (self.db_remove(params).await, After::Continue),
+            Request::DbCancel(params) => (self.db_cancel(params), After::Continue),
+            Request::DbPane(params) => (self.db_pane(params), After::Continue),
+            Request::DbPaneSave(params) => (self.db_pane_save(params), After::Continue),
+            Request::DbClose(params) => (self.db_close(params), After::Continue),
             Request::FsWrite(params) => (self.fs_write(params).await, After::Continue),
             Request::FsCreate(params) => (self.fs_create(params).await, After::Continue),
             Request::FsNewNote(params) => (self.fs_new_note(params).await, After::Continue),
@@ -1855,13 +1898,16 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
         Ok(value) => ok(&value),
         Err(e) => {
             let code = match e {
-                StoreError::DuplicateProject(_) => ErrorCode::AlreadyExists,
+                StoreError::DuplicateProject(_) | StoreError::DuplicateDbName(_) => {
+                    ErrorCode::AlreadyExists
+                }
                 StoreError::Path { .. } | StoreError::NotADirectory(_) => ErrorCode::InvalidRequest,
                 StoreError::SessionNotFound(_)
                 | StoreError::ProjectNotFound(_)
                 | StoreError::TabNotFound(_)
                 | StoreError::TaskNotFound(_)
                 | StoreError::CommentNotFound(_)
+                | StoreError::DbConnectionNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
                 StoreError::TaskHasLiveSession(_) => ErrorCode::InvalidState,
                 _ => {

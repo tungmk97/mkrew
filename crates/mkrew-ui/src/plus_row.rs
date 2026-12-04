@@ -15,6 +15,8 @@ pub enum NewKind {
     Note,
     /// A browser pane (ADR 0111).
     Browser,
+    /// A database pane (ADR 0123): a click picks a connection first.
+    Database,
 }
 
 /// One item after `+` in the row.
@@ -32,6 +34,8 @@ pub enum RowItem {
     },
     Note,
     Browser,
+    /// A database pane on one of the workspace's connections.
+    Database,
     /// `▾`: today's full menu.
     More,
 }
@@ -44,6 +48,7 @@ impl RowItem {
             RowItem::Shell { .. } => Some(NewKind::Shell),
             RowItem::Note => Some(NewKind::Note),
             RowItem::Browser => Some(NewKind::Browser),
+            RowItem::Database => Some(NewKind::Database),
             RowItem::More => None,
         }
     }
@@ -57,6 +62,7 @@ impl RowItem {
             RowItem::Shell { name: None } => format!("New shell {what}"),
             RowItem::Note => "New note".to_owned(),
             RowItem::Browser => "New browser".to_owned(),
+            RowItem::Database => "New database pane".to_owned(),
             RowItem::More => "More…".to_owned(),
         }
     }
@@ -70,7 +76,10 @@ impl RowItem {
             (RowItem::Shell { .. }, false) => Some(Command::SplitShell),
             (RowItem::Note, true) => Some(Command::NewNote),
             (RowItem::Browser, false) => Some(Command::SplitBrowser),
-            (RowItem::Note, false) | (RowItem::Browser, true) | (RowItem::More, _) => None,
+            (RowItem::Note, false)
+            | (RowItem::Browser, true)
+            | (RowItem::Database, _)
+            | (RowItem::More, _) => None,
         }
     }
 }
@@ -89,7 +98,7 @@ pub fn plus_row_items(
     main: bool,
     browser: bool,
 ) -> Vec<RowItem> {
-    let mut items = Vec::with_capacity(5);
+    let mut items = Vec::with_capacity(6);
     if let Some(agent) = default_agent {
         items.push(RowItem::Agent {
             id: agent.id.clone(),
@@ -104,6 +113,7 @@ pub fn plus_row_items(
     if browser {
         items.push(RowItem::Browser);
     }
+    items.push(RowItem::Database);
     if main {
         items.push(RowItem::More);
     }
@@ -211,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_lists_agent_shell_note_and_more() {
+    fn the_row_lists_agent_shell_note_database_and_more() {
         let claude = agent("claude", true);
         let items = plus_row_items(Some(&claude), Some("PowerShell"), true, false);
         assert_eq!(
@@ -226,6 +236,7 @@ mod tests {
                     name: Some("PowerShell".into())
                 },
                 RowItem::Note,
+                RowItem::Database,
                 RowItem::More,
             ]
         );
@@ -236,7 +247,12 @@ mod tests {
         let items = plus_row_items(None, None, true, false);
         assert_eq!(
             items,
-            [RowItem::Shell { name: None }, RowItem::Note, RowItem::More]
+            [
+                RowItem::Shell { name: None },
+                RowItem::Note,
+                RowItem::Database,
+                RowItem::More
+            ]
         );
     }
 
@@ -249,6 +265,7 @@ mod tests {
                 RowItem::Shell { name: None },
                 RowItem::Note,
                 RowItem::Browser,
+                RowItem::Database,
                 RowItem::More
             ]
         );
@@ -259,6 +276,26 @@ mod tests {
         assert_eq!(RowItem::Browser.command(false), Some(Command::SplitBrowser));
         // A detached window splits.
         assert!(plus_row_items(None, None, false, true).contains(&RowItem::Browser));
+    }
+
+    #[test]
+    fn the_database_item_is_listed_everywhere_and_starts_the_picker() {
+        for (main, browser) in [(true, true), (true, false), (false, true), (false, false)] {
+            let items = plus_row_items(None, None, main, browser);
+            assert!(items.contains(&RowItem::Database), "{main} {browser}");
+            // Right before `▾` when there is one, and after the browser item.
+            let at = items.iter().position(|i| *i == RowItem::Database).unwrap();
+            assert_eq!(items.get(at + 1).is_some(), main);
+            if browser {
+                assert_eq!(items[at - 1], RowItem::Browser);
+            }
+        }
+        assert_eq!(RowItem::Database.kind(), Some(NewKind::Database));
+        // The same words in a tab window and in a detached one: a pane either way.
+        assert_eq!(RowItem::Database.label(true), "New database pane");
+        assert_eq!(RowItem::Database.label(false), "New database pane");
+        assert_eq!(RowItem::Database.command(true), None);
+        assert_eq!(RowItem::Database.command(false), None);
     }
 
     #[test]

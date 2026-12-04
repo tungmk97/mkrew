@@ -447,6 +447,16 @@ impl Shell {
             | Command::BrowserForward
             | Command::BrowserReload
             | Command::BrowserOpenExternal => self.browser_command(command, window, cx),
+            Command::DbNewConnection
+            | Command::DbWrite
+            | Command::DbRevert
+            | Command::DbExecute
+            | Command::DbExecuteLine
+            | Command::DbStop
+            | Command::DbFilter
+            | Command::DbRefresh
+            | Command::DbShowBrowse
+            | Command::DbShowExecute => self.db_command(command, window, cx),
             Command::Layout(preset) => self.apply_layout(preset, window, cx),
             Command::EqualizePanes | Command::Resize(_) => {
                 let write = match command {

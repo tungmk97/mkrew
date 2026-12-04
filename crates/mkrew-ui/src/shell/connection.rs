@@ -172,8 +172,14 @@ impl Shell {
                     // The recording meter has its own faster redraw (`toggle_voice`).
                     let transcribing = matches!(shell.voice, voice::State::Transcribing);
                     let jira_busy = shell.jira.values().any(JiraView::busy);
-                    let due =
-                        board_due || shell.starting_pane.is_some() || transcribing || jira_busy;
+                    let db_busy = (shell.dbs.values()).any(|ui| {
+                        matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
+                    });
+                    let due = board_due
+                        || shell.starting_pane.is_some()
+                        || transcribing
+                        || jira_busy
+                        || db_busy;
                     if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
                         cx.notify();
                     } else {
@@ -432,6 +438,16 @@ impl Shell {
             browser_fallback_told: false,
             browser_to_focus: None,
             page_events,
+            dbs: HashMap::new(),
+            db_flushes: Vec::new(),
+            db_connections: None,
+            db_cell_menu: None,
+            db_menu: None,
+            db_picker: None,
+            db_dialog: None,
+            db_dialog_then: None,
+            db_dialog_scroll: ScrollHandle::new(),
+            db_dialog_drag: scrollbar::Drag::default(),
             doc_views: HashMap::new(),
             media: mkrew_ui::media::Cache::new(mkrew_ui::media::CACHE_BUDGET),
             media_panes: HashMap::new(),
@@ -843,6 +859,10 @@ impl Shell {
         self.attach_errors.clear();
         self.renaming = None;
         self.run_setup = None;
+        self.restart_db_panes();
+        self.db_picker = None;
+        self.db_dialog = None;
+        self.db_dialog_then = None;
         self.run_reveal = None;
         self.ports = Ports::default();
         self.plans = Plans::default();
@@ -977,12 +997,21 @@ impl Shell {
                         // daemon no longer lists cannot be saved anywhere.
                         if kept.is_some() {
                             shell.files.retain(|id, _| known(id));
+                            let dropped: Vec<Ulid> = (shell.dbs.iter())
+                                .filter(|(_, ui)| !known(&ui.project))
+                                .map(|(id, _)| *id)
+                                .collect();
+                            for id in dropped {
+                                shell.dbs.remove(&id);
+                                shell.send_db_close(id, false, cx);
+                            }
                             shell.documents.retain(|id, _| known(id));
                             shell.doc_views.retain(|(id, _), _| known(id));
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
                         }
                         shell.sync_attention(cx);
+                        shell.refresh_db_connections(window, cx);
                         shell.load_usage(window, cx);
                         shell.load_ports(window, cx);
                         shell.load_plans(window, cx);

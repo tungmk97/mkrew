@@ -97,8 +97,8 @@ pub fn normalize(commands: Vec<RunCommand>) -> Result<Vec<RunCommand>, RunError>
     Ok(checked)
 }
 
-/// A relative path that stays inside its base folder.
-fn inside(path: &str) -> bool {
+/// A relative path that stays inside its base folder (no root, drive prefix or `..`).
+pub fn inside(path: &str) -> bool {
     Path::new(path)
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))

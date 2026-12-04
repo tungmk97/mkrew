@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mkrew_protocol::{
-    CommentContext, CommentId, CommentStatus, DocComment, Project, RunCommand, Session,
-    SessionKind, SessionState, StateSource, Task, TaskStatus, TerminalTab, Turn, TurnFile,
+    CommentContext, CommentId, CommentStatus, DbConnection, DbKind, DbPaneState, DbSecret, DbSsl,
+    DbTarget, DocComment, Project, RunCommand, Session, SessionKind, SessionState, StateSource,
+    Task, TaskStatus, TerminalTab, Turn, TurnFile,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use ulid::Ulid;
@@ -38,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0021_project_jira_keys.sql"),
     include_str!("../migrations/0022_viewed_files.sql"),
     include_str!("../migrations/0023_project_position.sql"),
+    include_str!("../migrations/0024_db.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.
@@ -75,6 +77,10 @@ pub enum StoreError {
     CommentNotFound(CommentId),
     #[error("turn {n} of session {session_id} not found")]
     TurnNotFound { session_id: Ulid, n: u32 },
+    #[error("database connection {0} not found")]
+    DbConnectionNotFound(Ulid),
+    #[error("a database connection named {0:?} already exists in this workspace")]
+    DuplicateDbName(String),
 }
 
 impl StoreError {
@@ -1195,6 +1201,188 @@ impl Store {
         Ok(())
     }
 
+    /// Saved database connections of `project_id` (every project when `None`), by project, then
+    /// position (ADR 0123). `has_password` is always `false` here: the daemon asks the keyring.
+    pub fn db_connections(&self, project_id: Option<Ulid>) -> Result<Vec<DbConnection>> {
+        let sql = format!(
+            "SELECT {DB_CONNECTION_COLUMNS} FROM db_connection
+             WHERE ?1 IS NULL OR project_id = ?1
+             ORDER BY project_id, position, id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            [project_id.map(|id| id.to_string())],
+            RawDbConnection::from_row,
+        )?;
+        rows.map(|raw| raw?.into_connection()).collect()
+    }
+
+    /// One saved database connection; `DbConnectionNotFound` when absent.
+    pub fn db_connection(&self, id: Ulid) -> Result<DbConnection> {
+        let sql = format!("SELECT {DB_CONNECTION_COLUMNS} FROM db_connection WHERE id = ?1");
+        let raw = self
+            .conn
+            .query_row(&sql, [id.to_string()], RawDbConnection::from_row)
+            .optional()?;
+        raw.ok_or(StoreError::DbConnectionNotFound(id))?
+            .into_connection()
+    }
+
+    /// Inserts the connection (last in its project) or, when its id is known, updates every field
+    /// but the project and the position. Returns the stored row.
+    /// A name already used in the project is `DuplicateDbName`.
+    pub fn save_db_connection(&self, connection: &DbConnection) -> Result<DbConnection> {
+        self.get_project(connection.project_id)?;
+        let id = connection.id.to_string();
+        let project_id = connection.project_id.to_string();
+        let port = connection.port.map(i64::from);
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE db_connection
+                 SET name = ?2, kind = ?3, path = ?4, host = ?5, port = ?6, database = ?7,
+                     user = ?8, ssl = ?9, read_only = ?10, secret = ?11, env_file = ?12,
+                     env_key = ?13
+                 WHERE id = ?1",
+                params![
+                    id,
+                    connection.name,
+                    db_kind_str(connection.kind),
+                    connection.path,
+                    connection.host,
+                    port,
+                    connection.database,
+                    connection.user,
+                    db_ssl_str(connection.ssl),
+                    connection.read_only,
+                    db_secret_str(connection.secret),
+                    connection.env_file,
+                    connection.env_key
+                ],
+            )
+            .map_err(|e| db_name_taken(e, &connection.name))?;
+        if changed == 0 {
+            self.conn
+                .execute(
+                    "INSERT INTO db_connection
+                       (id, project_id, position, name, kind, path, host, port, database, user,
+                        ssl, read_only, secret, env_file, env_key)
+                     VALUES (?1, ?2,
+                             (SELECT COALESCE(MAX(position) + 1, 0) FROM db_connection WHERE project_id = ?2),
+                             ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        id,
+                        project_id,
+                        connection.name,
+                        db_kind_str(connection.kind),
+                        connection.path,
+                        connection.host,
+                        port,
+                        connection.database,
+                        connection.user,
+                        db_ssl_str(connection.ssl),
+                        connection.read_only,
+                        db_secret_str(connection.secret),
+                        connection.env_file,
+                        connection.env_key
+                    ],
+                )
+                .map_err(|e| db_name_taken(e, &connection.name))?;
+        }
+        self.db_connection(connection.id)
+    }
+
+    /// Deletes the connection and the saved state of its panes.
+    pub fn remove_db_connection(&self, id: Ulid) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM db_pane WHERE connection_id = ?1",
+            [id.to_string()],
+        )?;
+        let removed = tx.execute("DELETE FROM db_connection WHERE id = ?1", [id.to_string()])?;
+        if removed == 0 {
+            return Err(StoreError::DbConnectionNotFound(id));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The saved state of a database pane; `None` when it never saved one.
+    pub fn db_pane(&self, pane: Ulid) -> Result<Option<DbPaneState>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT tabs, active_tab, browse FROM db_pane WHERE id = ?1",
+                [pane.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(tabs, current, browse)| {
+            Ok(DbPaneState {
+                tabs: serde_json::from_str(&tabs).map_err(|_| corrupt("db_pane.tabs", tabs))?,
+                current: usize::try_from(current).unwrap_or(0),
+                browse: serde_json::from_str(&browse)
+                    .map_err(|_| corrupt("db_pane.browse", browse))?,
+            })
+        })
+        .transpose()
+    }
+
+    /// Saves (replaces) a pane's state; the connection must exist.
+    // The state is strings, numbers and enums: it always serializes.
+    #[allow(clippy::expect_used)]
+    pub fn save_db_pane(&self, target: DbTarget, state: &DbPaneState) -> Result<()> {
+        self.db_connection(target.connection)?;
+        let tabs = serde_json::to_string(&state.tabs).expect("tabs serialize");
+        let browse = serde_json::to_string(&state.browse).expect("browse state serializes");
+        self.conn.execute(
+            "INSERT INTO db_pane (id, connection_id, tabs, active_tab, browse)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET connection_id = excluded.connection_id,
+               tabs = excluded.tabs, active_tab = excluded.active_tab, browse = excluded.browse",
+            params![
+                target.pane.to_string(),
+                target.connection.to_string(),
+                tabs,
+                i64::try_from(state.current).unwrap_or(0),
+                browse
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a pane's saved state (none saved is fine).
+    pub fn remove_db_pane(&self, pane: Ulid) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM db_pane WHERE id = ?1", [pane.to_string()])?;
+        Ok(())
+    }
+
+    /// Deletes the saved state of every pane not in `keep` (the panes some saved layout still
+    /// shows); returns how many were deleted.
+    pub fn prune_db_panes(&self, keep: &std::collections::HashSet<Ulid>) -> Result<usize> {
+        let mut stmt = self.conn.prepare("SELECT id FROM db_pane")?;
+        let ids: Vec<String> = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut removed = 0;
+        for id in ids {
+            let shown = Ulid::from_string(&id).is_ok_and(|pane| keep.contains(&pane));
+            if !shown {
+                removed += self
+                    .conn
+                    .execute("DELETE FROM db_pane WHERE id = ?1", [id])?;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Review comments of a project, optionally of one file: thread roots and replies in the
     /// order they were written.
     pub fn list_comments(
@@ -1429,6 +1617,72 @@ fn parse_kind(s: String) -> Result<SessionKind> {
     }
 }
 
+fn db_kind_str(kind: DbKind) -> &'static str {
+    match kind {
+        DbKind::Sqlite => "sqlite",
+        DbKind::Postgres => "postgres",
+    }
+}
+
+fn parse_db_kind(s: String) -> Result<DbKind> {
+    match s.as_str() {
+        "sqlite" => Ok(DbKind::Sqlite),
+        "postgres" => Ok(DbKind::Postgres),
+        _ => Err(corrupt("db_connection.kind", s)),
+    }
+}
+
+fn db_ssl_str(ssl: DbSsl) -> &'static str {
+    match ssl {
+        DbSsl::Disable => "disable",
+        DbSsl::Prefer => "prefer",
+        DbSsl::Require => "require",
+    }
+}
+
+fn parse_db_ssl(s: String) -> Result<DbSsl> {
+    match s.as_str() {
+        "disable" => Ok(DbSsl::Disable),
+        "prefer" => Ok(DbSsl::Prefer),
+        "require" => Ok(DbSsl::Require),
+        _ => Err(corrupt("db_connection.ssl", s)),
+    }
+}
+
+fn db_secret_str(secret: DbSecret) -> &'static str {
+    match secret {
+        DbSecret::None => "none",
+        DbSecret::Keyring => "keyring",
+        DbSecret::EnvPassword => "env_password",
+        DbSecret::EnvUrl => "env_url",
+    }
+}
+
+fn parse_db_secret(s: String) -> Result<DbSecret> {
+    match s.as_str() {
+        "none" => Ok(DbSecret::None),
+        "keyring" => Ok(DbSecret::Keyring),
+        "env_password" => Ok(DbSecret::EnvPassword),
+        "env_url" => Ok(DbSecret::EnvUrl),
+        _ => Err(corrupt("db_connection.secret", s)),
+    }
+}
+
+/// A taken `(project_id, name)` is `DuplicateDbName`; any other failure stays a database error.
+fn db_name_taken(e: rusqlite::Error, name: &str) -> StoreError {
+    match e {
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            StoreError::DuplicateDbName(name.to_owned())
+        }
+        e => e.into(),
+    }
+}
+
+/// Columns of [`RawDbConnection::from_row`], in its order.
+const DB_CONNECTION_COLUMNS: &str = "id, project_id, name, kind, path, host, port, database, user, ssl, read_only, secret, env_file, env_key";
+
 fn state_str(state: SessionState) -> &'static str {
     match state {
         SessionState::Starting => "starting",
@@ -1538,6 +1792,71 @@ fn parse_ulid(column: &'static str, s: String) -> Result<Ulid> {
 
 fn corrupt(column: &'static str, value: String) -> StoreError {
     StoreError::Corrupt { column, value }
+}
+
+/// A `db_connection` row as SQLite stores it; converted outside the rusqlite callback.
+struct RawDbConnection {
+    id: String,
+    project_id: String,
+    name: String,
+    kind: String,
+    path: Option<String>,
+    host: Option<String>,
+    port: Option<i64>,
+    database: Option<String>,
+    user: Option<String>,
+    ssl: String,
+    read_only: bool,
+    secret: String,
+    env_file: Option<String>,
+    env_key: Option<String>,
+}
+
+impl RawDbConnection {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            project_id: row.get(1)?,
+            name: row.get(2)?,
+            kind: row.get(3)?,
+            path: row.get(4)?,
+            host: row.get(5)?,
+            port: row.get(6)?,
+            database: row.get(7)?,
+            user: row.get(8)?,
+            ssl: row.get(9)?,
+            read_only: row.get(10)?,
+            secret: row.get(11)?,
+            env_file: row.get(12)?,
+            env_key: row.get(13)?,
+        })
+    }
+
+    fn into_connection(self) -> Result<DbConnection> {
+        let port = self
+            .port
+            .map(|port| {
+                u16::try_from(port).map_err(|_| corrupt("db_connection.port", port.to_string()))
+            })
+            .transpose()?;
+        Ok(DbConnection {
+            id: parse_ulid("db_connection.id", self.id)?,
+            project_id: parse_ulid("db_connection.project_id", self.project_id)?,
+            name: self.name,
+            kind: parse_db_kind(self.kind)?,
+            path: self.path,
+            host: self.host,
+            port,
+            database: self.database,
+            user: self.user,
+            ssl: parse_db_ssl(self.ssl)?,
+            read_only: self.read_only,
+            secret: parse_db_secret(self.secret)?,
+            env_file: self.env_file,
+            env_key: self.env_key,
+            has_password: false,
+        })
+    }
 }
 
 /// Column values as SQLite stores them; converted to model types outside the rusqlite

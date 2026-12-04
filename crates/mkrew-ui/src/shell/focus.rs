@@ -26,6 +26,7 @@ impl Shell {
             || self.prompt_picker.is_some()
             || self.slash_picker.is_some()
             || self.run_setup.is_some()
+            || self.db_dialog.is_some()
             || self.settings_dialog.is_some()
             || self.open_ask.is_some()
             || self.split_picker.is_some()
@@ -133,6 +134,9 @@ impl Shell {
         self.fan_out = None;
         self.card_menu = None;
         self.git_menu = None;
+        self.db_menu = None;
+        self.db_cell_menu = None;
+        self.db_picker = None;
         self.menu_return = None;
         self.menu_selected = None;
         self.menu_swatch = 0;
@@ -332,6 +336,8 @@ impl Shell {
         self.prune_detached(cx);
         self.sync_documents(window, cx);
         self.sync_browsers(cx);
+        self.sync_dbs(window, cx);
+        self.start_db_loads(window, cx);
         let hosted = self.hosted_sessions();
         let here = self.host_of(window);
         let visible: Vec<Ulid> = hosted.iter().map(|&(_, session)| session).collect();
@@ -477,6 +483,14 @@ impl Shell {
             if !browser.address_focus.is_focused(window) {
                 window.focus(&browser.focus, cx);
             }
+            return;
+        }
+        // A database pane keeps the keyboard on its pane; the pane's `model.focus` says which
+        // of its fields the keys reach.
+        if let Some(PaneKey::Db(id)) = self.focused_key(window)
+            && let Some(ui) = self.dbs.get(&id)
+        {
+            window.focus(&ui.focus, cx);
             return;
         }
         // The Git keyboard: the panel's list, or the diff pane itself while the panel's Git

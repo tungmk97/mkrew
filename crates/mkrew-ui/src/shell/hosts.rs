@@ -221,6 +221,7 @@ impl Shell {
                     .and_then(|id| self.browsers.get(&id))
                     .map(|b| b.page.label())
             })
+            .or_else(|| db_label(tab).map(|id| self.db_title(id)))
             .or_else(|| session_label(tab, self.sidebar.sessions()))
             .unwrap_or(&tab.title);
         Some(format!("{label} - {name}"))
@@ -435,6 +436,8 @@ impl Shell {
     /// windows are asked to quit.
     pub(crate) fn save_before_exit(&mut self, cx: &mut Context<'_, Self>) {
         self.save_windows(cx);
+        self.flush_db_saves(cx);
+        self.close_dbs(cx);
         self.close_machines();
     }
 

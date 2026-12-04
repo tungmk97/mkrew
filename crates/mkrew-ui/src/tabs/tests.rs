@@ -1322,6 +1322,64 @@ fn a_tab_whose_focused_pane_is_a_browser_is_named_by_it() {
 }
 
 #[test]
+fn a_tab_whose_focused_pane_is_a_database_is_named_by_it() {
+    let project = Ulid::new();
+    let (a, db) = (Ulid::new(), Ulid::new());
+    let tree = json!({"split": "vertical", "ratio": 0.5, "children": [
+        {"session": a.to_string()},
+        {"db": Ulid::new().to_string(), "id": db.to_string()},
+    ]});
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![wire(project, "Terminal", 1.0, tree.clone())]);
+    // A session has the focus.
+    assert_eq!(db_label(tabs.active().unwrap()), None);
+    assert!(tabs.focus(&PaneKey::Db(db)));
+    let tab = tabs.active().unwrap();
+    assert_eq!(db_label(tab), Some(db));
+    assert_eq!(tab_icons(tab, &[]).pane, Some(PaneIcon::Db));
+    assert_eq!(web_label(tab), None, "a database pane is not a browser");
+    // A name the user gave wins.
+    let mut named = Tabs::new(project);
+    named.load(vec![wire(project, "Review", 1.0, tree)]);
+    assert!(named.focus(&PaneKey::Db(db)));
+    assert_eq!(db_label(named.active().unwrap()), None);
+}
+
+#[test]
+fn closing_a_database_pane_drops_its_key() {
+    let project = Ulid::new();
+    let (a, db) = (Ulid::new(), Ulid::new());
+    let tree = json!({"split": "vertical", "ratio": 0.5, "children": [
+        {"session": a.to_string()},
+        {"db": Ulid::new().to_string(), "id": db.to_string()},
+    ]});
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![wire(project, "Terminal", 1.0, tree)]);
+    assert!(tabs.tab_with(&PaneKey::Db(db)).is_some());
+    assert!(tabs.close_leaf(&PaneKey::Db(db)).is_some());
+    assert!(tabs.tab_with(&PaneKey::Db(db)).is_none());
+    assert!(tabs.tab_with(&k(a)).is_some(), "the session stays");
+}
+
+#[test]
+fn db_ids_picks_only_database_panes_of_a_tab() {
+    let project = Ulid::new();
+    let (a, db1, db2) = (Ulid::new(), Ulid::new(), Ulid::new());
+    let tree = json!({"split": "vertical", "ratio": 0.5, "children": [
+        {"session": a.to_string()},
+        {"split": "horizontal", "ratio": 0.5, "children": [
+            {"db": Ulid::new().to_string(), "id": db1.to_string()},
+            {"db": Ulid::new().to_string(), "id": db2.to_string()},
+        ]},
+    ]});
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![wire(project, "Terminal", 1.0, tree)]);
+    let keys = tabs.active().unwrap().keys();
+    assert_eq!(db_ids(&keys), [db1, db2]);
+    assert!(db_ids(&[k(a), PaneKey::Diff]).is_empty());
+}
+
+#[test]
 fn a_file_leaf_is_a_pane_but_not_a_session() {
     let project = Ulid::new();
     let a = Ulid::new();

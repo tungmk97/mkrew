@@ -48,6 +48,7 @@ impl Shell {
                                 .and_then(|id| self.browsers.get(&id))
                                 .map(|b| b.page.label())
                         })
+                        .or_else(|| db_label(tab).map(|id| self.db_title(id)))
                         .or_else(|| session_label(tab, self.sidebar.sessions()));
                     let item = DraggedItem {
                         list: ReorderList::Tabs(project_id, tab.pinned),
@@ -212,6 +213,7 @@ impl Shell {
                     .and_then(|id| self.browsers.get(&id))
                     .map(|b| b.page.label())
             })
+            .or_else(|| db_label(tab).map(|id| self.db_title(id)))
             .or_else(|| session_label(tab, self.sidebar.sessions()));
         // A double-click renames that pane while the tab keeps its default name, else the tab.
         let rename_pane = double_click_renames(tab, self.sidebar.sessions());
@@ -251,6 +253,9 @@ impl Shell {
                 icon_svg(Icon::FileDiff, theme::TAB_ICON_SIZE, color).into_any_element()
             }
             PaneIcon::Web => icon_svg(Icon::Globe, theme::TAB_ICON_SIZE, color).into_any_element(),
+            PaneIcon::Db => {
+                icon_svg(Icon::Database, theme::TAB_ICON_SIZE, color).into_any_element()
+            }
         });
         // A file of a task worktree names it: a project file and a worktree file look alike.
         let worktree = match tab.focused() {
@@ -679,6 +684,7 @@ impl Shell {
             PaneKey::Web(id) => {
                 self.render_web_pane(project_id, *id, is_focused, theme, window, cx)
             }
+            PaneKey::Db(id) => self.render_db_pane(project_id, *id, is_focused, theme, window, cx),
         };
         // Reading width caps the terminal grid (and the Chat list); a surface lays out its own
         // columns (`page_column`), so the cap would only narrow its scroll area.
@@ -711,6 +717,9 @@ impl Shell {
             )
             .when(matches!(key, PaneKey::Web(_)), |el| {
                 el.key_context(BROWSER_CONTEXT)
+            })
+            .when(matches!(key, PaneKey::Db(_)), |el| {
+                el.key_context(DB_CONTEXT)
             })
             .when_some(key_web_focus, |el, focus| el.track_focus(focus));
         let frame = self.pane_drop_target(frame, project_id, &key, cx);

@@ -91,13 +91,22 @@ pub(crate) fn register(cx: &mut App) {
     // Not deferred: the app is already quitting, a deferred job would never run. No window is
     // being dispatched here, so the direct update works.
     cx.on_app_quit(|cx| {
-        if let Some(shell) = cx
+        let flushes = cx
             .try_global::<ShellHandle>()
             .map(|handle| handle.0.clone())
-        {
-            shell.update(cx, |shell, cx| shell.save_before_exit(cx));
+            .map(|shell| {
+                shell.update(cx, |shell, cx| {
+                    shell.save_before_exit(cx);
+                    std::mem::take(&mut shell.db_flushes)
+                })
+            })
+            .unwrap_or_default();
+        // gpui waits (a short while) for this: the daemon answers the saves of the last second.
+        async move {
+            for flush in flushes {
+                flush.await;
+            }
         }
-        std::future::ready(())
     })
     .detach();
 }

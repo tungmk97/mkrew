@@ -109,6 +109,9 @@ impl Shell {
             overlays.extend(
                 (self.share_menu.as_ref()).map(|menu| self.render_share_menu(menu, theme, cx)),
             );
+            overlays.extend(
+                (self.db_picker.as_ref()).map(|picker| self.render_db_picker(picker, theme, cx)),
+            );
         }
         if self.palette_host == host {
             overlays.extend(
@@ -173,6 +176,7 @@ impl Shell {
                                 .and_then(|id| self.browsers.get(&id))
                                 .map(|b| b.page.label())
                         })
+                        .or_else(|| db_label(tab).map(|id| self.db_title(id)))
                         .or_else(|| session_label(tab, sessions))
                         .unwrap_or(&tab.title)
                         .to_owned()
