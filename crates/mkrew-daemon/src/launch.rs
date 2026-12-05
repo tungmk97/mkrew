@@ -39,10 +39,10 @@ pub fn command(profile: &AgentProfile) -> Result<CommandBuilder, LaunchError> {
         searched: lookup::SEARCHED,
     })?;
     let mut cmd = build(&resolved, &args_for(profile, cfg!(target_os = "macos")))?;
-    // An app opened from Finder has launchd's bare `PATH`: agents and shells get the login
-    // shell's, as in Terminal (macOS only; `None` elsewhere).
-    if let Some(path) = login_path::path() {
-        cmd.env("PATH", path);
+    // An app opened from Finder has launchd's bare environment: agents and shells get the
+    // login shell's (`PATH`, API keys, base URLs), as in Terminal (macOS only; empty elsewhere).
+    for (key, value) in login_path::vars() {
+        cmd.env(key, value);
     }
     for (key, value) in &profile.env {
         cmd.env(key, value);
