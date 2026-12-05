@@ -847,6 +847,8 @@ struct Shell {
     pub(crate) media_hover_tick: u64,
     /// The card of that row, once its delay passed (drawn by the shell beside the tree).
     pub(crate) media_card: Option<shell::media_card::MediaCard>,
+    /// What the card shows of a hovered Markdown or HTML row (its start, read on hover).
+    pub(crate) text_card: Option<shell::media_card::TextCard>,
     /// The Files view of every workspace it was shown for.
     files: HashMap<Ulid, FilesView>,
     /// Focused while the right panel's tree has the keyboard, so arrow keys move its cursor.

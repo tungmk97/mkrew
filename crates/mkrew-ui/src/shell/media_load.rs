@@ -44,7 +44,7 @@ impl Shell {
     }
 
     /// The media drawn now: the media leaves of the visible tabs, the floating preview and
-    /// the hovered tree row (its card).
+    /// the hovered tree row (its card) when it is media (a text card reads on its own).
     pub(crate) fn media_shown(&self) -> Vec<media::Key> {
         let mut shown: Vec<_> = (self.visible_files().into_iter())
             .filter(|(_, file, md)| media::shows_media(&file.path, *md))
@@ -53,7 +53,7 @@ impl Shell {
         shown.extend(
             (self.floating.as_ref()).map(|floating| (floating.project_id, floating.file.clone())),
         );
-        shown.extend(self.media_hover_shown());
+        shown.extend((self.media_hover_shown()).filter(|(_, file)| Kind::of(&file.path).is_some()));
         shown
     }
 
@@ -77,7 +77,7 @@ impl Shell {
         }
     }
 
-    fn bytes_params(key: &media::Key, (offset, len): (u64, u32)) -> FsReadBytesParams {
+    pub(crate) fn bytes_params(key: &media::Key, (offset, len): (u64, u32)) -> FsReadBytesParams {
         FsReadBytesParams {
             project_id: key.0,
             worktree_task_id: key.1.task,

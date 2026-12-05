@@ -280,9 +280,8 @@ impl Shell {
         }
     }
 
-    /// A web link clicked in `window` (spec 4.1): `http(s)` loads in the shown tab's browser
-    /// pane, or a new one right of `from` (else the focused pane), or a new tab; anything else,
-    /// and every link where pages cannot show, goes to the system.
+    /// A web link clicked in `window` (spec 4.1): `http(s)` loads in a browser pane
+    /// ([`Self::open_page`]); anything else goes to the system.
     pub(crate) fn open_web(
         &mut self,
         url: String,
@@ -293,6 +292,40 @@ impl Shell {
         if !is_web(&url) {
             return cx.open_url(&url);
         }
+        self.open_page(url, from, window, cx);
+    }
+
+    /// "Open in browser" on an HTML row of the Files tree: the file's page in a browser pane.
+    /// macOS opens it in the default browser instead: a WKWebView reads local pages and their
+    /// files only through `loadFileURL`, which wry's `load_url` does not use.
+    /// ponytail: a custom protocol serving the folder would give macOS the pane too.
+    pub(crate) fn open_html_page(
+        &mut self,
+        project_id: Ulid,
+        target: Option<Ulid>,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(full) = self.target_file(project_id, target, path) else {
+            return;
+        };
+        if cfg!(target_os = "macos") {
+            return cx.open_with_system(&full);
+        }
+        let url = mkrew_ui::browser::file_url(&full.to_string_lossy());
+        self.open_page(url, None, window, cx);
+    }
+
+    /// `url` in the shown tab's browser pane, or a new one right of `from` (else the focused
+    /// pane), or a new tab; in the system browser where pages cannot show.
+    fn open_page(
+        &mut self,
+        url: String,
+        from: Option<PaneKey>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Err(reason) = mkrew_ui::browser::available() {
             if !self.browser_fallback_told {
                 self.browser_fallback_told = true;
@@ -320,7 +353,7 @@ impl Shell {
             }
             WebPlace::NewTab if !self.acts_here(project_id, window) => {
                 self.in_workspace(project_id, window, cx, move |shell, window, cx| {
-                    shell.open_web(url, None, window, cx);
+                    shell.open_page(url, None, window, cx);
                 });
             }
             WebPlace::NewTab => {

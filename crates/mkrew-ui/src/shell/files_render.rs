@@ -129,6 +129,8 @@ impl Shell {
                 let focused = self.files_focus.is_focused(window);
                 let host = self.space_host(window);
                 let media_card = (!self.preview_on(host)).then_some(host);
+                // A machine's files are on the other computer: no page of this one opens them.
+                let open_html = !self.target.is_machine();
                 let row_theme = theme.clone();
                 uniform_list(
                     "file-tree",
@@ -143,6 +145,7 @@ impl Shell {
                                     task,
                                     focused,
                                     media_card,
+                                    open_html,
                                 };
                                 file_row(project_id, row, &shown, &row_theme, cx)
                             })
@@ -262,9 +265,11 @@ pub(crate) struct FileRowState<'a> {
     pub(crate) task: Option<Ulid>,
     /// The tree has the keyboard (the cursor shows a focus ring).
     pub(crate) focused: bool,
-    /// A media row shows its hover card, carrying this tree's window (not while the floating
-    /// preview is open in it: the card would stand over or fight the preview).
+    /// A media, Markdown or HTML row shows its hover card, carrying this tree's window (not
+    /// while the floating preview is open in it: the card would stand over or fight the preview).
     pub(crate) media_card: Option<HostId>,
+    /// An HTML row offers "Open in browser" on hover (not in a machine window).
+    pub(crate) open_html: bool,
 }
 
 /// Payload of a file tree row dragged onto a pane (ADR 0081): its path relative to the
@@ -397,16 +402,38 @@ pub(crate) fn file_row(
         (false, false) => theme.text_subtle,
     };
     let marker = entry.marker.map(|marker| marker_look(marker, theme));
-    // Hovering a media file asks for its read and, after a delay, shows its card (the shell
-    // draws it beside the tree).
+    // Hovering a media, Markdown or HTML file asks for its read and, after a delay, shows its
+    // card (the shell draws it beside the tree).
+    let text = media::TextKind::of(&entry.path).filter(|_| !entry.is_dir);
     let media_key = (state.media_card)
-        .filter(|_| !entry.is_dir && media::Kind::of(&entry.path).is_some())
+        .filter(|_| !entry.is_dir && (media::Kind::of(&entry.path).is_some() || text.is_some()))
         .map(|host| {
             (
                 host,
                 (project_id, FileKey::new(entry.path.clone(), state.task)),
             )
         });
+    let row_id = SharedString::from(format!("file-{}", entry.path));
+    let open_html = (state.open_html && text == Some(media::TextKind::Html)).then(|| {
+        let (path, task) = (entry.path.clone(), state.task);
+        row_action(
+            SharedString::from(format!("file-browser-{}", entry.path)),
+            icon_svg(Icon::Globe, theme::ICON_SIZE_SMALL, theme.text_muted),
+            theme,
+        )
+        .opacity(opacity::HIDDEN)
+        .group_hover(row_id.clone(), |style| style.opacity(opacity::FULL))
+        .tooltip(tooltip(
+            theme,
+            mkrew_ui::os_text!("Open in Mkrew browser", "Open in your browser"),
+            "",
+        ))
+        .on_click(cx.listener(move |shell, _, window, cx| {
+            // Not a click on the row (which opens the source).
+            cx.stop_propagation();
+            shell.open_html_page(project_id, task, &path, window, cx);
+        }))
+    });
     let path = entry.path.clone();
     let style = PopupStyle::of(theme);
     let accent = theme.accent;
@@ -418,7 +445,8 @@ pub(crate) fn file_row(
         gpui::transparent_black()
     };
     div()
-        .id(SharedString::from(format!("file-{}", entry.path)))
+        .id(row_id.clone())
+        .group(row_id)
         .w_full()
         .h(theme::rems_px(theme::TREE_ROW_HEIGHT))
         .flex()
@@ -477,6 +505,7 @@ pub(crate) fn file_row(
                 .when(opened, |el| el.font_weight(FontWeight(weight::MEDIUM)))
                 .child(entry.name.clone()),
         )
+        .children(open_html)
         .children(marker.map(|(color, what)| {
             div()
                 .id(SharedString::from(format!("file-marker-{}", entry.path)))

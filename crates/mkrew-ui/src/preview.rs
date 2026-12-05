@@ -1364,6 +1364,11 @@ fn code_card(
         .child(body.p(px(space::M)))
 }
 
+/// Highlighted `code` in the monospaced font, not selectable (a Files hover card).
+pub fn code_view(code: &Code, theme: &Theme) -> gpui::Div {
+    code_lines(code, None, theme)
+}
+
 /// The highlighted lines of a code block, one selectable piece per line (long lines wrap).
 fn code_lines(code: &Code, pick: Option<&Pick>, theme: &Theme) -> gpui::Div {
     div()

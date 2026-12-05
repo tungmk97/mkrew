@@ -357,6 +357,9 @@ pub const TOOLTIP_MIN_HEIGHT: f32 = 24.0;
 pub const MEDIA_THUMB_SIZE: f32 = 240.0;
 /// The grey box of a hover card whose image is still being read.
 pub const MEDIA_THUMB_LOADING_HEIGHT: f32 = 180.0;
+/// The box of a Markdown or HTML file's hover card: its start, clipped to this height.
+pub const TEXT_CARD_WIDTH: f32 = 360.0;
+pub const TEXT_CARD_HEIGHT: f32 = 320.0;
 /// A hovered media row is read after this, and its card shows after `MEDIA_CARD_DELAY` (the
 /// delay of a tooltip).
 pub const MEDIA_HOVER_DELAY: Duration = Duration::from_millis(400);

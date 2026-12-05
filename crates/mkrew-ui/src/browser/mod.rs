@@ -95,6 +95,46 @@ pub fn new_window_target(url: &str) -> NewWindow {
     }
 }
 
+/// The `file://` URL of absolute `path` (`C:\a b\x.html`, `\\server\share\x.html` or
+/// `/home/x.html`): `\` as `/`, every byte but unreserved ones, `/` and `:` percent-encoded.
+pub fn file_url(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let (prefix, path) = match path.strip_prefix("//") {
+        // A UNC path: its server is the URL's host.
+        Some(unc) => ("file://", unc.to_owned()),
+        None if path.starts_with('/') => ("file://", path),
+        None => ("file:///", path),
+    };
+    let mut url = String::from(prefix);
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                url.push(char::from(byte));
+            }
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
+#[cfg(test)]
+mod file_url_tests {
+    use super::file_url;
+
+    #[test]
+    fn a_local_path_is_a_file_url() {
+        assert_eq!(
+            file_url(r"C:\My Site\index#2.html"),
+            "file:///C:/My%20Site/index%232.html"
+        );
+        assert_eq!(file_url(r"\\nas\share\a.html"), "file://nas/share/a.html");
+        assert_eq!(
+            file_url("/home/me/thé.html"),
+            "file:///home/me/th%C3%A9.html"
+        );
+    }
+}
+
 #[cfg(test)]
 mod new_window_tests {
     use super::*;

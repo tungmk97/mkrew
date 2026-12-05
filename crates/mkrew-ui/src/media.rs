@@ -49,6 +49,45 @@ impl Kind {
     }
 }
 
+/// A text file whose hover card shows its start: Markdown rendered, HTML as its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextKind {
+    Markdown,
+    Html,
+}
+
+impl TextKind {
+    /// By extension, ASCII case-insensitive; `None` = no text card.
+    pub fn of(path: &str) -> Option<TextKind> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let (_, ext) = name.rsplit_once('.')?;
+        let is = |list: &[&str]| list.iter().any(|known| known.eq_ignore_ascii_case(ext));
+        if is(&["md", "markdown"]) {
+            Some(TextKind::Markdown)
+        } else if is(&["html", "htm"]) {
+            Some(TextKind::Html)
+        } else {
+            None
+        }
+    }
+}
+
+/// A text card reads only the file's start.
+pub const TEXT_CARD_BYTES: u32 = 16 * 1024;
+/// The Markdown blocks and HTML source lines a text card draws at most (it clips the rest).
+pub const TEXT_CARD_BLOCKS: usize = 12;
+pub const TEXT_CARD_LINES: usize = 40;
+
+/// The text of a file's first `bytes`; `whole` = the file ends there. A cut file ends at its
+/// last line break, so no half character or half line shows; invalid UTF-8 is replaced.
+pub fn text_head(bytes: &[u8], whole: bool) -> String {
+    let bytes = match bytes.iter().rposition(|b| *b == b'\n') {
+        Some(end) if !whole => &bytes[..end],
+        _ => bytes,
+    };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// Why a media file is not shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
@@ -694,6 +733,28 @@ pub fn shows_media(path: &str, md: Option<MdMode>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_cards_are_markdown_and_html_files() {
+        assert_eq!(TextKind::of("docs/README.MD"), Some(TextKind::Markdown));
+        assert_eq!(TextKind::of("a.markdown"), Some(TextKind::Markdown));
+        assert_eq!(TextKind::of("site/index.html"), Some(TextKind::Html));
+        assert_eq!(TextKind::of("old.HTM"), Some(TextKind::Html));
+        for path in ["a.mdx", "md", "html/a.rs", "a.png", "x.md/notes"] {
+            assert_eq!(TextKind::of(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_cut_text_head_ends_at_its_last_whole_line() {
+        // "é" is two bytes: the cut fell inside it.
+        let cut = "one\ntwo\nthré".as_bytes();
+        let cut = &cut[..cut.len() - 1];
+        assert_eq!(text_head(cut, false), "one\ntwo");
+        assert_eq!(text_head(b"one\ntwo", true), "one\ntwo");
+        // One long cut line keeps what it has.
+        assert_eq!(text_head(b"abc", false), "abc");
+    }
 
     #[test]
     fn only_formats_the_clipboard_cannot_hold_copy_as_png() {

@@ -454,6 +454,7 @@ impl Shell {
             media_hover: None,
             media_hover_tick: 0,
             media_card: None,
+            text_card: None,
             files: HashMap::new(),
             files_focus: cx.focus_handle(),
             docs_filter_focus: cx.focus_handle(),
