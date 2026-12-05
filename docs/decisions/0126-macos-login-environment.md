@@ -1,4 +1,4 @@
-# 0123 - Login shell environment for agents on macOS
+# 0126 - Login shell environment for agents on macOS
 
 - Date: 2026-12-05
 - Status: accepted (SPEC §20L, amends ADR 0100 item 7)

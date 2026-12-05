@@ -1,5 +1,5 @@
 //! The login shell's environment for an app started from Finder or the Dock (macOS, SPEC §20L,
-//! ADR 0100, ADR 0123). launchd gives such an app `/usr/bin:/bin:/usr/sbin:/sbin` and none of
+//! ADR 0100, ADR 0126). launchd gives such an app `/usr/bin:/bin:/usr/sbin:/sbin` and none of
 //! the variables a terminal has, so `claude`, `codex` and `zed` in `/opt/homebrew/bin` or
 //! `~/.local/bin` are not found and an `ANTHROPIC_API_KEY` exported in `.zshrc` is missing. A
 //! terminal's environment is built by the login shell's `.zprofile` and `.zshrc`; asking that

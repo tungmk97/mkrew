@@ -3190,7 +3190,7 @@ macOS only unless a line says "every OS".
 7. **PATH.**
    The first program lookup asks the login shell (`$SHELL -l -i -c`, `/bin/zsh` if unset, 5 s limit) for its environment and puts its `PATH` before the process's own; the process environment is not changed.
    The `PATH` is handed explicitly to: agents and shells and the AI helper commands the daemon starts (`launch::command`), every `git` the daemon runs (found on it first, so a Homebrew git wins; its hooks, gpg, git-lfs and credential helpers get it), the `ssh` of a machine connection (a `ProxyCommand` naming a Homebrew tool works), and `zed`; `lookup::find` uses it for `zed`, `tailscale` and agent commands.
-   The agents, shells and AI helper commands the daemon starts get the whole login environment (ADR 0123), so a variable exported in `.zshrc` (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`) reaches an agent started from the + button as it does in a terminal; the profile's `env` and Mkrew's own variables win over it.
+   The agents, shells and AI helper commands the daemon starts get the whole login environment (ADR 0126), so a variable exported in `.zshrc` (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`) reaches an agent started from the + button as it does in a terminal; the profile's `env` and Mkrew's own variables win over it.
    Other programs the UI starts by name (`open`, `ssh` itself) live in `/usr/bin`; the daemon and `mk` are started by full path, and the daemon warms its own login `PATH` at start.
    The default shell is started as a login shell.
    If the shell fails or times out, the process's own `PATH` is used.
