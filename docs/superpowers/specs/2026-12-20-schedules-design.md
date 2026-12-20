@@ -60,7 +60,8 @@ CREATE TABLE schedule (
   grace_min     INTEGER NOT NULL DEFAULT 60,
   next_run_at   INTEGER,                    -- NULL = no further run (once done, or disabled)
   created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
+  updated_at    INTEGER NOT NULL,
+  CHECK ((run_at IS NULL) <> (cron IS NULL))
 );
 CREATE TABLE schedule_run (
   id          TEXT PRIMARY KEY,             -- ULID
@@ -69,11 +70,12 @@ CREATE TABLE schedule_run (
   at          INTEGER NOT NULL,             -- when the daemon handled it
   status      TEXT NOT NULL,                -- started | missed | skipped_busy | failed
   manual      INTEGER NOT NULL DEFAULT 0,   -- Run now
-  session_id  TEXT REFERENCES session(id),
-  task_id     TEXT REFERENCES task(id),
+  session_id  TEXT,                         -- no REFERENCES: a session or task delete must not fail on a run row
+  task_id     TEXT,
   error       TEXT
 );
 CREATE INDEX schedule_run_schedule ON schedule_run(schedule_id, at);
+CREATE INDEX schedule_project ON schedule(project_id);
 ```
 
 Rules:
@@ -118,7 +120,10 @@ Firing:
 - `action = command`: spawn a shell session (`default_shell`, else the platform default) in the "Scheduled" tab and type the command plus Enter, as Run commands do.
 - New PTYs start at 120x30; an attaching UI resizes them.
 - Any error (unknown profile, no default agent, spawn failure, worktree failure) records a `failed` run with the message; the schedule keeps its next run.
-- Notifications: an OS notification "⏰ <name> started" on fire and "⏰ <name> failed: <error>" on failure, under the `[notify]` switches; the existing needs_input and done notifications cover the rest.
+- Notifications: an OS notification "⏰ <name> started" on fire and "⏰ <name> failed: <error>" on failure, gated by a new `[notify] schedules = true` key; the existing needs_input and done notifications cover the rest.
+  `Notice.session_id` becomes `Option<Ulid>`.
+  A failed run without a session shows a notice whose click does nothing.
+  Run now shows no notice.
 - Every change emits `schedule.changed { project_id }`.
 
 The daemon must run for schedules to fire.
@@ -138,7 +143,7 @@ Closing the UI does not stop it; after a reboot it starts with the app, or at lo
 | `schedule.runs { id, limit }` | `ScheduleRun[]`, newest first |
 
 `when` is `{"once": <unix ms>}` or `{"cron": "0 9 * * 1-5"}`.
-The daemon validates it (`invalid` error with the reason) and computes `next_run_at`.
+The daemon validates it (error code `invalid_request`, `ErrorCode::InvalidRequest`, with the reason) and computes `next_run_at`.
 Event: `schedule.changed { project_id }`.
 
 ## 7. CLI (§9)
@@ -157,9 +162,10 @@ mk schedule run <id>
 mk schedule runs <id> [--limit 20] [--json]
 ```
 
+- `--agent default` in `mk schedule edit` clears the agent (the project's default agent is used again).
 - `--at HH:MM` is the next occurrence of that time (today, else tomorrow).
 - `--every` with `--time` (default `09:00`; for `hourly` only its minute counts) and `--day` (weekly, default `mon`) becomes cron in the CLI.
-- `<project>` resolves like other commands (name, id or path; default `MKREW_SESSION_ID`'s project, else cwd's), so an agent can schedule work for its own workspace.
+- `<project>` resolves like other commands (name, id or path, and it also matches the project's folder path; default `MKREW_SESSION_ID`'s project, else cwd's), so an agent can schedule work for its own workspace.
 - `list` prints name, when, next run, last status and id; `run` prints the session or task id.
 
 ## 8. UI (§10)
@@ -171,7 +177,7 @@ The tab shows the shown workspace's schedules:
 - Header "Schedules" with **+ New**.
 - One row per schedule: enabled toggle, name, the `describe` line with agent (or `command`) and the relative next run, and a status dot with the last run (`started` success color, `missed` and `skipped_busy` warning, `failed` error).
 - Hovering a row shows **▶ Run now** and **⋯** (Edit, Delete with confirmation).
-- Clicking a row expands its 10 newest runs: time, status, `manual` mark, error text, and **Open** (focuses the session pane or the task card).
+- Clicking a row expands its 10 newest runs: time, status, `manual` mark, error text, and **Open** (focuses the run's session pane; task runs carry the session id too, so there is no separate task card jump).
 - Empty state: a line explaining schedules and a **New schedule** button.
 - The list refreshes on `schedule.changed`; relative times tick once a minute.
 
