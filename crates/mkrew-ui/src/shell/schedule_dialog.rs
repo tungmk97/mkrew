@@ -92,6 +92,7 @@ impl Shell {
     ) {
         if let Some(dialog) = self.schedule_dialog.as_mut() {
             change(dialog);
+            dialog.touched = true;
             dialog.error = None;
             dialog.refresh(status::now_ms(), &Local);
             cx.notify();
@@ -153,6 +154,7 @@ impl Shell {
             }
         }
         if dialog.input(focus).as_str() != before {
+            dialog.touched = true;
             dialog.error = None;
         }
         // Typing at the end of a long prompt stays in sight.
@@ -175,6 +177,8 @@ impl Shell {
         };
         // The foot already says why (Enter reaches here with the button disabled).
         if dialog.problem().is_some() {
+            dialog.touched = true;
+            cx.notify();
             return;
         }
         // The time may have passed since the last change.
@@ -602,30 +606,34 @@ impl Shell {
         );
         let editing = dialog.editing.is_some();
         let save = if editing { "Save" } else { "Create" };
-        let foot =
-            dialog_foot(theme)
-                // Why Create / Save is disabled; in the foot, so it never scrolls away.
-                .children(dialog.problem().map(|why| {
-                    dialog_hint(why.to_owned(), theme).text_color(rgb(theme.danger_text))
-                }))
-                .child(
-                    secondary_button("schedule-cancel", "Cancel", theme)
-                        .focusable_bordered(theme)
-                        .tooltip(tooltip(theme, "Discard changes", "Esc"))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.close_schedule_dialog(window, cx);
-                        })),
-                )
-                .child(if dialog.busy || dialog.problem().is_some() {
-                    disabled_button("schedule-save", save, theme, true)
-                } else {
-                    primary_button("schedule-save", save, Some("↵".to_owned()), theme)
-                        .focus_stop_filled(theme)
-                        .tooltip(tooltip(theme, save, mkrew_ui::os_text!("Ctrl+Enter", "⌘↩")))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.save_schedule_dialog(window, cx);
-                        }))
-                });
+        let foot = dialog_foot(theme)
+            // Why Create / Save is disabled; in the foot, so it never scrolls away.
+            .children(
+                dialog
+                    .problem()
+                    .filter(|_| dialog.touched || dialog.editing.is_some())
+                    .map(|why| {
+                        dialog_hint(why.to_owned(), theme).text_color(rgb(theme.danger_text))
+                    }),
+            )
+            .child(
+                secondary_button("schedule-cancel", "Cancel", theme)
+                    .focusable_bordered(theme)
+                    .tooltip(tooltip(theme, "Discard changes", "Esc"))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.close_schedule_dialog(window, cx);
+                    })),
+            )
+            .child(if dialog.busy || dialog.problem().is_some() {
+                disabled_button("schedule-save", save, theme, true)
+            } else {
+                primary_button("schedule-save", save, Some("↵".to_owned()), theme)
+                    .focus_stop_filled(theme)
+                    .tooltip(tooltip(theme, save, mkrew_ui::os_text!("Ctrl+Enter", "⌘↩")))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.save_schedule_dialog(window, cx);
+                    }))
+            });
         let project = (self.sidebar.projects().iter())
             .find(|p| p.id == dialog.project_id)
             .map(|p| p.name.clone());

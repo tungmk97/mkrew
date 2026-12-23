@@ -79,6 +79,8 @@ pub struct ScheduleDialog {
     /// A `schedule.create` or `schedule.update` is in flight.
     pub busy: bool,
     pub error: Option<String>,
+    /// The user changed something or tried to save: only then a new form says what is wrong.
+    pub touched: bool,
     name: Input,
     prompt: TextBox,
     command: Input,
@@ -117,6 +119,7 @@ impl ScheduleDialog {
             focus: Field::Name,
             busy: false,
             error: None,
+            touched: false,
             name: Input::default(),
             prompt: TextBox::default(),
             command: Input::default(),

@@ -31,7 +31,7 @@ Nothing on this branch was compiled, tested or screenshotted (C: was full); the 
 - [ ] **Dialog:** open it with **+**, the empty-state button and **Edit**; Create stays disabled with a bad date or cron and says why; the Repeat dropdown works with arrows, Enter and Esc; collapsing Advanced keeps a custom grace.
 - [ ] **Windows sleep:** a schedule 5 minutes ahead; sleep the laptop through it; wake within grace: it runs once; wake after grace: the row shows `missed`.
 - [ ] **macOS sleep:** the same two checks.
-- [ ] **Notifications (Windows and macOS):** the "⏰ <name>" started notification appears and a click opens the pane; a failed run (agent profile deleted) shows a failure notification; `[notify] schedules = false` silences both.
+- [ ] **Notifications (Windows and macOS):** the "⏰ <name>" started notification appears and a click opens the pane; a failed run (agent profile deleted) shows a failure notification; `[notify] schedules = false` silences both. On Windows, clicking a failure toast that has no session must not open PowerShell or anything else.
 - [ ] **Busy skip:** a schedule every 5 minutes whose agent stops on a permission question: later runs show `skipped_busy` and no second agent starts.
 
 ### To verify - 2026-12-04 update leaves no old daemon (ADR 0125)
