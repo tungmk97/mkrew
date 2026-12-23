@@ -672,6 +672,9 @@ impl Sidebar {
             | Event::AiGenerated(_)
             | Event::AgentLimits(_)
             | Event::TspUpdate(_)
+            | Event::MeetingUpdate(_)
+            | Event::MeetingStatus(_)
+            | Event::MeetingLevel(_)
             | Event::ProjectCloned(_) => Change::None,
         }
     }

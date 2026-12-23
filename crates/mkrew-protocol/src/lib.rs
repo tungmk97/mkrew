@@ -6,6 +6,7 @@
 pub mod db;
 pub mod files;
 pub mod frame;
+pub mod meeting;
 pub mod message;
 pub mod paint;
 pub mod schedule;
@@ -13,11 +14,12 @@ pub mod schedule;
 pub use db::*;
 pub use files::*;
 pub use frame::{Frame, FrameDecoder, KIND_JSON, KIND_OUTPUT, MAX_FRAME_LEN, encode};
+pub use meeting::*;
 pub use message::*;
 pub use schedule::*;
 
 /// Bumped on any incompatible change; `hello` with another value gets `version_mismatch`.
-pub const PROTOCOL_VERSION: u32 = 67;
+pub const PROTOCOL_VERSION: u32 = 68;
 
 /// Errors from encoding or decoding frames.
 #[derive(Debug, thiserror::Error)]

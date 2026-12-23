@@ -27,6 +27,11 @@ use crate::files::{
     GitDiscardParams, GitLogParams, GitRemoteParams, GitSetBaseParams, GitSetViewedParams,
     GitShowParams, GitStageParams, GitStatusParams, ProjectRef, WatchReleaseParams,
 };
+use crate::meeting::{
+    GlossaryRef, GlossarySaveParams, MeetingInfoParams, MeetingLevel, MeetingListParams,
+    MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingSetParams, MeetingStartParams,
+    MeetingStatus, MeetingUpdate,
+};
 use crate::schedule::{
     ScheduleChangedEvent, ScheduleCreateParams, ScheduleListParams, ScheduleRef,
     ScheduleRunsParams, ScheduleUpdateParams,
@@ -420,6 +425,41 @@ pub enum Request {
     /// the daemon checked its `ev` against the P1 list (spec 2026-11-23 sections 6.4 and 7.4).
     #[serde(rename = "tsp.event")]
     TspEvent(TspEventParams),
+    /// A workspace's meetings, newest first, without segments (spec 2026-12-23 section 11).
+    #[serde(rename = "meeting.list")]
+    MeetingList(MeetingListParams),
+    /// One [`MeetingDetail`].
+    #[serde(rename = "meeting.get")]
+    MeetingGet(MeetingRef),
+    /// The live meeting, if any ([`MeetingStatus`]).
+    #[serde(rename = "meeting.status")]
+    MeetingStatus,
+    /// [`AudioDevices`] of this computer and whether a key is stored.
+    #[serde(rename = "meeting.devices")]
+    MeetingDevices,
+    /// Loudness only: nothing is sent or saved. A lease of 10 s.
+    #[serde(rename = "meeting.probe")]
+    MeetingProbe(MeetingProbeParams),
+    #[serde(rename = "meeting.set_key")]
+    MeetingSetKey(MeetingSetKeyParams),
+    #[serde(rename = "meeting.test_key")]
+    MeetingTestKey,
+    /// Returns the new [`Meeting`]; `invalid_state` while another one is live.
+    #[serde(rename = "meeting.start")]
+    MeetingStart(MeetingStartParams),
+    #[serde(rename = "meeting.set")]
+    MeetingSet(MeetingSetParams),
+    /// Returns the ended [`Meeting`] once the last text arrived.
+    #[serde(rename = "meeting.stop")]
+    MeetingStop,
+    #[serde(rename = "meeting.update_info")]
+    MeetingUpdateInfo(MeetingInfoParams),
+    #[serde(rename = "meeting.remove")]
+    MeetingRemove(MeetingRef),
+    #[serde(rename = "glossary.get")]
+    GlossaryGet(GlossaryRef),
+    #[serde(rename = "glossary.save")]
+    GlossarySave(GlossarySaveParams),
 }
 
 impl Request {
@@ -440,6 +480,27 @@ impl Request {
                 | Request::DbPane(_)
                 | Request::DbPaneSave(_)
                 | Request::DbClose(_)
+        )
+    }
+
+    /// A `meeting.*` or `glossary.*` request. `mk web` refuses them.
+    pub fn is_meeting(&self) -> bool {
+        matches!(
+            self,
+            Request::MeetingList(_)
+                | Request::MeetingGet(_)
+                | Request::MeetingStatus
+                | Request::MeetingDevices
+                | Request::MeetingProbe(_)
+                | Request::MeetingSetKey(_)
+                | Request::MeetingTestKey
+                | Request::MeetingStart(_)
+                | Request::MeetingSet(_)
+                | Request::MeetingStop
+                | Request::MeetingUpdateInfo(_)
+                | Request::MeetingRemove(_)
+                | Request::GlossaryGet(_)
+                | Request::GlossarySave(_)
         )
     }
 }
@@ -590,6 +651,22 @@ pub enum Event {
     /// applies it in order and asks `tsp.snapshot` again when `seq` skips a number.
     #[serde(rename = "tsp.update")]
     TspUpdate(Box<TspUpdate>),
+    #[serde(rename = "meeting.update")]
+    MeetingUpdate(MeetingUpdate),
+    #[serde(rename = "meeting.status")]
+    MeetingStatus(MeetingStatus),
+    #[serde(rename = "meeting.level")]
+    MeetingLevel(MeetingLevel),
+}
+
+impl Event {
+    /// Meeting text and state, which `mk web` never forwards.
+    pub fn is_meeting(&self) -> bool {
+        matches!(
+            self,
+            Event::MeetingUpdate(_) | Event::MeetingStatus(_) | Event::MeetingLevel(_)
+        )
+    }
 }
 
 // ---- shared models (SPEC §5) ----
