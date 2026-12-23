@@ -124,6 +124,15 @@ impl Track {
         }
     }
 
+    pub fn started(&self) -> Instant {
+        self.started
+    }
+
+    /// Where the next block begins.
+    pub fn next_ms(&self) -> i64 {
+        self.next_ms
+    }
+
     /// The whole blocks up to `now`. Each follows the one before, except after a system sleep:
     /// then `at_ms` jumps to the present and the caller must start a new stream there.
     pub fn blocks(&mut self, now: Instant, mut fresh: &[f32]) -> Vec<Block> {
