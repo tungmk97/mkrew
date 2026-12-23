@@ -527,14 +527,20 @@ impl Shell {
                     .items_center()
                     .gap(px(space::S))
                     .px(px(space::L))
-                    .pb(px(space::S))
+                    .py(px(space::S))
+                    .bg(rgb(theme.warning_bg))
+                    .child(icon_svg(
+                        Icon::TriangleAlert,
+                        theme::ICON_SIZE_SMALL,
+                        theme.status_needs_input,
+                    ))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(font_size::META)
                             .text_color(rgb(theme.text))
-                            .child("⚠ Changed on disk: Reload · Keep mine"),
+                            .child("Changed on disk: Reload · Keep mine"),
                     )
                     .child(
                         button("file-reload", "Reload", theme, false)

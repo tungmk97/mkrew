@@ -55,7 +55,7 @@ pub(crate) fn board_column(
         .gap(px(space::S))
         .child(
             div()
-                .min_h(px(theme::BOARD_COLUMN_HEADER_HEIGHT))
+                .min_h(theme::rems_px(theme::BOARD_COLUMN_HEADER_HEIGHT))
                 .flex()
                 .items_center()
                 .gap(px(space::S))
@@ -67,12 +67,7 @@ pub(crate) fn board_column(
                         .text_color(rgb(theme.text))
                         .child(board::column_title(column.status)),
                 )
-                .child(
-                    div()
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.text_muted))
-                        .child(count.to_string()),
-                )
+                .child(count_chip(count, theme))
                 .children(new_task.map(|button| div().ml_auto().child(button))),
         )
         .child(

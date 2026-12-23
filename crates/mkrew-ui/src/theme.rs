@@ -344,7 +344,7 @@ pub const INSPECTOR_LABEL_WIDTH: f32 = 56.0;
 
 /// Min height of a board column header row: the Todo header's `New task` button at the
 /// default UI font size, so every column's cards start at the same height (ADR 0023).
-pub const BOARD_COLUMN_HEADER_HEIGHT: f32 = 28.0;
+pub const BOARD_COLUMN_HEADER_HEIGHT: f32 = CONTROL_HEIGHT;
 
 /// Width of a popover menu (`render_menu`'s default).
 pub const MENU_WIDTH: f32 = 240.0;

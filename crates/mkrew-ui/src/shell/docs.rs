@@ -595,42 +595,25 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        div()
-            .flex_none()
-            .flex()
-            .gap(px(space::XS))
-            .children(segments.into_iter().enumerate().map(|(index, segment)| {
-                let target = segment.mode;
-                let active = target == mode;
-                let fg = if active { theme.text } else { theme.text_muted };
-                let switch = switch.clone();
-                div()
-                    .id((id, index))
-                    .flex()
-                    .items_center()
-                    .px(px(space::S))
-                    .py(px(space::XS))
-                    .rounded(px(radius::SMALL))
-                    .text_size(font_size::BODY)
-                    .tooltip(tooltip(theme, segment.tip, segment.keys))
-                    .text_color(rgb(fg))
-                    .when(active, |el| {
-                        el.bg(rgb(theme.surface_raised))
-                            .font_weight(FontWeight(weight::MEDIUM))
-                    })
-                    .when(!active, |el| {
-                        el.pressable(Look::Chip, true, theme).on_press(
-                            true,
-                            cx.listener(move |shell, _, window, cx| {
-                                switch(shell, target, window, cx);
-                            }),
-                        )
-                    })
-                    .map(|el| match segment.icon {
-                        Some(icon) => el.child(icon_svg(icon, theme::ICON_SIZE, fg)),
-                        None => el.child(segment.label),
-                    })
-            }))
+        segmented(theme).children(segments.into_iter().enumerate().map(|(index, item)| {
+            let target = item.mode;
+            let active = target == mode;
+            let fg = if active { theme.text } else { theme.text_muted };
+            let switch = switch.clone();
+            segment((id, index), active, theme)
+                .px(px(space::S))
+                .tooltip(tooltip(theme, item.tip, item.keys))
+                .on_press(
+                    !active,
+                    cx.listener(move |shell, _, window, cx| {
+                        switch(shell, target, window, cx);
+                    }),
+                )
+                .map(|el| match item.icon {
+                    Some(icon) => el.child(icon_svg(icon, theme::ICON_SIZE, fg)),
+                    None => el.child(item.label),
+                })
+        }))
     }
 }
 
