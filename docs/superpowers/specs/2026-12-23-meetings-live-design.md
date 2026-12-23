@@ -132,7 +132,7 @@ flowchart LR
 | `mkrew-ui::meeting_view` | Pure pane model: list, setup, live and finished states, follow scroll, notes. |
 | `shell/meeting.rs` | Draws the pane and its dialogs. |
 
-`push_mono` in `mkrew-ui/src/voice.rs` moves to `mkrew-core`, so that both capture paths share it.
+The daemon mixes to mono while it resamples, so it does not share `push_mono` of `mkrew-ui/src/voice.rs`.
 The keyring code in `db/secret.rs` takes an account name instead of a connection id, so that both features share it; existing `db/<id>` entries keep their names.
 
 ### 6.1 Capture
@@ -142,6 +142,7 @@ The keyring code in `db/secret.rs` takes an account name instead of a connection
 - Audio is sent in blocks of about 100 ms.
 - Loopback delivers nothing while nothing plays.
   Gaps are filled with silence by the clock, which keeps the stream open and the timestamps right.
+- A pause of more than 30 s in the capture itself, such as a sleeping computer, is not filled: the transcript marks a gap and new streams start.
 - When a device disappears or the default changes, a "Windows default" source moves to the new default device.
   A source with a named device shows an error and a device picker instead.
 - Loopback captures every sound of that device, including music and notifications.
