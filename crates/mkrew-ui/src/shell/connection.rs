@@ -64,6 +64,7 @@ impl Shell {
                 if Shell::with_primary(&this, cx, |shell, window, cx| {
                     shell.page_event(id, event, window, cx)
                 })
+                .await
                 .is_none()
                 {
                     break;
@@ -79,7 +80,8 @@ impl Shell {
             while let Ok(event) = tray_events.recv().await {
                 let handled = Shell::with_primary(&this, cx, |shell, window, cx| {
                     shell.tray_event(event, window, cx)
-                });
+                })
+                .await;
                 if handled.is_none() {
                     return;
                 }
@@ -107,7 +109,8 @@ impl Shell {
                 while let Ok(mkrew_ui::launcher::Command::Quit) = commands_rx.recv().await {
                     let quit = Shell::with_primary(&this, cx, |shell, window, cx| {
                         shell.quit_ui(window, cx)
-                    });
+                    })
+                    .await;
                     if quit.is_none() {
                         return;
                     }
@@ -196,7 +199,8 @@ impl Shell {
                             shell.notify_session_panes(session, cx);
                         }
                     }
-                });
+                })
+                .await;
                 last = now;
                 if ticked.is_none() {
                     return;
@@ -215,7 +219,8 @@ impl Shell {
                         if shell.phone.due(Instant::now(), shell.phone_open) {
                             shell.poll_phone(window, cx);
                         }
-                    });
+                    })
+                    .await;
                     if ticked.is_none() {
                         return;
                     }
@@ -233,7 +238,8 @@ impl Shell {
                 loop {
                     let checked = Shell::with_primary(&this, cx, |shell, window, cx| {
                         shell.check_updates(false, window, cx)
-                    });
+                    })
+                    .await;
                     if checked.is_none() {
                         return;
                     }
@@ -724,7 +730,7 @@ impl Shell {
                     shell.poll_phone(window, cx);
                 }
                 true
-            });
+            }).await;
             if loaded != Some(true) {
                 return;
             }
@@ -743,7 +749,7 @@ impl Shell {
                 let started = Instant::now();
                 let fed = Shell::with_primary(&this, cx, |shell, window, cx| {
                     (shell.connect_gen == generation).then(|| shell.dispatch(batch, window, cx))
-                });
+                }).await;
                 match fed {
                     Some(Some(true)) => {
                         let painted = async {
@@ -793,7 +799,7 @@ impl Shell {
                 }
                 shell.schedule_reconnect(cx);
                 cx.notify();
-            });
+            }).await;
         })
         .detach();
     }
@@ -1107,7 +1113,8 @@ impl Shell {
                 if std::mem::take(&mut shell.refresh_again) {
                     shell.refresh(cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }

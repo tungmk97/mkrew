@@ -4,6 +4,7 @@ use crate::*;
 pub(crate) use mkrew_ui::pressable::{
     Look, PressStyle, Pressable, apply_press, press_style, press_style_on,
 };
+use mkrew_ui::window_mode::Cover;
 
 /// A filled control (primary button, switch): the fill stays, it dims on hover and press.
 fn filled_press(
@@ -537,6 +538,20 @@ pub(crate) fn kbd(text: String, theme: &Theme, on_accent: bool) -> gpui::Div {
 /// controls neither click nor hover.
 pub(crate) fn inert_layer() -> gpui::Div {
     div().absolute().inset_0().occlude()
+}
+
+/// [`inert_layer`], but over a window whose dialog is open in another one a press brings that
+/// window forward.
+pub(crate) fn cover_layer(cover: Cover, cx: &Context<'_, Shell>) -> gpui::Div {
+    inert_layer().when(cover == Cover::Raise, |el| {
+        el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|shell, _, window, cx| {
+                cx.stop_propagation();
+                shell.raise_modal(window, cx);
+            }),
+        )
+    })
 }
 
 /// One minimize / maximize / close button of the Windows title bar. `area` makes Windows treat

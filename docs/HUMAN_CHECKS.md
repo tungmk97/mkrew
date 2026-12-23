@@ -21,6 +21,16 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-23 input lock and UI log (branch fix/ui-input-lock)
+
+Written without a build or tests, at the user's request.
+
+- [ ] **First build:** `sh scripts/verify.sh` is green.
+- [ ] **Dialog in another window:** with two workspace windows, open Settings in A and minimize A. In B a click on the title bar or a tab, Ctrl+Shift+P and a right-click on a pane each bring A back with Settings; typing in B's terminal still works.
+- [ ] **Same with a detached window,** and with the palette open in A.
+- [ ] **One window:** the title bar stays inert under a dialog, Tab and Esc stay in it.
+- [ ] **UI log:** `%APPDATA%\mkrew\logs\ui.log` has "first frame" after a start; after a crash it ends with `panic:` and a backtrace.
+
 ### To verify - 2026-12-23 Schedules (ADR 0127, plan docs/superpowers/plans/2026-12-20-schedules.md)
 
 Nothing on this branch was compiled, tested or screenshotted (C: was full); the code was only reviewed by reading.

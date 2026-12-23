@@ -145,6 +145,7 @@ use mkrew_ui::worktree_target;
 use mkrew_ui::zed;
 use shell::window_mode::Then;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::writer::{BoxMakeWriter, MakeWriterExt as _};
 use ulid::Ulid;
 
 mod shell;
@@ -186,6 +187,33 @@ pub(crate) const CUSTOM_TITLE_BAR: bool = cfg!(any(target_os = "windows", target
 /// Only Windows draws ─ □ ✕ (macOS keeps its traffic lights).
 pub(crate) const DRAWN_CONTROLS: bool = cfg!(target_os = "windows");
 
+/// Logs to stderr and to `<data>/logs/ui.log` (a release build has no console), level from
+/// `MKREW_LOG` (default `info`). Panics are logged with a backtrace: one inside a window
+/// procedure ends the process, and this is its only trace.
+fn init_logging(paths: &Paths) {
+    let file = mkrew_ui::ui_log::open(&paths.logs_dir());
+    let (writer, failed) = match file {
+        Ok(file) => {
+            let both = std::io::stderr.and(std::sync::Mutex::new(file));
+            (BoxMakeWriter::new(both), None)
+        }
+        Err(error) => (BoxMakeWriter::new(std::io::stderr), Some(error)),
+    };
+    let filter = EnvFilter::try_from_env("MKREW_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .init();
+    if let Some(error) = failed {
+        tracing::warn!("no ui.log: {error}");
+    }
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!("panic: {info}\n{backtrace}");
+    }));
+}
+
 fn main() {
     // gpui-pre-windows 0.3.7 draws through a topmost DirectComposition visual
     // (directx_renderer.rs:1017), which covers child HWNDs such as the WebView2 page of a
@@ -207,11 +235,6 @@ fn main() {
         mkrew_ui::browser::DCOMP_SET_BY_MKREW.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let launched = Instant::now();
-    let filter = EnvFilter::try_from_env("MKREW_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
     let paths = match Paths::from_env() {
         Ok(paths) => paths,
         Err(error) => {
@@ -219,6 +242,7 @@ fn main() {
             std::process::exit(2);
         }
     };
+    init_logging(&paths);
     let (keymap, keymap_errors) = Keymap::load(&paths.keymap_file());
     for error in &keymap_errors {
         tracing::warn!("{error}; using the default for it");

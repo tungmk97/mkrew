@@ -1,6 +1,7 @@
 //! Window chrome: the main area, title bar, branch-less workspace switcher.
 
 use crate::*;
+use mkrew_ui::window_mode::Cover;
 
 impl Shell {
     pub(crate) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -295,9 +296,11 @@ impl Shell {
             .workspace_in(window)
             .filter(|_| main && self.shows_workspaces());
         let view = self.view(self.space_host(window));
-        // An open dialog keeps the mouse too: the bar's controls are inert, only the drag area
-        // and the window controls stay live (they never touch the app's state).
-        let modal = self.modal_open() || self.reconnecting();
+        // An open dialog keeps the mouse too: the bar's controls are inert (or, with the dialog
+        // in another window, bring that one forward), only the drag area and the window controls
+        // stay live (they never touch the app's state).
+        let cover = self.cover(host);
+        let covered = cover != Cover::Clear;
         // Never shrinks: the tab area gives way first.
         let mut left = div().flex_none().flex().items_center().gap(px(space::S));
         if main {
@@ -361,7 +364,7 @@ impl Shell {
             )))
             .bg(rgb(theme.pane_gap))
             .font_family(theme.ui_font_family.clone())
-            .child(left.when(modal, |el| el.relative().child(inert_layer())))
+            .child(left.when(covered, |el| el.relative().child(cover_layer(cover, cx))))
             // A rule sets the left group apart from the tabs (never a drag or press target,
             // the drag area stays its own sibling).
             .when(main && has_tabs, |el| el.child(title_rule(theme)))
@@ -374,7 +377,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .child(area)
-                    .when(modal, |el| el.relative().child(inert_layer()))
+                    .when(covered, |el| el.relative().child(cover_layer(cover, cx)))
             }))
             .child(drag);
         let controls = DRAWN_CONTROLS && !window.is_fullscreen();
@@ -460,7 +463,7 @@ impl Shell {
             .children(right);
         bar = bar
             .when(has_right, |el| el.child(title_rule(theme)))
-            .child(right.when(modal, |el| el.relative().child(inert_layer())));
+            .child(right.when(covered, |el| el.relative().child(cover_layer(cover, cx))));
         if controls {
             // No click handlers: Windows hit-tests these areas (`HTMINBUTTON` / `HTMAXBUTTON` /
             // `HTCLOSE`) and runs the action itself; `HTMAXBUTTON` also brings the Snap

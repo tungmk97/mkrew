@@ -2,6 +2,7 @@
 
 use crate::shell::media_pane::{MediaPane, MediaSlot};
 use crate::*;
+use mkrew_ui::window_mode::{self, Cover};
 
 impl Shell {
     /// Whether a modal dialog is open (it keeps the keyboard).
@@ -45,6 +46,40 @@ impl Shell {
         } else {
             self.picker_open().then_some(self.picker_host)
         }
+    }
+
+    /// The window that shows the open dialog, palette or picker; `None` with none open.
+    pub(crate) fn modal_window(&self) -> Option<HostId> {
+        if !self.modal_open() {
+            return None;
+        }
+        Some(if let Some(popup) = self.popup_host() {
+            popup
+        } else if self.split_picker.is_some() {
+            self.palette_host
+        } else if let Some(ask) = &self.open_ask {
+            ask.host
+        } else {
+            // Its first frame has not chosen yet: it will take the primary window.
+            self.modal_host.unwrap_or_else(|| self.primary_host())
+        })
+    }
+
+    /// Whether `host`'s controls work while a dialog is open or the connection is down.
+    pub(crate) fn cover(&self, host: HostId) -> Cover {
+        window_mode::cover(host, self.modal_window(), self.reconnecting())
+    }
+
+    /// Brings the window showing the open dialog forward when it is not `window`: input here
+    /// waits for that dialog, and nothing else in this window says so. `false` when there is no
+    /// such window.
+    pub(crate) fn raise_modal(&self, window: &Window, cx: &mut Context<'_, Self>) -> bool {
+        let here = self.host_of(window);
+        let Some(shown) = self.modal_window().filter(|shown| *shown != here) else {
+            return false;
+        };
+        self.in_window(shown, cx, |_, window, _| window.activate_window());
+        true
     }
 
     /// A picker or dialog is painted over the task dialog: its Prompt box takes no OS file
@@ -450,15 +485,18 @@ impl Shell {
         if window.has_active_prompt() {
             return;
         }
-        // A modal dialog keeps the keyboard until it closes; the history's replay pane takes it
-        // (copy, find, scrollback), its unbound keys bubble to the dialog.
-        if self.history.is_some()
+        // A modal dialog keeps the keyboard of its window until it closes (the other windows
+        // keep theirs); the history's replay pane takes it (copy, find, scrollback), its unbound
+        // keys bubble to the dialog.
+        let modal_here = self.modal_window() == Some(self.host_of(window));
+        if modal_here
+            && self.history.is_some()
             && let Some(pane) = &self.history_pane
         {
             pane.update(cx, |pane, cx| pane.focus(window, cx));
             return;
         }
-        if self.modal_open() {
+        if modal_here {
             window.focus(&self.dialog_focus, cx);
             return;
         }

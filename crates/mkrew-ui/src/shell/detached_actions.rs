@@ -370,6 +370,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // Another window shows a dialog: it comes forward instead of the key doing nothing.
+        if self.raise_modal(window, cx) {
+            return;
+        }
         if command == Command::OpenSettings {
             // The Space window's own guards: no Settings over another dialog or the palette
             // (the key goes on, as in the rest of this function), none while reconnecting.

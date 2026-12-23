@@ -121,6 +121,7 @@ pub mod tsp;
 pub mod tsp_picker;
 pub mod turn;
 pub mod turns_dialog;
+pub mod ui_log;
 pub mod undo_dialog;
 pub mod update;
 pub mod usage;

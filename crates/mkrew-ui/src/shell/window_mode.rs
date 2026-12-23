@@ -56,9 +56,39 @@ pub(crate) fn space_window_options(
     }
 }
 
+/// How long [`Shell::with_primary`] waits before it looks again at a busy app.
+const BUSY_RETRY: Duration = Duration::from_millis(8);
+
+/// Whether GPUI's `App` is borrowed: a Windows call made during an update or a paint can run a
+/// nested message loop, and that loop runs tasks. Touching an entity then panics ("RefCell
+/// already borrowed"), and a panic inside a window procedure ends the process.
+fn app_busy(cx: &mut gpui::AsyncApp) -> bool {
+    // No window has id 0: the update never runs, its error says why. Only `update_window`
+    // tries the borrow instead of panicking.
+    let none: gpui::AnyWindowHandle =
+        gpui::WindowHandle::<SpaceWindow>::new(gpui::WindowId::from(0)).into();
+    none.update(cx, |_, _, _| ())
+        .is_err_and(|error| error.is::<std::cell::BorrowMutError>())
+}
+
 impl Shell {
     /// Runs `f` in the primary Space window; `None` once no Space window is left.
-    pub(crate) fn with_primary<R>(
+    ///
+    /// Waits while GPUI is busy ([`app_busy`]): the loops built on this (the daemon's frames,
+    /// the status tick) must neither panic nor take a busy app for a closed window.
+    pub(crate) async fn with_primary<R>(
+        this: &gpui::WeakEntity<Shell>,
+        cx: &mut gpui::AsyncApp,
+        f: impl FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>) -> R,
+    ) -> Option<R> {
+        while app_busy(cx) {
+            cx.background_executor().timer(BUSY_RETRY).await;
+        }
+        Shell::primary_now(this, cx, f)
+    }
+
+    /// [`Self::with_primary`] without the wait: panics while GPUI is busy.
+    fn primary_now<R>(
         this: &gpui::WeakEntity<Shell>,
         cx: &mut gpui::AsyncApp,
         f: impl FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>) -> R,
@@ -86,7 +116,7 @@ impl Shell {
         if cx.window_handle().update(cx, |_, _, _| ()).is_ok() {
             return this.update_in(cx, f).ok();
         }
-        Shell::with_primary(this, cx, f)
+        Shell::primary_now(this, cx, f)
     }
 
     /// Opens a Space window showing `project`. Its `HostUi` exists at once, so `space_of`
