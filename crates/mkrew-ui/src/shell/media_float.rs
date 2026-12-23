@@ -47,6 +47,7 @@ impl Shell {
             });
         }
         if self.modal_open() {
+            self.raise_modal(window, cx);
             return;
         }
         self.close_menus();

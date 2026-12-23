@@ -45,3 +45,5 @@ The user also wants to switch back to one window at any time, and the one-window
 - About 250 places moved from `self.workspace` and `HostId::Main` to the host-aware forms (`workspace_in(window)`, `space_host(window)`, `in_workspace`).
 - A window is never narrower than `WINDOW_MIN_WIDTH`, so the "need you" chip always shows its full text; the tab area gives way first.
 - The taskbar badge, Alt+Tab entries and multi-screen restore can only be checked by hand (HUMAN_CHECKS "2026-11-25 Window modes").
+- Amended 2026-12-23: a dialog open in one window blocked the title bar and the shortcuts of every other window without a sign, which looked like a frozen app.
+  Those windows now keep the keyboard in their panes, and blocked input brings the dialog's window forward (`Shell::modal_window`, `raise_modal`).

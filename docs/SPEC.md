@@ -829,6 +829,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7.
 - **Shutdown:** `daemon.stop` asks every PTY to terminate, waits ≤ 5 s, then kills.
 - **Logging:** daily rotating files; level via `MKREW_LOG`. Panics are logged with backtrace.
+  The UI writes `<data>/logs/ui.log` the same way (moved to `ui.log.1` at a start that finds it above 1 MiB).
 - On Windows, start detached with no console window (`CREATE_NO_WINDOW | DETACHED_PROCESS`).
 
 ---
@@ -1282,6 +1283,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Closing the last Space window hides every window to the tray with `[ui] close_to_tray`, else Mkrew saves and quits; detached windows alone never keep the app running.
   A workspace that is removed or archived closes its window, except the last one, which shows the default workspace (the one with the newest live session), or the empty state with Add workspace when none is left.
   A palette or menu whose window closes closes with it; an open dialog moves to the Space window used last with what was typed.
+- **A dialog in another window:** one dialog is open at a time, in one window. The panes of the other windows keep working; a press on their title bar, a shortcut or a menu there brings the dialog's window forward (restored when minimized).
 - `[ui] panel_side` (`right` default, `left`; both modes) puts the Files / Session / Git panel on that side of the panes; its resize edge and the toggle icon follow; the palette "Panel: Move to the other side" switches it.
 - `<data>/windows.json` version 2 keeps the Space windows (`spaces`: workspace, bounds, maximized, full screen; the one used last at the end, which gets the keyboard at start) and the detached windows.
   Mode 1 opens its one window where the window used last was, showing the workspace it showed before modes existed (the one with the newest live session); mode 2 restores every entry whose workspace is listed, the one used last in front.

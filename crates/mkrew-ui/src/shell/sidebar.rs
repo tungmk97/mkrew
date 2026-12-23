@@ -1,6 +1,7 @@
 //! Sidebar (full and compact) and its footer.
 
 use crate::*;
+use mkrew_ui::window_mode::Cover;
 
 /// Payload of a drag of the sidebar's right edge (a resize, nothing is dropped).
 pub(crate) struct SidebarGrip;
@@ -989,7 +990,11 @@ impl Shell {
             .when(!compact, |el| el.child(div().flex_1()))
             .child(compact_toggle)
             // Behind a dialog the buttons do nothing, like the keys (`Shell::run`).
-            .when(self.modal_open(), |el| el.relative().child(inert_layer()))
+            // Only the single window of mode 1 has a sidebar: the primary one.
+            .map(|el| match self.cover(self.primary_host()) {
+                Cover::Clear => el,
+                cover => el.relative().child(cover_layer(cover, cx)),
+            })
     }
 
     /// Voice input (§20G): a steady dot while it records, the loading dots while it
