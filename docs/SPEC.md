@@ -1905,40 +1905,41 @@ The terminal is the hero; everything else steps back.
 **Design tokens** — all in `crates/mkrew-ui/src/theme.rs`. No hard-coded values in components.
 
 Restyle of 2026-10-24 (ADR 0074), retuned to Tern's grounds and tiers by ADR 0117; the sidebar session list and rail use these tokens too.
+The dark grounds were softened by ADR 0128.
 
 | Token | Dark | Light |
 | --- | --- | --- |
-| `bg` (content) | #0F0F12 | #FBFBFA |
-| `surface` (panel) | #161619 | #FFFFFF |
-| `surface-raised` | #232327 | #F4F4F2 |
-| `chrome` (fields on the bar) | #19191B | #E3E3E2 |
+| `bg` (content) | #151518 | #FBFBFA |
+| `surface` (panel) | #1B1B1F | #FFFFFF |
+| `surface-raised` | #27272B | #F4F4F2 |
+| `chrome` (fields on the bar) | #202022 | #E3E3E2 |
 | `sidebar` | `pane-gap` | `pane-gap` |
-| `card` (raised) | #161619 | #FFFFFF |
-| `hover` / `row-hover` (l1 over `bg`) | #202023 | #EDEEEE |
-| `well` | #17171A | #F4F4F2 |
-| `selected` | #232327 | #E7E7E7 |
-| `border` (l2) | #27272A | #E7E7E7 |
-| `control-border` (l3) | #333336 | #DBDCDD |
-| `divider` (l1) | #202023 | #EDEEEE |
-| `terminal-bg` | #0F0F12 | #FBFBFA |
-| `pane-gap` (the frame behind the panes, the sidebar and the title bar) | #050506 | #EFEFEC |
-| `tab-active` | #1E1E1F | #D6D6D4 |
+| `card` (raised) | #1B1B1F | #FFFFFF |
+| `hover` / `row-hover` (l1 over `bg`) | #252528 | #EDEEEE |
+| `well` | #1D1D20 | #F4F4F2 |
+| `selected` | #27272B | #E7E7E7 |
+| `border` (l2) | #2C2C2F | #E7E7E7 |
+| `control-border` (l3) | #38383B | #DBDCDD |
+| `divider` (l1) | #252528 | #EDEEEE |
+| `terminal-bg` | #151518 | #FBFBFA |
+| `pane-gap` (the frame behind the panes, the sidebar and the title bar) | #0B0B0D | #EFEFEC |
+| `tab-active` | #252526 | #D6D6D4 |
 | `text` (t1) | #EDEDED | #1B1C20 |
 | `text-dim` | #C7C7C7 | #383A40 |
 | `text-muted` (t2: names, labels, inactive tabs) | #A1A1A1 | #55575F |
-| `text-subtle` (t3: meta) | #8A8A92 | #6A6C74 |
+| `text-subtle` (t3: meta) | #92929A | #6A6C74 |
 | `text-disabled` | #707077 | #8F9198 |
 | `subtle` (t4: graphics, input placeholders, counts, line numbers) | #55555C | #B3B5BB |
 | `accent` | #8E8CF5 | #5452D0 |
 | `accent-text` | #C2C1FA | #4A48C4 |
-| `accent-bg` | #212132 | #E4E3F4 |
-| `selected-ring` / `pane-focus-stripe` | #4F4E84 | #A8A7E5 |
+| `accent-bg` | #262637 | #E4E3F4 |
+| `selected-ring` / `pane-focus-stripe` | #525187 | #A8A7E5 |
 | `on-accent` | #0F1013 | #FFFFFF |
 | `info` / `info-text` / `info-soft` | #6AA6F2 / #8DB9F5 / #93BCF6 | #2F6FC4 / #2A62AD / #2F6FC4 |
 | `teal` | #74D6C4 | #1A7F70 |
-| `folder` | #8A8A92 | #6A6C74 |
-| `warning-bg` / `success-bg` | #2D241B / #192923 | #EBE4D9 / #DDEAE2 |
-| `danger-bg` | #2E1E1F | #F3E1DE |
+| `folder` | #92929A | #6A6C74 |
+| `warning-bg` / `success-bg` | #322920 / #1E2E28 | #EBE4D9 / #DDEAE2 |
+| `danger-bg` | #342324 | #F3E1DE |
 | `danger-text` / `success-text` | #EF8F82 / #6FD39B | #B4382A / #1E6B3A |
 | `status-working` | #8E8CF5 | #5452D0 |
 | `status-needs-input` (attention) | #E4A452 | #8B570D |
@@ -1946,15 +1947,15 @@ Restyle of 2026-10-24 (ADR 0074), retuned to Tern's grounds and tiers by ADR 011
 | `status-exited` (danger) | #EF7B6C | #C2412F |
 | `status-idle` | #8A8A92 | #6A6C74 |
 | `git-modified` / `git-untracked` (light only) | unchanged | #8F5410 |
-| `diff-add-bg` / `diff-del-bg` | #1B2221 / #251D1F | #F0F6F3 / #FBF2F0 |
-| `diff-add-gutter` / `diff-del-gutter` | #202F29 / #352525 | #E0EDE6 / #F6E4E1 |
-| `diff-add-num` / `diff-del-num` | #418A63 / #A55950 | #529F75 / #CF6A5C |
-| `diff-add-word-bg` / `diff-del-word-bg` | #274436 / #4C2F2E | #C6DFD1 / #F0D0CB |
-| `hunk-bg` / `hunk-current-bg` | #1B1B23 / #21212D | #F7F7FD / #F0EFFB |
+| `diff-add-bg` / `diff-del-bg` | #1F2726 / #2A2224 | #F0F6F3 / #FBF2F0 |
+| `diff-add-gutter` / `diff-del-gutter` | #23342E / #3A292A | #E0EDE6 / #F6E4E1 |
+| `diff-add-num` / `diff-del-num` | #428C65 / #A75A52 | #529F75 / #CF6A5C |
+| `diff-add-word-bg` / `diff-del-word-bg` | #2B483B / #503332 | #C6DFD1 / #F0D0CB |
+| `hunk-bg` / `hunk-current-bg` | #202029 / #252532 | #F7F7FD / #F0EFFB |
 | `diff-add-text` / `diff-del-text` | #6FD39B / #EF8F82 | #1E6B3A / #A61B1B |
-| `diff-hunk-header` | #17171A | #F4F4F2 |
-| `code-bg` (sunken code) | #0C0C0D | #F8F8F6 |
-| `composer-fill` | #1D1D21 | #FFFFFF |
+| `diff-hunk-header` | #1D1D20 | #F4F4F2 |
+| `code-bg` (sunken code) | #111113 | #F8F8F6 |
+| `composer-fill` | #222226 | #FFFFFF |
 | `layer` l1 / l2 / l3 / l4 (ink at 7 / 10 / 15 / 24 % dark, 6 / 9 / 14 / 22 % light) | white | #181A2C |
 | `glass-hi` | white 5 % | white 100 % |
 | `qr-dark` | #101114 | #101114 |
@@ -1970,15 +1971,15 @@ Tern Dark / Tern Light (ADR 0117) are the table above with these overrides (ever
 | --- | --- | --- |
 | `accent` | #5A8CFF | #2F63F0 |
 | `accent-text` | #9DBCFF | #2448C4 |
-| `accent-bg` | #1A2133 | #DEE6F9 |
+| `accent-bg` | #1F2638 | #DEE6F9 |
 | `on-accent` | #08080A | #FFFFFF |
-| `selected-ring` | #354E89 | #95ADF5 |
+| `selected-ring` | #38518C | #95ADF5 |
 | `pane-focus-stripe` | #3B6CFF | #3B6CFF |
 | `status-working` | #5A8CFF | #2F63F0 |
 | `status-needs-input` | #F5A524 | #8B570D |
 | `status-done` | #3ECF8E | #167A4D |
 | `status-exited` | #FF6166 | #BF3038 |
-| `warning-bg` / `success-bg` / `danger-bg` | #2F2415 / #162A23 / #311A1E | #F6EBD9 / #DEF0E7 / #F8E2E2 |
+| `warning-bg` / `success-bg` / `danger-bg` | #34291A / #1B2F29 / #362023 | #F6EBD9 / #DEF0E7 / #F8E2E2 |
 | `run-pill-bg` / `-border` / `-text` | #152621 / #1F523D / #3ECF8E | #E3F2EA / #B4E0CB / #167A4D |
 | `success-text` / `danger-text` | #3ECF8E / #FF6166 | Mkrew Light's |
 | `terminal-selection-bg` / `terminal-match-bg` | #27375E / #5D4621 | #D6E0FC / #F8DCAB |
