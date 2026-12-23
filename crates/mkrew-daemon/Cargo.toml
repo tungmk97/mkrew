@@ -65,6 +65,9 @@ tokio-postgres = "0.7.18"
 # Connects tokio-postgres through rustls; its `ring` feature is the only one on, so there is no
 # `aws-lc-rs` and no root store. Adds tokio-rustls and x509-cert to the tree.
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+# Meetings (ADR 0129): the speech provider's WebSocket, over the rustls already here. Same version
+# as mkrew-cli.
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

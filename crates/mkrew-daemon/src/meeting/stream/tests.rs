@@ -1,0 +1,328 @@
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{WebSocketStream, accept_async};
+
+use super::*;
+
+type Socket = WebSocketStream<TcpStream>;
+
+async fn listen() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    (listener, url)
+}
+
+async fn accept(listener: &TcpListener) -> Socket {
+    accept_async(listener.accept().await.unwrap().0)
+        .await
+        .unwrap()
+}
+
+async fn text(socket: &mut Socket) -> serde_json::Value {
+    loop {
+        if let Message::Text(text) = socket.next().await.unwrap().unwrap()
+            && !text.contains("\"ping\"")
+        {
+            return serde_json::from_str(text.as_str()).unwrap();
+        }
+    }
+}
+
+async fn until_the_end(socket: &mut Socket) {
+    loop {
+        if matches!(socket.next().await.unwrap().unwrap(), Message::Text(t) if t.is_empty()) {
+            break;
+        }
+    }
+}
+
+/// The first sample of the next audio message, which the tests use as its number.
+async fn audio(socket: &mut Socket) -> i16 {
+    loop {
+        if let Message::Binary(bytes) = socket.next().await.unwrap().unwrap() {
+            assert_eq!(bytes.len(), 3_200);
+            return i16::from_le_bytes([bytes[0], bytes[1]]);
+        }
+    }
+}
+
+async fn say(socket: &mut Socket, json: String) {
+    socket.send(Message::Text(json.into())).await.unwrap();
+}
+
+fn block(n: i16) -> Input {
+    Input::Block(Block {
+        at_ms: i64::from(n - 1) * BLOCK_MS,
+        samples: vec![n; 1_600],
+    })
+}
+
+fn start(
+    url: &str,
+) -> (
+    mpsc::UnboundedSender<Input>,
+    mpsc::UnboundedReceiver<(u32, Output)>,
+) {
+    let (input, input_rx) = mpsc::unbounded_channel();
+    let (output, output_rx) = mpsc::unbounded_channel();
+    let spec = Spec {
+        id: 1,
+        url: url.into(),
+        key: Secret("k".into()),
+        request: r#"{"model":"m"}"#.into(),
+    };
+    tokio::spawn(run(spec, input_rx, output));
+    (input, output_rx)
+}
+
+/// The next output that is not `Open` or `Reconnecting`.
+async fn next(output: &mut mpsc::UnboundedReceiver<(u32, Output)>) -> Output {
+    loop {
+        // Longer than the stream's own waits, which a paused clock runs through.
+        let wait = tokio::time::timeout(Duration::from_secs(30), output.recv());
+        match wait.await.unwrap().unwrap().1 {
+            Output::Open | Output::Reconnecting => {}
+            other => return other,
+        }
+    }
+}
+
+const RECONNECT: &str = r#"{"type":"reconnect","reconnect_token":"t1","reconnect_url":"URL"}"#;
+
+#[tokio::test]
+async fn a_dropped_connection_resumes_without_loss() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    for n in 1..=4 {
+        input.send(block(n)).unwrap();
+    }
+    let mut first = accept(&listener).await;
+    assert_eq!(text(&mut first).await["model"], "m");
+    say(&mut first, RECONNECT.replace("URL", &url)).await;
+    say(&mut first, r#"{"tokens":[],"seq":1}"#.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
+    for n in 1..=4 {
+        assert_eq!(audio(&mut first).await, n);
+    }
+    drop(first);
+
+    let mut second = accept(&listener).await;
+    let resume = text(&mut second).await;
+    assert_eq!(
+        (&resume["reconnect_token"], &resume["last_seq"]),
+        (&"t1".into(), &1.into())
+    );
+    // The provider got only the first two blocks: 3 and 4 come again, then new ones.
+    say(
+        &mut second,
+        r#"{"type":"reconnected","reconnect_token":"t2","last_request":2}"#.into(),
+    )
+    .await;
+    input.send(block(5)).unwrap();
+    for n in 3..=5 {
+        assert_eq!(audio(&mut second).await, n);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_reconnect_hands_the_unfinished_audio_back() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    for n in 1..=40 {
+        input.send(block(n)).unwrap();
+    }
+    let mut first = accept(&listener).await;
+    text(&mut first).await;
+    say(&mut first, RECONNECT.replace("URL", &url)).await;
+    for n in 1..=40 {
+        assert_eq!(audio(&mut first).await, n);
+    }
+    // Everything before 1,000 ms is final: blocks 1 to 10 are done.
+    let reply = r#"{"tokens":[{"text":"a","is_final":false,"start_ms":1,"end_ms":2}],
+        "seq":1,"final_audio_proc_ms":1000,"total_audio_proc_ms":4000}"#;
+    say(&mut first, reply.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
+    drop(first);
+    let mut second = accept(&listener).await;
+    text(&mut second).await;
+    say(
+        &mut second,
+        r#"{"error_type":"reconnect_failed","error_message":"expired"}"#.into(),
+    )
+    .await;
+    match next(&mut output).await {
+        Output::Lost { audio, .. } => {
+            assert_eq!(audio.len(), 30);
+            assert_eq!(audio[0].at_ms, 1_000);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_refused_key_fails_with_the_reason() {
+    let (listener, url) = listen().await;
+    let (_input, mut output) = start(&url);
+    let mut socket = accept(&listener).await;
+    text(&mut socket).await;
+    say(
+        &mut socket,
+        r#"{"error_type":"unauthenticated","error_message":"Incorrect API key."}"#.into(),
+    )
+    .await;
+    match next(&mut output).await {
+        Output::Failed(reason) => assert_eq!(reason, "Incorrect API key."),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_provider_is_lost_not_failed() {
+    let (listener, url) = listen().await;
+    drop(listener);
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    assert!(matches!(next(&mut output).await, Output::Lost { audio, .. } if audio.len() == 1));
+}
+
+#[tokio::test]
+async fn the_end_waits_for_the_last_text() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    input.send(Input::End).unwrap();
+    let mut socket = accept(&listener).await;
+    text(&mut socket).await;
+    assert_eq!(audio(&mut socket).await, 1);
+    until_the_end(&mut socket).await;
+    say(&mut socket, r#"{"tokens":[],"finished":true}"#.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
+    assert!(matches!(next(&mut output).await, Output::Finished));
+}
+
+#[tokio::test]
+async fn a_long_replay_is_sent_while_the_answers_are_read() {
+    const BLOCKS: i16 = 3_000;
+    let (listener, url) = listen().await;
+    let (input, _output) = start(&url);
+    for n in 1..=BLOCKS {
+        input.send(block(n)).unwrap();
+    }
+    let mut first = accept(&listener).await;
+    text(&mut first).await;
+    say(&mut first, RECONNECT.replace("URL", &url)).await;
+    for n in 1..=BLOCKS {
+        assert_eq!(audio(&mut first).await, n);
+    }
+    drop(first);
+    let mut second = accept(&listener).await;
+    text(&mut second).await;
+    say(
+        &mut second,
+        r#"{"type":"reconnected","reconnect_token":"t2","last_request":0}"#.into(),
+    )
+    .await;
+    // Answers too big to stay unread: this provider reads no audio while one cannot leave.
+    let answer = format!(r#"{{"tokens":[],"pad":"{}"}}"#, "x".repeat(8_192));
+    let replay = async {
+        for n in 1..=BLOCKS {
+            assert_eq!(audio(&mut second).await, n);
+            say(&mut second, answer.clone()).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), replay)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_last_text_loses_the_audio_instead_of_finishing() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    input.send(Input::End).unwrap();
+    let mut socket = accept(&listener).await;
+    until_the_end(&mut socket).await;
+    // Only timers are left to wait for, so the clock can skip the wait.
+    tokio::time::pause();
+    match next(&mut output).await {
+        Output::Lost { audio, reason } => {
+            assert_eq!(
+                (audio.len(), reason.as_str()),
+                (1, "Soniox does not answer.")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Runs `test_key` against a provider that sends `answer` after the end of the audio.
+async fn key_test(answer: Option<&str>) -> Result<(), String> {
+    let (listener, url) = listen().await;
+    let result = tokio::spawn(async move { test_key(&url, &Secret("k".into())).await });
+    let mut socket = accept(&listener).await;
+    until_the_end(&mut socket).await;
+    match answer {
+        Some(answer) => say(&mut socket, answer.into()).await,
+        None => tokio::time::pause(),
+    }
+    // The socket stays open until the result is in: closing could reset it and lose the answer.
+    result.await.unwrap()
+}
+
+#[tokio::test]
+async fn a_good_key_passes_the_test() {
+    assert_eq!(
+        key_test(Some(r#"{"tokens":[],"finished":true}"#)).await,
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn a_refused_key_does_not_pass_the_test() {
+    let refused = r#"{"error_type":"unauthenticated","error_message":"Incorrect API key."}"#;
+    assert_eq!(
+        key_test(Some(refused)).await,
+        Err("Incorrect API key.".into())
+    );
+}
+
+#[tokio::test]
+async fn a_silent_provider_does_not_pass_the_test() {
+    assert_eq!(key_test(None).await, Err("Soniox does not answer.".into()));
+}
+
+#[test]
+fn an_error_quotes_neither_the_text_nor_the_url() {
+    use tokio_tungstenite::tungstenite::{Error, error::UrlError};
+    for error in [
+        Error::Utf8("secret".into()),
+        Error::Url(UrlError::UnableToConnect("wss://host/?token=secret".into())),
+    ] {
+        assert!(!describe(&error).contains("secret"));
+    }
+}
+
+#[test]
+fn only_a_local_address_replaces_the_provider() {
+    assert_eq!(checked_url(None), PROVIDER);
+    assert_eq!(checked_url(Some("ws://127.0.0.1:99")), "ws://127.0.0.1:99");
+    for other in [
+        "wss://evil.example",
+        "ws://127.0.0.1.evil.example:1",
+        "ws://127.0.0.1:x@evil",
+    ] {
+        assert_eq!(checked_url(Some(other)), PROVIDER, "{other}");
+    }
+}
+
+#[test]
+fn tls_has_a_crypto_provider() {
+    // The call tokio-tungstenite makes; it panics when no provider is compiled in.
+    #[allow(deprecated)]
+    let _ = rustls::ClientConfig::builder();
+}
