@@ -555,11 +555,14 @@ impl Shell {
             };
             return margin.child(meta_line(theme, hint.into()));
         }
-        margin.children(
-            threads.into_iter().map(|thread| {
-                self.comment_thread(project_id, &thread, comments, focused, theme, cx)
-            }),
-        )
+        margin.children(threads.into_iter().map(|thread| {
+            let id = thread.root.id;
+            arrive(
+                SharedString::from(format!("thread-arrive-{id}")),
+                self.arrivals.fresh(("comment", id.0), Instant::now()),
+                self.comment_thread(project_id, &thread, comments, focused, theme, cx),
+            )
+        }))
     }
 
     /// One thread: anchor (click selects its lines), status, messages, then Reply and
@@ -720,7 +723,13 @@ impl Shell {
                     .child(quote.lines().next().unwrap_or_default().to_owned())
             }))
             .child(entry(root))
-            .children(thread.replies.iter().map(|reply| entry(reply)))
+            .children(thread.replies.iter().map(|reply| {
+                arrive(
+                    SharedString::from(format!("reply-arrive-{}", reply.id)),
+                    self.arrivals.fresh(("comment", reply.id.0), Instant::now()),
+                    entry(reply),
+                )
+            }))
             .children(
                 reply_draft.map(|draft| {
                     self.comment_field(draft, "Reply… (Enter sends)", focused, theme, cx)

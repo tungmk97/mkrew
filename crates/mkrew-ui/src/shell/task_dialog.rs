@@ -394,7 +394,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(check_box(dialog.worktree, theme))
+            .child(check_box("task-worktree-box", dialog.worktree, theme))
             .child(div().flex_1().child("Run in a worktree"));
         let save_label = match (dialog.busy, editing) {
             (true, _) => "Saving…",

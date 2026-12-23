@@ -214,6 +214,12 @@ impl Shell {
                         }
                         _ => None,
                     };
+                    if let Some(page) = shell.reads.get(&key.0).and_then(|read| read.page.as_ref())
+                    {
+                        let turns = page.first_turn..page.first_turn + page.turns.len() as u64;
+                        let turns = turns.map(|turn| ("turn", key.0, turn));
+                        (shell.arrivals).list(("turns", key.0), turns, Instant::now());
+                    }
                     if let Some(first) = arrived {
                         shell.page_arrived(key.0, first);
                         cx.notify();

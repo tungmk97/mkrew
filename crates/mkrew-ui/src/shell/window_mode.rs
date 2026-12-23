@@ -571,7 +571,7 @@ impl Shell {
                 true,
                 cx.listener(|shell, _, _, cx| shell.toggle_open_ask_remember(cx)),
             )
-            .child(check_box(ask.remember, theme))
+            .child(check_box("open-ask-box", ask.remember, theme))
             .child(div().flex_1().child("Don't ask again"));
         let buttons = dialog_foot(theme)
             .child(
@@ -827,7 +827,7 @@ impl Shell {
                     }
                     cx.notify();
                 }))
-                .child(check_box(picker.is_ticked(id), theme))
+                .child(check_box(("split-box", index), picker.is_ticked(id), theme))
                 .child(super::sidebar::workspace_avatar(&row.name, color, theme))
                 .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                 .children(meta.map(|meta| {

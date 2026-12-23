@@ -47,6 +47,16 @@ impl Shell {
             self.modal_host = Some(self.primary_host());
         }
         let dialogs = self.modal_host.is_none_or(|shown| shown == host);
+        let dialog_host = (self.open_ask.map(|ask| ask.host))
+            .or_else(|| self.split_picker.as_ref().map(|_| self.palette_host))
+            .or_else(|| self.popup_host())
+            .or(self.modal_host);
+        let ui = self.hosts.entry(host).or_default();
+        let dialog_shown = dialog_host == Some(host);
+        // The invisible scrim stays until the next dialog: nothing redraws to drop it.
+        ui.scrim_leaving = !dialog_shown && (ui.scrim_leaving || ui.dialog_shown);
+        ui.dialog_shown = dialog_shown;
+        let scrim_leaving = ui.scrim_leaving;
         // A dialog control that vanished while focused (a button swapped for its disabled twin
         // while saving, the next step of a dialog) would leave the keyboard on nothing and Esc
         // would miss the dialog: the dialog itself takes the keyboard back.
@@ -179,6 +189,10 @@ impl Shell {
                     // Over the sidebar, the main area and the preview, under the dialogs: no
                     // mouse input reaches them while the connection is down.
                     .children(self.reconnecting().then(inert_layer))
+                    .children(scrim_leaving.then(|| {
+                        let scrim = div().absolute().inset_0().bg(gpui::rgba(theme.scrim));
+                        leave("scrim-leaving", scrim)
+                    }))
                     .children(
                         self.task_dialog
                             .as_ref()

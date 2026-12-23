@@ -501,7 +501,7 @@ impl Shell {
                         cx.notify();
                     }),
                 )
-                .child(check_box(row.checked, theme))
+                .child(check_box(("broadcast-box", index), row.checked, theme))
                 .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
                 .children(result)
         });

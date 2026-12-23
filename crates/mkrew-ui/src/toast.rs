@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use crate::theme::TOAST_DURATION;
+use crate::theme::{TOAST_DURATION, motion};
 
 /// Most toasts shown at once; a new one past this drops the oldest.
 pub const MAX_VISIBLE: usize = 3;
@@ -32,6 +32,8 @@ pub struct Toast {
 pub struct Toasts {
     next_id: u64,
     items: Vec<Toast>,
+    /// Hidden ones fading out in their place, and since when.
+    leaving: Vec<(Toast, Instant)>,
     last_error: Option<String>,
 }
 
@@ -54,6 +56,8 @@ impl Toasts {
             shown.expires = expires;
             return;
         }
+        self.leaving
+            .retain(|(toast, _)| toast.kind != kind || toast.text != text);
         self.next_id += 1;
         self.items.push(Toast {
             id: self.next_id,
@@ -68,9 +72,18 @@ impl Toasts {
     }
 
     /// The ✕ of toast `id`. False when it is already gone.
-    pub fn dismiss(&mut self, id: u64) -> bool {
+    pub fn dismiss(&mut self, id: u64, now: Instant) -> bool {
+        self.hide(|toast| toast.id == id, now)
+    }
+
+    /// Moves the toasts `goes` picks to the leaving ones.
+    fn hide(&mut self, goes: impl Fn(&Toast) -> bool, now: Instant) -> bool {
         let before = self.items.len();
-        self.items.retain(|toast| toast.id != id);
+        let (gone, kept) = std::mem::take(&mut self.items).into_iter().partition(goes);
+        self.items = kept;
+        let gone: Vec<Toast> = gone;
+        self.leaving
+            .extend(gone.into_iter().map(|toast| (toast, now)));
         self.items.len() != before
     }
 
@@ -87,14 +100,28 @@ impl Toasts {
     /// Drops what has expired by `now` (a hovered one stays). True when something went (the
     /// window needs a redraw).
     pub fn expire(&mut self, now: Instant) -> bool {
-        let before = self.items.len();
-        self.items
-            .retain(|toast| toast.hovered || toast.expires > now);
-        self.items.len() != before
+        self.hide(|toast| !toast.hovered && toast.expires <= now, now)
+    }
+
+    /// Drops the leaving toasts whose fade ended by `now`. True when one went.
+    pub fn purge(&mut self, now: Instant) -> bool {
+        let before = self.leaving.len();
+        (self.leaving).retain(|(_, since)| now.duration_since(*since) < motion::SLOW);
+        self.leaving.len() != before
     }
 
     pub fn items(&self) -> &[Toast] {
         &self.items
+    }
+
+    /// The shown and the leaving (`true`) toasts, oldest first.
+    pub fn drawn(&self) -> Vec<(&Toast, bool)> {
+        let leaving = self.leaving.iter().map(|(toast, _)| (toast, true));
+        let mut drawn: Vec<_> = (self.items.iter().map(|toast| (toast, false)))
+            .chain(leaving)
+            .collect();
+        drawn.sort_by_key(|(toast, _)| toast.id);
+        drawn
     }
 
     /// The text of the newest error toast shown this run, kept after the toast hid ("Copy last
@@ -106,6 +133,7 @@ impl Toasts {
     /// "Dismiss notifications": every toast goes.
     pub fn clear(&mut self) {
         self.items.clear();
+        self.leaving.clear();
     }
 }
 
@@ -199,9 +227,12 @@ mod tests {
         toasts.push(Kind::Info, "a", base);
         toasts.push(Kind::Info, "b", base);
         let a = toasts.items()[0].id;
-        assert!(toasts.dismiss(a));
+        assert!(toasts.dismiss(a, base));
         assert_eq!(texts(&toasts), ["b"]);
-        assert!(!toasts.dismiss(a), "already gone: expired or clicked twice");
+        assert!(
+            !toasts.dismiss(a, base),
+            "already gone: expired or clicked twice"
+        );
         assert_eq!(texts(&toasts), ["b"]);
         toasts.push(Kind::Info, "c", base);
         assert_ne!(toasts.items()[1].id, a, "ids are never reused");
@@ -251,5 +282,33 @@ mod tests {
         toasts.clear();
         assert!(toasts.items().is_empty());
         assert_eq!(toasts.last_error(), Some("a"));
+    }
+
+    #[test]
+    fn a_hidden_toast_leaves_in_its_place_and_a_repeat_replaces_it() {
+        let base = Instant::now();
+        let mut toasts = Toasts::default();
+        toasts.push(Kind::Error, "one", base);
+        toasts.push(Kind::Error, "two", base);
+        let one = toasts.items()[0].id;
+        toasts.dismiss(one, base);
+        let drawn = |toasts: &Toasts| -> Vec<(String, bool)> {
+            (toasts.drawn().into_iter())
+                .map(|(toast, leaving)| (toast.text.clone(), leaving))
+                .collect()
+        };
+        assert_eq!(
+            drawn(&toasts),
+            [("one".into(), true), ("two".into(), false)]
+        );
+        toasts.push(Kind::Error, "one", base);
+        assert_eq!(
+            drawn(&toasts),
+            [("two".into(), false), ("one".into(), false)]
+        );
+        toasts.expire(base + TOAST_DURATION);
+        assert!(!toasts.purge(base + TOAST_DURATION), "still fading");
+        assert!(toasts.purge(base + TOAST_DURATION + motion::SLOW));
+        assert!(toasts.drawn().is_empty());
     }
 }

@@ -751,6 +751,7 @@ impl Shell {
         }
         let columns = self.board.columns(scope, self.sidebar.sessions());
         let cards = CardContext {
+            arrivals: &self.arrivals,
             selected: self.selected_card,
             starting: &self.starting,
             follow_up: self.follow_up.as_ref(),

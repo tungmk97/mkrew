@@ -509,6 +509,7 @@ impl Shell {
                 sent.push((self.edits.begin(before, edit.clone()), edit));
             }
         }
+        self.note_arrivals();
         cx.notify();
         let answer = connection.call::<IgnoredAny>(request);
         cx.spawn_in(window, async move |this, cx| {
@@ -547,11 +548,64 @@ impl Shell {
         }
     }
 
+    /// Tells `arrivals` what every list holds now, so what was just added fades in.
+    pub(crate) fn note_arrivals(&mut self) {
+        let now = Instant::now();
+        let arrivals = &mut self.arrivals;
+        let sessions = self.sidebar.sessions().iter();
+        arrivals.list("sessions", sessions.map(|s| ("session", s.id)), now);
+        let cards = self.board.tasks().iter();
+        arrivals.list("cards", cards.map(|t| ("card", t.id, t.status)), now);
+        for (project, tabs) in &self.tabs {
+            let ids = tabs.tabs().iter().map(|tab| ("tab", tab.id));
+            arrivals.list(("tabs", project), ids, now);
+        }
+        for (project, view) in &self.schedules {
+            if let Some(Ok(list)) = &view.list {
+                let ids = list.iter().map(|s| ("schedule", s.id));
+                arrivals.list(("schedules", project), ids, now);
+            }
+        }
+        for (project, view) in &self.files {
+            let folders = view.open_folders().map(|dir| ("folder", project, dir));
+            arrivals.list(("folders", project, view.worktree_task_id), folders, now);
+        }
+        let docs = (self.docs.iter()).map(|(project, docs)| (project, "docs", &docs.comments));
+        let diffs = (self.git.iter()).map(|(project, view)| (project, "diff", &view.comments));
+        for (project, place, comments) in docs.chain(diffs) {
+            if let comments::List::Loaded(list) = &comments.list {
+                let ids = list.iter().map(|comment| ("comment", comment.id.0));
+                arrivals.list((place, project, &comments.file_path), ids, now);
+            }
+        }
+        for (project, view) in &self.git {
+            if let git_view::Status::Loaded(status) = &view.status {
+                let since = view.since.as_ref().map(|since| &since.checkpoint);
+                let base = match since {
+                    Some(_) => git_view::Group::Since,
+                    None => git_view::Group::Base,
+                };
+                let files = [
+                    (git_view::Group::Staged, &status.staged),
+                    (git_view::Group::Unstaged, &status.unstaged),
+                    (git_view::Group::Untracked, &status.untracked),
+                    (base, &status.against_base),
+                ]
+                .into_iter()
+                .flat_map(|(group, files)| {
+                    (files.iter()).map(move |file| ("file", *project, group, file.path.as_str()))
+                });
+                arrivals.list(("git", project, view.at(), view.mode, since), files, now);
+            }
+        }
+    }
+
     /// Shows the unanswered edits over values the daemon just sent (events, a fresh list).
     pub(crate) fn reapply_edits(&mut self) {
         let mut edits = std::mem::take(&mut self.edits);
         edits.reapply(|edit| self.swap_edit(edit));
         self.edits = edits;
+        self.note_arrivals();
     }
 
     /// Keys typed while renaming edit the draft; Enter commits, Esc cancels.
@@ -636,6 +690,8 @@ impl Shell {
                 };
                 if let Some(project_id) = project_id {
                     self.sidebar.set_expanded(project_id, side == "right");
+                    self.arrivals
+                        .open(("workspace", project_id), Instant::now());
                     // The highlight stays on the workspace (its sessions may have gone).
                     let rows = self.sidebar.view(&self.viewed).rows;
                     self.sidebar.browse_from(&rows, None, Some(project_id));

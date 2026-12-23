@@ -682,7 +682,7 @@ impl Shell {
             deferred(
                 anchored()
                     .snap_to_window_with_margin(px(space::S))
-                    .child(area),
+                    .child(enter("peek-enter", area)),
             )
             .into_any_element(),
         )

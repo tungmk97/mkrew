@@ -28,7 +28,7 @@ impl Shell {
         uniform_list(
             "git-file-list",
             rows.len(),
-            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |shell, range: std::ops::Range<usize>, _, cx| {
                 range
                     .filter_map(|index| rows.get(index).map(|row| (index, row)))
                     .map(|(index, row)| {
@@ -45,7 +45,7 @@ impl Shell {
                             git_view::ListRow::File(target, _)
                                 if viewed.contains(target.group, &target.path)
                         );
-                        git_file_row(
+                        let element = git_file_row(
                             project_id,
                             row,
                             selected.as_ref(),
@@ -57,6 +57,18 @@ impl Shell {
                             now,
                             &row_theme,
                             cx,
+                        );
+                        let git_view::ListRow::File(target, file) = row else {
+                            return element;
+                        };
+                        let key = ("file", project_id, target.group, file.path.as_str());
+                        arrive(
+                            SharedString::from(format!(
+                                "file-arrive-{:?}-{}",
+                                target.group, file.path
+                            )),
+                            shell.arrivals.fresh(key, Instant::now()),
+                            div().w_full().child(element),
                         )
                     })
                     .collect()
@@ -302,7 +314,7 @@ pub(crate) fn git_file_row(
                             shell.toggle_git_viewed(project_id, target.clone(), window, cx);
                         }),
                     )
-                    .child(check_box(viewed, theme)),
+                    .child(check_box("viewed-box", viewed, theme)),
             )
         })
         // Shown on hover and on the selected file (SPEC §14 progressive disclosure).

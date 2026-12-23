@@ -321,7 +321,11 @@ impl Shell {
                         let runs = view
                             .filter(|view| view.expanded == Some(s.id))
                             .map(|view| self.schedule_runs_block(project_id, view, theme, cx));
-                        div().flex_none().child(row).children(runs)
+                        arrive(
+                            SharedString::from(format!("schedule-arrive-{}", s.id)),
+                            self.arrivals.fresh(("schedule", s.id), Instant::now()),
+                            div().flex_none().child(row).children(runs),
+                        )
                     }))
                     .into_any_element()
             }

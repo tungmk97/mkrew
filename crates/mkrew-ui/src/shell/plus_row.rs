@@ -3,7 +3,6 @@
 //! something by click, or by drag onto a pane edge or the tab strip.
 
 use crate::*;
-use gpui::AnimationExt as _;
 
 /// Payload of a drag from an item of the `+` row: what to start where it is dropped.
 #[derive(Debug, Clone)]
@@ -106,21 +105,14 @@ impl Shell {
             )
             .child(icon_svg(Icon::Plus, theme::ICON_SIZE, theme.text_muted));
         let row = open.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .children(items.iter().enumerate().map(|(index, item)| {
-                    self.new_row_item(item, index + 1, stops, main, theme, cx)
-                }))
-                .with_animation(
-                    "new-row-items",
-                    gpui::Animation::new(theme::motion::FAST).with_easing(gpui::ease_out_quint()),
-                    |el, delta| {
-                        el.opacity(delta)
-                            .relative()
-                            .left(px(-theme::PANEL_RISE * (1.0 - delta)))
-                    },
-                )
+            let items =
+                div()
+                    .flex()
+                    .items_center()
+                    .children(items.iter().enumerate().map(|(index, item)| {
+                        self.new_row_item(item, index + 1, stops, main, theme, cx)
+                    }));
+            enter_left("new-row-items", items)
         });
         let menu = (main && self.new_menu && !self.modal_open()).then(|| {
             render_menu(

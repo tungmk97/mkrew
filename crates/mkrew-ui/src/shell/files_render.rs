@@ -131,7 +131,8 @@ impl Shell {
                 uniform_list(
                     "file-tree",
                     rows.len(),
-                    cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |shell, range: std::ops::Range<usize>, _, cx| {
+                        let now = Instant::now();
                         range
                             .filter_map(|index| rows.get(index))
                             .map(|row| {
@@ -143,7 +144,20 @@ impl Shell {
                                     media_card,
                                     open_html,
                                 };
-                                file_row(project_id, row, &shown, &row_theme, cx)
+                                let element = file_row(project_id, row, &shown, &row_theme, cx);
+                                let files_view::Row::Entry { entry, .. } = row else {
+                                    return element;
+                                };
+                                // A folder it is in was just opened (or listed after it was).
+                                let fresh = (entry.path.match_indices('/')).any(|(at, _)| {
+                                    let folder = ("folder", project_id, &entry.path[..at]);
+                                    shell.arrivals.fresh(folder, now)
+                                });
+                                arrive(
+                                    SharedString::from(format!("tree-arrive-{}", entry.path)),
+                                    fresh,
+                                    div().w_full().child(element),
+                                )
                             })
                             .collect()
                     }),

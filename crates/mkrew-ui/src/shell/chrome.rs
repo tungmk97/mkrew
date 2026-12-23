@@ -214,8 +214,14 @@ impl Shell {
             .panel_shown(self.space_host(window))
             .then(|| self.render_right_panel(project_id, now, theme, window, cx));
         match (view, self.tabs.get(&project_id)) {
-            (View::Board, _) => main.child(self.render_board(project_id, now, theme, window, cx)),
-            (View::Docs, _) => main.child(self.render_docs(project_id, theme, window, cx)),
+            (View::Board, _) => main.child(view_page(
+                format!("board-{project_id}"),
+                self.render_board(project_id, now, theme, window, cx),
+            )),
+            (View::Docs, _) => main.child(view_page(
+                format!("docs-{project_id}"),
+                self.render_docs(project_id, theme, window, cx),
+            )),
             (View::Terminals, Some(tabs)) => {
                 let every_tab_detached = !tabs.tabs().is_empty()
                     && (tabs.tabs().iter()).all(|tab| self.is_detached_tab(project_id, tab.id));
@@ -622,4 +628,13 @@ impl Shell {
             .children(menu)
             .into_any_element()
     }
+}
+
+/// The content of the Board or Docs view, entering when the view or its workspace (`id`) comes
+/// on screen. Terminals does not: its text must be readable in the first frame.
+fn view_page(id: String, content: impl IntoElement) -> impl IntoElement {
+    enter(
+        SharedString::from(id),
+        div().flex_1().min_h_0().flex().flex_col().child(content),
+    )
 }

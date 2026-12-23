@@ -11,6 +11,7 @@ pub(crate) mod hosts;
 pub(crate) mod inspector;
 pub(crate) mod menu_render;
 pub(crate) mod menus;
+pub(crate) mod motion;
 pub(crate) mod pane_drop;
 pub(crate) mod pane_render;
 pub(crate) mod pane_view;

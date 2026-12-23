@@ -415,7 +415,14 @@ impl Shell {
             .turns
             .iter()
             .enumerate()
-            .map(|(index, turn)| self.chat_turn(session, page, index, turn, theme, cx))
+            .map(|(index, turn)| {
+                let key = turn.key;
+                arrive(
+                    SharedString::from(format!("turn-arrive-{session}-{key}")),
+                    self.arrivals.fresh(("turn", session, key), Instant::now()),
+                    div().child(self.chat_turn(session, page, index, turn, theme, cx)),
+                )
+            })
             .collect();
         let question = view.question.as_ref().map(|question| {
             let stop = ui.stop(Stop::Answer, cx);

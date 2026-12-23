@@ -45,6 +45,7 @@ use mkrew_protocol::{
     TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn, UndoPreview,
     ViewedFile,
 };
+use mkrew_ui::arrivals::Arrivals;
 use mkrew_ui::ask::{self, Ask};
 use mkrew_ui::attention::{self, Tracker};
 use mkrew_ui::base_dialog::{self, BaseDialog};
@@ -159,6 +160,7 @@ use shell::git_menus::*;
 use shell::git_rows::*;
 use shell::menu_render::*;
 use shell::menus::*;
+use shell::motion::{arrive, enter, enter_left, follow, leave};
 use shell::pane_drop::*;
 use shell::pane_render::*;
 use shell::plus_row::*;
@@ -1001,6 +1003,8 @@ struct Shell {
     git_summaries: HashMap<Ulid, GitSummary>,
     /// The Schedules tab of each workspace it was shown for.
     schedules: HashMap<Ulid, SchedulesView>,
+    /// The rows that just came into a list: they fade in.
+    arrivals: Arrivals,
     /// The edits shown before the daemon answered them.
     edits: Edits,
     /// The schedule whose `⋯` menu is open.

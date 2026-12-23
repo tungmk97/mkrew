@@ -685,6 +685,7 @@ impl Shell {
                                 || highlighted == Some(sidebar::Target::Session(row.session_id)),
                             row.session_id,
                         );
+                        let project_of_row = row.project_id;
                         let (group, rows_of) = if row.shell {
                             (RowGroup::Terminal, &mut terminals)
                         } else {
@@ -703,6 +704,14 @@ impl Shell {
                         let progress = selected.then(|| self.plans.fraction(session_id)).flatten();
                         let badge = self.agent_badge(&row.agent);
                         let row = session_row(row, badge, selected, progress, now, theme, cx);
+                        let at = Instant::now();
+                        let fresh = self.arrivals.fresh(("session", session_id), at)
+                            || self.arrivals.fresh(("workspace", project_of_row), at);
+                        let row = arrive(
+                            SharedString::from(format!("session-arrive-{session_id}")),
+                            fresh,
+                            div().child(row),
+                        );
                         let row = self.with_peek(row, session_id, now, theme, cx);
                         // Dragging reorders the whole group: off while a filter hides rows.
                         rows_of.push(if filtering {
@@ -1161,6 +1170,7 @@ pub(crate) fn workspace_row(
                     // Only expands / collapses: not a click on the row (which shows it).
                     cx.stop_propagation();
                     shell.sidebar.toggle(project_id);
+                    (shell.arrivals).open(("workspace", project_id), Instant::now());
                     cx.notify();
                 }),
             )

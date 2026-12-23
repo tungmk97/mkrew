@@ -41,6 +41,10 @@ pub(crate) struct HostUi {
     /// Work `in_window` asked for while this Space window was still opening (no handle yet):
     /// it runs once the window is up (a close from a combine, a session to focus).
     pub(crate) pending: RefCell<Vec<shell::window_mode::AfterOpen>>,
+    /// A dialog was drawn in this Space window in the last frame, and one closed since: its
+    /// scrim fades out.
+    pub(crate) dialog_shown: bool,
+    pub(crate) scrim_leaving: bool,
     /// The sidebar of a Space window, a cached child view (created on its first frame).
     pub(crate) sidebar_view: Option<Entity<shell::sidebar_view::SidebarView>>,
 }

@@ -4,6 +4,7 @@ use crate::*;
 
 /// Shell state the cards of a board render with.
 pub(crate) struct CardContext<'a> {
+    pub(crate) arrivals: &'a Arrivals,
     pub(crate) selected: Option<Ulid>,
     /// Tasks whose run is starting.
     pub(crate) starting: &'a HashSet<Ulid>,
@@ -97,9 +98,15 @@ pub(crate) fn board_column(
                 })
                 .children(column.cards.into_iter().map(|card| {
                     let task_id = card.task_id;
+                    // New on the board, or just moved to this column.
+                    let fresh = (cards.arrivals).fresh(("card", task_id, status), Instant::now());
                     drop_slot(status, Some(task_id), theme, cx)
                         .py(px(space::XS))
-                        .child(task_card(card, cards, now, theme, cx))
+                        .child(arrive(
+                            SharedString::from(format!("card-arrive-{task_id}")),
+                            fresh,
+                            div().child(task_card(card, cards, now, theme, cx)),
+                        ))
                 }))
                 .child(
                     drop_slot(status, None, theme, cx)

@@ -139,7 +139,9 @@ impl Shell {
                         shell.apply_themes_dir(window, cx);
                     }
                     // Toasts hide here, within one tick of their time (SPEC §14).
-                    if shell.toasts.expire(Instant::now()) {
+                    let now_at = Instant::now();
+                    let faded = shell.toasts.purge(now_at);
+                    if shell.toasts.expire(now_at) || faded {
                         cx.notify();
                     }
                     shell.warn_running_sessions(cx);
@@ -545,6 +547,7 @@ impl Shell {
             no_view: shell::hosts::HostView::default(),
             git_summaries: HashMap::new(),
             schedules: HashMap::new(),
+            arrivals: Arrivals::default(),
             edits: Edits::default(),
             git_summary_busy: HashSet::new(),
             git_summary_again: HashSet::new(),
@@ -927,6 +930,7 @@ impl Shell {
         self.git_summaries.clear();
         self.schedules.clear();
         self.edits.clear();
+        self.arrivals.clear();
         self.limits.clear();
         self.close_popups(window, cx);
     }
@@ -1356,9 +1360,20 @@ impl Shell {
         let mut fed: Vec<Entity<TerminalPane>> = Vec::new();
         let mut layout_changed = false;
         let mut peek_changed = false;
+        // An event that writes a field edits may be pending on, or adds a row.
+        let mut listed = false;
         let mut shown_now: Option<Vec<redraw::Shown>> = None;
         for incoming in batch {
             if let Incoming::Event(event) = &incoming {
+                listed |= matches!(
+                    event,
+                    Event::SessionUpdated(_)
+                        | Event::ProjectUpdated(_)
+                        | Event::TabUpdated(_)
+                        | Event::TaskUpdated(_)
+                        | Event::TaskDeleted(_)
+                        | Event::CommentUpdated(_)
+                );
                 // Every model keeps its data; the root only redraws what the window draws.
                 // `|=` (not `||`): each model must see the event.
                 let mut data_changed = false;
@@ -1528,7 +1543,9 @@ impl Shell {
                 fed.push(pane);
             }
         }
-        self.reapply_edits();
+        if listed {
+            self.reapply_edits();
+        }
         if layout_changed {
             self.sync_panes(window, cx);
             cx.notify();

@@ -26,18 +26,19 @@ impl Render for SidebarView {
         let now = status::now_ms();
         // It records its own menu anchors (the Shell frame start keeps them: this view is cached).
         cx.global::<MenuAnchors>().clear_sidebar();
-        self.shell
+        let (id, content) = self
+            .shell
             .update(cx, |shell, cx| {
                 if shell.sidebar_layout.compact() {
-                    shell
-                        .render_compact_sidebar(now, &theme, window, cx)
-                        .into_any_element()
+                    let rail = shell.render_compact_sidebar(now, &theme, window, cx);
+                    ("sidebar-rail", rail.into_any_element())
                 } else {
-                    shell
-                        .render_sidebar(now, &theme, window, cx)
-                        .into_any_element()
+                    let full = shell.render_sidebar(now, &theme, window, cx);
+                    ("sidebar-full", full.into_any_element())
                 }
             })
-            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+            .unwrap_or_else(|_| ("sidebar-gone", gpui::Empty.into_any_element()));
+        // Its width changes in one step (panes resize their terminals); the content enters.
+        enter(id, div().size_full().child(content))
     }
 }

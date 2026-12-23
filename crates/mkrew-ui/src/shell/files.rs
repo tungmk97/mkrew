@@ -117,6 +117,7 @@ impl Shell {
         for dir in requests.list {
             self.list_dir(project_id, dir, window, cx);
         }
+        self.note_arrivals();
         cx.notify();
     }
 
@@ -155,6 +156,7 @@ impl Shell {
                 for dir in view.listed(&dir, listed) {
                     shell.list_dir(project_id, dir, window, cx);
                 }
+                shell.note_arrivals();
                 cx.notify();
             });
         })

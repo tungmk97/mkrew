@@ -114,6 +114,16 @@ impl FilesView {
         self.dirs.get("").unwrap_or(&Listing::Loading)
     }
 
+    /// The open folders whose children are listed, the root (`""`) included.
+    pub fn open_folders(&self) -> impl Iterator<Item = &str> {
+        (self.dirs.iter())
+            .filter(|(dir, listing)| {
+                matches!(listing, Listing::Loaded(_))
+                    && (dir.is_empty() || self.expanded.contains(*dir))
+            })
+            .map(|(dir, _)| dir.as_str())
+    }
+
     /// The listed children of folder `dir` (`""` = the root), in tree order.
     pub fn siblings(&self, dir: &str) -> Option<&[FsEntry]> {
         match self.dirs.get(dir)? {

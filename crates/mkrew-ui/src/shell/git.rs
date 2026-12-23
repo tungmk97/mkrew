@@ -381,6 +381,7 @@ impl Shell {
                     return;
                 };
                 let requests = view.status_loaded(loaded);
+                shell.note_arrivals();
                 shell.git_requests(project_id, requests, window, cx);
                 // Which of the listed files are still marked as viewed (no-op in the History).
                 shell.load_git_viewed(project_id, window, cx);
@@ -741,6 +742,7 @@ impl Shell {
             return;
         }
         let now = self.git_view(project_id).begin_stage(change);
+        self.note_arrivals();
         cx.notify();
         if let Some(change) = now {
             self.send_stage(project_id, change, window, cx);
