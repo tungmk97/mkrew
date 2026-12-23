@@ -1,6 +1,7 @@
 //! Where secrets live (ADR 0123): the OS keyring in production, a map in tests.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mkrew_protocol::Secret;
@@ -10,7 +11,7 @@ use super::DbError;
 
 /// Set to `memory` by the e2e tests, so they never touch the real credential store.
 const ENV_SECRETS: &str = "MKREW_SECRETS";
-/// The speech provider's API key (ADR 0129).
+/// The speech provider's API key (ADR 0132).
 pub const SONIOX: &str = "soniox";
 
 /// The keyring user of a database password; existing entries depend on it.
@@ -18,12 +19,19 @@ pub fn db_account(id: Ulid) -> String {
     format!("db/{id}")
 }
 
+/// The OS keyring, unless `MKREW_SECRETS=memory`. Secrets in memory are gone when the daemon
+/// stops.
 pub fn open() -> Arc<dyn SecretStore> {
-    if std::env::var_os(ENV_SECRETS).is_some_and(|v| v == "memory") {
+    if in_memory(std::env::var_os(ENV_SECRETS).as_deref()) {
         tracing::warn!("secrets are kept in memory only ({ENV_SECRETS})");
         return Arc::new(MemoryStore::default());
     }
     Arc::new(KeyringStore)
+}
+
+/// The rule for the value of `MKREW_SECRETS`.
+fn in_memory(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|v| v == "memory")
 }
 
 /// Stores one secret per account name. Calls block: run them in `spawn_blocking` when many
@@ -126,6 +134,13 @@ mod tests {
     use ulid::Ulid;
 
     use super::{MemoryStore, SONIOX, SecretStore, db_account};
+
+    #[test]
+    fn only_memory_keeps_secrets_out_of_the_keyring() {
+        assert!(!super::in_memory(None));
+        assert!(super::in_memory(Some("memory".as_ref())));
+        assert!(!super::in_memory(Some("keyring".as_ref())));
+    }
 
     #[test]
     fn the_memory_store_keeps_replaces_and_deletes() {

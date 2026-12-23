@@ -58,7 +58,10 @@ pub enum Command {
     Set(MeetingSetParams),
     /// The user replaced the API key: the next streams use it, and a failed source tries again.
     Key(Secret),
+    /// Answered when what was published so far is saved, or could not be.
+    Flush(oneshot::Sender<()>),
     /// Answered when the last text is saved: `false` when some of it could not be.
+    /// No other command but `Flush` follows it.
     Stop(oneshot::Sender<bool>),
 }
 
@@ -98,11 +101,17 @@ pub async fn run<S: Sink>(setup: Setup, sink: S, mut commands: UnboundedReceiver
     let mut stopping: Option<(Instant, oneshot::Sender<bool>)> = None;
     loop {
         tokio::select! {
-            command = commands.recv(), if stopping.is_none() => match command {
+            // A closed channel while stopping would be ready at once, over and over; the
+            // daemon's shutdown waits for the stop instead.
+            command = commands.recv(), if stopping.is_none() || !commands.is_closed() => match command {
                 Some(Command::Set(params)) => live.set(params),
                 Some(Command::Key(key)) => {
                     live.key = key;
                     live.set(MeetingSetParams::default());
+                }
+                Some(Command::Flush(done)) => {
+                    live.save();
+                    let _ = done.send(());
                 }
                 Some(Command::Stop(done)) => {
                     let now = Instant::now();

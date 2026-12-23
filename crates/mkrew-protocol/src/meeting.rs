@@ -1,4 +1,4 @@
-//! Meetings (spec 2026-12-23, ADR 0129): `meeting.*` and `glossary.*`.
+//! Meetings (spec 2026-12-23, ADR 0132): `meeting.*` and `glossary.*`.
 
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;

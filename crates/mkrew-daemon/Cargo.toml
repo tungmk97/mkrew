@@ -65,7 +65,7 @@ tokio-postgres = "0.7.18"
 # Connects tokio-postgres through rustls; its `ring` feature is the only one on, so there is no
 # `aws-lc-rs` and no root store. Adds tokio-rustls and x509-cert to the tree.
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
-# Meetings (ADR 0129): the speech provider's WebSocket, over the rustls already here. Same version
+# Meetings (ADR 0132): the speech provider's WebSocket, over the rustls already here. Same version
 # as mkrew-cli.
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
@@ -75,7 +75,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ulid = "1"
 
 [target.'cfg(windows)'.dependencies]
-# Meetings (ADR 0129): the output device's loopback and the microphone. Same version as mkrew-ui.
+# Meetings (ADR 0132): the output device's loopback and the microphone. Same version as mkrew-ui.
 cpal = "0.18.2"
 # SDDL string for the named pipe's security descriptor (`interprocess` takes a `U16CStr`).
 widestring = "1"

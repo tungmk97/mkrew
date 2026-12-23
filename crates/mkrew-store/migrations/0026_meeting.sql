@@ -1,4 +1,4 @@
--- SPEC §5, ADR 0129. Never edit: schema changes go in a new numbered migration.
+-- SPEC §5, ADR 0132. Never edit: schema changes go in a new numbered migration.
 CREATE TABLE meeting (
   id         TEXT PRIMARY KEY,              -- ulid
   project_id TEXT NOT NULL REFERENCES project(id),

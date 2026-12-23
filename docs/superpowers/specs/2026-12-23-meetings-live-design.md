@@ -2,7 +2,7 @@
 
 - Date: 2026-12-23
 - Status: approved in chat, waiting for spec review
-- ADR: 0128 (0127 belongs to Schedules; re-check `docs/decisions/` when the plan starts).
+- ADR: 0132 (0128 to 0131 were taken when the engine was built).
 - Protocol and migration: the next free numbers when the plan starts (master has protocol 66 and migration 0024; branch `feat/schedules` may take the next ones).
 - SPEC sections to update with the implementation: §1 (non-goal on calling hosted models), §4 (dependencies), new §20 section (Meetings), §5 (store), §7 (protocol), §8 (daemon), §10 (`+` row), §13 (shortcuts), §20.0 (settings).
 
@@ -344,3 +344,40 @@ This is a GPUI app without `e2e/`, so the Playwright e2e kit does not apply.
 - macOS and Linux.
 - Importing recordings, exporting transcripts, calendar links.
 - Meetings in `mk` or on the phone page.
+
+## 14. Amendments
+
+These changes were made while planning and building the engine (plan `docs/superpowers/plans/2026-12-23-meetings-engine.md`).
+Where they differ from the text above, they are what the code does.
+
+From planning; they refine sections 6, 7 and 11:
+
+- The daemon has no id per client, so it cannot see which client left.
+  `meeting.probe` is a lease of 10 s that the UI renews every 5 s.
+- `meeting.status` is also a request, because a UI that connects later must learn about a live meeting.
+- Broadcast events can be dropped for a slow client.
+  `meeting.update` carries `rev`, which grows by one; a gap tells the UI to call `meeting.get`.
+- The buffer for a reconnect keeps every block that Soniox has not finished, instead of tracking pongs.
+  The same buffer feeds a new stream when a reconnect is refused.
+- A word that a replacement stream repeats is dropped by its time.
+- `mk web` refuses `meeting.*` and `glossary.*` and never forwards their events: transcripts stay off the phone page.
+- The keyword size counts what is sent: each English term goes out twice (recognition and translation).
+
+From the build and its reviews:
+
+- The split of a long segment waits until its translation is there.
+- A repeated word is found by the middle of its time, not by its start or end.
+- The search of `meeting.list` folds case with a Unicode function, not `LIKE`, because `LIKE` folds ASCII only.
+- A source that is more than 200 ms ahead of the clock drops samples only in quiet audio, and audio from before the start is left out.
+- A key that is changed during a meeting is used by that meeting, and a failed source tries again.
+- The provider's error message can be shown to the user and is never logged.
+- When the last text does not come in time, the unfinished audio is marked as a gap.
+- A key test succeeds only when the provider finishes the stream.
+- `gap` and `speakers_reset` rows are written at the first answer of the next stream, once per outage, so the mark appears when text comes back.
+- A settings change during an outage waits for the stream, so no waiting audio is dropped.
+- A stop that could not save the last text ends the meeting and answers with an error that says so.
+- When the store cannot end a meeting, the user gets the error and the row stays live until the next daemon start marks it interrupted.
+- `meeting.get` saves the live meeting's waiting rows before it answers, because `MeetingDetail` has no `rev`.
+  Events that arrive while the request is open are applied on top of the answer, by `seq`.
+- While a meeting starts or ends, another start, stop or change is refused.
+- The daemon's log filter keeps `tungstenite` and `tokio_tungstenite` at `info`, after the user's `MKREW_LOG`.

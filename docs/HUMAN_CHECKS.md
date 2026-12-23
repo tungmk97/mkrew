@@ -21,6 +21,19 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-23 Meetings engine (ADR 0132, plan docs/superpowers/plans/2026-12-23-meetings-engine.md)
+
+There is no meeting pane yet: run these when plan B (the UI) is done.
+The automated tests use a fake audio device and a fake provider; nothing ran against real devices or Soniox.
+
+- [ ] **Teams and Zoom:** a real call with wired headphones, then with Bluetooth headphones; both sources show text and the client's text is translated.
+- [ ] **Latency:** in a real call, English text comes about 1 s after the words and Vietnamese text within about 2 s.
+- [ ] **Headphones unplugged during a call:** the source comes back on the new default device, the times stay right, and the other source does not stop.
+- [ ] **Wi-Fi off for 10 s:** no word is missing or repeated.
+- [ ] **Wi-Fi off for 2 minutes:** the status shows the outage and the text comes back; a lost stretch shows as a gap.
+- [ ] **A one-hour call:** no drop in speed, no missing text, and the computer does not sleep.
+- [ ] **Key:** save a real key, test it, and check that it is in Windows Credential Manager (`mkrew` / `soniox`) and in no file under the data folder.
+
 ### To verify - 2026-12-23 Schedules (ADR 0127, plan docs/superpowers/plans/2026-12-20-schedules.md)
 
 Nothing on this branch was compiled, tested or screenshotted (C: was full); the code was only reviewed by reading.

@@ -67,10 +67,11 @@ mid-range machine. Windows native is first-class; Linux and macOS are supported.
 - Not an IDE: no LSP, completion or multi-cursor. A file pane has a plain editor (ADR 0028); diffs are read-only; bigger edits happen in Zed.
 - No native mobile app, cloud sync or user accounts. A browser on the user's own tailnet can watch and answer sessions through `mk web` (ADR 0052). Optional phone notifications (§20.0 `[web] push`, ADR 0067) are the other exception to "no cloud" and are described below.
 - No GitHub/Linear integration in v1.
-- Mkrew never calls LLM APIs itself; it only runs CLI agents the user installed. One exception:
+- Mkrew never calls LLM APIs itself; it only runs CLI agents the user installed. Two exceptions:
   voice input (§20G) sends a recording the user started to the speech-to-text API they configured
-  (ADR 0045).
-- Mkrew runs no cloud service of its own. Its only outbound requests are voice input (above) and,
+  (ADR 0045), and a meeting (§20O) sends the audio of a call to a hosted speech provider while it is live
+  (ADR 0132).
+- Mkrew runs no cloud service of its own. Its only outbound requests are voice input and meetings (above) and,
   only while the user has turned `[web] push` on and a phone has opted in, end-to-end encrypted
   Web Push messages to that phone's push service (Apple, Google, Mozilla or Microsoft; ADR 0067).
 
@@ -185,7 +186,8 @@ Rust stable, one Cargo workspace. When adding a crate, check its latest version 
 | Fuzzy matching | `nucleo-matcher` | palette Files scope (M7) |
 | Content search | `grep-searcher`, `grep-regex`, `grep-matcher` | `fs.search` (ripgrep's engine over the files `ignore` walks) |
 | Diff | `similar` | |
-| Microphone | `cpal` | voice input (§20G); WASAPI on Windows, ALSA on Linux |
+| Audio capture | `cpal` | voice input (§20G, UI; WASAPI on Windows, ALSA on Linux); meetings (§20O, daemon, Windows only: microphone and output loopback) |
+| WebSocket to the speech provider | `tokio-tungstenite` (rustls) | meetings (§20O), in the daemon |
 | HTTPS client | `ureq` (rustls) | voice input speech to text (§20G); Jira REST (§20I) |
 | Base64 | `base64` | Jira Basic auth header (§20I) |
 | Errors | `thiserror` (libs), `anyhow` (bins) | |
@@ -344,6 +346,7 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 `0022_viewed_files.sql` adds table `viewed_file(project_id, worktree_task_id, repo, list, path, hash, marked_at)`, one row per file the user marked as viewed in the Git tab (§12B, ADR 0065).
 `0024_db.sql` adds tables `db_connection(id, project_id, position, name, kind, path, host, port, database, user, ssl, read_only, secret, env_file, env_key)`, one row per database connection of a workspace (`kind` = `sqlite` or `postgres`, `secret` = `none`, `keyring`, `env_password` or `env_url`, `UNIQUE (project_id, name)`, never a password), and `db_pane(id, connection_id, tabs, active_tab, browse)`, the saved state of a database pane: the SQL tabs as JSON, the index of the tab in front, and the Browse table, filters and sort as JSON (§20N, ADR 0123).
 `0025_schedule.sql` adds tables `schedule(id, project_id, name, enabled, action, agent_profile, prompt, command, target, worktree, run_at, cron, grace_min, next_run_at, created_at, updated_at)`, one row per schedule of a workspace (`action` = `agent` or `command`, `target` = `session` or `task`, exactly one of `run_at` (unix ms) and `cron` (5 fields, local time) set, `next_run_at` NULL = no further run, index on `project_id`), and `schedule_run(id, schedule_id, due_at, at, status, manual, session_id, task_id, error)`, one row per handled occurrence (`status` = `started`, `missed`, `skipped_busy` or `failed`; `session_id` and `task_id` carry no foreign key; the newest 50 per schedule are kept; §8, ADR 0127).
+`0026_meeting.sql` adds tables `meeting(id, project_id, title, started_at, ended_at, state, notes)` (`state` = `live`, `ended` or `interrupted`), `meeting_segment(meeting_id, seq, kind, source, speaker, start_ms, end_ms, text, translation)` (`kind` = `speech`, `gap` or `speakers_reset`, `source` = `client` or `me`, times in ms from the start of the meeting, deleted with its meeting), and `glossary(project_id, description)` with `glossary_term(project_id, position, source, target)`, the keywords of a workspace (§20O, ADR 0132).
 
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
@@ -644,6 +647,20 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `db.pane` | `pane` | the saved `DbPaneState` (the default when none) |
 | `db.pane_save` | `pane`, `connection`, `state` | `null` |
 | `db.close` | `pane`, `forget?` | `null` - closes the pane's engine; `forget` also deletes its saved state |
+| `meeting.list` | `project_id`, `query?` | `Meeting[]`, newest first; `query` is looked for in the title, notes, transcript and translation, ignoring case (ADR 0132) |
+| `meeting.get` | `id` | `MeetingDetail {meeting, notes, segments}`; for the live meeting it holds every row that an event has shown |
+| `meeting.status` | - | `MeetingStatus {live?}` |
+| `meeting.devices` | - | `{available, outputs, inputs, has_key}`; `available` is false outside Windows; runs beside the read loop |
+| `meeting.probe` | `output`, `input`, `on` | `null` - loudness events for 10 s, sends nothing; `on` again renews, `false` ends it; runs beside the read loop |
+| `meeting.set_key` | `key` | `null` - stores the provider key in the OS keyring; an empty key deletes it; a live meeting takes a new key over; runs beside the read loop |
+| `meeting.test_key` | - | `null` or the reason; runs beside the read loop |
+| `meeting.start` | `project_id`, `title`, `output`, `input`, `translate` | the live `Meeting`; `invalid_state` naming the live one, without a key, or outside Windows; runs beside the read loop |
+| `meeting.set` | `translate?`, `output?`, `input?`, `apply_keywords?` | `null` - the live meeting only; also tries a failed source again |
+| `meeting.stop` | - | the ended `Meeting`, after the last text is saved; `invalid_state` when the meeting ended but that text could not be saved; runs beside the read loop |
+| `meeting.update_info` | `id`, `title?`, `notes?` | `null` |
+| `meeting.remove` | `id` | `null`; `invalid_state` for the live meeting |
+| `glossary.get` | `project_id` | `Glossary {description, terms}` |
+| `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
 | `git.diff` | `project_id`, `path`, `mode`, `staged?` (working mode: index side), `commit?`, `since?` (base mode, as in `git.status`) | `binary`, `too_large`, `added`/`removed`, `hunks[]` (`old/new_start/lines`, `header`, `lines[]` with `kind`, `text`, `old_line?`/`new_line?`, `no_newline`, `crlf`) |
 | `git.viewed` | the params of `git.status` | `ViewedFile[]` (`path`, `staged`): the files of that list (`working` / `base` / the `since` checkpoint) whose viewed mark still stands (ADR 0065). Re-hashes the marked files through the diff cache and deletes marks whose diff text changed |
@@ -687,6 +704,9 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing) |
 | `ai.generated` | answer to an `ai.generate` (`generation_id`, `project_id?` = the request's, `text?` trimmed and, except for `ask`, unfenced, `error?`) |
 | `project.cloned` | end of a `project.clone` (`clone_id`, `project?` the added workspace, `error?` git's message) |
+| `meeting.update {id, rev, segments, pending}` | rows of the live meeting are new or changed, or its unfinished text changed; `rev` grows by one |
+| `meeting.status {live?}` | something shown about the live meeting changed (state per source, error, devices, translation), or it ended |
+| `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
 
 **Framing.** Every frame = `u32` big-endian length + `u8` kind + payload. Kind `0x01` = JSON
 (requests, responses, events). Kind `0x02` = terminal output: 16-byte binary ULID of the session
@@ -752,6 +772,9 @@ Protocol 66 (ADR 0123): `db.*` requests; a layout leaf can be a database pane.
 Protocol 67 (ADR 0127): requests `schedule.list`, `schedule.create`, `schedule.update`, `schedule.delete`, `schedule.run_now` and `schedule.runs`, event `schedule.changed { project_id }`.
 `schedule.create` and `schedule.update` take `when` (`{"once": <unix ms>}` or `{"cron": "<5 fields>"}`); a bad value is an `invalid_request` error.
 
+Protocol 68 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.update`, `meeting.status` and `meeting.level`.
+`mk web` refuses these requests and does not forward these events.
+
 Protocol 41: `session.move` and `Session.position`.
 
 Protocol 45: `Project.jira_keys`, `project.update` `jira_keys?` (ADR 0066).
@@ -764,7 +787,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 
 ## §8 Daemon
 
-- **Startup:** take the lock (exit if another daemon runs); run migrations; mark sessions left in working/needs_input/idle as `exited`; run retention (ADR 0060) and `VACUUM` the database when over a quarter of it is free; open the IPC endpoint;
+- **Startup:** take the lock (exit if another daemon runs); run migrations; mark sessions left in working/needs_input/idle as `exited`; mark a meeting left live as `interrupted`; run retention (ADR 0060) and `VACUUM` the database when over a quarter of it is free; open the IPC endpoint;
   then resume (below).
 - **Spawn:** create the PTY with `portable-pty`, `cwd` = project path, env `MKREW_SESSION_ID`,
   `MKREW_SOCKET`, `MKREW_MK`, `TERM=xterm-256color`. The daemon removes `OMPCODE` from the PTY environment,
@@ -827,7 +850,10 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `hook`, `edited` older than 7 days. Session rows, turns and `usage` events stay.
 - **Project watcher:** skips `.git`, `node_modules`, `target` and `.worktrees/`; honours every `.gitignore` from the project root down and `.git/info/exclude`, with git's precedence (the deepest level with a match decides each path prefix; nothing inside an ignored folder is reported or read, except Markdown, which stays reported when gitignored (not under `.git`, `node_modules`, `target`, `.worktrees`) for doc review). One `files_changed` row per batch, stored on the project's newest live session.
 - **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7.
+- **Live meeting (§20O, ADR 0132):** at most one, owned by the daemon, so it goes on without a UI.
+  A live meeting holds the sleep inhibitor, whatever `[awake]` says (§20A.5).
 - **Shutdown:** `daemon.stop` asks every PTY to terminate, waits ≤ 5 s, then kills.
+  A live meeting gets 2 s to save its text; the next start marks it `interrupted`.
 - **Logging:** daily rotating files; level via `MKREW_LOG`. Panics are logged with backtrace.
 - On Windows, start detached with no console window (`CREATE_NO_WINDOW | DETACHED_PROCESS`).
 
@@ -2703,7 +2729,8 @@ context_window = 200000        # tokens, for the % shown
 4. **Last line.** (Removed with the Inbox card, ADR 0036: no list shows it any more; the peek popover shows the last 8 lines.)
 5. **Keep awake.** While at least one agent session (not shell) is `working` and
    `awake.keep_awake`, the daemon holds a sleep inhibitor; it releases it 5 s after the last one
-   leaves `working`. Display sleep and screen lock stay allowed. Windows:
+   leaves `working`. Display sleep and screen lock stay allowed.
+   A live meeting (§20O) holds the inhibitor too, whatever `awake.keep_awake` says, because sleep would end the recording. Windows:
    `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` on a dedicated thread (the flag is
    per thread); macOS: child `caffeinate -i -w <daemon pid>`; Linux: child
    `systemd-inhibit --what=idle:sleep --why=Mkrew --mode=block sleep infinity` (missing tool → log
@@ -3356,3 +3383,42 @@ Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
    `mk web` refuses every `db.*` request.
 6. **Not done.**
    MySQL and SQL Server, MongoDB, the Structure area and Pragmas, New Record, deleting rows, export to CSV or JSON, undo after Write, certificate verification (`verify-full`), a keyring on Linux, a horizontal scroll bar, saving staged edits across a quit.
+
+### §20O Meetings (outside the milestones, ADR 0132)
+
+A live transcript, translation, notes and keywords for an online call on this computer.
+**UI follows in plan B:** this section describes the daemon, the store and the protocol.
+Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
+
+1. **Sources.**
+   The daemon captures two sources: the chosen output device in loopback ("Client") and the chosen microphone ("Me"), each `""` for the Windows default.
+   The microphone is opened first, because it can switch Bluetooth headphones to their call mode.
+   Audio is 16 kHz, mono, 16-bit, in blocks of 100 ms on one clock; a quiet device becomes silence.
+   A default device that goes away is opened again; a named one needs the user.
+   Windows only: elsewhere `meeting.devices` answers `available: false` and `meeting.start` is refused.
+2. **Provider.**
+   Each source has one Soniox real-time stream (`stt-rt-v6`); the client stream has speaker diarization and, while translation is on, translation to Vietnamese.
+   A dropped connection resumes within 10 s without loss; else a new stream gets at most the last 5 minutes of audio.
+   A stream is replaced after 290 minutes, and when translation or keywords change; a change during an outage waits for the stream.
+   A wrong key or no credit stops sending and the status shows the provider's reason; a new key or a settings change tries again.
+3. **Transcript.**
+   A row is one stretch of speech by one speaker, and is split after 240 characters at a sentence end once its translation is there.
+   A `gap` row marks sound that never became text: audio that fell out of the buffer, a sleeping computer, a failed provider.
+   A `speakers_reset` row marks where speaker numbers start again.
+   These marks come with the first answer of the next stream.
+   Only final text is saved, every 500 ms; unfinished text is in `meeting.update.pending`.
+4. **Lifecycle.**
+   One meeting is live at a time, and a start or a stop refuses every other start, stop and change until it is done.
+   Ending waits at most 12 s for the last text.
+   Closing the UI does not end a meeting.
+   A daemon stop or crash leaves it `interrupted`, ending at its last saved row; recording never starts again by itself.
+5. **Keywords.**
+   They belong to the workspace: a description and terms, each with an optional Vietnamese term; at most 8,000 characters as sent.
+6. **Privacy.**
+   The key lives in the OS keyring (service `mkrew`, user `soniox`).
+   The key and the text of a meeting never reach a log; the log filter keeps the WebSocket library at `info` also with `MKREW_LOG=trace`.
+   No audio is written to disk.
+7. **Tests.**
+   `MKREW_MEETING_AUDIO=fake` gives a fake audio device, `MKREW_MEETING_URL` a provider on `ws://127.0.0.1:<port>` (no other address is accepted), and `MKREW_SECRETS=memory` keeps secrets out of the keyring.
+8. **Not done.**
+   The UI, summaries and questions about a meeting, names for speakers, a floating window, audio recording, macOS and Linux, echo cancellation.

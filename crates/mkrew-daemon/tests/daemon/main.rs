@@ -56,6 +56,7 @@ mod fs_bytes;
 mod git;
 mod io;
 mod limits;
+mod meetings;
 mod notes;
 mod ports;
 mod remote_reads;
@@ -205,6 +206,8 @@ impl Env {
             // snapshot a hook waits for beyond that, and the agent then writes before it.
             .env("MKREW_HOOK_TIMEOUT_MS", "60000")
             .env("MKREW_LOG", "debug")
+            // No test touches the real credential store (ADR 0123).
+            .env("MKREW_SECRETS", "memory")
             .env(mkrew_daemon::ENV_NOTIFY, self.notifications())
             // Transcripts for token usage (SPEC §20E.3): never the user's real ones.
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))

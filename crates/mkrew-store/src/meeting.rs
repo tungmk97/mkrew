@@ -1,4 +1,4 @@
-//! Meetings, their segments and project keywords (ADR 0129).
+//! Meetings, their segments and project keywords (ADR 0132).
 
 use mkrew_protocol::{
     Glossary, Meeting, MeetingDetail, MeetingSource, MeetingState, Segment, SegmentKind, Term,

@@ -1,6 +1,6 @@
 //! Keep awake (SPEC §20A.5): while at least one agent session (not shell) is `working` and
-//! `awake.keep_awake`, the daemon holds a sleep inhibitor; it releases it [`LINGER`] after the
-//! last one leaves `working`. Display sleep and screen lock stay allowed.
+//! `awake.keep_awake`, or while a meeting is live, the daemon holds a sleep inhibitor; it
+//! releases it [`LINGER`] after that ends. Display sleep and screen lock stay allowed.
 //!
 //! [`start`] applies the policy to hub events and is tested with a fake [`Inhibitor`] on a
 //! paused clock. `keep_awake` is read on every state event, so a settings change applies at
@@ -43,9 +43,11 @@ pub fn start(
         };
         let mut kinds: HashMap<Ulid, SessionKind> = HashMap::new();
         let mut working = working_agents(&hub);
+        let mut meeting = false;
         let mut release_at: Option<Instant> = None;
         loop {
-            let want = !working.is_empty() && settings.current().awake.keep_awake;
+            // A live meeting holds whatever `[awake]` says: sleep would end the recording.
+            let want = meeting || (!working.is_empty() && settings.current().awake.keep_awake);
             if want {
                 release_at = None;
                 hold.set(true);
@@ -66,6 +68,7 @@ pub fn start(
                             kinds.remove(&e.session_id);
                         }
                     }
+                    Ok(Event::MeetingStatus(status)) => meeting = status.live.is_some(),
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!(n, "keep awake missed events, re-reading sessions");
@@ -322,7 +325,9 @@ pub mod os {
 mod tests {
     use std::sync::Mutex;
 
-    use mkrew_protocol::{Session, SessionStateEvent, StateSource};
+    use mkrew_protocol::{
+        LiveMeeting, Meeting, MeetingState, MeetingStatus, Session, SessionStateEvent, StateSource,
+    };
     use mkrew_store::Store;
 
     use super::*;
@@ -485,6 +490,45 @@ mod tests {
         assert_eq!(fake.calls(), [true]);
 
         s.state(a, SessionState::Exited);
+        settle().await;
+        tokio::time::sleep(LINGER).await;
+        settle().await;
+        assert_eq!(fake.calls(), [true, false]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_meeting_holds_it_whatever_the_switch_says() {
+        let s = setup();
+        std::fs::write(&s.settings_file, "[awake]\nkeep_awake = false\n").unwrap();
+        s.settings.reload();
+        let fake = Fake::default();
+        let task = s.start(&fake);
+        let status = |live| {
+            s.hub
+                .events
+                .send(Event::MeetingStatus(MeetingStatus { live }))
+                .unwrap();
+        };
+
+        status(Some(LiveMeeting {
+            meeting: Meeting {
+                id: Ulid::new(),
+                project_id: s.project_id,
+                title: "Weekly".into(),
+                started_at: 0,
+                ended_at: None,
+                state: MeetingState::Live,
+            },
+            translate: false,
+            output: String::new(),
+            input: String::new(),
+            sources: Vec::new(),
+        }));
+        settle().await;
+        assert_eq!(fake.calls(), [true]);
+
+        status(None);
         settle().await;
         tokio::time::sleep(LINGER).await;
         settle().await;

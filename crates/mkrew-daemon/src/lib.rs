@@ -19,8 +19,6 @@ pub mod ipc;
 mod launch;
 mod limits;
 pub mod lock;
-// Used by the meeting service, which is not wired yet.
-#[allow(dead_code)]
 mod meeting;
 mod notify;
 mod omp_recap;
@@ -80,6 +78,12 @@ fn serve(paths: &Paths) -> anyhow::Result<()> {
         .context("mark stale sessions")?;
     if stale > 0 {
         tracing::info!(stale, "marked sessions from a previous run as exited");
+    }
+    let interrupted = store
+        .interrupt_live_meetings()
+        .context("mark interrupted meetings")?;
+    if interrupted > 0 {
+        tracing::info!(interrupted, "a meeting was live when the daemon stopped");
     }
     // Retention before anyone connects, then reclaim what it freed (ADR 0060).
     match retention::run(&store, &paths.sessions_dir(), server::now_ms()) {

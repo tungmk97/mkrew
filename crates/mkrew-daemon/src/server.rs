@@ -44,6 +44,7 @@ mod doc;
 mod fanout;
 mod fs;
 mod git;
+mod meeting;
 mod ports;
 mod resume;
 pub(crate) use resume::replace_session;
@@ -73,6 +74,8 @@ pub struct Daemon {
     run_starting: tokio::sync::Mutex<()>,
     /// Database panes' engines and the keyring (ADR 0123).
     db: Arc<crate::db::DbHub>,
+    /// The live meeting and its key (ADR 0132).
+    meetings: Arc<crate::meeting::hub::Meetings>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
 }
@@ -101,6 +104,7 @@ impl Daemon {
     pub fn new(store: Store, paths: Paths) -> Arc<Self> {
         let hub = Arc::new(Hub::new(store));
         let secrets = crate::db::secret::open();
+        let meetings = crate::meeting::hub::Meetings::new(Arc::clone(&hub), Arc::clone(&secrets));
         Arc::new(Self {
             git: Arc::clone(&hub.git),
             hub,
@@ -111,7 +115,8 @@ impl Daemon {
             started_at: now_ms(),
             shutdown: watch::channel(false).0,
             run_starting: tokio::sync::Mutex::new(()),
-            db: Arc::new(crate::db::DbHub::new(Arc::clone(&secrets))),
+            db: Arc::new(crate::db::DbHub::new(secrets)),
+            meetings: Arc::new(meetings),
             schedule_wake: tokio::sync::Notify::new(),
         })
     }
@@ -158,6 +163,7 @@ impl Daemon {
         if let Some(task) = notifications {
             task.abort();
         }
+        self.meetings.shutdown().await;
         self.hub.shutdown().await;
     }
 
@@ -254,14 +260,19 @@ impl Daemon {
                 // it runs. The inner spawn turns a panic into an `internal` reply instead of
                 // a request that never answers.
                 let request = if conn.greeted {
-                    match self.db_job(request) {
+                    // Not `or_else`: clippy objects to a closure whose `Err` is a whole request.
+                    let job = match self.db_job(request) {
+                        Err(request) => self.meeting_job(request),
+                        job => job,
+                    };
+                    match job {
                         Ok(job) => {
                             let out = out.clone();
                             tokio::spawn(async move {
                                 let outcome = tokio::spawn(job).await.unwrap_or_else(|e| {
                                     Outcome::error(
                                         ErrorCode::Internal,
-                                        format!("db request failed: {e}"),
+                                        format!("request failed: {e}"),
                                     )
                                 });
                                 if let Ok(bytes) =
@@ -566,6 +577,23 @@ impl Daemon {
                 ok(&self.hub.plans.for_project(params.project_id)),
                 After::Continue,
             ),
+            Request::MeetingList(p) => (
+                store_outcome(self.store().meetings(p.project_id, p.query.as_deref())),
+                After::Continue,
+            ),
+            Request::MeetingGet(p) => (self.meeting_get(p).await, After::Continue),
+            Request::MeetingStatus => (ok(&self.meetings.status()), After::Continue),
+            Request::MeetingSet(p) => (self.meeting_set(p), After::Continue),
+            Request::MeetingUpdateInfo(p) => (self.meeting_update_info(p), After::Continue),
+            Request::MeetingRemove(p) => (
+                store_outcome(self.store().remove_meeting(p.id)),
+                After::Continue,
+            ),
+            Request::GlossaryGet(p) => (
+                store_outcome(self.store().glossary(p.project_id)),
+                After::Continue,
+            ),
+            Request::GlossarySave(p) => (self.glossary_save(p), After::Continue),
             Request::LimitsGet => (ok(&self.hub.limits()), After::Continue),
             Request::LimitsReport(params) => match self.hub.offer_limits(params) {
                 Ok(_) => (ok(&()), After::Continue),
@@ -1934,8 +1962,11 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::CommentNotFound(_)
                 | StoreError::DbConnectionNotFound(_)
                 | StoreError::ScheduleNotFound(_)
+                | StoreError::MeetingNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
-                StoreError::TaskHasLiveSession(_) => ErrorCode::InvalidState,
+                StoreError::TaskHasLiveSession(_) | StoreError::MeetingLive(_) => {
+                    ErrorCode::InvalidState
+                }
                 _ => {
                     tracing::error!("store error: {e}");
                     ErrorCode::Internal
