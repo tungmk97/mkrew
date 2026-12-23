@@ -17,16 +17,29 @@ struct Shared {
 }
 
 struct Open {
-    _stream: cpal::Stream,
+    stream: Option<cpal::Stream>,
     shared: Arc<Mutex<Shared>>,
 }
 
 impl Audio for Open {
     fn take(&mut self) -> Result<Vec<f32>, String> {
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        match shared.error.take() {
-            Some(error) => Err(error),
+        match &shared.error {
+            Some(error) => Err(error.clone()),
             None => Ok(std::mem::take(&mut shared.samples)),
+        }
+    }
+}
+
+impl Drop for Open {
+    /// Dropping a stream joins its thread and releases COM objects, too slow for the async
+    /// threads that drop devices.
+    fn drop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            // If no thread can start, the closure and its stream are dropped here.
+            let _ = std::thread::Builder::new()
+                .name("mkrew-audio-drop".into())
+                .spawn(move || drop(stream));
         }
     }
 }
@@ -95,7 +108,7 @@ impl Devices for WindowsDevices {
         .map_err(text)?;
         stream.play().map_err(text)?;
         Ok(Box::new(Open {
-            _stream: stream,
+            stream: Some(stream),
             shared,
         }))
     }
@@ -138,7 +151,22 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::stops;
+    use std::sync::{Arc, Mutex};
+
+    use super::{Audio, Open, Shared, stops};
+
+    #[test]
+    fn a_lost_device_stays_lost() {
+        let mut open = Open {
+            stream: None,
+            shared: Arc::new(Mutex::new(Shared {
+                samples: Vec::new(),
+                error: Some("gone".into()),
+            })),
+        };
+        assert_eq!(open.take(), Err("gone".into()));
+        assert_eq!(open.take(), Err("gone".into()));
+    }
 
     #[test]
     fn a_glitch_does_not_stop_the_capture() {

@@ -11,7 +11,12 @@ pub const RATE: u32 = 16_000;
 const BLOCK: usize = 1_600;
 /// A source this far behind the clock (200 ms) is quiet, not late.
 const SLACK: u64 = 3_200;
-/// `fake`: a tone instead of real devices (e2e tests).
+/// A source this far behind (30 s) means the system slept: no silence is made for that time.
+const MAX_GAP: u64 = 30 * RATE as u64;
+/// Below this loudness (about -40 dBFS, voice input's silence level) no speech is lost, so a
+/// source ahead of the clock may drop samples.
+const QUIET: f32 = 0.01;
+/// `fake`: a constant signal instead of real devices (e2e tests).
 const ENV_AUDIO: &str = "MKREW_MEETING_AUDIO";
 
 /// 100 ms of 16 kHz mono.
@@ -28,7 +33,7 @@ impl Block {
     }
 }
 
-/// An open device.
+/// An open device. Dropping one does not block.
 pub trait Audio: Send {
     /// The 16 kHz mono samples since the last call; an error means the device is gone.
     fn take(&mut self) -> Result<Vec<f32>, String>;
@@ -119,19 +124,38 @@ impl Track {
         }
     }
 
-    pub fn blocks(&mut self, now: Instant, fresh: &[f32]) -> Vec<Block> {
+    /// The whole blocks up to `now`. Each follows the one before, except after a system sleep:
+    /// then `at_ms` jumps to the present and the caller must start a new stream there.
+    pub fn blocks(&mut self, now: Instant, mut fresh: &[f32]) -> Vec<Block> {
         let elapsed = now.saturating_duration_since(self.started).as_millis() as u64;
         let clock = elapsed * u64::from(RATE) / 1_000;
-        let behind = clock.saturating_sub(self.produced + fresh.len() as u64);
-        let silence = if behind > SLACK { behind } else { 0 };
-        self.produced += silence + fresh.len() as u64;
-        self.pending
-            .extend(std::iter::repeat_n(0i16, silence as usize));
+        if self.produced == 0 {
+            // Older samples were captured before the meeting started.
+            fresh = &fresh[fresh.len().saturating_sub(clock as usize)..];
+        }
+        let total = self.produced + fresh.len() as u64;
+        let behind = clock.saturating_sub(total);
+        if behind > MAX_GAP {
+            self.pending.clear();
+            self.next_ms = elapsed as i64 / BLOCK_MS * BLOCK_MS;
+            self.produced = self.next_ms as u64 * u64::from(RATE) / 1_000;
+        } else if behind > SLACK {
+            self.pending
+                .extend(std::iter::repeat_n(0i16, behind as usize));
+            self.produced += behind;
+        }
+        let start = self.pending.len();
         self.pending.extend(
             fresh
                 .iter()
                 .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16),
         );
+        let ahead = total.saturating_sub(clock);
+        if ahead > SLACK && rms(&self.pending[start..]) < QUIET {
+            let surplus = fresh.len().min(ahead as usize);
+            self.pending.drain(start..start + surplus);
+        }
+        self.produced += (self.pending.len() - start) as u64;
         let whole = self.pending.len() / BLOCK * BLOCK;
         let rest = self.pending.split_off(whole);
         let full = std::mem::replace(&mut self.pending, rest);
@@ -256,6 +280,70 @@ mod tests {
         let blocks = track.blocks(start + Duration::from_millis(160), &[0.5; 1_600]);
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].samples.iter().all(|s| *s > 0));
+    }
+
+    #[test]
+    fn audio_from_before_the_start_is_left_out() {
+        let start = Instant::now();
+        let mut track = Track::new(start);
+        let mut early = vec![0.25; 14_400];
+        early.extend([0.5; 1_600]);
+        let first = track.blocks(start + Duration::from_millis(100), &early);
+        assert_eq!(first.len(), 1);
+        // The newest samples are the ones kept.
+        assert_eq!((first[0].at_ms, first[0].samples[0]), (0, 16_383));
+        let next = track.blocks(start + Duration::from_millis(200), &[0.5; 1_600]);
+        assert_eq!((next.len(), next[0].at_ms), (1, 100));
+    }
+
+    #[test]
+    fn a_surplus_drains_in_quiet_audio_and_loud_audio_is_kept() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut track = Track::new(start);
+        track.blocks(at(100), &[0.5; 1_600]);
+        // A late burst of speech, 400 ms ahead of the clock.
+        let burst = track.blocks(at(200), &[0.5; 8_000]);
+        assert_eq!(burst.len(), 5);
+        assert!(burst.iter().all(|b| b.samples.iter().all(|s| *s > 0)));
+        // Still ahead: a quiet chunk is dropped.
+        assert!(track.blocks(at(300), &[0.005; 8_000]).is_empty());
+        // Only as much as the source is ahead: 300 of these 500 ms.
+        let rest = track.blocks(at(800), &[0.005; 8_000]);
+        assert_eq!((rest.len(), rest[0].at_ms), (2, 600));
+    }
+
+    #[test]
+    fn a_system_sleep_does_not_become_silence() {
+        let start = Instant::now();
+        let mut track = Track::new(start);
+        assert!(
+            track
+                .blocks(start + Duration::from_millis(50), &[0.25; 800])
+                .is_empty()
+        );
+        let woke = start + Duration::from_millis(8 * 3_600_000 + 250);
+        let blocks = track.blocks(woke, &[0.5; 1_600]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].at_ms, 8 * 3_600_000 + 200);
+        // The unfinished block from before the sleep is gone.
+        assert!(blocks[0].samples.iter().all(|s| *s == 16_383));
+    }
+
+    #[test]
+    fn loudness_is_the_root_mean_square() {
+        assert_eq!(rms(&[]), 0.0);
+        assert_eq!(rms(&[0; 4]), 0.0);
+        assert!((rms(&[16_384, -16_384]) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_block_is_sent_little_endian() {
+        let block = Block {
+            at_ms: 0,
+            samples: vec![0x0102, -2],
+        };
+        assert_eq!(block.bytes(), [0x02, 0x01, 0xfe, 0xff]);
     }
 
     #[test]
