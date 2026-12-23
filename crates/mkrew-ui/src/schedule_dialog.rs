@@ -65,6 +65,8 @@ pub struct ScheduleDialog {
     pub action: ScheduleAction,
     pub target: ScheduleTarget,
     pub worktree: bool,
+    /// The workspace folder is a git repository (assumed until the daemon says otherwise).
+    pub git: bool,
     /// Agent profile id; `None` = the workspace default.
     pub agent: Option<String>,
     pub agents: Agents,
@@ -88,6 +90,8 @@ pub struct ScheduleDialog {
     opened: Option<(Option<When>, Option<String>)>,
     /// The time [`Self::refresh`] last saw, and its next runs.
     preview: Option<(Result<When, String>, Result<Vec<i64>, String>)>,
+    /// Why [`Self::refresh`] found the form unsavable.
+    problem: Option<String>,
 }
 
 impl ScheduleDialog {
@@ -103,6 +107,7 @@ impl ScheduleDialog {
             action: ScheduleAction::Agent,
             target: ScheduleTarget::Session,
             worktree: false,
+            git: true,
             agent: None,
             agents: Agents::Loading,
             repeat: Repeat::Once,
@@ -121,6 +126,7 @@ impl ScheduleDialog {
             grace: DEFAULT_GRACE_MIN.to_string().into(),
             opened: None,
             preview: None,
+            problem: None,
         }
     }
 
@@ -246,9 +252,11 @@ impl ScheduleDialog {
         Ok(schedule::upcoming(&when, now, tz, 3))
     }
 
-    /// Call after every change: keeps the keyboard on a field that is on screen, and computes
-    /// [`Self::preview`] again when the time changed.
+    /// Call after every change: keeps the keyboard on a field that is on screen, computes
+    /// [`Self::preview`] again when the time changed, and validates the form.
     pub fn refresh<Tz: TimeZone>(&mut self, now: i64, tz: &Tz) {
+        // A grace that cannot be saved must be on screen.
+        self.advanced |= !(self.grace_min()).is_ok_and(|grace| grace <= schedule::MAX_GRACE_MIN);
         if !self.visible().contains(&self.focus) {
             self.focus = Field::Name;
         }
@@ -257,6 +265,22 @@ impl ScheduleDialog {
             let runs = self.upcoming(now, tz);
             self.preview = Some((when, runs));
         }
+        self.problem = match self.assemble(now, tz) {
+            Err(problem) => Some(problem),
+            // A one-time schedule that already ran stays editable while its time is untouched.
+            Ok(s) if matches!(s.when, When::Once(_)) && !s.enabled => None,
+            // The stored result: the cron search does not run again for every keystroke.
+            Ok(_) => self.preview().and_then(|runs| runs.as_ref().err().cloned()),
+        };
+    }
+
+    /// Why the form cannot be saved, as of the last [`Self::refresh`].
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    fn grace_min(&self) -> Result<u32, String> {
+        (self.grace.trim().parse()).map_err(|_| "Grace is a number of minutes.".to_owned())
     }
 
     /// The next runs, or why there are none, as of the last [`Self::refresh`].
@@ -266,6 +290,13 @@ impl ScheduleDialog {
 
     /// The schedule to save, or the first problem in user words.
     pub fn build<Tz: TimeZone>(&self, now: i64, tz: &Tz) -> Result<Schedule, String> {
+        let s = self.assemble(now, tz)?;
+        schedule::check(&s, now, tz)?;
+        Ok(s)
+    }
+
+    /// The form as a schedule, checked for everything but whether its time can still run.
+    fn assemble<Tz: TimeZone>(&self, now: i64, tz: &Tz) -> Result<Schedule, String> {
         let command = self.action == ScheduleAction::Command;
         // A command has no "Run as": what an agent choice left behind does not count.
         let target = if command {
@@ -277,15 +308,15 @@ impl ScheduleDialog {
             id: self.editing.unwrap_or_else(Ulid::new),
             project_id: self.project_id,
             name: self.name.trim().to_owned(),
-            enabled: self.enabled,
+            // A disabled one-time schedule: `check` applies every rule but the time's.
+            enabled: false,
             action: self.action,
             agent_profile: self.agent.clone(),
             prompt: self.prompt.text().to_owned(),
             command: self.command.to_string(),
             target,
-            worktree: self.worktree && target == ScheduleTarget::Task,
-            // A time that always passes, so the other rules speak first.
-            when: When::Cron("0 0 * * *".into()),
+            worktree: self.worktree && self.git && target == ScheduleTarget::Task,
+            when: When::Once(0),
             grace_min: DEFAULT_GRACE_MIN,
             next_run_at: None,
             created_at: now,
@@ -293,14 +324,12 @@ impl ScheduleDialog {
             last_run: None,
         };
         schedule::check(&s, now, tz)?;
-        s.when = self.when(tz)?;
-        if self.advanced {
-            s.grace_min =
-                (self.grace.trim().parse::<u32>()).map_err(|_| "Grace is a number of minutes.")?;
-        }
-        // As the daemon does, a new time enables the schedule again.
-        s.enabled |= self.time_changed(&s.when);
+        let when = self.when(tz)?;
+        s.grace_min = self.grace_min()?;
         schedule::check(&s, now, tz)?;
+        // As the daemon does, a new time enables the schedule again.
+        s.enabled = self.enabled || self.time_changed(&when);
+        s.when = when;
         Ok(s)
     }
 
@@ -575,6 +604,44 @@ mod tests {
             &tz(),
         );
         assert_eq!(custom.repeat, Repeat::Custom);
+    }
+
+    #[test]
+    fn a_hidden_grace_is_kept_and_a_bad_one_is_shown() {
+        let now = at(18, 10, 0);
+        let saved = Schedule {
+            grace_min: 15,
+            ..daily(now)
+        };
+        let mut d = ScheduleDialog::edit(&saved, &tz());
+        d.advanced = false;
+        d.refresh(now, &tz());
+        assert!(!d.advanced);
+        assert_eq!(d.build(now, &tz()).unwrap().grace_min, 15);
+        set(&mut d, Field::Grace, "x");
+        d.refresh(now, &tz());
+        assert!(d.advanced);
+        assert_eq!(d.problem(), Some("Grace is a number of minutes."));
+    }
+
+    #[test]
+    fn the_stored_problem_allows_what_build_allows() {
+        let now = at(18, 10, 0);
+        let mut d = ScheduleDialog::new(Ulid::new(), now, &tz());
+        d.refresh(now, &tz());
+        assert_eq!(d.problem(), Some("Enter a name."));
+        // A one-time schedule that ran: disabled, its time past.
+        let ran = Schedule {
+            enabled: false,
+            when: When::Once(at(17, 9, 0)),
+            ..daily(now)
+        };
+        let mut d = ScheduleDialog::edit(&ran, &tz());
+        d.refresh(now, &tz());
+        assert_eq!(d.problem(), None);
+        set(&mut d, Field::Time, "08:00");
+        d.refresh(now, &tz());
+        assert_eq!(d.problem(), Some("the time is in the past"));
     }
 
     #[test]

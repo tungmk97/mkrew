@@ -38,6 +38,23 @@ impl Shell {
         let serial = self.dialog_serial;
         window.focus(&self.dialog_focus, cx);
         cx.notify();
+        let repos = connection.call::<Vec<String>>(Request::GitRepos(ProjectRef { project_id }));
+        cx.spawn_in(window, async move |this, cx| {
+            // No answer: the worktree choice stays open and the daemon decides when it runs.
+            let Ok(repos) = repos.await else {
+                return;
+            };
+            let _ = this.update(cx, |shell, cx| {
+                if shell.dialog_serial == serial
+                    && let Some(dialog) = shell.schedule_dialog.as_mut()
+                {
+                    // `""` = the workspace folder itself (ADR 0029).
+                    dialog.git = repos.iter().any(String::is_empty);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         let listed = connection.call::<AgentProfilesResult>(Request::AgentProfiles);
         cx.spawn_in(window, async move |this, cx| {
             let agents = match listed.await {
@@ -62,6 +79,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.schedule_dialog = None;
+        self.schedule_repeat_menu = false;
         self.focus_pane(window, cx);
         cx.notify();
     }
@@ -74,6 +92,7 @@ impl Shell {
     ) {
         if let Some(dialog) = self.schedule_dialog.as_mut() {
             change(dialog);
+            dialog.error = None;
             dialog.refresh(status::now_ms(), &Local);
             cx.notify();
         }
@@ -113,6 +132,7 @@ impl Shell {
             return;
         };
         let focus = dialog.focus;
+        let before = dialog.input(focus).as_str().to_owned();
         match key {
             DialogKey::Cancel => return self.close_schedule_dialog(window, cx),
             DialogKey::Save => return self.save_schedule_dialog(window, cx),
@@ -132,12 +152,16 @@ impl Shell {
                 dialog.input_mut(focus).edit(&other);
             }
         }
+        if dialog.input(focus).as_str() != before {
+            dialog.error = None;
+        }
         // Typing at the end of a long prompt stays in sight.
         let prompt = dialog.input(ScheduleField::Prompt);
         if focus == ScheduleField::Prompt && prompt.cursor() == prompt.len() {
             self.schedule_prompt_scroll.scroll_to_bottom();
         }
-        self.schedule_dialog_do(cx, |_| {});
+        dialog.refresh(status::now_ms(), &Local);
+        cx.notify();
     }
 
     /// `schedule.create` / `schedule.update`; the dialog closes once saved and shows the error
@@ -149,6 +173,11 @@ impl Shell {
         let Some(dialog) = self.schedule_dialog.as_mut() else {
             return;
         };
+        // The foot already says why (Enter reaches here with the button disabled).
+        if dialog.problem().is_some() {
+            return;
+        }
+        // The time may have passed since the last change.
         let built = match dialog.build(status::now_ms(), &Local) {
             Ok(built) => built,
             Err(error) => {
@@ -319,26 +348,29 @@ impl Shell {
                     ),
                 };
                 let task = dialog.target == ScheduleTarget::Task;
+                let can = task && dialog.git;
                 let worktree = div()
                     .flex()
                     .items_center()
                     .gap(px(space::S))
                     .text_size(font_size::BODY)
-                    .text_color(rgb(if task { theme.text } else { theme.text_muted }))
+                    .text_color(rgb(if can { theme.text } else { theme.text_muted }))
                     .child(
-                        toggle("schedule-worktree", task && dialog.worktree, task, theme)
+                        toggle("schedule-worktree", can && dialog.worktree, can, theme)
                             .tooltip(tooltip(
                                 theme,
-                                if task {
+                                if !dialog.git {
+                                    "This workspace is not a git repository"
+                                } else if task {
                                     "The agent works on its own branch"
                                 } else {
                                     "A worktree needs Run as Task"
                                 },
                                 "",
                             ))
-                            .when(task, |el| el.focusable_bordered(theme))
+                            .when(can, |el| el.focusable_bordered(theme))
                             .on_press(
-                                task,
+                                can,
                                 cx.listener(|shell, _, _, cx| {
                                     shell.schedule_dialog_do(cx, |dialog| {
                                         dialog.worktree = !dialog.worktree;
@@ -570,25 +602,30 @@ impl Shell {
         );
         let editing = dialog.editing.is_some();
         let save = if editing { "Save" } else { "Create" };
-        let foot = dialog_foot(theme)
-            .child(
-                secondary_button("schedule-cancel", "Cancel", theme)
-                    .focusable_bordered(theme)
-                    .tooltip(tooltip(theme, "Discard changes", "Esc"))
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.close_schedule_dialog(window, cx);
-                    })),
-            )
-            .child(if dialog.busy {
-                disabled_button("schedule-save", save, theme, true)
-            } else {
-                primary_button("schedule-save", save, Some("↵".to_owned()), theme)
-                    .focus_stop_filled(theme)
-                    .tooltip(tooltip(theme, save, mkrew_ui::os_text!("Ctrl+Enter", "⌘↩")))
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.save_schedule_dialog(window, cx);
-                    }))
-            });
+        let foot =
+            dialog_foot(theme)
+                // Why Create / Save is disabled; in the foot, so it never scrolls away.
+                .children(dialog.problem().map(|why| {
+                    dialog_hint(why.to_owned(), theme).text_color(rgb(theme.danger_text))
+                }))
+                .child(
+                    secondary_button("schedule-cancel", "Cancel", theme)
+                        .focusable_bordered(theme)
+                        .tooltip(tooltip(theme, "Discard changes", "Esc"))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.close_schedule_dialog(window, cx);
+                        })),
+                )
+                .child(if dialog.busy || dialog.problem().is_some() {
+                    disabled_button("schedule-save", save, theme, true)
+                } else {
+                    primary_button("schedule-save", save, Some("↵".to_owned()), theme)
+                        .focus_stop_filled(theme)
+                        .tooltip(tooltip(theme, save, mkrew_ui::os_text!("Ctrl+Enter", "⌘↩")))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.save_schedule_dialog(window, cx);
+                        }))
+                });
         let project = (self.sidebar.projects().iter())
             .find(|p| p.id == dialog.project_id)
             .map(|p| p.name.clone());

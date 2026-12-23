@@ -10,7 +10,7 @@ pub(crate) fn agent_chips(
     prefix: &'static str,
     pick: fn(&mut Shell, &str),
     theme: &Theme,
-    cx: &mut Context<'_, Shell>,
+    cx: &Context<'_, Shell>,
 ) -> Vec<gpui::AnyElement> {
     let len = choices.len();
     choices
