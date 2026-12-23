@@ -315,13 +315,12 @@ impl Shell {
                     .px(px(space::S))
                     .pb(px(space::S))
                     .when(shown_files.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px(px(space::S))
-                                .text_size(font_size::META)
-                                .text_color(rgb(theme.text_muted))
-                                .child("No files match the filter."),
-                        )
+                        el.child(message(
+                            theme,
+                            None,
+                            "No files match the filter.".into(),
+                            None,
+                        ))
                     })
                     .children(shown_files.into_iter().map(|(file, matched)| {
                         let shown = selected == Some(file.file_path.as_str());
@@ -700,7 +699,7 @@ pub(crate) fn doc_row(
             div()
                 .flex_none()
                 .px(px(space::XS))
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::TAG))
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(rgb(theme.divider))
                 .bg(rgb(theme.well))

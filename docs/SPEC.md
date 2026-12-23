@@ -2010,7 +2010,10 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The media preview (ADR 0122) uses `MEDIA_THUMB_SIZE` (240, the longest side of the hover card, which with `space::L` padding fits `TOOLTIP_MAX_WIDTH`), `MEDIA_THUMB_LOADING_HEIGHT` (180, the grey box while the card's image is read), `MEDIA_HOVER_DELAY` (400 ms before a hovered row is read), `MEDIA_CARD_DELAY` (500 ms before its card shows, the delay of a tooltip), `FLOATING_PANE_FRACTION` (0.8) and the checkerboard (`MEDIA_CHECKER`, 8 px squares, colors `media_checker_a` / `media_checker_b`: dark `#1E1E22` / `#2A2A30`, light `#FFFFFF` / `#EDEDEA`).
   The title bar uses `pane-gap` instead of `chrome`; the sidebar and the right panel keep their colors.
   The `+` row (§10) is a row of 32 px `Look::Icon` buttons: the `+` button, then the default agent's logo, `square-terminal`, `notebook-pen` and `chevron-down`, `space::XS` apart, growing in 150 ms ease-out (shown at once with reduce motion).
-  The title bar's pane toggles are 32 px icon buttons, accent while on.
+  The title bar's pane toggles are 32 px icon buttons (`toggle_icon_button`).
+- One look per kind of control (ADR 0128): a row or check row you can click has `radius::CHIP`; a small label chip or count has `radius::TAG`;
+  an icon button that stays on (Board, Docs, Chat, Reading width, Share, the panel, ignored files) is `toggle_icon_button` (`accent-bg` fill, `accent-text` icon); every check box is `check_box` (14 px, an l4 ring, an accent fill with a check);
+  a failure of a view, dialog or request is an `error_note`, a field's own refusal is `danger-text` META text under it; errors, warnings and waiting items are marked with `circle-alert`, `triangle-alert` and `hourglass`, not text glyphs.
 - Shared controls (`shell/widgets.rs`): segmented control, primary / secondary / ghost / destructive
   buttons (`CONTROL_HEIGHT` 32), 32 px icon button, panel icon tab, underlined tab, search box, status pill, tinted chip, overline, key hint (18 px tall, `layer` fill and ring); the switch is 36 x 22 with a white knob; a segmented control is a `layer[0]` track whose selected segment is a lifted `surface_raised` chip with a ring.
   The terminal find bar is a glass panel (`radius::LARGE`, `layer[1]` ring, `shadow_pop`) with a `well` query field in the terminal font, a 72 px right-aligned match count (`danger_text` with no match) and a 24 px close button.
@@ -2081,7 +2084,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   Below it: the scope tabs as pills (`Look::Chip`; the current one has a 1 px accent border and no fill, the others are muted and get the hover fill).
   The list is at most `PALETTE_LIST_HEIGHT` tall and scrolls.
   It has section overlines, `list_row` rows (the selected one has a `layer[0]` fill and a 2 px `PALETTE_SELECTED_BAR` accent bar inset 8 px top and bottom) and a muted "+N more ›" row; matched characters are accent and semibold, `detail` is muted after the title, `age` is right-aligned, shortcuts are `kbd` key caps.
-  A scope that waits shows a muted "Loading…" and one that failed a muted error line with an `x` icon, in its own tab only.
+  A scope that waits shows a muted "Loading…" and one that failed a muted error line with a `circle-alert` icon, in its own tab only.
   Footer (a foot band like a dialog's): "↑↓ navigate · ↵ run · Tab next scope" on the left and "esc close" on the right.
   The theme picker and the `@` file picker have no tabs; the theme picker keeps its muted "Dark" / "Light" text instead of key caps.
   The theme picker footer reads "↑↓ preview · ↵ save" and "esc restore".

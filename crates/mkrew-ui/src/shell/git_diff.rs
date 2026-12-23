@@ -417,7 +417,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(space::XS))
-                    .child(viewed_box(on, theme))
+                    .child(check_box(on, theme))
                     .child("Viewed"),
                 theme,
             )
@@ -1218,7 +1218,7 @@ fn diff_text(
                 div()
                     .flex_none()
                     .px(px(space::XS))
-                    .rounded(px(radius::SMALL))
+                    .rounded(px(radius::TAG))
                     .bg(rgb(theme.selected))
                     .font_family(theme.ui_font_family.clone())
                     .text_size(font_size::META)

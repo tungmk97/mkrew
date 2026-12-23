@@ -652,7 +652,7 @@ impl Shell {
                 .gap(px(space::S))
                 .px(px(space::XS))
                 .py(px(space::XS))
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::CHIP))
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(gpui::transparent_black())
                 .when(focused, |el| el.border_color(rgb(theme.pane_focus_stripe)))
@@ -1084,7 +1084,7 @@ impl Shell {
                         .gap(px(space::XS))
                         .px(px(space::S))
                         .py(px(space::XS))
-                        .rounded(px(radius::SMALL))
+                        .rounded(px(radius::CHIP))
                         .text_size(font_size::BODY),
                     picker.cursor == Some(index),
                     theme,

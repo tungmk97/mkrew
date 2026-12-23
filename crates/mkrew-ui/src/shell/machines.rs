@@ -462,7 +462,7 @@ impl Shell {
                     .children(refusal.map(|invalid| {
                         div()
                             .text_size(font_size::META)
-                            .text_color(rgb(theme.status_exited))
+                            .text_color(rgb(theme.danger_text))
                             .child(invalid.message.clone())
                     }))
             }))

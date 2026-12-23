@@ -355,7 +355,7 @@ impl Shell {
             .gap(px(space::S))
             .px(px(space::XS))
             .py(px(space::XS))
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::CHIP))
             .text_size(font_size::BODY)
             .tooltip(tooltip(
                 theme,

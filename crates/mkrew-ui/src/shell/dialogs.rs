@@ -480,7 +480,7 @@ impl Shell {
                 .gap(px(space::S))
                 .px(px(space::XS))
                 .py(px(space::XS))
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::CHIP))
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(gpui::transparent_black())
                 .text_size(font_size::BODY)

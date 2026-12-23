@@ -836,7 +836,7 @@ impl Shell {
         .children(error.map(|error| {
             div()
                 .text_size(font_size::META)
-                .text_color(rgb(theme.status_exited))
+                .text_color(rgb(theme.danger_text))
                 .child(error)
         }))
         .children(self.list_pick_view(dialog, row, typing, theme, cx))

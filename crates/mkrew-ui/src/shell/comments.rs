@@ -542,10 +542,7 @@ impl Shell {
                 comments::List::Failed(error) => {
                     let file_path = comments.file_path.clone().unwrap_or_default();
                     return margin
-                        .child(notice(
-                            theme.text,
-                            format!("✕ Cannot load comments: {error}"),
-                        ))
+                        .child(error_note(format!("Cannot load comments: {error}"), theme))
                         .child(button("comments-retry", "Retry", theme, false).on_click(
                             cx.listener(move |shell, _, window, cx| {
                                 let list = shell

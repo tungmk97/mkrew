@@ -761,7 +761,11 @@ impl Shell {
                         .text_size(font_size::META)
                         .text_color(rgb(changes_color))
                         .when(failed, |el| {
-                            el.child(div().text_color(rgb(theme.status_exited)).child("✕"))
+                            el.child(icon_svg(
+                                Icon::CircleAlert,
+                                theme::ICON_SIZE_SMALL,
+                                theme.danger_text,
+                            ))
                         })
                         .child(column.changes.text()),
                 )

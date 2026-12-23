@@ -60,18 +60,14 @@ impl Shell {
         );
         // An eye toggle (accent while ignored files show), not a text button: Tern's header
         // holds only the field and icons.
-        let ignored = icon_button_in(
+        let ignored = toggle_icon_button(
             "files-ignored",
             if showing_ignored {
                 Icon::Eye
             } else {
                 Icon::EyeOff
             },
-            if showing_ignored {
-                theme.accent
-            } else {
-                theme.text_muted
-            },
+            showing_ignored,
             theme,
         )
         .tooltip(tooltip(theme, ignored_tip, ignored_keys.clone()))

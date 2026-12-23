@@ -607,7 +607,7 @@ impl Shell {
                 .whitespace_nowrap()
                 .px(px(space::S))
                 .py(px(space::XS))
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::CHIP))
                 .tooltip(tooltip(theme, &tip, ""))
                 .when(active, |el| {
                     el.bg(rgb(theme.surface_raised))

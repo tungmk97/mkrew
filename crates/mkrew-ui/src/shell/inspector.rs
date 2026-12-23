@@ -218,8 +218,8 @@ impl Shell {
         }
     }
 
-    /// The title bar's panel toggle: a gray icon showing the panel's side, on a raised fill
-    /// while the panel is open.
+    /// The title bar's panel toggle: an icon showing the panel's side, on while the panel is
+    /// open.
     pub(crate) fn inspector_toggle(
         &self,
         host: HostId,
@@ -231,19 +231,13 @@ impl Shell {
             PanelSide::Right => Icon::PanelRight,
             PanelSide::Left => Icon::PanelLeft,
         };
-        icon_button_in(
-            "toggle-inspector",
-            glyph,
-            if open { theme.text } else { theme.text_muted },
-            theme,
-        )
-        .when(open, |el| el.bg(rgb(theme.surface_raised)))
-        .tooltip(tooltip(
-            theme,
-            if open { "Hide panel" } else { "Show panel" },
-            self.keymap.label(Command::ToggleInspector),
-        ))
-        .on_click(cx.listener(|shell, _, window, cx| shell.toggle_inspector(window, cx)))
+        toggle_icon_button("toggle-inspector", glyph, open, theme)
+            .tooltip(tooltip(
+                theme,
+                if open { "Hide panel" } else { "Show panel" },
+                self.keymap.label(Command::ToggleInspector),
+            ))
+            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_inspector(window, cx)))
     }
 
     /// Moves the panel to the other side and saves `[ui] panel_side` (ADR 0115).

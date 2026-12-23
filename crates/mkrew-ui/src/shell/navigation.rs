@@ -1315,7 +1315,11 @@ impl Shell {
                     .py(px(space::XS))
                     .text_size(font_size::META)
                     .when(error, |el| {
-                        el.child(icon_svg(Icon::X, theme::ICON_SIZE_SMALL, theme.danger_text))
+                        el.child(icon_svg(
+                            Icon::CircleAlert,
+                            theme::ICON_SIZE_SMALL,
+                            theme.danger_text,
+                        ))
                     })
                     .child(
                         div()

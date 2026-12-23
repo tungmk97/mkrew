@@ -287,7 +287,7 @@ impl Shell {
                             .gap(px(space::M))
                             .px(px(space::S))
                             .py(px(space::XS))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::CHIP))
                             .overflow_hidden()
                             .text_size(font_size::BODY)
                             .text_color(rgb(theme.text)),
@@ -355,7 +355,7 @@ impl Shell {
                         div()
                             .flex_none()
                             .px(px(space::XS))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::TAG))
                             .border(px(theme::BORDER_WIDTH))
                             .border_color(rgb(theme.border))
                             .text_size(font_size::META)
@@ -419,11 +419,7 @@ impl Shell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .gap(px(space::XS))
-                        .text_size(font_size::META)
-                        .child(div().text_color(rgb(theme.status_exited)).child("✕"))
-                        .child(div().text_color(rgb(theme.text)).child(error.to_owned())),
+                        .child(error_note(error.to_owned(), theme)),
                 )
                 .child(
                     button(
@@ -498,7 +494,11 @@ impl Shell {
                         .gap(px(space::XS))
                         .text_size(font_size::META)
                         .tooltip(tooltip(theme, &unreadable.join("\n"), ""))
-                        .child(div().text_color(rgb(theme.status_needs_input)).child("⚠"))
+                        .child(icon_svg(
+                            Icon::TriangleAlert,
+                            theme::ICON_SIZE_SMALL,
+                            theme.status_needs_input,
+                        ))
                         .child(muted(slash_picker::unreadable_note(unreadable.len()))),
                 )
             });

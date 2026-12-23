@@ -92,7 +92,7 @@ impl Shell {
                     .gap(px(space::XS))
                     .px(px(space::S))
                     .py(px(space::XS))
-                    .rounded(px(radius::SMALL))
+                    .rounded(px(radius::CHIP))
                     .border(px(theme::BORDER_WIDTH))
                     .border_color(gpui::transparent_black()),
                 active,
@@ -156,7 +156,7 @@ impl Shell {
 
         div()
             .flex_none()
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::CHIP))
             .border(px(theme::BORDER_WIDTH))
             .border_color(if ring_on_column {
                 rgb(theme.selected_ring).into()
@@ -306,7 +306,7 @@ impl Shell {
             .children(draft.name_error.as_ref().map(|message| {
                 div()
                     .text_size(font_size::META)
-                    .text_color(rgb(theme.status_exited))
+                    .text_color(rgb(theme.danger_text))
                     .child(message.clone())
             }))
             .child(meta_line(theme, "Prompt".into()))
