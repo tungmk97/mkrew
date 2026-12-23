@@ -124,7 +124,7 @@ pub(crate) fn count_chip(count: usize, theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
         .px(px(space::XS))
-        .rounded(px(radius::SMALL))
+        .rounded(px(radius::TAG))
         .bg(rgb(theme.well))
         .font_family(theme.terminal_font_family.clone())
         .text_size(font_size::META)
@@ -302,7 +302,7 @@ pub(crate) fn git_file_row(
                             shell.toggle_git_viewed(project_id, target.clone(), window, cx);
                         }),
                     )
-                    .child(viewed_box(viewed, theme)),
+                    .child(check_box(viewed, theme)),
             )
         })
         // Shown on hover and on the selected file (SPEC §14 progressive disclosure).
@@ -567,28 +567,6 @@ fn graph_column(cell: GraphCell, lanes: usize, theme: &Theme) -> gpui::Div {
         )
 }
 
-/// The "viewed" checkbox of a file: a 16 px square, filled with the accent and a ✓ while viewed.
-pub(crate) fn viewed_box(on: bool, theme: &Theme) -> gpui::Div {
-    div()
-        .flex_none()
-        .size(px(space::L))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius::SMALL))
-        .border(px(theme::BORDER_WIDTH))
-        .when(on, |el| {
-            el.bg(rgb(theme.accent))
-                .border_color(rgb(theme.accent))
-                .child(icon_svg(
-                    Icon::Check,
-                    theme::ICON_SIZE_SMALL,
-                    theme.on_accent,
-                ))
-        })
-        .when(!on, |el| el.border_color(rgb(theme.text_subtle)))
-}
-
 /// `Viewed 3/10` on the filter row (✓ once every file is viewed); none in the History or while
 /// nothing is listed.
 pub(crate) fn git_viewed_line(view: &GitView, theme: &Theme) -> Option<gpui::Stateful<gpui::Div>> {
@@ -612,12 +590,7 @@ pub(crate) fn git_viewed_line(view: &GitView, theme: &Theme) -> Option<gpui::Sta
                     .child(format!("Viewed {viewed}/{listed}")),
             )
             .when(viewed == listed, |el| {
-                el.child(
-                    div()
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.accent))
-                        .child("✓"),
-                )
+                el.child(icon_svg(Icon::Check, theme::ICON_SIZE_SMALL, theme.accent))
             }),
     )
 }

@@ -562,7 +562,7 @@ impl Shell {
             .gap(px(space::S))
             .px(px(space::S))
             .py(px(space::XS))
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::CHIP))
             .text_size(font_size::BODY)
             .text_color(rgb(theme.text))
             .focus_stop(theme)
@@ -571,19 +571,7 @@ impl Shell {
                 true,
                 cx.listener(|shell, _, _, cx| shell.toggle_open_ask_remember(cx)),
             )
-            .child(
-                div()
-                    .size(px(space::M))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::SMALL))
-                    .border(px(theme::BORDER_WIDTH))
-                    .border_color(rgb(theme.control_border))
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.accent))
-                    .child(if ask.remember { "✓" } else { "" }),
-            )
+            .child(check_box(ask.remember, theme))
             .child(div().flex_1().child("Don't ask again"));
         let buttons = dialog_foot(theme)
             .child(
@@ -839,19 +827,7 @@ impl Shell {
                     }
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .size(px(space::M))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(radius::SMALL))
-                        .border(px(theme::BORDER_WIDTH))
-                        .border_color(rgb(theme.control_border))
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.accent))
-                        .child(if picker.is_ticked(id) { "✓" } else { "" }),
-                )
+                .child(check_box(picker.is_ticked(id), theme))
                 .child(super::sidebar::workspace_avatar(&row.name, color, theme))
                 .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                 .children(meta.map(|meta| {

@@ -773,7 +773,7 @@ impl Shell {
             } else {
                 "No tasks yet."
             };
-            let shown = message(theme, None, sentence.into(), None)
+            let shown = empty_state(theme, Some(Icon::SquareKanban), None, sentence.into(), None)
                 .flex_1()
                 .child(self.new_task_button(project_id, true, theme, cx))
                 .into_any_element();

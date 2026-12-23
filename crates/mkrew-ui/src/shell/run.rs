@@ -652,7 +652,7 @@ impl Shell {
                 .gap(px(space::S))
                 .px(px(space::XS))
                 .py(px(space::XS))
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::CHIP))
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(gpui::transparent_black())
                 .when(focused, |el| el.border_color(rgb(theme.pane_focus_stripe)))
@@ -660,19 +660,7 @@ impl Shell {
                 .text_color(rgb(theme.text))
                 .pressable(Look::Row, true, theme)
                 .tooltip(tooltip(theme, tip, "Space"))
-                .child(
-                    div()
-                        .size(px(space::M))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(radius::SMALL))
-                        .border(px(theme::BORDER_WIDTH))
-                        .border_color(rgb(theme.control_border))
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.accent))
-                        .child(if checked { "✓" } else { "" }),
-                )
+                .child(check_box(checked, theme))
                 .child(label)
                 .when(focused, |el| {
                     el.child(
@@ -1096,7 +1084,7 @@ impl Shell {
                         .gap(px(space::XS))
                         .px(px(space::S))
                         .py(px(space::XS))
-                        .rounded(px(radius::SMALL))
+                        .rounded(px(radius::CHIP))
                         .text_size(font_size::BODY),
                     picker.cursor == Some(index),
                     theme,

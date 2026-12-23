@@ -898,9 +898,9 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   above 0) is the top of the sidebar and narrows the list (the numbers count the sessions matching the filter text). *Needs
   you* is what the Inbox listed before: needs_input, plus done and not yet viewed (ADR 0036).
   While a filter or chip is on, only workspaces with a match show, open.
-  Each workspace is a card (ADR 0062): `card` fill, faint border, radius 8, 8 px between cards,
+  Each workspace is a card (ADR 0062): `card` fill, no border (ADR 0128), radius 10, 8 px between cards,
   a 3 px stripe of the workspace color on its left edge (none without a color). Its header row:
-  chevron, colored letter avatar, bold name (card-title size), 📌, then its status: a
+  chevron, colored letter avatar, semibold name (body size), a pin icon, then its status: a
   `● 1 working` pill (a still dot) while an agent works, else muted `2 idle`, plus amber `? N`
   while N need input; the ⋯ menu on hover (or right-click). Its sessions sit indented in the
   card, agents first without a label (TERMINAL is labeled beside agents or RUN): agent glyph
@@ -945,7 +945,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   pinned workspace leads the sidebar, a pinned session leads its workspace's list and a pinned tab
   sits at the left of the tab area; each group keeps its usual order (workspaces by dragged order, then age;
   sessions newest first, tabs by position), and unpinning puts the item back in it. A pinned item
-  shows 📌 next to its name (after it in the sidebar, before it on a tab). Pins are stored (§5), so they survive a restart; a resumed session
+  shows a pin icon next to its name (after it in the sidebar, before it on a tab). Pins are stored (§5), so they survive a restart; a resumed session
   keeps its pin (ADR 0017).
 - **Reorder:** drag a workspace card in the full sidebar to move it among the pinned or the
   unpinned workspaces (`project.update` `position`, the group numbered `1..=n`; ADR 0069), with
@@ -960,7 +960,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   - **Tab area:** the pinned tabs, a 1 px rule, the other tabs (terminal tabs, file tabs and the Diff tab alike), and the `+` row (below).
     The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a chip shrinks to `TAB_MIN_WIDTH` before the area scrolls, `TAB_TITLE_MAX_WIDTH` is its maximum; the `+` row stays visible after the scrolled tabs.
     Only the drag space moves the window, so a click on a tab never does.
-    A tab shows a status icon, pane icons (see Terminals below), 📌 when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
+    A tab shows a status icon, pane icons (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
   - **`+` row** (ADR 0108): the button is a `+`.
     On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [▾]`.
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
@@ -1028,7 +1028,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Each tab chip starts with a status icon only when the user should notice (§11): an hourglass in `status-working` while an agent works, a bell in `status-needs-input` when a pane needs input (needs input wins); none for idle, done, exited and starting.
   Then come the pane icons, all 14 px: `square-terminal` in `text-muted` for a shell, `play` in `text-muted` for a run pane, an agent's brand logo (claude, codex, copilot, omp) in its brand color (`brand-claude`, `brand-codex`, `brand-copilot`, `brand-omp`; each 3:1 on `chrome` and `tab-active`, a `theme::problems()` rule), and an agent without a logo its glyph in `text-muted`.
   The active tab shows one icon per pane in pane order, at most three, then `+N`; an inactive tab shows only its focused pane's icon; a tab without panes shows none.
-  Next come 📌 when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
+  Next come a pin icon when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
   activates the tab first.
   The chip's tooltip says the status in words.
   A file or diff pane adds its file-type icon or the diff icon (in `text-muted`) to the pane icons, and the tab's title follows the focused pane (§11).
@@ -1282,7 +1282,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   Any other omp `spinner`, and a progress of unknown amount, is the orbit mark: a 12 px ring at 22 % with a 3 px dot that moves one of 8 places per tick (ADR 0116).
   A pane shows dots in one place only; the model pill, the todo HUD, checklist phases and subagent chips show still marks.
 - Pane signals (ADR 0054, ADR 0106): a pane has no header.
-  Transient signals are a small stack of floating badges in the pane's top-right corner, drawn only while they apply: a conflict warning, `⧗ N queued`, `Copy mode` with the key hints, and while the pane is zoomed `⤢ Pane zoomed` with a "Show all panes" button.
+  Transient signals are a small stack of floating badges in the pane's top-right corner, drawn only while they apply: a conflict warning, an hourglass icon and `N queued`, `Copy mode` with the key hints, and while the pane is zoomed a maximize icon and `Pane zoomed` with a "Show all panes" button.
   Nothing is drawn in the normal case.
   The badges that only show text let clicks pass through to the terminal; the conflict warning's Dismiss and the "Show all panes" button take their own clicks.
   The agent controls (Terminal | Chat, Reading width, `Share`) are icon toggles in the title bar (§10), acting on the focused agent pane.
@@ -1376,7 +1376,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   selected or not, show just the session/task title on one line (the chip names the agent);
   terminal rows keep `powershell · title`. Agent terminal
   titles drop omp's leading `π` logo (ADR 0031).
-- Pinned workspaces, sessions and tabs lead their lists and show 📌 next to the name (§10 Pin);
+- Pinned workspaces, sessions and tabs lead their lists and show a pin icon next to the name (§10 Pin);
   the order does not change a pane's status.
 - Hovering a status shows its source (hook/screen) and when it last changed.
 
@@ -1905,40 +1905,41 @@ The terminal is the hero; everything else steps back.
 **Design tokens** — all in `crates/mkrew-ui/src/theme.rs`. No hard-coded values in components.
 
 Restyle of 2026-10-24 (ADR 0074), retuned to Tern's grounds and tiers by ADR 0117; the sidebar session list and rail use these tokens too.
+The dark grounds were softened by ADR 0128.
 
 | Token | Dark | Light |
 | --- | --- | --- |
-| `bg` (content) | #0F0F12 | #FBFBFA |
-| `surface` (panel) | #161619 | #FFFFFF |
-| `surface-raised` | #232327 | #F4F4F2 |
-| `chrome` (fields on the bar) | #19191B | #E3E3E2 |
+| `bg` (content) | #151518 | #FBFBFA |
+| `surface` (panel) | #1B1B1F | #FFFFFF |
+| `surface-raised` | #27272B | #F4F4F2 |
+| `chrome` (fields on the bar) | #202022 | #E3E3E2 |
 | `sidebar` | `pane-gap` | `pane-gap` |
-| `card` (raised) | #161619 | #FFFFFF |
-| `hover` / `row-hover` (l1 over `bg`) | #202023 | #EDEEEE |
-| `well` | #17171A | #F4F4F2 |
-| `selected` | #232327 | #E7E7E7 |
-| `border` (l2) | #27272A | #E7E7E7 |
-| `control-border` (l3) | #333336 | #DBDCDD |
-| `divider` (l1) | #202023 | #EDEEEE |
-| `terminal-bg` | #0F0F12 | #FBFBFA |
-| `pane-gap` (the frame behind the panes, the sidebar and the title bar) | #050506 | #EFEFEC |
-| `tab-active` | #1E1E1F | #D6D6D4 |
+| `card` (raised) | #1B1B1F | #FFFFFF |
+| `hover` / `row-hover` (l1 over `bg`) | #252528 | #EDEEEE |
+| `well` | #1D1D20 | #F4F4F2 |
+| `selected` | #27272B | #E7E7E7 |
+| `border` (l2) | #2C2C2F | #E7E7E7 |
+| `control-border` (l3) | #38383B | #DBDCDD |
+| `divider` (l1) | #252528 | #EDEEEE |
+| `terminal-bg` | #151518 | #FBFBFA |
+| `pane-gap` (the frame behind the panes, the sidebar and the title bar) | #0B0B0D | #EFEFEC |
+| `tab-active` | #252526 | #D6D6D4 |
 | `text` (t1) | #EDEDED | #1B1C20 |
 | `text-dim` | #C7C7C7 | #383A40 |
 | `text-muted` (t2: names, labels, inactive tabs) | #A1A1A1 | #55575F |
-| `text-subtle` (t3: meta) | #8A8A92 | #6A6C74 |
+| `text-subtle` (t3: meta) | #92929A | #6A6C74 |
 | `text-disabled` | #707077 | #8F9198 |
 | `subtle` (t4: graphics, input placeholders, counts, line numbers) | #55555C | #B3B5BB |
 | `accent` | #8E8CF5 | #5452D0 |
 | `accent-text` | #C2C1FA | #4A48C4 |
-| `accent-bg` | #212132 | #E4E3F4 |
-| `selected-ring` / `pane-focus-stripe` | #4F4E84 | #A8A7E5 |
+| `accent-bg` | #262637 | #E4E3F4 |
+| `selected-ring` / `pane-focus-stripe` | #525187 | #A8A7E5 |
 | `on-accent` | #0F1013 | #FFFFFF |
 | `info` / `info-text` / `info-soft` | #6AA6F2 / #8DB9F5 / #93BCF6 | #2F6FC4 / #2A62AD / #2F6FC4 |
 | `teal` | #74D6C4 | #1A7F70 |
-| `folder` | #8A8A92 | #6A6C74 |
-| `warning-bg` / `success-bg` | #2D241B / #192923 | #EBE4D9 / #DDEAE2 |
-| `danger-bg` | #2E1E1F | #F3E1DE |
+| `folder` | #92929A | #6A6C74 |
+| `warning-bg` / `success-bg` | #322920 / #1E2E28 | #EBE4D9 / #DDEAE2 |
+| `danger-bg` | #342324 | #F3E1DE |
 | `danger-text` / `success-text` | #EF8F82 / #6FD39B | #B4382A / #1E6B3A |
 | `status-working` | #8E8CF5 | #5452D0 |
 | `status-needs-input` (attention) | #E4A452 | #8B570D |
@@ -1946,15 +1947,15 @@ Restyle of 2026-10-24 (ADR 0074), retuned to Tern's grounds and tiers by ADR 011
 | `status-exited` (danger) | #EF7B6C | #C2412F |
 | `status-idle` | #8A8A92 | #6A6C74 |
 | `git-modified` / `git-untracked` (light only) | unchanged | #8F5410 |
-| `diff-add-bg` / `diff-del-bg` | #1B2221 / #251D1F | #F0F6F3 / #FBF2F0 |
-| `diff-add-gutter` / `diff-del-gutter` | #202F29 / #352525 | #E0EDE6 / #F6E4E1 |
-| `diff-add-num` / `diff-del-num` | #418A63 / #A55950 | #529F75 / #CF6A5C |
-| `diff-add-word-bg` / `diff-del-word-bg` | #274436 / #4C2F2E | #C6DFD1 / #F0D0CB |
-| `hunk-bg` / `hunk-current-bg` | #1B1B23 / #21212D | #F7F7FD / #F0EFFB |
+| `diff-add-bg` / `diff-del-bg` | #1F2726 / #2A2224 | #F0F6F3 / #FBF2F0 |
+| `diff-add-gutter` / `diff-del-gutter` | #23342E / #3A292A | #E0EDE6 / #F6E4E1 |
+| `diff-add-num` / `diff-del-num` | #428C65 / #A75A52 | #529F75 / #CF6A5C |
+| `diff-add-word-bg` / `diff-del-word-bg` | #2B483B / #503332 | #C6DFD1 / #F0D0CB |
+| `hunk-bg` / `hunk-current-bg` | #202029 / #252532 | #F7F7FD / #F0EFFB |
 | `diff-add-text` / `diff-del-text` | #6FD39B / #EF8F82 | #1E6B3A / #A61B1B |
-| `diff-hunk-header` | #17171A | #F4F4F2 |
-| `code-bg` (sunken code) | #0C0C0D | #F8F8F6 |
-| `composer-fill` | #1D1D21 | #FFFFFF |
+| `diff-hunk-header` | #1D1D20 | #F4F4F2 |
+| `code-bg` (sunken code) | #111113 | #F8F8F6 |
+| `composer-fill` | #222226 | #FFFFFF |
 | `layer` l1 / l2 / l3 / l4 (ink at 7 / 10 / 15 / 24 % dark, 6 / 9 / 14 / 22 % light) | white | #181A2C |
 | `glass-hi` | white 5 % | white 100 % |
 | `qr-dark` | #101114 | #101114 |
@@ -1970,15 +1971,15 @@ Tern Dark / Tern Light (ADR 0117) are the table above with these overrides (ever
 | --- | --- | --- |
 | `accent` | #5A8CFF | #2F63F0 |
 | `accent-text` | #9DBCFF | #2448C4 |
-| `accent-bg` | #1A2133 | #DEE6F9 |
+| `accent-bg` | #1F2638 | #DEE6F9 |
 | `on-accent` | #08080A | #FFFFFF |
-| `selected-ring` | #354E89 | #95ADF5 |
+| `selected-ring` | #38518C | #95ADF5 |
 | `pane-focus-stripe` | #3B6CFF | #3B6CFF |
 | `status-working` | #5A8CFF | #2F63F0 |
 | `status-needs-input` | #F5A524 | #8B570D |
 | `status-done` | #3ECF8E | #167A4D |
 | `status-exited` | #FF6166 | #BF3038 |
-| `warning-bg` / `success-bg` / `danger-bg` | #2F2415 / #162A23 / #311A1E | #F6EBD9 / #DEF0E7 / #F8E2E2 |
+| `warning-bg` / `success-bg` / `danger-bg` | #34291A / #1B2F29 / #362023 | #F6EBD9 / #DEF0E7 / #F8E2E2 |
 | `run-pill-bg` / `-border` / `-text` | #152621 / #1F523D / #3ECF8E | #E3F2EA / #B4E0CB / #167A4D |
 | `success-text` / `danger-text` | #3ECF8E / #FF6166 | Mkrew Light's |
 | `terminal-selection-bg` / `terminal-match-bg` | #27375E / #5D4621 | #D6E0FC / #F8DCAB |
@@ -2009,7 +2010,10 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The media preview (ADR 0122) uses `MEDIA_THUMB_SIZE` (240, the longest side of the hover card, which with `space::L` padding fits `TOOLTIP_MAX_WIDTH`), `MEDIA_THUMB_LOADING_HEIGHT` (180, the grey box while the card's image is read), `MEDIA_HOVER_DELAY` (400 ms before a hovered row is read), `MEDIA_CARD_DELAY` (500 ms before its card shows, the delay of a tooltip), `FLOATING_PANE_FRACTION` (0.8) and the checkerboard (`MEDIA_CHECKER`, 8 px squares, colors `media_checker_a` / `media_checker_b`: dark `#1E1E22` / `#2A2A30`, light `#FFFFFF` / `#EDEDEA`).
   The title bar uses `pane-gap` instead of `chrome`; the sidebar and the right panel keep their colors.
   The `+` row (§10) is a row of 32 px `Look::Icon` buttons: the `+` button, then the default agent's logo, `square-terminal`, `notebook-pen` and `chevron-down`, `space::XS` apart, growing in 150 ms ease-out (shown at once with reduce motion).
-  The title bar's pane toggles are 32 px icon buttons, accent while on.
+  The title bar's pane toggles are 32 px icon buttons (`toggle_icon_button`).
+- One look per kind of control (ADR 0128): a row or check row you can click has `radius::CHIP`; a small label chip or count has `radius::TAG`;
+  an icon button that stays on (Board, Docs, Chat, Reading width, Share, the panel, ignored files) is `toggle_icon_button` (`accent-bg` fill, `accent-text` icon); every check box is `check_box` (14 px, an l4 ring, an accent fill with a check);
+  a failure of a view, dialog or request is an `error_note`, a field's own refusal is `danger-text` META text under it; error notes, banners, the composer's status and queue rows are marked with `circle-alert`, `triangle-alert` and `hourglass`, not text glyphs (sentences that start with `✕`, such as a pane that exited, stay text).
 - Shared controls (`shell/widgets.rs`): segmented control, primary / secondary / ghost / destructive
   buttons (`CONTROL_HEIGHT` 32), 32 px icon button, panel icon tab, underlined tab, search box, status pill, tinted chip, overline, key hint (18 px tall, `layer` fill and ring); the switch is 36 x 22 with a white knob; a segmented control is a `layer[0]` track whose selected segment is a lifted `surface_raised` chip with a ring.
   The terminal find bar is a glass panel (`radius::LARGE`, `layer[1]` ring, `shadow_pop`) with a `well` query field in the terminal font, a 72 px right-aligned match count (`danger_text` with no match) and a 24 px close button.
@@ -2080,8 +2084,8 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   Below it: the scope tabs as pills (`Look::Chip`; the current one has a 1 px accent border and no fill, the others are muted and get the hover fill).
   The list is at most `PALETTE_LIST_HEIGHT` tall and scrolls.
   It has section overlines, `list_row` rows (the selected one has a `layer[0]` fill and a 2 px `PALETTE_SELECTED_BAR` accent bar inset 8 px top and bottom) and a muted "+N more ›" row; matched characters are accent and semibold, `detail` is muted after the title, `age` is right-aligned, shortcuts are `kbd` key caps.
-  A scope that waits shows a muted "Loading…" and one that failed a muted error line with an `x` icon, in its own tab only.
-  Footer: "↑↓ navigate · ↵ run · Tab next scope" on the left and "esc close" on the right.
+  A scope that waits shows a muted "Loading…" and one that failed a muted error line with a `circle-alert` icon, in its own tab only.
+  Footer (a foot band like a dialog's): "↑↓ navigate · ↵ run · Tab next scope" on the left and "esc close" on the right.
   The theme picker and the `@` file picker have no tabs; the theme picker keeps its muted "Dark" / "Light" text instead of key caps.
   The theme picker footer reads "↑↓ preview · ↵ save" and "esc restore".
   The `@` footer reads "↑↓ navigate · ↵ type its path" and "esc type @", under the title "Insert file · <workspace>".
@@ -2108,7 +2112,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   Chip: `well` fill, `text-muted` icon and name, `radius::PILL`, `PILL_HEIGHT` (22), `ICON_SIZE_SMALL` (14), `META` text, `space::XS` between parts, `TITLE_CHIP_MAX_WIDTH` (160).
   Dot (`status_dot`, also on the Machines rows): `status-done` #57C78A / #23854F, `status-needs-input` #E4A452 / #8B570D, `status-exited` #EF7B6C / #C2412F, `text-muted` for a closed window.
   Banner: `warning-bg` #322B23 / #F4EDE2 fill, a `BORDER_WIDTH` bottom edge in `divider`, `space::M` x `space::S` padding, `META` text in `text` (the detail line in `text-muted`), **Try now** a primary button.
-  The Machines rows and Add card use `space::S` / `space::M`, `radius::MEDIUM` and `surface-raised`; a broken-file error shows `status-exited` ✕ and `text`.
+  Machine rows are cards (ADR 0128): `space::L` / `space::M` padding, `radius::LARGE`, the `surface` fill and a `layer[1]` ring; the Add card keeps `space::S` / `space::M`, `radius::MEDIUM` and `surface-raised`; a broken file shows an `error_note`.
 - Density: one "comfortable" density in v1 (a compact option is backlog).
 - Focused pane: a 1 px stripe of `pane-focus-stripe` at its top edge when its tab has two or more panes (needs-input and a pane color win); unfocused panes dimmed ~5%.
 - Focus ring (ADR 0085, amended by ADR 0117): a dialog control that has the keyboard shows a 1 px accent border, only while it was reached with the keyboard (`focus_visible`), in both themes; an accent-filled button shows a 1 px `focus-ring` (the text color) border instead, which reads on the fill. A text field, a search box, an open dropdown and the focused button of a confirm prompt add a 3 px ring of the accent at 18 % outside the border (`focus_ring`, an absolute child that never paints the interior).
@@ -2717,7 +2721,7 @@ context_window = 200000        # tokens, for the % shown
    (first line each) with ✕ to remove. Daemon: each queued text gets a `send_id`; `session.send`
    returns `{send_id, queued: bool}`; `session.unqueue` removes a not-yet-written text (`not_found`
    once written); event `session.queue` carries the session's current queue after every change
-   (an exiting session announces it empty). A floating badge in the pane shows `⧗ 2 queued`.
+   (an exiting session announces it empty). A floating badge in the pane shows an hourglass icon and `2 queued`.
 3. **Prompt library.** Markdown files in `<config>/mkrew/prompts/*.md`; file stem = name; optional
    first line `# Title`. Variables: `{file}` (current file of the Editor/Git, project-relative),
    `{selection}` (picked lines, as quoted text), `{task}` (task title), `{project}` (name). An unknown

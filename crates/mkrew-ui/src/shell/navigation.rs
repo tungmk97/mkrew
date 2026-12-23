@@ -1315,7 +1315,11 @@ impl Shell {
                     .py(px(space::XS))
                     .text_size(font_size::META)
                     .when(error, |el| {
-                        el.child(icon_svg(Icon::X, theme::ICON_SIZE_SMALL, theme.danger_text))
+                        el.child(icon_svg(
+                            Icon::CircleAlert,
+                            theme::ICON_SIZE_SMALL,
+                            theme.danger_text,
+                        ))
                     })
                     .child(
                         div()
@@ -1504,24 +1508,20 @@ impl Shell {
                 )
             })
             .when(empty, |el| {
-                el.child(
-                    div()
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.text_muted))
-                        .child(match palette.query().trim() {
-                            "" => palette.scope().empty().to_owned(),
-                            query => format!("Nothing matches “{query}”."),
-                        }),
-                )
+                let text = match palette.query().trim() {
+                    "" => palette.scope().empty().to_owned(),
+                    query => format!("Nothing matches “{query}”."),
+                };
+                el.child(message(theme, None, text.into(), None))
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                // Edge to edge: it cancels the panel's padding.
+                dialog_foot(theme)
+                    .mx(px(-space::L))
+                    .mb(px(-space::L))
                     .text_size(font_size::META)
-                    .text_color(rgb(theme.text_muted))
-                    .child(hint)
+                    .text_color(rgb(theme.text_subtle))
+                    .child(dialog_hint(hint, theme))
                     .child(close),
             );
         Self::modal_shade_top("palette-shade", panel, theme::PALETTE_TOP_OFFSET, cx)

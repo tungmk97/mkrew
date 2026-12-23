@@ -783,7 +783,7 @@ impl Shell {
             // The box lines up with the fields' left edge (the row's own border is outside it).
             .ml(px(-theme::BORDER_WIDTH))
             .py(px(space::XS))
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::CHIP))
             .border(px(theme::BORDER_WIDTH))
             .border_color(gpui::transparent_black())
             .text_size(font_size::BODY)
@@ -795,19 +795,7 @@ impl Shell {
                 "Refuse every write on this connection",
                 "Space",
             ))
-            .child(
-                div()
-                    .size(px(space::M))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::SMALL))
-                    .border(px(theme::BORDER_WIDTH))
-                    .border_color(rgb(theme.control_border))
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.accent))
-                    .child(if checked { "✓" } else { "" }),
-            )
+            .child(check_box(checked, theme))
             .child("Read-only")
             .on_press(
                 true,

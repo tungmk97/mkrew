@@ -115,9 +115,14 @@ fn item_row(
             el.child(
                 div()
                     .flex_none()
-                    .w(px(space::M))
-                    .text_color(rgb(theme.accent_text))
-                    .child(if checked { "✓" } else { "" }),
+                    .w(theme::rems_px(theme::ICON_SIZE_SMALL))
+                    .when(checked, |el| {
+                        el.child(icon_svg(
+                            Icon::Check,
+                            theme::ICON_SIZE_SMALL,
+                            theme.accent_text,
+                        ))
+                    }),
             )
         })
         .children(lead)

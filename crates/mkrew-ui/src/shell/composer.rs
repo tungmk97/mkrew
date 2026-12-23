@@ -538,7 +538,7 @@ impl Shell {
                     .gap(px(space::M))
                     .px(px(space::S))
                     .py(px(space::XS))
-                    .rounded(px(radius::SMALL))
+                    .rounded(px(radius::CHIP))
                     .text_size(font_size::BODY)
                     .text_color(rgb(theme.text)),
                 picked,
@@ -636,20 +636,10 @@ impl Shell {
         };
         let panel = floating_panel("prompt-picker", theme)
             .w(px(theme::DIALOG_WIDTH))
-            .flex()
-            .flex_col()
-            .gap(px(space::M))
-            .p(px(space::XL))
-            .font_family(theme.ui_font_family.clone())
             .track_focus(&self.dialog_focus)
-            .on_key_down(cx.listener(Self::prompt_picker_key_down))
-            .child(
-                div()
-                    .text_size(font_size::CARD_TITLE)
-                    .font_weight(FontWeight(weight::SEMIBOLD))
-                    .text_color(rgb(theme.text))
-                    .child("Insert prompt"),
-            )
+            .on_key_down(cx.listener(Self::prompt_picker_key_down));
+        let body = dialog_body()
+            .gap(px(space::M))
             .when(empty, |el| {
                 el.child(
                     div()
@@ -715,15 +705,33 @@ impl Shell {
                 el.child(
                     div()
                         .flex()
+                        .items_center()
                         .gap(px(space::XS))
                         .text_size(font_size::META)
-                        .child(div().text_color(rgb(theme.status_needs_input)).child("⚠"))
+                        .child(icon_svg(
+                            Icon::TriangleAlert,
+                            theme::ICON_SIZE_SMALL,
+                            theme.status_needs_input,
+                        ))
                         .child(muted(format!(
                             "{unreadable} prompt file(s) could not be read (see the log)."
                         ))),
                 )
-            })
-            .child(muted(into.to_owned()));
+            });
+        let panel = dialog_frame(
+            panel,
+            DialogHead {
+                icon: Icon::Library,
+                tone: DialogTone::Normal,
+                title: "Insert prompt".into(),
+                sub: None,
+                wrap: false,
+            },
+            None,
+            Some(body),
+            Some(dialog_foot(theme).child(dialog_hint(into, theme))),
+            theme,
+        );
         Self::modal_shade("prompt-picker-shade", panel, cx)
     }
 
@@ -744,12 +752,11 @@ impl Shell {
                     .items_center()
                     .gap(px(space::XS))
                     .text_size(font_size::META)
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(rgb(theme.text_muted))
-                            .child("⧗"),
-                    )
+                    .child(icon_svg(
+                        Icon::Hourglass,
+                        theme::ICON_SIZE_SMALL,
+                        theme.text_muted,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -792,15 +799,19 @@ impl Shell {
         focused: bool,
         with_hint: bool,
         theme: &Theme,
-    ) -> Option<(&'static str, u32, String)> {
+    ) -> Option<(Option<Icon>, u32, String)> {
         if draft.busy {
-            Some(("↑", theme.text_muted, "Sending…".to_owned()))
+            Some((Some(Icon::ArrowUp), theme.text_muted, "Sending…".to_owned()))
         } else if draft.prompt.rewriting() {
-            Some(("✦", theme.text_muted, "Improving the prompt…".to_owned()))
+            Some((
+                Some(Icon::Sparkles),
+                theme.text_muted,
+                "Improving the prompt…".to_owned(),
+            ))
         } else if let Some(error) = &draft.error {
-            Some(("✕", theme.status_exited, error.clone()))
+            Some((Some(Icon::CircleAlert), theme.danger_text, error.clone()))
         } else {
-            (focused && with_hint).then(|| ("", theme.text_muted, composer::hint().to_owned()))
+            (focused && with_hint).then(|| (None, theme.text_muted, composer::hint().to_owned()))
         }
     }
 
@@ -1063,14 +1074,16 @@ impl Shell {
                             |(icon, color, text)| {
                                 div()
                                     .flex()
+                                    // An error wraps: its icon stays on the first line.
+                                    .when(draft.error.is_none(), |el| el.items_center())
                                     .min_w_0()
                                     .gap(px(space::XS))
                                     .text_size(font_size::META)
-                                    .when(!icon.is_empty(), |el| {
-                                        el.child(
-                                            div().flex_none().text_color(rgb(color)).child(icon),
-                                        )
-                                    })
+                                    .children(
+                                        icon.map(|icon| {
+                                            icon_svg(icon, theme::ICON_SIZE_SMALL, color)
+                                        }),
+                                    )
                                     .child(
                                         // A narrow pane cuts the key hint with an ellipsis
                                         // instead of drawing it under the buttons; an error
@@ -1282,12 +1295,11 @@ impl Shell {
         let middle = match status {
             Some((icon, color, text)) => div()
                 .flex()
+                .when(draft.error.is_none(), |el| el.items_center())
                 .min_w_0()
                 .gap(px(space::XS))
                 .text_size(font_size::META)
-                .when(!icon.is_empty(), |el| {
-                    el.child(div().flex_none().text_color(rgb(color)).child(icon))
-                })
+                .children(icon.map(|icon| icon_svg(icon, theme::ICON_SIZE_SMALL, color)))
                 .child(
                     div()
                         .min_w_0()

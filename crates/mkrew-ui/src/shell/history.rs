@@ -530,10 +530,13 @@ impl Shell {
             turns_dialog::Listing::Failed(error) => {
                 error_note(format!("Cannot list the turns: {error}"), theme).into_any_element()
             }
-            turns_dialog::Listing::Loaded(turns) if turns.is_empty() => {
-                muted("No turns yet: they are recorded as the agent works.".into())
-                    .into_any_element()
-            }
+            turns_dialog::Listing::Loaded(turns) if turns.is_empty() => message(
+                theme,
+                None,
+                "No turns yet: they are recorded as the agent works.".into(),
+                None,
+            )
+            .into_any_element(),
             turns_dialog::Listing::Loaded(turns) => div()
                 .id("turns-list")
                 .max_h(px(theme::TURNS_LIST_HEIGHT))
@@ -688,7 +691,15 @@ impl Shell {
                 vec![error_row(format!("Cannot list the sessions: {error}")).into_any_element()]
             }
             Listing::Loaded(sessions) if sessions.is_empty() => {
-                vec![muted("No finished sessions in this workspace yet.".into()).into_any_element()]
+                vec![
+                    message(
+                        theme,
+                        None,
+                        "No finished sessions in this workspace yet.".into(),
+                        None,
+                    )
+                    .into_any_element(),
+                ]
             }
             Listing::Loaded(sessions) => sessions
                 .iter()
@@ -756,7 +767,11 @@ impl Shell {
         let log: Option<gpui::AnyElement> = match (&dialog.log, dialog.selected_session()) {
             (_, None) => None,
             (Log::Loading, Some(_)) => Some(muted("Loading the log…".into()).into_any_element()),
-            (Log::Empty, Some(_)) => Some(muted("No output was logged.".into()).into_any_element()),
+            (Log::Empty, Some(_)) => Some(
+                message(theme, None, "No output was logged.".into(), None)
+                    .flex_1()
+                    .into_any_element(),
+            ),
             (Log::Failed(error), Some(_)) => Some(error_row(error.clone()).into_any_element()),
             (Log::Shown { cut }, Some(session)) => Some(
                 div()

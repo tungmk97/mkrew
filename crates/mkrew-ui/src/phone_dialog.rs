@@ -53,7 +53,7 @@ pub fn serve_state(check: Result<ServeCheck, String>, host: Option<&str>) -> Ser
     }
 }
 
-/// The glyph before a row's text (status is never color alone, SPEC §11).
+/// The mark before a row's text (status is never color alone, SPEC §11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     On,
@@ -61,17 +61,6 @@ pub enum Mark {
     Done,
     Down,
     Wait,
-}
-
-impl Mark {
-    pub fn glyph(self) -> &'static str {
-        match self {
-            Mark::On => "●",
-            Mark::Off | Mark::Wait => "○",
-            Mark::Done => "✓",
-            Mark::Down => "✕",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

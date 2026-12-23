@@ -35,12 +35,12 @@ pub(crate) fn message(
     empty_state(theme, None, title, sentence, detail)
 }
 
-/// A calm empty state (ADR 0027): an optional glyph in a circle (`VIEW_TITLE` size, the 20 px of
-/// the spec), an optional title, one muted sentence and an optional smaller detail, centered in
+/// A calm empty state (ADR 0027): an optional icon in a circle (`EMPTY_STATE_ICON`), an
+/// optional title, one muted sentence and an optional smaller detail, centered in
 /// a narrow column. An action under it adds `.mt(px(space::XS))` itself.
 pub(crate) fn empty_state(
     theme: &Theme,
-    glyph: Option<&'static str>,
+    glyph: Option<Icon>,
     title: Option<&'static str>,
     sentence: SharedString,
     detail: Option<SharedString>,
@@ -64,9 +64,7 @@ pub(crate) fn empty_state(
                     .bg(gpui::rgba(theme.layer[0]))
                     .border(px(theme::BORDER_WIDTH))
                     .border_color(gpui::rgba(theme.layer[1]))
-                    .text_size(font_size::VIEW_TITLE)
-                    .text_color(rgb(theme.text_subtle))
-                    .child(glyph),
+                    .child(icon_svg(glyph, theme::EMPTY_STATE_ICON, theme.text_subtle)),
             )
         })
         .children(title.map(|title| {
@@ -583,16 +581,18 @@ pub(crate) fn icon_button(
 }
 
 /// The frame of [`icon_button_in`], [`small_icon_button`] and [`disabled_icon_button`]: a square
-/// of `box_size`, an icon of `icon_size`.
+/// of `box_size`, an icon of `icon_size`. `rest` is its fill at rest ([`toggle_icon_button`]): the
+/// hover is laid over it, so the fill stays under the pointer.
 fn icon_frame(
     id: impl Into<gpui::ElementId>,
     glyph: Icon,
     (box_size, icon_size): (f32, f32),
     color: u32,
     enabled: bool,
+    rest: Option<u32>,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
+    let frame = div()
         .id(id)
         .flex_none()
         .size(theme::rems_px(box_size))
@@ -601,7 +601,8 @@ fn icon_frame(
         .justify_center()
         .rounded(px(radius::MEDIUM))
         .text_color(rgb(theme.text_muted))
-        .pressable(Look::Icon, enabled, theme)
+        .when_some(rest, |el, fill| el.bg(rgb(fill)));
+    apply_press(frame, press_style_on(Look::Icon, enabled, theme, rest))
         .child(icon_svg(glyph, icon_size, color))
 }
 
@@ -619,8 +620,58 @@ pub(crate) fn icon_button_in(
         (theme::CONTROL_HEIGHT, theme::ICON_SIZE),
         color,
         true,
+        None,
         theme,
     )
+}
+
+/// An [`icon_button`] for something that stays on (a view, a pane mode): the `accent_bg` fill
+/// and an `accent_text` icon while `on`, like the right panel's tabs.
+pub(crate) fn toggle_icon_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: Icon,
+    on: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let color = if on {
+        theme.accent_text
+    } else {
+        theme.text_muted
+    };
+    icon_frame(
+        id,
+        glyph,
+        (theme::CONTROL_HEIGHT, theme::ICON_SIZE),
+        color,
+        true,
+        on.then_some(theme.accent_bg),
+        theme,
+    )
+}
+
+/// A check box: a `layer[3]` ring; checked, an accent fill with a check. Only the box: the row
+/// around it takes the press.
+pub(crate) fn check_box(checked: bool, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(theme::rems_px(theme::ICON_SIZE_SMALL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::SMALL))
+        .border(px(theme::BORDER_WIDTH))
+        .border_color(if checked {
+            rgb(theme.accent)
+        } else {
+            gpui::rgba(theme.layer[3])
+        })
+        .when(checked, |el| {
+            el.bg(rgb(theme.accent)).child(icon_svg(
+                Icon::Check,
+                theme::CHECK_MARK_SIZE,
+                theme.on_accent,
+            ))
+        })
 }
 
 /// A 26 px icon button with a 14 px icon in `text_subtle` (a dialog's close).
@@ -635,6 +686,7 @@ pub(crate) fn small_icon_button(
         (theme::ICON_BUTTON_SIZE, theme::ICON_SIZE_SMALL),
         theme.text_subtle,
         true,
+        None,
         theme,
     )
 }
@@ -653,6 +705,7 @@ pub(crate) fn disabled_icon_button(
         (theme::CONTROL_HEIGHT, theme::ICON_SIZE),
         color,
         false,
+        None,
         theme,
     )
 }
@@ -1752,11 +1805,10 @@ pub(crate) fn color_swatch(
 }
 
 /// The pin before the name of a pinned workspace or tab.
-pub(crate) fn pin_mark() -> gpui::Div {
+pub(crate) fn pin_mark(theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
-        .text_size(font_size::META)
-        .child(theme::PIN_GLYPH)
+        .child(icon_svg(Icon::Pin, theme::PIN_ICON_SIZE, theme.text_muted))
 }
 
 /// A thin progress bar: `fraction` (0–1) of the track in the accent color.

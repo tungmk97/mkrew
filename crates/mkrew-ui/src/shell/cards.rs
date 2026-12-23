@@ -55,7 +55,7 @@ pub(crate) fn board_column(
         .gap(px(space::S))
         .child(
             div()
-                .min_h(px(theme::BOARD_COLUMN_HEADER_HEIGHT))
+                .min_h(theme::rems_px(theme::BOARD_COLUMN_HEADER_HEIGHT))
                 .flex()
                 .items_center()
                 .gap(px(space::S))
@@ -67,12 +67,7 @@ pub(crate) fn board_column(
                         .text_color(rgb(theme.text))
                         .child(board::column_title(column.status)),
                 )
-                .child(
-                    div()
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.text_muted))
-                        .child(count.to_string()),
-                )
+                .child(count_chip(count, theme))
                 .children(new_task.map(|button| div().ml_auto().child(button))),
         )
         .child(
@@ -837,12 +832,9 @@ pub(crate) fn follow_up_field(
     });
     let status = draft.and_then(|draft| {
         if draft.busy {
-            Some(("↑", theme.text_muted, "Sending…".to_owned()))
+            Some(meta_line(theme, "Sending…".into()))
         } else {
-            draft
-                .error
-                .clone()
-                .map(|error| ("✕", theme.status_exited, error))
+            draft.error.clone().map(|error| error_note(error, theme))
         }
     });
     div()
@@ -850,14 +842,7 @@ pub(crate) fn follow_up_field(
         .flex_col()
         .gap(px(space::XS))
         .child(field)
-        .children(status.map(|(icon, color, text)| {
-            div()
-                .flex()
-                .gap(px(space::XS))
-                .text_size(font_size::META)
-                .child(div().text_color(rgb(color)).child(icon))
-                .child(div().text_color(rgb(theme.text)).child(text))
-        }))
+        .children(status)
 }
 
 /// What follows the pointer while a card is dragged: a lifted copy of its title.

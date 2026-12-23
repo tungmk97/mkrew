@@ -223,7 +223,7 @@ impl Shell {
                     if every_tab_detached {
                         empty_state(
                             theme,
-                            Some(">_"),
+                            Some(Icon::AppWindow),
                             Some("Every tab of this workspace is in another window"),
                             "Press + for a new tab here.".into(),
                             Some("Or use Move all back in the other window.".into()),

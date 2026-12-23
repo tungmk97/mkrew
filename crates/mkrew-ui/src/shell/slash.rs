@@ -287,7 +287,7 @@ impl Shell {
                             .gap(px(space::M))
                             .px(px(space::S))
                             .py(px(space::XS))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::CHIP))
                             .overflow_hidden()
                             .text_size(font_size::BODY)
                             .text_color(rgb(theme.text)),
@@ -355,7 +355,7 @@ impl Shell {
                         div()
                             .flex_none()
                             .px(px(space::XS))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::TAG))
                             .border(px(theme::BORDER_WIDTH))
                             .border_color(rgb(theme.border))
                             .text_size(font_size::META)
@@ -419,11 +419,7 @@ impl Shell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .gap(px(space::XS))
-                        .text_size(font_size::META)
-                        .child(div().text_color(rgb(theme.status_exited)).child("✕"))
-                        .child(div().text_color(rgb(theme.text)).child(error.to_owned())),
+                        .child(error_note(error.to_owned(), theme)),
                 )
                 .child(
                     button(
@@ -451,25 +447,12 @@ impl Shell {
         let unreadable = picker.unreadable();
         let panel = floating_panel("slash-picker", theme)
             .w(px(theme::DIALOG_WIDTH))
-            .flex()
-            .flex_col()
-            .gap(px(space::M))
-            .p(px(space::XL))
-            .font_family(theme.ui_font_family.clone())
             .track_focus(&self.dialog_focus)
             .on_key_down(cx.listener(Self::slash_picker_key_down))
             .relative()
-            .child(self.typing(&self.dialog_focus, Self::slash_picker_key_down, cx))
-            .child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(font_size::CARD_TITLE)
-                    .font_weight(FontWeight(weight::SEMIBOLD))
-                    .text_color(rgb(theme.text))
-                    .child(format!("Insert command · {}", picker.scope().0)),
-            )
+            .child(self.typing(&self.dialog_focus, Self::slash_picker_key_down, cx));
+        let body = dialog_body()
+            .gap(px(space::M))
             .child(caret_field(
                 "slash-query",
                 picker.query(),
@@ -498,7 +481,6 @@ impl Shell {
                 )
             })
             .children(note)
-            .child(muted(keys.to_owned()))
             .when(picker.cli() == Some(mkrew_protocol::Cli::Claude), |el| {
                 el.child(muted(
                     "MCP prompts are not listed; type /mcp__server__prompt".to_owned(),
@@ -509,13 +491,32 @@ impl Shell {
                     div()
                         .id("slash-unreadable")
                         .flex()
+                        .items_center()
                         .gap(px(space::XS))
                         .text_size(font_size::META)
                         .tooltip(tooltip(theme, &unreadable.join("\n"), ""))
-                        .child(div().text_color(rgb(theme.status_needs_input)).child("⚠"))
+                        .child(icon_svg(
+                            Icon::TriangleAlert,
+                            theme::ICON_SIZE_SMALL,
+                            theme.status_needs_input,
+                        ))
                         .child(muted(slash_picker::unreadable_note(unreadable.len()))),
                 )
             });
+        let panel = dialog_frame(
+            panel,
+            DialogHead {
+                icon: Icon::Terminal,
+                tone: DialogTone::Normal,
+                title: format!("Insert command · {}", picker.scope().0).into(),
+                sub: None,
+                wrap: false,
+            },
+            None,
+            Some(body),
+            Some(dialog_foot(theme).child(dialog_hint(keys, theme))),
+            theme,
+        );
         Self::modal_shade("slash-picker-shade", panel, cx)
     }
 }

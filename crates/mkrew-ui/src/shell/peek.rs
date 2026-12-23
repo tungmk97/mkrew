@@ -636,12 +636,7 @@ impl Shell {
                     .child(screen),
             )
             .child(reply)
-            .children(peek.error.clone().map(|error| {
-                div()
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.status_exited))
-                    .child(error)
-            }));
+            .children(peek.error.clone().map(|error| error_note(error, theme)));
         let foot = div()
             .px(px(space::M))
             .py(px(space::S))

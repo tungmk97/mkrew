@@ -310,19 +310,25 @@ impl Shell {
                             .id(SharedString::from(format!("task-agent-{agent}")))
                             .px(px(space::S))
                             .py(px(space::XS))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::CHIP))
                             .border(px(theme::BORDER_WIDTH))
                             .text_size(font_size::BODY)
-                            .when(choice.selected, |el| {
-                                el.border_color(rgb(theme.accent))
-                                    .text_color(rgb(theme.text))
-                                    .font_weight(FontWeight(weight::MEDIUM))
-                                    .child(format!("✓ {}", choice.label))
-                            })
-                            .when(!choice.selected, |el| {
-                                el.border_color(rgb(theme.border))
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(choice.label)
+                            .map(|el| {
+                                if choice.selected {
+                                    el.bg(rgb(theme.accent_bg))
+                                        .border_color(rgb(theme.accent))
+                                        .text_color(rgb(theme.text))
+                                        .font_weight(FontWeight(weight::MEDIUM))
+                                        .child(icon_text(
+                                            Icon::Check,
+                                            choice.label,
+                                            theme.accent_text,
+                                        ))
+                                } else {
+                                    el.border_color(gpui::rgba(theme.layer[1]))
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(choice.label)
+                                }
                             })
                             .pressable_unless(choice.selected, Look::Chip, theme)
                             .on_press(
@@ -349,7 +355,7 @@ impl Shell {
             .gap(px(space::S))
             .px(px(space::XS))
             .py(px(space::XS))
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::CHIP))
             .text_size(font_size::BODY)
             .tooltip(tooltip(
                 theme,
@@ -374,19 +380,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .size(px(space::M))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::SMALL))
-                    .border(px(theme::BORDER_WIDTH))
-                    .border_color(rgb(theme.control_border))
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.accent))
-                    .child(if dialog.worktree { "✓" } else { "" }),
-            )
+            .child(check_box(dialog.worktree, theme))
             .child(div().flex_1().child("Run in a worktree"));
         let save_label = match (dialog.busy, editing) {
             (true, _) => "Saving…",

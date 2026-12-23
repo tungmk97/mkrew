@@ -218,8 +218,8 @@ impl Shell {
         }
     }
 
-    /// The title bar's panel toggle: a gray icon showing the panel's side, on a raised fill
-    /// while the panel is open.
+    /// The title bar's panel toggle: an icon showing the panel's side, on while the panel is
+    /// open.
     pub(crate) fn inspector_toggle(
         &self,
         host: HostId,
@@ -231,19 +231,13 @@ impl Shell {
             PanelSide::Right => Icon::PanelRight,
             PanelSide::Left => Icon::PanelLeft,
         };
-        icon_button_in(
-            "toggle-inspector",
-            glyph,
-            if open { theme.text } else { theme.text_muted },
-            theme,
-        )
-        .when(open, |el| el.bg(rgb(theme.surface_raised)))
-        .tooltip(tooltip(
-            theme,
-            if open { "Hide panel" } else { "Show panel" },
-            self.keymap.label(Command::ToggleInspector),
-        ))
-        .on_click(cx.listener(|shell, _, window, cx| shell.toggle_inspector(window, cx)))
+        toggle_icon_button("toggle-inspector", glyph, open, theme)
+            .tooltip(tooltip(
+                theme,
+                if open { "Hide panel" } else { "Show panel" },
+                self.keymap.label(Command::ToggleInspector),
+            ))
+            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_inspector(window, cx)))
     }
 
     /// Moves the panel to the other side and saves `[ui] panel_side` (ADR 0115).
@@ -300,8 +294,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let side = self.panel_side;
-        let grip = div()
-            .id("inspector-grip")
+        let grip = grip_hover(div().id("inspector-grip"), theme)
             .absolute()
             .top_0()
             .bottom_0()
@@ -404,7 +397,10 @@ impl Shell {
                             vec![self.render_session_card(session, now, theme, cx)]
                         }
                         None => {
-                            vec![meta_line(theme, "No session focused".into()).into_any_element()]
+                            vec![
+                                message(theme, None, "No session focused".into(), None)
+                                    .into_any_element(),
+                            ]
                         }
                     })
                     // Follows the workspace, not the focused pane.
@@ -807,27 +803,7 @@ pub(crate) fn plan_row(row: &plan::Row, theme: &Theme) -> gpui::Div {
         (false, true) => theme.accent_text,
         (false, false) => theme.text_dim,
     };
-    let check = div()
-        .flex_none()
-        .mt(px(space::XS / 2.0))
-        .size(px(theme::ICON_SIZE_SMALL))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius::SMALL))
-        .border(px(theme::BORDER_WIDTH))
-        .border_color(if row.done {
-            rgb(theme.accent)
-        } else {
-            gpui::rgba(theme.layer[3])
-        })
-        .when(row.done, |el| {
-            el.bg(rgb(theme.accent)).child(icon_svg(
-                Icon::Check,
-                theme::CHECK_MARK_SIZE,
-                theme.on_accent,
-            ))
-        });
+    let check = check_box(row.done, theme).mt(px(space::XS / 2.0));
     div()
         .flex()
         .items_start()

@@ -291,7 +291,7 @@ pub mod opacity {
 
 /// Least contrast ratio between [`Theme::pane_gap`] and [`Theme::terminal_bg`]. Tern's default
 /// tokens measure 1.02 to 1.05 (`--page` vs `--panel`); the 1.07 once quoted came from a themed
-/// screenshot. 1.06 keeps the frame visible: Mkrew Dark `050506` under `0F0F12` reads 1.065:1.
+/// screenshot. 1.06 keeps the frame visible: Mkrew Dark `0B0B0D` under `151518` reads 1.079:1.
 /// A unit test holds every built-in theme to it and [`Theme::from_palette`] derives the gap to
 /// meet it.
 pub const PANE_GAP_MIN_CONTRAST: f32 = 1.06;
@@ -344,7 +344,7 @@ pub const INSPECTOR_LABEL_WIDTH: f32 = 56.0;
 
 /// Min height of a board column header row: the Todo header's `New task` button at the
 /// default UI font size, so every column's cards start at the same height (ADR 0023).
-pub const BOARD_COLUMN_HEADER_HEIGHT: f32 = 28.0;
+pub const BOARD_COLUMN_HEADER_HEIGHT: f32 = CONTROL_HEIGHT;
 
 /// Width of a popover menu (`render_menu`'s default).
 pub const MENU_WIDTH: f32 = 240.0;
@@ -1389,22 +1389,22 @@ impl Theme {
 
     pub fn dark() -> Self {
         Self {
-            bg: 0x0F0F12,
-            surface: 0x161619,
-            surface_raised: 0x232327,
-            sidebar: 0x050506,
-            chrome: 0x19191B,
-            card: 0x161619,
-            // Tern's l2 / ink 12 % over the bar.
-            tab_active: 0x1E1E1F,
+            bg: 0x151518,
+            surface: 0x1B1B1F,
+            surface_raised: 0x27272B,
+            sidebar: 0x0B0B0D,
+            chrome: 0x202022,
+            card: 0x1B1B1F,
+            // Ink 10.5 % over the bar.
+            tab_active: 0x252526,
             // l1 over `bg`.
-            hover: 0x202023,
-            selected: 0x232327,
+            hover: 0x252528,
+            selected: 0x27272B,
             // Accent halfway to `bg`.
-            selected_ring: 0x4F4E84,
+            selected_ring: 0x525187,
             // l2 / l1 over `bg`.
-            border: 0x27272A,
-            divider: 0x202023,
+            border: 0x2C2C2F,
+            divider: 0x252528,
             text: 0xEDEDED,
             text_dim: 0xC7C7C7,
             text_muted: 0xA1A1A1,
@@ -1412,20 +1412,20 @@ impl Theme {
             accent: 0x8E8CF5,
             accent_text: 0xC2C1FA,
             // `mix(bg, accent, 0.14)`.
-            accent_bg: 0x212132,
+            accent_bg: 0x262637,
             on_accent: 0x0F1013,
             on_accent_divider: 0x0000_0040,
-            warning_bg: 0x2D241B,
-            success_bg: 0x192923,
-            danger_bg: 0x2E1E1F,
+            warning_bg: 0x322920,
+            success_bg: 0x1E2E28,
+            danger_bg: 0x342324,
             run_pill_bg: 0x18241D,
             run_pill_border: 0x2A4434,
             run_pill_text: 0xC9EED8,
             // ~14 %: chip and pill fills.
             tint_alpha: 0x24,
-            // Tern's `--page` darkened to clear `PANE_GAP_MIN_CONTRAST` (1.065:1 under `bg`).
-            pane_gap: 0x050506,
-            pane_focus_stripe: 0x4F4E84,
+            // Clears `PANE_GAP_MIN_CONTRAST` (1.079:1 under `bg`) without going near black (ADR 0128).
+            pane_gap: 0x0B0B0D,
+            pane_focus_stripe: 0x525187,
             focus_ring: 0xEDEDED,
             terminal_selection_bg: 0x353556,
             terminal_match_bg: 0x3F3524,
@@ -1439,22 +1439,22 @@ impl Theme {
             brand_codex: 0x10A37F,
             brand_copilot: 0xA371F7,
             brand_omp: 0x56B6C2,
-            // Spec §10, over `surface` (0x161619): hue at 7 % (row), +8 % (gutter), 60 % over the
+            // Spec §10, over `surface` (0x1B1B1F): hue at 7 % (row), +8 % (gutter), 60 % over the
             // gutter (number), 26 % / 25 % (word); the hunk bars are the accent at 4.5 % / 9 %.
-            diff_add_bg: 0x1B2221,
+            diff_add_bg: 0x1F2726,
             diff_add_text: 0x6FD39B,
-            diff_del_bg: 0x251D1F,
+            diff_del_bg: 0x2A2224,
             diff_del_text: 0xEF8F82,
-            diff_mod_bg: 0x24201D,
+            diff_mod_bg: 0x292523,
             diff_mod_text: 0xE4A452,
-            diff_hunk_header: 0x17171A,
-            diff_add_gutter: 0x202F29,
-            diff_del_gutter: 0x352525,
-            diff_mod_gutter: 0x332B21,
-            diff_add_num: 0x418A63,
-            diff_del_num: 0xA55950,
-            hunk_bg: 0x1B1B23,
-            hunk_current_bg: 0x21212D,
+            diff_hunk_header: 0x1D1D20,
+            diff_add_gutter: 0x23342E,
+            diff_del_gutter: 0x3A292A,
+            diff_mod_gutter: 0x382F27,
+            diff_add_num: 0x428C65,
+            diff_del_num: 0xA75A52,
+            hunk_bg: 0x202029,
+            hunk_current_bg: 0x252532,
             git_modified: 0xE4A452,
             git_untracked: 0xE4A452,
             syntax_keyword: 0xB69CF8,
@@ -1462,24 +1462,24 @@ impl Theme {
             syntax_number: 0xE8B87A,
             syntax_type: 0x8FD8CC,
             syntax_function: 0x93BCF6,
-            text_subtle: 0x8A8A92,
+            text_subtle: 0x92929A,
             info: 0x6AA6F2,
             info_text: 0x8DB9F5,
             info_soft: 0x93BCF6,
             teal: 0x74D6C4,
-            terminal_bg: 0x0F0F12,
-            control_border: 0x333336,
-            row_hover: 0x202023,
-            well: 0x17171A,
+            terminal_bg: 0x151518,
+            control_border: 0x38383B,
+            row_hover: 0x252528,
+            well: 0x1D1D20,
             danger_text: 0xEF8F82,
             success_text: 0x6FD39B,
             text_disabled: 0x707077,
             layer: layers(0xFFFFFF, true),
-            code_bg: 0x0C0C0D,
-            composer_fill: 0x1D1D21,
+            code_bg: 0x111113,
+            composer_fill: 0x222226,
             // Hue at 26 % / 25 % over `surface` (the changed word of a diff line).
-            diff_del_word_bg: 0x4C2F2E,
-            diff_add_word_bg: 0x274436,
+            diff_del_word_bg: 0x503332,
+            diff_add_word_bg: 0x2B483B,
             // red → danger, green → success, yellow → attention, blue → info, magenta →
             // accent, white → text, bright black → text_subtle.
             ansi: [
@@ -1610,17 +1610,17 @@ impl Theme {
         Self {
             accent: 0x5A8CFF,
             accent_text: 0x9DBCFF,
-            accent_bg: 0x1A2133,
+            accent_bg: 0x1F2638,
             on_accent: 0x08080A,
-            selected_ring: 0x354E89,
+            selected_ring: 0x38518C,
             pane_focus_stripe: 0x3B6CFF,
             status_working: 0x5A8CFF,
             status_needs_input: 0xF5A524,
             status_done: 0x3ECF8E,
             status_exited: 0xFF6166,
-            warning_bg: 0x2F2415,
-            success_bg: 0x162A23,
-            danger_bg: 0x311A1E,
+            warning_bg: 0x34291A,
+            success_bg: 0x1B2F29,
+            danger_bg: 0x362023,
             run_pill_bg: 0x152621,
             run_pill_border: 0x1F523D,
             run_pill_text: 0x3ECF8E,
@@ -1634,18 +1634,18 @@ impl Theme {
             ],
             name: "Tern Dark".into(),
             // Tern Dark
-            diff_add_bg: 0x192321,
-            diff_add_gutter: 0x1C312A,
-            diff_add_num: 0x309066,
-            diff_add_word_bg: 0x204637,
-            diff_del_bg: 0x261B1E,
-            diff_del_gutter: 0x372124,
-            diff_del_num: 0xAF474C,
-            diff_del_word_bg: 0x50292C,
-            diff_mod_bg: 0x26201A,
-            diff_mod_gutter: 0x372B1B,
-            hunk_bg: 0x191B23,
-            hunk_current_bg: 0x1C212E,
+            diff_add_bg: 0x1D2827,
+            diff_add_gutter: 0x20352F,
+            diff_add_num: 0x329168,
+            diff_add_word_bg: 0x244A3C,
+            diff_del_bg: 0x2B2024,
+            diff_del_gutter: 0x3C2529,
+            diff_del_num: 0xB1494E,
+            diff_del_word_bg: 0x542D31,
+            diff_mod_bg: 0x2A251F,
+            diff_mod_gutter: 0x3A2F1F,
+            hunk_bg: 0x1E2029,
+            hunk_current_bg: 0x212533,
             ..Self::dark()
         }
         .with_glass()
@@ -2799,11 +2799,6 @@ pub fn next_mode(mode: ThemeMode) -> ThemeMode {
     }
 }
 
-/// Marks a pinned workspace or tab (SPEC §10). Plain text like the other glyphs:
-/// on Windows GPUI draws it as a color emoji through DirectWrite's font fallback (Segoe UI
-/// Emoji), so it ignores `text_color`.
-pub const PIN_GLYPH: &str = "📌";
-
 /// A design size in px at the default 13 px body, as rems: it grows with `[ui] font_size`
 /// (ADR 0024) instead of clipping text.
 pub fn rems_px(px: f32) -> Rems {
@@ -2881,6 +2876,8 @@ pub const TAB_MIN_WIDTH: f32 = 120.0;
 pub const READING_WIDTH: f32 = 960.0;
 pub const EMPTY_STATE_MAX_WIDTH: f32 = 320.0;
 pub const EMPTY_STATE_TILE: f32 = 44.0;
+/// The icon in an empty state's tile.
+pub const EMPTY_STATE_ICON: f32 = 20.0;
 
 /// WCAG contrast ratio of two `0xRRGGBB` colors (1–21).
 pub fn contrast(a: u32, b: u32) -> f32 {
@@ -3347,7 +3344,7 @@ mod tests {
         }
         // Light: the frame is darker than the panel, which is darker than the card.
         assert!(darker(light.pane_gap, light.bg) && darker(light.bg, light.surface));
-        // Blue is at most 4 over red and green on every ground (Tern's grounds are +3, `232327` +4).
+        // Blue is at most 4 over red and green on every ground.
         let (tern_dark, tern_light) = (Theme::tern_dark(), Theme::tern_light());
         for t in [&dark, &light, &tern_dark, &tern_light] {
             for g in [

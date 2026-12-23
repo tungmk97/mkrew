@@ -239,10 +239,14 @@ impl Shell {
             }
             Files::Loaded(files) if files.is_empty() => {
                 let keys = self.keymap.label(Command::ShowTerminals);
-                return empty(
-                    "No Markdown files to review yet.",
+                return empty_state(
+                    theme,
+                    Some(Icon::FileText),
+                    None,
+                    "No Markdown files to review yet.".into(),
                     Some("Plans and docs written by agents show up here.".into()),
                 )
+                .flex_1()
                 .child(
                     button("docs-terminals", "Show terminals", theme, true)
                         .tooltip(tooltip(theme, "Show terminals", keys.clone()))
@@ -311,13 +315,12 @@ impl Shell {
                     .px(px(space::S))
                     .pb(px(space::S))
                     .when(shown_files.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px(px(space::S))
-                                .text_size(font_size::META)
-                                .text_color(rgb(theme.text_muted))
-                                .child("No files match the filter."),
-                        )
+                        el.child(message(
+                            theme,
+                            None,
+                            "No files match the filter.".into(),
+                            None,
+                        ))
                     })
                     .children(shown_files.into_iter().map(|(file, matched)| {
                         let shown = selected == Some(file.file_path.as_str());
@@ -591,42 +594,25 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        div()
-            .flex_none()
-            .flex()
-            .gap(px(space::XS))
-            .children(segments.into_iter().enumerate().map(|(index, segment)| {
-                let target = segment.mode;
-                let active = target == mode;
-                let fg = if active { theme.text } else { theme.text_muted };
-                let switch = switch.clone();
-                div()
-                    .id((id, index))
-                    .flex()
-                    .items_center()
-                    .px(px(space::S))
-                    .py(px(space::XS))
-                    .rounded(px(radius::SMALL))
-                    .text_size(font_size::BODY)
-                    .tooltip(tooltip(theme, segment.tip, segment.keys))
-                    .text_color(rgb(fg))
-                    .when(active, |el| {
-                        el.bg(rgb(theme.surface_raised))
-                            .font_weight(FontWeight(weight::MEDIUM))
-                    })
-                    .when(!active, |el| {
-                        el.pressable(Look::Chip, true, theme).on_press(
-                            true,
-                            cx.listener(move |shell, _, window, cx| {
-                                switch(shell, target, window, cx);
-                            }),
-                        )
-                    })
-                    .map(|el| match segment.icon {
-                        Some(icon) => el.child(icon_svg(icon, theme::ICON_SIZE, fg)),
-                        None => el.child(segment.label),
-                    })
-            }))
+        segmented(theme).children(segments.into_iter().enumerate().map(|(index, item)| {
+            let target = item.mode;
+            let active = target == mode;
+            let fg = if active { theme.text } else { theme.text_muted };
+            let switch = switch.clone();
+            segment((id, index), active, theme)
+                .px(px(space::S))
+                .tooltip(tooltip(theme, item.tip, item.keys))
+                .on_press(
+                    !active,
+                    cx.listener(move |shell, _, window, cx| {
+                        switch(shell, target, window, cx);
+                    }),
+                )
+                .map(|el| match item.icon {
+                    Some(icon) => el.child(icon_svg(icon, theme::ICON_SIZE, fg)),
+                    None => el.child(item.label),
+                })
+        }))
     }
 }
 
@@ -713,7 +699,7 @@ pub(crate) fn doc_row(
             div()
                 .flex_none()
                 .px(px(space::XS))
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::TAG))
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(rgb(theme.divider))
                 .bg(rgb(theme.well))

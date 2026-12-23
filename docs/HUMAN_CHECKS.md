@@ -21,6 +21,24 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-23 calmer look (ADR 0128, plan docs/superpowers/plans/2026-12-23-ui-look-and-feel.md)
+
+Written without a build or tests, at the user's request (drive C: was full).
+
+- [ ] **First build:** `sh scripts/verify.sh` is green (compile, clippy, the theme contrast tests, the three edited snapshots).
+- [ ] **Dark grounds:** in Mkrew Dark and Tern Dark the sidebar and title bar are dark grey, not black, and the page, panel and raised fill still read as steps.
+- [ ] **Sidebar:** workspace cards have no border and still stand apart in Mkrew Light and Nord; at 200 px width a pinned workspace with a working and a waiting agent has less room than its marks need (as before this change): say if the pill should shrink to a number there.
+- [ ] **Title bar:** Board, Docs, Chat, Reading width and Share have an accent fill while on.
+- [ ] **Font size 18:** check boxes, board column headers and the "Pane zoomed" badge grow with the text and nothing clips.
+- [ ] **Check boxes:** New task (also with the worktree locked), Run setup, Broadcast, Open workspaces in windows and the database dialog; a disabled row still looks disabled.
+- [ ] **Errors:** a failed Push with a long message wraps in the narrow Git panel; the same for a failed commit hook and a failed comment.
+- [ ] **Files and Docs:** Preview / Split / Source is one segmented control and fits a narrow pane; "Changed on disk" is an amber band.
+- [ ] **Database:** the header and the row numbers are a step off the data in dark and light; a pending cell shows a pencil.
+- [ ] **Pickers and palette:** the prompt and `/` pickers have a head and a foot like a dialog, typing and the arrow keys work as before; the palette's foot line runs edge to edge.
+- [ ] **Dialogs:** Ports, Phone access, Turns, History when empty, and Settings → Machines.
+- [ ] **Consistency:** clickable rows and check rows have the same corner radius; Board, Docs, the panel button and the ignored-files eye look the same while on; the Git "Viewed" box is the same check box as in dialogs; a refused setting, machine name and prompt name show in the same red.
+- [ ] **Composer states:** sending, "Improving the prompt…", an error and a queued text show an icon on the line of the text, in the terminal composer and the Chat card.
+
 ### To verify - 2026-12-04 update leaves no old daemon (ADR 0125)
 
 - [ ] **In-app update on a Mac with a running agent:** the new window connects without "client speaks protocol ..."; the agent resumes in its conversation. Try it twice, once with Files edits left unsaved (the old window asks before it quits).

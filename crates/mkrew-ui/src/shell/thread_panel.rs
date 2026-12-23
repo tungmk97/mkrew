@@ -292,12 +292,23 @@ impl Shell {
                                     .id(SharedString::from(format!(
                                         "thread-tools-{turn_key}-{item_index}"
                                     )))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(space::XS))
                                     .text_size(font_size::META)
                                     .text_color(rgb(theme.text_muted))
                                     .pressable(Look::Text, true, theme)
+                                    .child(icon_svg(
+                                        if open {
+                                            Icon::ChevronDown
+                                        } else {
+                                            Icon::ChevronRight
+                                        },
+                                        theme::TREE_CHEVRON_SIZE,
+                                        theme.chevron_color(),
+                                    ))
                                     .child(format!(
-                                        "{} +{} tool call{}",
-                                        if open { "▾" } else { "▸" },
+                                        "+{} tool call{}",
                                         calls.len(),
                                         if calls.len() == 1 { "" } else { "s" }
                                     ))

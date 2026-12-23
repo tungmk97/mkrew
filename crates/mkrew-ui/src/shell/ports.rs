@@ -176,12 +176,9 @@ impl Shell {
         let mut index = 0usize;
         for group in ports::groups(&dialog.rows, self.sidebar.projects()) {
             list = list.child(
-                div()
-                    .pt(px(space::S))
-                    .text_size(font_size::OVERLINE)
-                    .font_weight(FontWeight(weight::SEMIBOLD))
-                    .text_color(rgb(theme.text_muted))
-                    .child(group.title),
+                overline(&group.title, theme)
+                    .px(px(space::S))
+                    .pt(px(space::S)),
             );
             for row in group.rows {
                 let selected = dialog.selected == Some((row.port, row.pid));
@@ -197,7 +194,7 @@ impl Shell {
                             .gap(px(space::M))
                             .px(px(space::S))
                             .py(px(space::XS))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::CHIP))
                             .text_size(font_size::BODY),
                         selected,
                         theme,
@@ -238,31 +235,28 @@ impl Shell {
                             .child(format!("pid {}", row.pid)),
                     )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("port-stop-{index}")))
-                            .px(px(space::XS))
-                            .rounded(px(radius::SMALL))
-                            .text_color(rgb(theme.danger_text))
-                            .pressable(Look::Raised, true, theme)
-                            .tooltip(tooltip(theme, "Stop", "Delete"))
-                            .on_press(
-                                true,
-                                cx.listener(move |shell, _, window, cx| {
-                                    cx.stop_propagation();
-                                    shell.ask_port_stop(stop.clone(), window, cx);
-                                }),
-                            )
-                            .child("■"),
+                        row_action(
+                            SharedString::from(format!("port-stop-{index}")),
+                            icon_svg(Icon::CircleStop, theme::ICON_SIZE_SMALL, theme.danger_text),
+                            theme,
+                        )
+                        .tooltip(tooltip(theme, "Stop", "Delete"))
+                        .on_press(
+                            true,
+                            cx.listener(move |shell, _, window, cx| {
+                                cx.stop_propagation();
+                                shell.ask_port_stop(stop.clone(), window, cx);
+                            }),
+                        ),
                     ),
                 );
                 index += 1;
             }
         }
-        let muted = |text: &'static str| div().text_color(rgb(theme.text_muted)).child(text);
         let body = if !dialog.loaded {
-            muted("Loading…").into_any_element()
+            meta_line(theme, "Loading…".into()).into_any_element()
         } else if dialog.rows.is_empty() {
-            muted("No ports are listening.").into_any_element()
+            message(theme, None, "No ports are listening.".into(), None).into_any_element()
         } else {
             list.into_any_element()
         };

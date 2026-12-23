@@ -1008,15 +1008,8 @@ impl Shell {
 
     /// The linked task's column (`Todo`, `Running`…) as a chip, when a task is linked.
     fn linked_chip(&self, project_id: Ulid, key: &str, theme: &Theme) -> Option<gpui::Div> {
-        linked_task(self.board.tasks(), project_id, key).map(|task| {
-            div()
-                .flex_none()
-                .px(px(space::S))
-                .rounded(px(radius::SMALL))
-                .bg(rgb(theme.surface_raised))
-                .text_size(font_size::META)
-                .child(board::column_title(task.status))
-        })
+        linked_task(self.board.tasks(), project_id, key)
+            .map(|task| tinted_chip(board::column_title(task.status), theme.text_muted, theme))
     }
 }
 
