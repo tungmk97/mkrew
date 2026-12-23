@@ -19,21 +19,20 @@ const POWERSHELL_APP_ID: &str =
 /// Where `mkrew://` is registered for the user.
 const CLASSES_KEY: &str = r"Software\Classes\mkrew";
 
-/// The toast for `notice`: title, body, the OS default sound or silence, and the link a click
-/// opens.
+/// The toast for `notice`: title, body, the OS default sound or silence, and, when it has a
+/// session, the link a click opens.
 pub(crate) fn toast_xml(notice: &Notice) -> String {
     let audio = if notice.sound {
         r#"<audio src="ms-winsoundevent:Notification.Default"/>"#
     } else {
         r#"<audio silent="true"/>"#
     };
+    let launch = notice.session_id.map_or_else(String::new, |session_id| {
+        let link = session_link(session_id, notice.project_id, notice.machine.as_deref());
+        format!(r#" activationType="protocol" launch="{}""#, escape(&link))
+    });
     format!(
-        r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>{audio}</toast>"#,
-        escape(&session_link(
-            notice.session_id,
-            notice.project_id,
-            notice.machine.as_deref()
-        )),
+        r#"<toast{launch}><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>{audio}</toast>"#,
         escape(&notice.title),
         escape(&notice.body),
     )
@@ -153,7 +152,7 @@ mod tests {
 
     fn notice(title: &str, sound: bool) -> Notice {
         Notice {
-            session_id: Ulid::new(),
+            session_id: Some(Ulid::new()),
             project_id: Ulid::new(),
             title: title.into(),
             body: "Needs input".into(),
@@ -168,13 +167,21 @@ mod tests {
         let xml = toast_xml(&notice);
         let launch = format!(
             r#"activationType="protocol" launch="{}""#,
-            session_link(notice.session_id, notice.project_id, None)
+            session_link(notice.session_id.unwrap(), notice.project_id, None)
         );
         assert!(xml.contains(&launch), "{xml}");
         assert!(
             xml.contains("<text>repo · claude</text><text>Needs input</text>"),
             "{xml}"
         );
+    }
+
+    #[test]
+    fn a_toast_without_a_session_has_no_link() {
+        let mut failed = notice("⏰ nightly", true);
+        failed.session_id = None;
+        let xml = toast_xml(&failed);
+        assert!(xml.starts_with("<toast><visual>"), "{xml}");
     }
 
     /// A machine window's toast names its machine, so the click opens that machine's window.
@@ -184,7 +191,11 @@ mod tests {
         remote.machine = Some("Home PC".into());
         let xml = toast_xml(&remote);
         assert!(xml.contains("&amp;machine=Home%20PC"), "{xml}");
-        let launch = session_link(remote.session_id, remote.project_id, Some("Home PC"));
+        let launch = session_link(
+            remote.session_id.unwrap(),
+            remote.project_id,
+            Some("Home PC"),
+        );
         assert!(xml.contains(&escape(&launch)), "{xml}");
         assert!(
             !toast_xml(&notice("a", true)).contains("machine="),

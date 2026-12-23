@@ -68,6 +68,8 @@ pub struct NotifySettings {
     pub needs_input: bool,
     /// OS notification on `done`.
     pub done: bool,
+    /// OS notification when a schedule starts or fails (SPEC §8, ADR 0127).
+    pub schedules: bool,
     /// The notification plays the OS default sound.
     pub sound: bool,
     /// Windows: the taskbar button flashes while a session needs input and the window is not
@@ -80,6 +82,7 @@ impl Default for NotifySettings {
         Self {
             needs_input: true,
             done: true,
+            schedules: true,
             sound: true,
             flash_taskbar: true,
         }
@@ -713,6 +716,7 @@ pub fn template() -> &'static str {
      [notify]\n\
      # needs_input = true\n\
      # done = true\n\
+     # schedules = true\n\
      # sound = true\n\
      # flash_taskbar = true\n\
      \n\
@@ -992,6 +996,7 @@ mod tests {
 [notify]
 needs_input = false
 done = false
+schedules = false
 sound = false
 flash_taskbar = false
 
@@ -1028,6 +1033,7 @@ push = true
                 notify: NotifySettings {
                     needs_input: false,
                     done: false,
+                    schedules: false,
                     sound: false,
                     flash_taskbar: false,
                 },
@@ -1309,6 +1315,13 @@ push = true
         assert!(!settings("[ui]\nclose_to_tray = false\n").ui.close_to_tray);
         assert!(parse_err("[notify]\nflash_taskbar = 1\n").contains("invalid type"));
         assert!(parse_err("[ui]\nclose_to_tra = false\n").contains("unknown field `close_to_tra`"));
+    }
+
+    #[test]
+    fn schedule_notices_default_on_and_parse() {
+        let settings = |src: &str| parse(Path::new("s.toml"), src).unwrap();
+        assert!(settings("").notify.schedules);
+        assert!(!settings("[notify]\nschedules = false\n").notify.schedules);
     }
 
     #[test]

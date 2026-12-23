@@ -27,7 +27,7 @@ use mkrew_protocol::{
     PROTOCOL_VERSION, PlanItem, PortRow, PortStopParams, Project, ProjectAddParams,
     ProjectCloneParams, ProjectClonedEvent, ProjectRef, ProjectUpdateParams, QueuedSend,
     RemoveWorktreeResult, Request, ResponseError, RunCommand, RunStartParams, RunStarted,
-    RunStopParams, Schedule, ScheduleAction, ScheduleChangedEvent, ScheduleCreateParams,
+    RunStatus, RunStopParams, Schedule, ScheduleAction, ScheduleChangedEvent, ScheduleCreateParams,
     ScheduleListParams, ScheduleRef, ScheduleRun, ScheduleRunsParams, ScheduleTarget,
     ScheduleUpdateParams, ScreenSnapshot, Session, SessionAttachResult, SessionExitedEvent,
     SessionFiles, SessionFilesParams, SessionHistory, SessionInputParams, SessionKillParams,

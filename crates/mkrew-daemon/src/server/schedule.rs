@@ -1,12 +1,38 @@
-//! `schedule.*` requests (SPEC §7, §8, ADR 0127).
+//! `schedule.*` requests and the scheduler that fires due schedules (SPEC §7, §8, ADR 0127).
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Local;
 use mkrew_core::schedule;
 use mkrew_protocol::*;
-use mkrew_store::Store;
+use mkrew_store::{Store, StoreError};
 use ulid::Ulid;
 
 use super::{Daemon, now_ms, ok, store_outcome};
+use crate::notify::{Clicked, Notice, Notifier};
+
+/// Longest sleep between checks: a sleeping Mac stops tokio's clock, so the wall clock decides.
+const MAX_SLEEP: Duration = Duration::from_secs(30);
+/// The loop's own wake-up delay does not count as late, so a grace of 0 still fires.
+const ON_TIME_MS: i64 = 1_000;
+const COLS: u16 = 120;
+const ROWS: u16 = 30;
+
+/// The user-facing text of a refused daemon call.
+fn reason(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Error(body) => body.message,
+        Outcome::Result(_) => "unexpected reply".into(),
+    }
+}
+
+fn response_reason(e: ResponseError) -> String {
+    match e {
+        ResponseError::Daemon(body) => body.message,
+        other => other.to_string(),
+    }
+}
 
 impl Daemon {
     pub(super) fn schedule_list(&self, p: ScheduleListParams) -> Outcome {
@@ -142,6 +168,316 @@ impl Daemon {
         let _ = self.hub.events.send(event);
         self.schedule_wake.notify_one();
     }
+
+    /// Fires due schedules until aborted. Each wake compares against the wall clock.
+    pub(super) async fn run_schedules(self: Arc<Self>, notifier: Option<Arc<dyn Notifier>>) {
+        let (clicked, mut clicks) = tokio::sync::mpsc::unbounded_channel::<Notice>();
+        loop {
+            let handled = self.fire_due(now_ms(), notifier.as_deref(), &clicked).await;
+            let next = handled.and_then(|()| self.store().next_schedule_at());
+            // After a store error, wait the full sleep instead of spinning on a due row.
+            let wait = match next {
+                Ok(Some(at)) => {
+                    Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0)).min(MAX_SLEEP)
+                }
+                Ok(None) => MAX_SLEEP,
+                Err(e) => {
+                    tracing::error!("scheduler failed: {e}");
+                    MAX_SLEEP
+                }
+            };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.schedule_wake.notified() => {}
+                Some(notice) = clicks.recv() => {
+                    if let Some(session_id) = notice.session_id {
+                        let _ = self.hub.events.send(Event::NotificationClicked(NotificationClickedEvent {
+                            session_id,
+                            project_id: notice.project_id,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The earliest schedule due at `now`, already advanced past that run (`next_run_at` in the
+    /// returned copy is the claimed one). Read and advance share one store lock and nothing
+    /// writes the row after the fire, so a disable, edit or delete made meanwhile stays.
+    fn claim_due(&self, now: i64) -> Result<Option<Schedule>, StoreError> {
+        let store = self.store();
+        let Some(s) = store.due_schedules(now)?.into_iter().next() else {
+            return Ok(None);
+        };
+        // Never before `now`, even if the clock was just set back: it must not stay due.
+        let next = schedule::next_due(&s.when, now_ms().max(now), &Local);
+        store.set_schedule_next(s.id, next, next.is_some())?;
+        Ok(Some(s))
+    }
+
+    /// One claim per run: a fire awaits, and the user may change the others meanwhile.
+    async fn fire_due(
+        &self,
+        now: i64,
+        notifier: Option<&dyn Notifier>,
+        clicked: &Clicked,
+    ) -> Result<(), StoreError> {
+        while let Some(s) = self.claim_due(now)? {
+            let Some(due_at) = s.next_run_at else {
+                continue;
+            };
+            match schedule::decide(now - ON_TIME_MS, due_at, s.grace_min) {
+                schedule::Decision::Fire => {
+                    self.fire(&s, due_at, false, notifier, clicked).await;
+                }
+                schedule::Decision::Missed => self.record(&ScheduleRun {
+                    id: Ulid::new(),
+                    schedule_id: s.id,
+                    due_at,
+                    at: now,
+                    status: RunStatus::Missed,
+                    manual: false,
+                    session_id: None,
+                    task_id: None,
+                    error: None,
+                }),
+            }
+            self.schedule_changed(s.project_id);
+        }
+        Ok(())
+    }
+
+    /// `schedule.run_now`: fires at once, busy or disabled, and keeps the next run. No
+    /// notification: the user just clicked.
+    pub(super) async fn schedule_run_now(&self, p: ScheduleRef) -> Outcome {
+        let found = self.store().schedule(p.id);
+        let s = match found {
+            Ok(s) => s,
+            Err(e) => return store_outcome::<()>(Err(e)),
+        };
+        let (unused, _) = tokio::sync::mpsc::unbounded_channel();
+        let run = self.fire(&s, now_ms(), true, None, &unused).await;
+        self.schedule_changed(s.project_id);
+        ok(&run)
+    }
+
+    async fn fire(
+        &self,
+        s: &Schedule,
+        due_at: i64,
+        manual: bool,
+        notifier: Option<&dyn Notifier>,
+        clicked: &Clicked,
+    ) -> ScheduleRun {
+        let mut run = ScheduleRun {
+            id: Ulid::new(),
+            schedule_id: s.id,
+            due_at,
+            at: now_ms(),
+            status: RunStatus::Started,
+            manual,
+            session_id: None,
+            task_id: None,
+            error: None,
+        };
+        if !manual && self.schedule_busy(s.id) {
+            run.status = RunStatus::SkippedBusy;
+        } else {
+            match self.start_schedule(s).await {
+                Ok((session, task)) => {
+                    run.session_id = Some(session);
+                    run.task_id = task;
+                }
+                Err(error) => {
+                    run.status = RunStatus::Failed;
+                    run.error = Some(error);
+                }
+            }
+        }
+        self.record(&run);
+        if let Some(notifier) = notifier {
+            self.notify_run(notifier, clicked, s, &run);
+        }
+        run
+    }
+
+    fn record(&self, run: &ScheduleRun) {
+        if let Err(e) = self.store().add_schedule_run(run) {
+            tracing::error!(schedule = %run.schedule_id, "schedule run not recorded: {e}");
+        }
+    }
+
+    /// The newest started run's session is still starting, working or waiting for input.
+    // ponytail: looks at the newest 50 runs (retention keeps as many), so a session busy
+    // through 50 skips no longer blocks; a store query kept by retention if that matters.
+    fn schedule_busy(&self, id: Ulid) -> bool {
+        let store = self.store();
+        let Ok(runs) = store.schedule_runs(id, 50) else {
+            return false;
+        };
+        let newest = runs
+            .iter()
+            .find(|r| r.status == RunStatus::Started)
+            .and_then(|r| r.session_id);
+        let Some(session) = newest else {
+            return false;
+        };
+        store.get_session(session).is_ok_and(|s| {
+            matches!(
+                s.state,
+                SessionState::Starting | SessionState::Working | SessionState::NeedsInput
+            )
+        })
+    }
+
+    /// Starts what `s` asks for: the session, and the task for a board run.
+    async fn start_schedule(&self, s: &Schedule) -> Result<(Ulid, Option<Ulid>), String> {
+        let project = self
+            .store()
+            .get_project(s.project_id)
+            .map_err(|e| e.to_string())?;
+        match (s.action, s.target) {
+            (ScheduleAction::Agent, ScheduleTarget::Task) => {
+                let title = format!("{} · {}", s.name, Local::now().format("%Y-%m-%d %H:%M"));
+                let task: Task = self
+                    .task_create(TaskCreateParams {
+                        project_id: project.id,
+                        title,
+                        prompt: s.prompt.clone(),
+                        agent_profile: s.agent_profile.clone(),
+                        position: None,
+                        worktree: s.worktree,
+                    })
+                    .into_result()
+                    .map_err(response_reason)?;
+                let spawned: SessionSpawnResult = self
+                    .task_run(TaskRunParams {
+                        task_id: task.id,
+                        cols: COLS,
+                        rows: ROWS,
+                    })
+                    .await
+                    .into_result()
+                    .map_err(response_reason)?;
+                Ok((spawned.session_id, Some(task.id)))
+            }
+            (ScheduleAction::Agent, ScheduleTarget::Session) => {
+                let id = s
+                    .agent_profile
+                    .clone()
+                    .or_else(|| project.default_agent.clone())
+                    .ok_or("the workspace has no default agent; pick an agent for this schedule")?;
+                self.check_profile_kind(&id, mkrew_core::ProfileKind::Agent)
+                    .map_err(reason)?;
+                let mut profile = self.load_profile(&id).map_err(reason)?;
+                let typed = super::deliver_prompt(&mut profile, &s.prompt);
+                Ok((
+                    self.start_in_schedule_tab(project, profile, s, typed)?,
+                    None,
+                ))
+            }
+            (ScheduleAction::Command, _) => {
+                let id = project.default_shell.as_deref().unwrap_or("shell");
+                let profile = self.load_profile(id).map_err(reason)?;
+                let program = crate::launch::program(&profile);
+                let typed = Some(mkrew_core::run::typed_line(&program, &s.command, false));
+                Ok((
+                    self.start_in_schedule_tab(project, profile, s, typed)?,
+                    None,
+                ))
+            }
+        }
+    }
+
+    /// Starts the session and adds it as a pane of the workspace's "Scheduled" tab.
+    fn start_in_schedule_tab(
+        &self,
+        project: Project,
+        profile: mkrew_core::AgentProfile,
+        s: &Schedule,
+        typed: Option<String>,
+    ) -> Result<Ulid, String> {
+        let project_id = project.id;
+        let session = self
+            .start_session(super::Start {
+                project,
+                profile,
+                task_id: None,
+                title: Some(format!("⏰ {}", s.name)),
+                color: None,
+                pinned: false,
+                position: 0.0,
+                cols: COLS,
+                rows: ROWS,
+                typed,
+                native_session_id: None,
+                dir: None,
+                banner: None,
+                env: Vec::new(),
+                plan_path: None,
+            })
+            .map_err(reason)?;
+        let tab = {
+            // One lock, so a concurrent `tab.set_layout` is not overwritten.
+            let store = self.store();
+            let existing = store
+                .list_tabs(project_id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|t| t.title == schedule::TAB_TITLE);
+            let tab = match existing {
+                Some(tab) => tab,
+                None => store
+                    .create_tab(project_id, schedule::TAB_TITLE, None)
+                    .map_err(|e| e.to_string())?,
+            };
+            // The new pane goes beside what the tab already has (the user's splits and file
+            // panes stay).
+            let leaf = serde_json::json!({ "session": session.to_string() });
+            let layout = if tab.layout.is_null() {
+                leaf
+            } else {
+                let panes = crate::tabs::layout_sessions(&tab.layout).len().max(1) as f64;
+                serde_json::json!({
+                    "split": "vertical",
+                    "ratio": panes / (panes + 1.0),
+                    "children": [tab.layout, leaf],
+                })
+            };
+            store
+                .set_tab_layout(tab.id, &layout)
+                .map_err(|e| e.to_string())?
+        };
+        let _ = self.hub.events.send(Event::TabUpdated(tab));
+        Ok(session)
+    }
+
+    fn notify_run(
+        &self,
+        notifier: &dyn Notifier,
+        clicked: &Clicked,
+        s: &Schedule,
+        run: &ScheduleRun,
+    ) {
+        let settings = self.settings.current().notify;
+        if !settings.schedules {
+            return;
+        }
+        let body = match (run.status, &run.error) {
+            (RunStatus::Started, _) => "Started".to_string(),
+            (RunStatus::Failed, Some(error)) => format!("Failed: {error}"),
+            _ => return,
+        };
+        let notice = Notice {
+            session_id: run.session_id,
+            project_id: s.project_id,
+            title: format!("⏰ {}", s.name),
+            body,
+            sound: settings.sound,
+            machine: None,
+        };
+        notifier.show(notice, clicked.clone());
+    }
 }
 
 /// Checks and saves `s`. `due` is a stored next run to keep; `None` computes it from now.
@@ -168,6 +504,70 @@ mod tests {
 
     use super::*;
 
+    fn due(project_id: Ulid, when: When, next_run_at: i64) -> Schedule {
+        Schedule {
+            id: Ulid::new(),
+            project_id,
+            name: "s".into(),
+            enabled: true,
+            action: ScheduleAction::Agent,
+            agent_profile: None,
+            prompt: "p".into(),
+            command: String::new(),
+            target: ScheduleTarget::Session,
+            worktree: false,
+            when,
+            grace_min: 60,
+            next_run_at: Some(next_run_at),
+            created_at: 1,
+            updated_at: 1,
+            last_run: None,
+        }
+    }
+
+    fn daemon(dir: &tempfile::TempDir, store: Store) -> Arc<Daemon> {
+        let paths = Paths {
+            data_dir: dir.path().into(),
+            config_dir: dir.path().into(),
+            socket: String::new(),
+        };
+        Daemon::new(store, paths)
+    }
+
+    // A fire runs between two claims: what the user does then must not be written over.
+    #[test]
+    fn a_change_made_while_a_run_fires_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let project = store.add_project(dir.path(), None).unwrap();
+        let cron = When::Cron("0 2 * * *".into());
+        let first = store.save_schedule(&due(project.id, cron, 1)).unwrap();
+        let second = store
+            .save_schedule(&due(project.id, When::Once(2), 2))
+            .unwrap();
+        let daemon = daemon(&dir, store);
+        let now = now_ms();
+
+        let claimed = daemon.claim_due(now).unwrap().unwrap();
+        assert_eq!((claimed.id, claimed.next_run_at), (first.id, Some(1)));
+        for id in [first.id, second.id] {
+            daemon
+                .schedule_update(ScheduleUpdateParams {
+                    id,
+                    enabled: Some(false),
+                    ..Default::default()
+                })
+                .into_result::<Schedule>()
+                .unwrap();
+        }
+
+        assert!(daemon.claim_due(now).unwrap().is_none());
+        for id in [first.id, second.id] {
+            let s = daemon.store().schedule(id).unwrap();
+            assert_eq!((s.enabled, s.next_run_at), (false, None));
+        }
+    }
+
     // No `serve`, so no scheduler: the due run stays unhandled.
     #[test]
     fn an_edit_keeps_a_due_run_that_is_not_handled_yet() {
@@ -175,31 +575,9 @@ mod tests {
         let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
         let project = store.add_project(dir.path(), None).unwrap();
         let made = store
-            .save_schedule(&Schedule {
-                id: Ulid::new(),
-                project_id: project.id,
-                name: "s".into(),
-                enabled: true,
-                action: ScheduleAction::Agent,
-                agent_profile: None,
-                prompt: "p".into(),
-                command: String::new(),
-                target: ScheduleTarget::Session,
-                worktree: false,
-                when: When::Once(1),
-                grace_min: 60,
-                next_run_at: Some(1),
-                created_at: 1,
-                updated_at: 1,
-                last_run: None,
-            })
+            .save_schedule(&due(project.id, When::Once(1), 1))
             .unwrap();
-        let paths = Paths {
-            data_dir: dir.path().into(),
-            config_dir: dir.path().into(),
-            socket: String::new(),
-        };
-        let daemon = Daemon::new(store, paths);
+        let daemon = daemon(&dir, store);
 
         let renamed: Schedule = daemon
             .schedule_update(ScheduleUpdateParams {

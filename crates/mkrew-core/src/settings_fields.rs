@@ -333,6 +333,15 @@ pub const SETTINGS: &[Setting] = &[
     ),
     row(
         Notifications,
+        "Alerts",
+        "notify",
+        "schedules",
+        Bool,
+        "When a schedule runs",
+        "An OS notification when it starts or fails.",
+    ),
+    row(
+        Notifications,
         "Delivery",
         "notify",
         "sound",
