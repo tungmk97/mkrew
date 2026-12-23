@@ -23,6 +23,7 @@ pub mod profile;
 pub mod prompt;
 pub mod review;
 pub mod run;
+pub mod schedule;
 pub mod settings;
 pub mod settings_fields;
 pub mod slash;
