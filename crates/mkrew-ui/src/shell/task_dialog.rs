@@ -1,6 +1,57 @@
 //! The task dialog: create, edit, delete.
 
+use mkrew_ui::workspace_menu::AgentChoice;
+
 use crate::*;
+
+/// The agent picker's chips ([`task_dialog::agent_rows`]); `pick` gets the clicked row's id.
+pub(crate) fn agent_chips(
+    choices: Vec<AgentChoice>,
+    prefix: &'static str,
+    pick: fn(&mut Shell, &str),
+    theme: &Theme,
+    cx: &Context<'_, Shell>,
+) -> Vec<gpui::AnyElement> {
+    let len = choices.len();
+    choices
+        .into_iter()
+        .enumerate()
+        .map(|(index, choice)| {
+            let agent = choice.id;
+            div()
+                .id(SharedString::from(format!("{prefix}-{agent}")))
+                .px(px(space::S))
+                .py(px(space::XS))
+                .rounded(px(radius::CHIP))
+                .border(px(theme::BORDER_WIDTH))
+                .text_size(font_size::BODY)
+                .map(|el| {
+                    if choice.selected {
+                        el.bg(rgb(theme.accent_bg))
+                            .border_color(rgb(theme.accent))
+                            .text_color(rgb(theme.text))
+                            .font_weight(FontWeight(weight::MEDIUM))
+                            .child(icon_text(Icon::Check, choice.label, theme.accent_text))
+                    } else {
+                        el.border_color(gpui::rgba(theme.layer[1]))
+                            .text_color(rgb(theme.text_muted))
+                            .child(choice.label)
+                    }
+                })
+                .pressable_unless(choice.selected, Look::Chip, theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, _, cx| {
+                        pick(shell, &agent);
+                        cx.notify();
+                    }),
+                )
+                .focusable_bordered(theme)
+                .chip_arrows(index, len)
+                .into_any_element()
+        })
+        .collect()
+}
 
 impl Shell {
     /// Shows the modal task dialog (replacing any open one) and lists the agent profiles for
@@ -298,54 +349,17 @@ impl Shell {
             Agents::Failed(error) => vec![
                 error_note(format!("Cannot list the agents: {error}"), theme).into_any_element(),
             ],
-            Agents::Loaded(profiles) => {
-                let choices = dialog.agent_choices(profiles, default_agent);
-                let len = choices.len();
-                choices
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, choice)| {
-                        let agent = choice.id;
-                        div()
-                            .id(SharedString::from(format!("task-agent-{agent}")))
-                            .px(px(space::S))
-                            .py(px(space::XS))
-                            .rounded(px(radius::CHIP))
-                            .border(px(theme::BORDER_WIDTH))
-                            .text_size(font_size::BODY)
-                            .map(|el| {
-                                if choice.selected {
-                                    el.bg(rgb(theme.accent_bg))
-                                        .border_color(rgb(theme.accent))
-                                        .text_color(rgb(theme.text))
-                                        .font_weight(FontWeight(weight::MEDIUM))
-                                        .child(icon_text(
-                                            Icon::Check,
-                                            choice.label,
-                                            theme.accent_text,
-                                        ))
-                                } else {
-                                    el.border_color(gpui::rgba(theme.layer[1]))
-                                        .text_color(rgb(theme.text_muted))
-                                        .child(choice.label)
-                                }
-                            })
-                            .pressable_unless(choice.selected, Look::Chip, theme)
-                            .on_press(
-                                true,
-                                cx.listener(move |shell, _, _, cx| {
-                                    if let Some(dialog) = shell.task_dialog.as_mut() {
-                                        dialog.choose_agent(&agent);
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .focusable_bordered(theme)
-                            .chip_arrows(index, len)
-                            .into_any_element()
-                    })
-                    .collect()
-            }
+            Agents::Loaded(profiles) => agent_chips(
+                dialog.agent_choices(profiles, default_agent),
+                "task-agent",
+                |shell, id| {
+                    if let Some(dialog) = shell.task_dialog.as_mut() {
+                        dialog.choose_agent(id);
+                    }
+                },
+                theme,
+                cx,
+            ),
         };
         let locked = dialog.worktree_locked();
         let worktree = div()

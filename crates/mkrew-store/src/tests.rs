@@ -2073,3 +2073,210 @@ fn migration_0024_adds_the_db_tables_to_a_populated_database() {
     let saved = store.save_db_connection(&db_conn(project, "main")).unwrap();
     assert_eq!(store.db_connections(Some(project)).unwrap(), [saved]);
 }
+
+// ---- schedules (ADR 0127) ----
+
+fn sched(project_id: Ulid, name: &str, when: When) -> Schedule {
+    Schedule {
+        id: Ulid::new(),
+        project_id,
+        name: name.into(),
+        enabled: true,
+        action: ScheduleAction::Agent,
+        agent_profile: Some("omp".into()),
+        prompt: "do it".into(),
+        command: String::new(),
+        target: ScheduleTarget::Task,
+        worktree: true,
+        when,
+        grace_min: 30,
+        next_run_at: Some(5_000),
+        created_at: 1,
+        updated_at: 2,
+        last_run: None,
+    }
+}
+
+fn run_of(schedule_id: Ulid, at: i64, status: RunStatus) -> ScheduleRun {
+    ScheduleRun {
+        id: Ulid::new(),
+        schedule_id,
+        due_at: at,
+        at,
+        status,
+        manual: false,
+        session_id: Some(Ulid::new()),
+        task_id: Some(Ulid::new()),
+        error: None,
+    }
+}
+
+#[test]
+fn schedules_round_trip_every_field_and_list_by_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, q) = two_projects(&dir, &store);
+    let once = store
+        .save_schedule(&sched(p.id, "once", When::Once(9_000)))
+        .unwrap();
+    let cron = store
+        .save_schedule(&sched(q.id, "cron", When::Cron("0 9 * * 1-5".into())))
+        .unwrap();
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(store.schedule(once.id).unwrap(), once);
+    assert_eq!(store.schedule(cron.id).unwrap(), cron);
+    assert_eq!(store.schedules(Some(p.id)).unwrap(), vec![once.clone()]);
+    assert_eq!(store.schedules(None).unwrap().len(), 2);
+    let renamed = Schedule {
+        name: "renamed".into(),
+        when: When::Cron("0 8 * * *".into()),
+        ..once.clone()
+    };
+    assert_eq!(store.save_schedule(&renamed).unwrap(), renamed);
+    let missing = Ulid::new();
+    assert!(
+        matches!(store.schedule(missing), Err(StoreError::ScheduleNotFound(id)) if id == missing)
+    );
+    assert!(matches!(
+        store.save_schedule(&sched(Ulid::new(), "x", When::Once(1))),
+        Err(StoreError::ProjectNotFound(_))
+    ));
+}
+
+#[test]
+fn due_schedules_skip_disabled_future_and_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, q) = two_projects(&dir, &store);
+    let due = store
+        .save_schedule(&Schedule {
+            next_run_at: Some(100),
+            ..sched(p.id, "due", When::Once(100))
+        })
+        .unwrap();
+    store
+        .save_schedule(&Schedule {
+            next_run_at: Some(900),
+            ..sched(p.id, "later", When::Once(900))
+        })
+        .unwrap();
+    store
+        .save_schedule(&Schedule {
+            enabled: false,
+            next_run_at: Some(50),
+            ..sched(p.id, "off", When::Once(50))
+        })
+        .unwrap();
+    store
+        .save_schedule(&Schedule {
+            next_run_at: Some(10),
+            ..sched(q.id, "archived", When::Once(10))
+        })
+        .unwrap();
+    store.archive_project(q.id).unwrap();
+    // A row that cannot be read is skipped, not an error for all of them.
+    let bad = store
+        .save_schedule(&Schedule {
+            next_run_at: Some(20),
+            ..sched(p.id, "bad", When::Once(20))
+        })
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE schedule SET id = 'x' WHERE id = ?1",
+            [bad.id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(store.due_schedules(500).unwrap(), vec![due.clone()]);
+    assert_eq!(store.next_schedule_at(0).unwrap(), Some(20));
+    // Past the claim time: an unhandled row does not come back as "next".
+    assert_eq!(store.next_schedule_at(500).unwrap(), Some(900));
+    store.set_schedule_next(due.id, None, false).unwrap();
+    let after = store.schedule(due.id).unwrap();
+    assert_eq!((after.next_run_at, after.enabled), (None, false));
+    assert_eq!(store.next_schedule_at(100).unwrap(), Some(900));
+}
+
+#[test]
+fn runs_list_newest_first_prune_per_schedule_and_go_with_their_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, _) = two_projects(&dir, &store);
+    let a = store
+        .save_schedule(&sched(p.id, "a", When::Once(1)))
+        .unwrap();
+    let b = store
+        .save_schedule(&sched(p.id, "b", When::Once(1)))
+        .unwrap();
+    for at in 0..5 {
+        store
+            .add_schedule_run(&run_of(a.id, at, RunStatus::Started))
+            .unwrap();
+    }
+    store
+        .add_schedule_run(&run_of(b.id, 0, RunStatus::Missed))
+        .unwrap();
+    let ats: Vec<i64> = store
+        .schedule_runs(a.id, 3)
+        .unwrap()
+        .iter()
+        .map(|r| r.at)
+        .collect();
+    assert_eq!(ats, [4, 3, 2]);
+    assert_eq!(
+        store.schedule_runs(b.id, 1).unwrap()[0].status,
+        RunStatus::Missed
+    );
+    assert_eq!(store.prune_schedule_runs(2).unwrap(), 3);
+    assert_eq!(store.schedule_runs(a.id, 10).unwrap().len(), 2);
+    assert_eq!(store.schedule_runs(b.id, 10).unwrap().len(), 1);
+    store.remove_schedule(a.id).unwrap();
+    assert!(store.schedule_runs(a.id, 10).unwrap().is_empty());
+    assert!(matches!(
+        store.remove_schedule(a.id),
+        Err(StoreError::ScheduleNotFound(_))
+    ));
+}
+
+#[test]
+fn a_run_does_not_block_deleting_its_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let (p, _) = two_projects(&dir, &store);
+    let s = store
+        .save_schedule(&sched(p.id, "a", When::Once(1)))
+        .unwrap();
+    let task = store.create_task(p.id, "t", "", None, None, false).unwrap();
+    store
+        .add_schedule_run(&ScheduleRun {
+            task_id: Some(task.id),
+            session_id: None,
+            ..run_of(s.id, 1, RunStatus::Started)
+        })
+        .unwrap();
+    store.delete_task(task.id).unwrap();
+}
+
+#[test]
+fn migration_0025_adds_the_schedule_tables_to_a_populated_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mkrew.db");
+    let project = Ulid::new();
+    {
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..24] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 24).unwrap();
+        conn.execute(
+            "INSERT INTO project (id, name, path, created_at) VALUES (?1, 'old', '/old', 0)",
+            [project.to_string()],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    assert!(store.schedules(Some(project)).unwrap().is_empty());
+}

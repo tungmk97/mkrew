@@ -343,6 +343,7 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 `0021_project_jira_keys.sql` adds `project.jira_keys TEXT` (JSON array of Jira project keys, NULL = none; §20I, ADR 0066).
 `0022_viewed_files.sql` adds table `viewed_file(project_id, worktree_task_id, repo, list, path, hash, marked_at)`, one row per file the user marked as viewed in the Git tab (§12B, ADR 0065).
 `0024_db.sql` adds tables `db_connection(id, project_id, position, name, kind, path, host, port, database, user, ssl, read_only, secret, env_file, env_key)`, one row per database connection of a workspace (`kind` = `sqlite` or `postgres`, `secret` = `none`, `keyring`, `env_password` or `env_url`, `UNIQUE (project_id, name)`, never a password), and `db_pane(id, connection_id, tabs, active_tab, browse)`, the saved state of a database pane: the SQL tabs as JSON, the index of the tab in front, and the Browse table, filters and sort as JSON (§20N, ADR 0123).
+`0025_schedule.sql` adds tables `schedule(id, project_id, name, enabled, action, agent_profile, prompt, command, target, worktree, run_at, cron, grace_min, next_run_at, created_at, updated_at)`, one row per schedule of a workspace (`action` = `agent` or `command`, `target` = `session` or `task`, exactly one of `run_at` (unix ms) and `cron` (5 fields, local time) set, `next_run_at` NULL = no further run, index on `project_id`), and `schedule_run(id, schedule_id, due_at, at, status, manual, session_id, task_id, error)`, one row per handled occurrence (`status` = `started`, `missed`, `skipped_busy` or `failed`; `session_id` and `task_id` carry no foreign key; the newest 50 per schedule are kept; §8, ADR 0127).
 
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
@@ -748,6 +749,9 @@ Protocol 65 (ADR 0122): request `fs.read_bytes`.
 
 Protocol 66 (ADR 0123): `db.*` requests; a layout leaf can be a database pane.
 
+Protocol 67 (ADR 0127): requests `schedule.list`, `schedule.create`, `schedule.update`, `schedule.delete`, `schedule.run_now` and `schedule.runs`, event `schedule.changed { project_id }`.
+`schedule.create` and `schedule.update` take `when` (`{"once": <unix ms>}` or `{"cron": "<5 fields>"}`); a bad value is an `invalid_request` error.
+
 Protocol 41: `session.move` and `Session.position`.
 
 Protocol 45: `Project.jira_keys`, `project.update` `jira_keys?` (ADR 0066).
@@ -800,6 +804,18 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
   `mk session resume` (ADR 0055).
 - **Run commands:** after resume, `project.run_start` (all) for every non-archived project with
   `run_autostart` and at least one command (ADR 0018).
+- **Schedules:** a tokio task `scheduler`, started after resume and the run-command autostart (ADR 0127).
+  Each loop loads the enabled schedules of non-archived workspaces with `next_run_at` set.
+  For each one due by the wall clock it fires, or records `missed`, then sets `next_run_at` to the next occurrence; a once schedule is then done and disabled.
+  The loop sleeps until the earliest `next_run_at` but at most 30 s, or until a create, update, delete or enable wakes it; the wall clock decides, so a sleeping Mac fires late by at most that cap.
+  A run missed while the machine slept or the daemon was stopped runs once when `now - due` is within the schedule's grace (default 60 min); else it is `missed`.
+  Many missed occurrences give one run.
+  An agent run with `target = session` spawns a session in the workspace's "Scheduled" tab (created on first use, pane title `⏰ <name>`); with `target = task` it creates a task and runs it, optionally in a worktree; a command run types the command into a shell in the "Scheduled" tab.
+  When the previous run's session is still `working` or `needs_input`, the run is `skipped_busy`; Run now ignores that.
+  An error (unknown profile, no default agent, spawn or worktree failure) records a `failed` run and keeps the next run.
+  An OS notification "⏰ <name> started" or "⏰ <name> failed: <error>" shows under `[notify] schedules`; Run now shows none.
+  Hourly retention keeps the newest 50 runs per schedule.
+  Schedules fire only while the daemon runs.
 - **Notifications:** OS notification when a session enters needs_input or done; at most one per
   session per 30 s. Clicking it shows that session's pane: on Windows the toast opens
   `mkrew://session/<id>?project=<id>`, which the user's daemon registers under HKCU for the
@@ -847,6 +863,12 @@ mk statusline                          # Claude Code's status line command (ADR 
 mk open <project> [file[:line]]        # opens in Zed
 mk comment list [--file <path>] [--project P]  # default project: MKREW_SESSION_ID's, else cwd's
 mk comment reply <comment-id> "<text>" # used by agents to answer review comments
+mk schedule add <project> --name N (--at "2026-12-21 09:00" | --at 09:00 | --every hourly|daily|weekdays|weekly [--time 09:00] [--day mon] | --cron "0 9 * * 1-5") (--prompt "..." [--agent omp] [--task [--worktree]] | --command "npm run backup") [--grace 60] [--disabled] [--json]
+mk schedule list [--project P] [--json]
+mk schedule edit <id> [the add flags] [--enable | --disable]   # --agent default clears the agent
+mk schedule rm <id>
+mk schedule run <id>                   # runs it now; prints the session or task id
+mk schedule runs <id> [--limit 20] [--json]
 mk proxy                               # stdin/stdout ↔ daemon socket, for machine windows over ssh (ADR 0089)
 ```
 
@@ -1076,15 +1098,23 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   `[ui] reading_width` (default `true`); the toggle holds per pane until restart. Shell and run
   panes are always full width.
 - **Right panel** (ADR 0038, ADR 0081, ADR 0084): a column right of the Terminals view (the tab's panes) with
-  tabs `Files │ Session │ Git` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count). The title bar's `◨` and `Ctrl+Shift+Y` hide
+  tabs `Files │ Session │ Git │ Schedules` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count). The title bar's `◨` and `Ctrl+Shift+Y` hide
   and show it and keep the tab; from the Board or Docs view the key shows Terminals with the
-  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"` or `"hidden"`, default hidden) remembers
-  it across restarts. Drag its left edge to resize (240–560 px, one width for all three tabs, saved as
+  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"`, `"schedules"` or `"hidden"`, default hidden) remembers
+  it across restarts. Drag its left edge to resize (240–560 px, one width for all four tabs, saved as
   `[ui] inspector_width` when the button is released); the terminals lose that width, so an agent
   redraws once. **Files tab:** the file tree of §12A. **Session tab:** the session of the active
   tab's focused pane (nothing for a file or diff pane); shown only while `[features] session` is
   true (default false: the tabs are `Files │ Git` and a saved `"session"` opens on Files).
   **Git tab:** the Git list (header, Working / Vs. base / History, filter, Changed by, changes, commit box); a file's diff shows in the Diff pane (§12B).
+  **Schedules tab** (icon Clock, ADR 0127): the shown workspace's schedules, with the header "Schedules" and **+ New**.
+  A row has an enabled toggle, the name, a line with the `describe` text, the agent (or `command`) and the relative next run, and a status dot for the last run (`started` success, `missed` and `skipped_busy` warning, `failed` error).
+  Hovering a row shows **Run now** and **⋯** (Edit, Delete with confirmation).
+  A click expands the 10 newest runs: time, status, `manual` mark, error text and **Open**, which focuses the run's session pane.
+  The empty state explains schedules and has a **New schedule** button.
+  The list refreshes on `schedule.changed`; relative times tick once a minute.
+  The create and edit dialog has Name, Do (`Agent | Command`), the agent's profile, Prompt, Run as (`Session | Task`) and Worktree (Task only, git workspaces only), or a one-line Command, and When (`Once`: date and time; `Repeat`: Hourly, Daily, Weekdays, Weekly or Custom cron, stored as cron).
+  It shows the next 3 runs and, folded, the grace minutes; Create and Save stay disabled while a field is invalid.
   **Session card:** agent, title, state + time, the usage of §20E.3 (context
   share, tokens, cache, model; rows without data are left out), **Open transcript** (the agent's
   `.jsonl` in Zed; disabled until the daemon located it) and **Stop** (`session.kill`; a running
@@ -1728,6 +1758,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | View | Show Git panel (right panel, the Git list gets the keyboard; ADR 0084) | Ctrl+Shift+4 |
 | View | Show the diff: opens the Diff tab after the active tab, or focuses the Diff pane where it is open (ADR 0108) | Ctrl+Shift+7 |
 | View | Show file tree (right panel, the tree gets the keyboard; ADR 0081) | Ctrl+Shift+3 |
+| Workspace | Schedules (palette "Workspace: Schedules"; right panel, the Schedules tab; ADR 0127) | Ctrl+Shift+6 |
 | Inbox | Jump to next / previous item needing attention (sessions asking for input first, then newest first) | Ctrl+Shift+I / Ctrl+Alt+I |
 | Task | New task / run selected task | Ctrl+Shift+N / Ctrl+Enter |
 | Board | Select a card (↑/↓ in the column, ←/→ the same row of the next column with cards) / move it one column (the same `task.move`s as a drag) | ↑↓←→ / Shift+← Shift+→ |
@@ -1821,6 +1852,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Find / Open in Zed / next Inbox item / peek | ⌘F / ⌥⌘E / ⇧⌘I / ⇧⌘Space |
 | Composer / chat view / send selection / Ask AI / voice input | ⇧⌘↩ / ⇧⌘T / ⇧⌘L / ⇧⌘G / ⌃⌘V |
 | Terminals, Board, File tree, Git, Docs / Diff | ⌃⌘1 … ⌃⌘5 / ⌃⌘7 |
+| Schedules | ⌃⌘6 |
 | Docs source / send comments / next / previous comment | ⇧⌘E / ⇧⌘S / ⌘] / ⌘[ |
 | File tree: show ignored | ⇧⌘H |
 | Media view: zoom in / out / copy | ⌘= / ⌘- / ⌘C |
@@ -2553,6 +2585,7 @@ are errors (same rule as profiles). Full shape with defaults:
 [notify]
 needs_input = true          # OS notification on needs_input
 done = true                 # OS notification on done
+schedules = true            # §8, ADR 0127; OS notification when a schedule starts or fails
 sound = true                # notification plays the OS default sound
 flash_taskbar = true        # §20J; Windows: the taskbar button flashes, macOS: the Dock icon bounces, while a session needs input and the window is not focused
 
@@ -2576,7 +2609,7 @@ light_theme = "Mkrew Light" # §14; a built-in theme name or the name of a file 
 dark_theme = "Mkrew Dark"   # §14; the same for Dark mode / a dark OS
 diff_mode = "unified"       # §12B; "unified" | "split"; the Git diff header toggle writes it
 inspector_width = 300       # §10; px, the right panel's width (dragging its edge writes it; kept 240–560)
-right_panel = "hidden"      # §10; "files" | "session" | "git" | "hidden"; the right panel's toggle and tabs write it
+right_panel = "hidden"      # §10; "files" | "session" | "git" | "schedules" | "hidden"; the right panel's toggle and tabs write it
 sidebar_width = 280         # §10; px, the workspace sidebar's width (dragging its edge writes it; kept 200–480)
 close_to_tray = true        # §20J, §20L; Windows: ✕ of the last Space window hides every window to the tray icon; macOS: ✕ hides the app (false: ✕ quits the UI)
 window_mode = "single"      # §10 Window modes; "single" (one window, sidebar) | "per_workspace" (a window per workspace, no sidebar)

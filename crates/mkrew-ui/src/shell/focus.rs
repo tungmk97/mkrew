@@ -27,6 +27,7 @@ impl Shell {
             || self.slash_picker.is_some()
             || self.run_setup.is_some()
             || self.db_dialog.is_some()
+            || self.schedule_dialog.is_some()
             || self.settings_dialog.is_some()
             || self.open_ask.is_some()
             || self.split_picker.is_some()
@@ -135,6 +136,8 @@ impl Shell {
         self.card_menu = None;
         self.git_menu = None;
         self.db_menu = None;
+        self.schedule_menu = None;
+        self.schedule_repeat_menu = false;
         self.db_cell_menu = None;
         self.db_picker = None;
         self.menu_return = None;
@@ -176,6 +179,11 @@ impl Shell {
     /// The right panel of `host` shows the Git list (header, changes or History, commit box).
     pub(crate) fn git_panel_shown(&self, host: HostId) -> bool {
         self.panel_shown(host) && self.panel(host).tab == PanelTab::Git
+    }
+
+    /// The right panel of `host` shows the Schedules tab.
+    pub(crate) fn schedules_shown(&self, host: HostId) -> bool {
+        self.panel_shown(host) && self.panel(host).tab == PanelTab::Schedules
     }
 
     /// Some of `host`'s workspace's Git is drawn (the panel's list or a diff pane), so it

@@ -8,8 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mkrew_protocol::{
     CommentContext, CommentId, CommentStatus, DbConnection, DbKind, DbPaneState, DbSecret, DbSsl,
-    DbTarget, DocComment, Project, RunCommand, Session, SessionKind, SessionState, StateSource,
-    Task, TaskStatus, TerminalTab, Turn, TurnFile,
+    DbTarget, DocComment, Project, RunCommand, RunStatus, Schedule, ScheduleAction, ScheduleRun,
+    ScheduleTarget, Session, SessionKind, SessionState, StateSource, Task, TaskStatus, TerminalTab,
+    Turn, TurnFile, When,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use ulid::Ulid;
@@ -40,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0022_viewed_files.sql"),
     include_str!("../migrations/0023_project_position.sql"),
     include_str!("../migrations/0024_db.sql"),
+    include_str!("../migrations/0025_schedule.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.
@@ -81,6 +83,8 @@ pub enum StoreError {
     DbConnectionNotFound(Ulid),
     #[error("a database connection named {0:?} already exists in this workspace")]
     DuplicateDbName(String),
+    #[error("schedule not found: {0}")]
+    ScheduleNotFound(Ulid),
 }
 
 impl StoreError {
@@ -1307,6 +1311,157 @@ impl Store {
         Ok(())
     }
 
+    pub fn schedules(&self, project_id: Option<Ulid>) -> Result<Vec<Schedule>> {
+        let sql = format!(
+            "SELECT {SCHEDULE_COLUMNS} FROM schedule
+             WHERE ?1 IS NULL OR project_id = ?1 ORDER BY project_id, created_at, id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([project_id.map(|id| id.to_string())], RawSchedule::from_row)?;
+        Ok(readable_schedules(rows))
+    }
+
+    pub fn schedule(&self, id: Ulid) -> Result<Schedule> {
+        let sql = format!("SELECT {SCHEDULE_COLUMNS} FROM schedule WHERE id = ?1");
+        let raw = self
+            .conn
+            .query_row(&sql, [id.to_string()], RawSchedule::from_row)
+            .optional()?;
+        raw.ok_or(StoreError::ScheduleNotFound(id))?.into_schedule()
+    }
+
+    /// Inserts `s` or replaces every column but `created_at`.
+    pub fn save_schedule(&self, s: &Schedule) -> Result<Schedule> {
+        self.get_project(s.project_id)?;
+        let (run_at, cron) = match &s.when {
+            When::Once(at) => (Some(*at), None),
+            When::Cron(expr) => (None, Some(expr.as_str())),
+        };
+        let values = params![
+            s.id.to_string(),
+            s.project_id.to_string(),
+            s.name,
+            s.enabled,
+            action_str(s.action),
+            s.agent_profile,
+            s.prompt,
+            s.command,
+            target_str(s.target),
+            s.worktree,
+            run_at,
+            cron,
+            s.grace_min,
+            s.next_run_at,
+            s.created_at,
+            s.updated_at
+        ];
+        let changed = self.conn.execute(
+            "UPDATE schedule SET project_id = ?2, name = ?3, enabled = ?4, action = ?5,
+                agent_profile = ?6, prompt = ?7, command = ?8, target = ?9, worktree = ?10,
+                run_at = ?11, cron = ?12, grace_min = ?13, next_run_at = ?14, updated_at = ?16
+             WHERE id = ?1",
+            values,
+        )?;
+        if changed == 0 {
+            let sql = format!(
+                "INSERT INTO schedule ({SCHEDULE_COLUMNS})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+            );
+            self.conn.execute(&sql, values)?;
+        }
+        self.schedule(s.id)
+    }
+
+    pub fn remove_schedule(&self, id: Ulid) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM schedule_run WHERE schedule_id = ?1",
+            [id.to_string()],
+        )?;
+        if tx.execute("DELETE FROM schedule WHERE id = ?1", [id.to_string()])? == 0 {
+            return Err(StoreError::ScheduleNotFound(id));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Enabled schedules of non-archived workspaces due at `now`, earliest first.
+    pub fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
+        let sql = format!(
+            "SELECT {SCHEDULE_COLUMNS_S} FROM schedule s JOIN project p ON p.id = s.project_id
+             WHERE s.enabled = 1 AND s.next_run_at <= ?1 AND p.archived = 0
+             ORDER BY s.next_run_at, s.id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([now], RawSchedule::from_row)?;
+        Ok(readable_schedules(rows))
+    }
+
+    /// The earliest next run later than `after` (ms).
+    pub fn next_schedule_at(&self, after: i64) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MIN(s.next_run_at) FROM schedule s JOIN project p ON p.id = s.project_id
+             WHERE s.enabled = 1 AND p.archived = 0 AND s.next_run_at > ?1",
+            [after],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn set_schedule_next(&self, id: Ulid, next: Option<i64>, enabled: bool) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE schedule SET next_run_at = ?2, enabled = ?3 WHERE id = ?1",
+            params![id.to_string(), next, enabled],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::ScheduleNotFound(id));
+        }
+        Ok(())
+    }
+
+    pub fn add_schedule_run(&self, run: &ScheduleRun) -> Result<()> {
+        let sql = format!(
+            "INSERT INTO schedule_run ({SCHEDULE_RUN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+        );
+        self.conn.execute(
+            &sql,
+            params![
+                run.id.to_string(),
+                run.schedule_id.to_string(),
+                run.due_at,
+                run.at,
+                run_status_str(run.status),
+                run.manual,
+                run.session_id.map(|i| i.to_string()),
+                run.task_id.map(|i| i.to_string()),
+                run.error
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn schedule_runs(&self, id: Ulid, limit: u32) -> Result<Vec<ScheduleRun>> {
+        let sql = format!(
+            "SELECT {SCHEDULE_RUN_COLUMNS} FROM schedule_run WHERE schedule_id = ?1
+             ORDER BY at DESC, id DESC LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![id.to_string(), limit], RawScheduleRun::from_row)?;
+        rows.map(|raw| raw?.into_run()).collect()
+    }
+
+    /// Keeps the newest `keep` runs of each schedule (ADR 0127).
+    pub fn prune_schedule_runs(&self, keep: usize) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM schedule_run WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (PARTITION BY schedule_id ORDER BY at DESC, id DESC) AS n
+                    FROM schedule_run)
+                WHERE n > ?1)",
+            [i64::try_from(keep).unwrap_or(i64::MAX)],
+        )?)
+    }
+
     /// The saved state of a database pane; `None` when it never saved one.
     pub fn db_pane(&self, pane: Ulid) -> Result<Option<DbPaneState>> {
         let row = self
@@ -1792,6 +1947,189 @@ fn parse_ulid(column: &'static str, s: String) -> Result<Ulid> {
 
 fn corrupt(column: &'static str, value: String) -> StoreError {
     StoreError::Corrupt { column, value }
+}
+
+const SCHEDULE_COLUMNS: &str = "id, project_id, name, enabled, action, agent_profile, prompt, command, \
+     target, worktree, run_at, cron, grace_min, next_run_at, created_at, updated_at";
+const SCHEDULE_COLUMNS_S: &str = "s.id, s.project_id, s.name, s.enabled, s.action, s.agent_profile, s.prompt, \
+     s.command, s.target, s.worktree, s.run_at, s.cron, s.grace_min, s.next_run_at, s.created_at, s.updated_at";
+const SCHEDULE_RUN_COLUMNS: &str =
+    "id, schedule_id, due_at, at, status, manual, session_id, task_id, error";
+
+fn action_str(a: ScheduleAction) -> &'static str {
+    match a {
+        ScheduleAction::Agent => "agent",
+        ScheduleAction::Command => "command",
+    }
+}
+
+fn parse_action(s: String) -> Result<ScheduleAction> {
+    match s.as_str() {
+        "agent" => Ok(ScheduleAction::Agent),
+        "command" => Ok(ScheduleAction::Command),
+        _ => Err(corrupt("schedule.action", s)),
+    }
+}
+
+fn target_str(t: ScheduleTarget) -> &'static str {
+    match t {
+        ScheduleTarget::Session => "session",
+        ScheduleTarget::Task => "task",
+    }
+}
+
+fn parse_target(s: String) -> Result<ScheduleTarget> {
+    match s.as_str() {
+        "session" => Ok(ScheduleTarget::Session),
+        "task" => Ok(ScheduleTarget::Task),
+        _ => Err(corrupt("schedule.target", s)),
+    }
+}
+
+fn run_status_str(s: RunStatus) -> &'static str {
+    match s {
+        RunStatus::Started => "started",
+        RunStatus::Missed => "missed",
+        RunStatus::SkippedBusy => "skipped_busy",
+        RunStatus::Failed => "failed",
+    }
+}
+
+fn parse_run_status(s: String) -> Result<RunStatus> {
+    match s.as_str() {
+        "started" => Ok(RunStatus::Started),
+        "missed" => Ok(RunStatus::Missed),
+        "skipped_busy" => Ok(RunStatus::SkippedBusy),
+        "failed" => Ok(RunStatus::Failed),
+        _ => Err(corrupt("schedule_run.status", s)),
+    }
+}
+
+/// Skips, with a warning, a row that cannot be read: one bad row must not stop every schedule.
+fn readable_schedules(rows: impl Iterator<Item = rusqlite::Result<RawSchedule>>) -> Vec<Schedule> {
+    rows.filter_map(|raw| {
+        raw.map_err(StoreError::from)
+            .and_then(RawSchedule::into_schedule)
+            .inspect_err(|e| tracing::warn!("schedule row skipped: {e}"))
+            .ok()
+    })
+    .collect()
+}
+
+struct RawSchedule {
+    id: String,
+    project_id: String,
+    name: String,
+    enabled: bool,
+    action: String,
+    agent_profile: Option<String>,
+    prompt: String,
+    command: String,
+    target: String,
+    worktree: bool,
+    run_at: Option<i64>,
+    cron: Option<String>,
+    grace_min: u32,
+    next_run_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+impl RawSchedule {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            project_id: row.get(1)?,
+            name: row.get(2)?,
+            enabled: row.get(3)?,
+            action: row.get(4)?,
+            agent_profile: row.get(5)?,
+            prompt: row.get(6)?,
+            command: row.get(7)?,
+            target: row.get(8)?,
+            worktree: row.get(9)?,
+            run_at: row.get(10)?,
+            cron: row.get(11)?,
+            grace_min: row.get(12)?,
+            next_run_at: row.get(13)?,
+            created_at: row.get(14)?,
+            updated_at: row.get(15)?,
+        })
+    }
+
+    fn into_schedule(self) -> Result<Schedule> {
+        let when = match (self.run_at, self.cron) {
+            (Some(at), None) => When::Once(at),
+            (None, Some(expr)) => When::Cron(expr),
+            _ => return Err(corrupt("schedule.run_at", self.id)),
+        };
+        Ok(Schedule {
+            id: parse_ulid("schedule.id", self.id)?,
+            project_id: parse_ulid("schedule.project_id", self.project_id)?,
+            name: self.name,
+            enabled: self.enabled,
+            action: parse_action(self.action)?,
+            agent_profile: self.agent_profile,
+            prompt: self.prompt,
+            command: self.command,
+            target: parse_target(self.target)?,
+            worktree: self.worktree,
+            when,
+            grace_min: self.grace_min,
+            next_run_at: self.next_run_at,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            last_run: None,
+        })
+    }
+}
+
+struct RawScheduleRun {
+    id: String,
+    schedule_id: String,
+    due_at: i64,
+    at: i64,
+    status: String,
+    manual: bool,
+    session_id: Option<String>,
+    task_id: Option<String>,
+    error: Option<String>,
+}
+
+impl RawScheduleRun {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            schedule_id: row.get(1)?,
+            due_at: row.get(2)?,
+            at: row.get(3)?,
+            status: row.get(4)?,
+            manual: row.get(5)?,
+            session_id: row.get(6)?,
+            task_id: row.get(7)?,
+            error: row.get(8)?,
+        })
+    }
+
+    fn into_run(self) -> Result<ScheduleRun> {
+        Ok(ScheduleRun {
+            id: parse_ulid("schedule_run.id", self.id)?,
+            schedule_id: parse_ulid("schedule_run.schedule_id", self.schedule_id)?,
+            due_at: self.due_at,
+            at: self.at,
+            status: parse_run_status(self.status)?,
+            manual: self.manual,
+            session_id: self
+                .session_id
+                .map(|s| parse_ulid("schedule_run.session_id", s))
+                .transpose()?,
+            task_id: self
+                .task_id
+                .map(|s| parse_ulid("schedule_run.task_id", s))
+                .transpose()?,
+            error: self.error,
+        })
+    }
 }
 
 /// A `db_connection` row as SQLite stores it; converted outside the rusqlite callback.

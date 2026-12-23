@@ -94,6 +94,9 @@ impl Shell {
         if switched && self.git_shown(host) {
             self.refresh_git(project_id, window, cx);
         }
+        if switched && self.schedules_shown(host) {
+            self.refresh_schedules(project_id, window, cx);
+        }
         self.sync_watches(cx);
         cx.notify();
     }
@@ -529,6 +532,7 @@ impl Shell {
         }
         let tree_before = self.files_on_screen(host);
         let git_before = self.git_panel_shown(host);
+        let schedules_before = self.schedules_shown(host);
         let shown = self.views.insert(project_id, view).unwrap_or_default();
         if !self.panel_view(host) {
             // The panel (and its grip) leaves with the views that draw it: end a drag in progress.
@@ -542,6 +546,9 @@ impl Shell {
         }
         if self.git_panel_shown(host) && !git_before {
             self.refresh_git(project_id, window, cx);
+        }
+        if self.schedules_shown(host) && !schedules_before {
+            self.refresh_schedules(project_id, window, cx);
         }
         self.sync_watches(cx);
         if shown != view {

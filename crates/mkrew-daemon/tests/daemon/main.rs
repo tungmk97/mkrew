@@ -27,9 +27,11 @@ use mkrew_protocol::{
     PROTOCOL_VERSION, PlanItem, PortRow, PortStopParams, Project, ProjectAddParams,
     ProjectCloneParams, ProjectClonedEvent, ProjectRef, ProjectUpdateParams, QueuedSend,
     RemoveWorktreeResult, Request, ResponseError, RunCommand, RunStartParams, RunStarted,
-    RunStopParams, ScreenSnapshot, Session, SessionAttachResult, SessionExitedEvent, SessionFiles,
-    SessionFilesParams, SessionHistory, SessionInputParams, SessionKillParams, SessionKind,
-    SessionLinkPlanParams, SessionListParams, SessionLogTail, SessionLogTailParams,
+    RunStatus, RunStopParams, Schedule, ScheduleAction, ScheduleChangedEvent, ScheduleCreateParams,
+    ScheduleListParams, ScheduleRef, ScheduleRun, ScheduleRunsParams, ScheduleTarget,
+    ScheduleUpdateParams, ScreenSnapshot, Session, SessionAttachResult, SessionExitedEvent,
+    SessionFiles, SessionFilesParams, SessionHistory, SessionInputParams, SessionKillParams,
+    SessionKind, SessionLinkPlanParams, SessionListParams, SessionLogTail, SessionLogTailParams,
     SessionMoveParams, SessionPinParams, SessionPlanEvent, SessionPortsEvent, SessionQueueEvent,
     SessionReadParams, SessionReadResult, SessionRef, SessionRelaunchParams, SessionRenameParams,
     SessionResizeParams, SessionResumeParams, SessionSendParams, SessionSendResult,
@@ -39,7 +41,7 @@ use mkrew_protocol::{
     TabRef, TabRenameParams, TabSetLayoutParams, Task, TaskConfirmParams, TaskCreateParams,
     TaskDeletedEvent, TaskFanoutParams, TaskListParams, TaskMergeResult, TaskMoveParams, TaskRef,
     TaskRunParams, TaskStatus, TaskUndoParams, TaskUpdateParams, TerminalTab, Turn, TurnRef,
-    TurnRestoreParams, UndoPreview, ViewedFile, WORKSPACE_COLORS, encode,
+    TurnRestoreParams, UndoPreview, ViewedFile, WORKSPACE_COLORS, When, encode,
 };
 use mkrew_store::Store;
 use serde_json::{Value, json};
@@ -58,6 +60,7 @@ mod notes;
 mod ports;
 mod remote_reads;
 mod runs;
+mod schedules;
 mod slash;
 mod states;
 mod tabs_tasks;

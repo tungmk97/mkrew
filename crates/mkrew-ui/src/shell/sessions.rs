@@ -541,6 +541,7 @@ impl Shell {
             Command::ShowDocs => self.show_view(View::Docs, window, cx),
             Command::ShowFileTree => self.show_file_tree(window, cx),
             Command::ShowGitPanel => self.show_git_panel(window, cx),
+            Command::ShowSchedules => self.show_schedules_panel(window, cx),
             Command::ShowDiff => {
                 if let Some(project_id) = self.workspace_in(window) {
                     self.open_diff(project_id, documents::Place::NewTab, window, cx);

@@ -55,6 +55,8 @@ impl Shell {
             && self.popup_host().is_none_or(|popup| popup == host)
             && !window.has_active_prompt()
             && !self.dialog_focus.contains_focused(window, cx)
+            // The schedule dialog's dropdown holds the keyboard before this frame draws it.
+            && !self.schedule_repeat_menu
         {
             window.focus(&self.dialog_focus, cx);
         }
@@ -255,6 +257,12 @@ impl Shell {
                             .as_ref()
                             .filter(|_| dialogs)
                             .map(|dialog| self.render_db_dialog(dialog, window, &theme, cx)),
+                    )
+                    .children(
+                        self.schedule_dialog
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .map(|dialog| self.render_schedule_dialog(dialog, window, &theme, cx)),
                     )
                     .children(
                         self.broadcast

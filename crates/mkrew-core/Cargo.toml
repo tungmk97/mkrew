@@ -13,7 +13,8 @@ workspace = true
 mkrew-protocol = { version = "0.12.0", path = "../mkrew-protocol" }
 base64 = "0.22"
 # `notes::file_name` takes a local `NaiveDateTime`; the daemon reads the clock (it enables `clock`).
-chrono = { version = "0.4", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+croner = "5"
 directories = "6"
 globset = "0.4.20"
 regex = "1.13"
@@ -24,5 +25,6 @@ toml = "1.1"
 ulid = "1"
 
 [dev-dependencies]
+chrono-tz = "0.10"
 insta = "1.49"
 tempfile = "3"

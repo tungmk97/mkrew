@@ -106,6 +106,7 @@ use mkrew_ui::redraw;
 use mkrew_ui::router::{Delivery, Router};
 use mkrew_ui::run::{self, Ports, RowState, RunAction, Summary};
 use mkrew_ui::run_setup::{self, RunSetup};
+use mkrew_ui::schedules::SchedulesView;
 use mkrew_ui::scrollbar;
 use mkrew_ui::settings_dialog::{self, SettingsDialog};
 use mkrew_ui::sidebar::{self, Change, Row, SessionRow, Sidebar, WorkspaceRow};
@@ -996,6 +997,17 @@ struct Shell {
     no_view: shell::hosts::HostView,
     /// The title bar summaries of the workspaces some window shows (ADR 0074).
     git_summaries: HashMap<Ulid, GitSummary>,
+    /// The Schedules tab of each workspace it was shown for.
+    schedules: HashMap<Ulid, SchedulesView>,
+    /// The schedule whose `⋯` menu is open.
+    schedule_menu: Option<Ulid>,
+    /// The new / edit schedule dialog.
+    schedule_dialog: Option<mkrew_ui::schedule_dialog::ScheduleDialog>,
+    /// Its "Repeat" dropdown is open.
+    schedule_repeat_menu: bool,
+    schedule_dialog_scroll: ScrollHandle,
+    schedule_dialog_drag: scrollbar::Drag,
+    schedule_prompt_scroll: ScrollHandle,
     /// Workspaces whose `git.repos` + `git.status` is in flight, and those that changed
     /// meanwhile (asked once more when the answer arrives).
     git_summary_busy: HashSet<Ulid>,

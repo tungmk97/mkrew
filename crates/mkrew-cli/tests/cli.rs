@@ -1069,6 +1069,84 @@ impl Env {
     }
 }
 
+#[test]
+fn schedule_add_list_edit_run_and_rm() {
+    let env = Env::new();
+    let repo = env.dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    env.ok(&["daemon", "start"]);
+    env.ok(&["project", "add", repo.to_str().unwrap(), "--name", "demo"]);
+    let id = env
+        .ok(&[
+            "schedule",
+            "add",
+            "demo",
+            "--name",
+            "nightly",
+            "--every",
+            "daily",
+            "--time",
+            "02:00",
+            "--command",
+            "echo hi",
+        ])
+        .trim()
+        .to_string();
+    let list = env.ok(&["schedule", "list", "--project", "demo"]);
+    assert!(
+        list.contains("nightly") && list.contains("Daily 02:00") && list.contains(&id),
+        "{list}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&env.ok(&["schedule", "list", "--json"])).unwrap();
+    assert_eq!(json[0]["when"]["cron"], "0 2 * * *");
+    env.ok(&["schedule", "edit", &id, "--disable"]);
+    assert!(env.ok(&["schedule", "list"]).contains("off"));
+    let session = env.ok(&["schedule", "run", &id]);
+    assert!(!session.trim().is_empty());
+    assert!(env.ok(&["schedule", "runs", &id]).contains("started"));
+    env.ok(&["schedule", "rm", &id]);
+    assert!(!env.mk(&["schedule", "rm", &id]).status.success());
+    let past = env.mk(&[
+        "schedule",
+        "add",
+        "demo",
+        "--name",
+        "x",
+        "--at",
+        "2000-01-01 09:00",
+        "--prompt",
+        "p",
+    ]);
+    assert!(!past.status.success());
+    let by_path = env.ok(&["schedule", "list", "--project", repo.to_str().unwrap()]);
+    assert!(by_path.contains("no schedules"), "{by_path}");
+
+    // `edit` moves a schedule onto the board and back off it when it becomes a command.
+    let id = env
+        .ok(&[
+            "schedule", "add", "demo", "--name", "board", "--every", "daily", "--prompt", "p",
+        ])
+        .trim()
+        .to_string();
+    let saved = || -> serde_json::Value {
+        serde_json::from_str(&env.ok(&["schedule", "list", "--json"])).unwrap()
+    };
+    env.ok(&["schedule", "edit", &id, "--task", "--worktree"]);
+    let json = saved();
+    assert_eq!(
+        (&json[0]["target"], &json[0]["worktree"]),
+        (&"task".into(), &true.into())
+    );
+    env.ok(&["schedule", "edit", &id, "--command", "echo hi"]);
+    let json = saved();
+    assert_eq!(json[0]["action"], "command");
+    assert_eq!(
+        (&json[0]["target"], &json[0]["worktree"]),
+        (&"session".into(), &false.into())
+    );
+}
+
 /// An agent inside a session lists its project's review comments and answers them: the reply
 /// is authored by the session's profile and the comment becomes `addressed`.
 #[test]

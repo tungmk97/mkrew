@@ -213,6 +213,27 @@ pub struct TaskDialog {
     pub error: Option<String>,
 }
 
+/// The rows of an agent picker: the workspace default first (named after `default_agent` when
+/// set), then every agent profile; `current` = the picked profile, `None` = the default.
+pub fn agent_rows(
+    current: Option<&str>,
+    profiles: &[AgentProfileInfo],
+    default_agent: Option<&str>,
+) -> Vec<AgentChoice> {
+    let default_label = match default_agent {
+        Some(agent) => format!("Workspace default ({agent})"),
+        None => "Workspace default".to_owned(),
+    };
+    let mut choices = vec![AgentChoice {
+        id: String::new(),
+        label: default_label,
+        selected: current.is_none(),
+        icon: None,
+    }];
+    choices.extend(agent_choices(profiles, SessionKind::Agent, current));
+    choices
+}
+
 impl TaskDialog {
     pub fn new(project_id: Ulid) -> Self {
         Self::open(Mode::New { project_id }, String::new(), String::new(), None)
@@ -418,22 +439,7 @@ impl TaskDialog {
         profiles: &[AgentProfileInfo],
         default_agent: Option<&str>,
     ) -> Vec<AgentChoice> {
-        let default_label = match default_agent {
-            Some(agent) => format!("Workspace default ({agent})"),
-            None => "Workspace default".to_owned(),
-        };
-        let mut choices = vec![AgentChoice {
-            id: String::new(),
-            label: default_label,
-            selected: self.agent.is_none(),
-            icon: None,
-        }];
-        choices.extend(agent_choices(
-            profiles,
-            SessionKind::Agent,
-            self.agent.as_deref(),
-        ));
-        choices
+        agent_rows(self.agent.as_deref(), profiles, default_agent)
     }
 
     /// Picks an agent row ([`TaskDialog::agent_choices`]): `""` = the workspace default.

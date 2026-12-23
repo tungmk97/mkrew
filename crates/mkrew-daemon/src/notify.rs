@@ -30,7 +30,9 @@ pub const THROTTLE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notice {
-    pub session_id: Ulid,
+    /// The session a click shows; `None` when there is none (a schedule that failed to start).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<Ulid>,
     pub project_id: Ulid,
     pub title: String,
     pub body: String,
@@ -96,10 +98,12 @@ pub fn start(
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
                 Some(notice) = clicks.recv() => {
-                    let _ = hub.events.send(Event::NotificationClicked(NotificationClickedEvent {
-                        session_id: notice.session_id,
-                        project_id: notice.project_id,
-                    }));
+                    if let Some(session_id) = notice.session_id {
+                        let _ = hub.events.send(Event::NotificationClicked(NotificationClickedEvent {
+                            session_id,
+                            project_id: notice.project_id,
+                        }));
+                    }
                 }
             }
         }
@@ -151,7 +155,7 @@ fn notice(hub: &Hub, session_id: Ulid, alert: Alert) -> Option<Notice> {
         .or_else(|| hub.terminal_title(session_id))
         .unwrap_or(session.agent_profile);
     Some(Notice {
-        session_id,
+        session_id: Some(session_id),
         project_id: project.id,
         title: format!("{} · {name}", project.name),
         body: alert.body.to_owned(),
@@ -541,7 +545,7 @@ mod tests {
         assert_eq!(
             notices,
             [Notice {
-                session_id: second,
+                session_id: Some(second),
                 project_id,
                 title: "repo · claude".into(),
                 body: "Needs input".into(),
@@ -565,7 +569,7 @@ mod tests {
         assert_eq!(
             notices[1..],
             [Notice {
-                session_id: fourth,
+                session_id: Some(fourth),
                 project_id,
                 title: "repo · claude".into(),
                 body: "Done".into(),
@@ -597,7 +601,7 @@ mod tests {
             notices,
             [
                 Notice {
-                    session_id: first,
+                    session_id: Some(first),
                     project_id,
                     title: "repo · claude".into(),
                     body: "Needs input".into(),
@@ -605,7 +609,7 @@ mod tests {
                     machine: None,
                 },
                 Notice {
-                    session_id: second,
+                    session_id: Some(second),
                     project_id,
                     title: "repo · fix tests".into(),
                     body: "Done".into(),
@@ -655,7 +659,7 @@ mod tests {
         let path = dir.path().join("notices.jsonl");
         let notifier = FileNotifier(path.clone());
         let notice = Notice {
-            session_id: Ulid::new(),
+            session_id: Some(Ulid::new()),
             project_id: Ulid::new(),
             title: "repo · claude".into(),
             body: "Done".into(),
@@ -671,7 +675,10 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0]["session_id"], notice.session_id.to_string());
+        assert_eq!(
+            lines[0]["session_id"],
+            notice.session_id.unwrap().to_string()
+        );
         assert_eq!(lines[0]["body"], "Done");
         assert!(
             lines[0].get("machine").is_none(),

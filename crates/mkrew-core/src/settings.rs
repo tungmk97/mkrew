@@ -43,7 +43,7 @@ pub struct FeatureSettings {
     /// Turn snapshots and the agent pane's "Turns…" dialog (SPEC §20C.1–§20C.2).
     pub turns: bool,
     /// The right panel's Session tab (session cards and thread). Off for now: the panel
-    /// shows `Files │ Git` and a saved `right_panel = "session"` opens on Files.
+    /// shows `Files │ Git │ Schedules` and a saved `right_panel = "session"` opens on Files.
     pub session: bool,
     /// The pane's Share button (its menu: Follow in Zed). Off: the code stays, nothing draws it;
     /// Follow in Zed stays in the tab menu and the palette.
@@ -68,6 +68,8 @@ pub struct NotifySettings {
     pub needs_input: bool,
     /// OS notification on `done`.
     pub done: bool,
+    /// OS notification when a schedule starts or fails (SPEC §8, ADR 0127).
+    pub schedules: bool,
     /// The notification plays the OS default sound.
     pub sound: bool,
     /// Windows: the taskbar button flashes while a session needs input and the window is not
@@ -80,6 +82,7 @@ impl Default for NotifySettings {
         Self {
             needs_input: true,
             done: true,
+            schedules: true,
             sound: true,
             flash_taskbar: true,
         }
@@ -372,6 +375,8 @@ pub enum RightPanelMode {
     Session,
     /// Open on the Git changes.
     Git,
+    /// Open on the workspace's schedules.
+    Schedules,
     #[default]
     Hidden,
 }
@@ -382,6 +387,7 @@ impl RightPanelMode {
             RightPanelMode::Files => "files",
             RightPanelMode::Session => "session",
             RightPanelMode::Git => "git",
+            RightPanelMode::Schedules => "schedules",
             RightPanelMode::Hidden => "hidden",
         }
     }
@@ -518,7 +524,7 @@ pub struct UiSettings {
     pub sidebar_width: u16,
     /// `[ui] sidebar`: full, compact rail or hidden at start; the sidebar toggles write it.
     pub sidebar: SidebarMode,
-    /// `[ui] right_panel`: hidden, or open on the Files, Session or Git tab at start.
+    /// `[ui] right_panel`: hidden, or open on the Files, Session, Git or Schedules tab at start.
     pub right_panel: RightPanelMode,
     /// `[ui] reading_width`: agent panes start at reading width (≈ 120–140 columns, centered);
     /// each pane's Reading width toggle overrides it until restart. Shell panes are full width.
@@ -713,6 +719,7 @@ pub fn template() -> &'static str {
      [notify]\n\
      # needs_input = true\n\
      # done = true\n\
+     # schedules = true\n\
      # sound = true\n\
      # flash_taskbar = true\n\
      \n\
@@ -992,6 +999,7 @@ mod tests {
 [notify]
 needs_input = false
 done = false
+schedules = false
 sound = false
 flash_taskbar = false
 
@@ -1028,6 +1036,7 @@ push = true
                 notify: NotifySettings {
                     needs_input: false,
                     done: false,
+                    schedules: false,
                     sound: false,
                     flash_taskbar: false,
                 },
@@ -1312,6 +1321,13 @@ push = true
     }
 
     #[test]
+    fn schedule_notices_default_on_and_parse() {
+        let settings = |src: &str| parse(Path::new("s.toml"), src).unwrap();
+        assert!(settings("").notify.schedules);
+        assert!(!settings("[notify]\nschedules = false\n").notify.schedules);
+    }
+
+    #[test]
     fn writing_diff_mode_keeps_theme_and_comments() {
         let src = "[ui]\n# diff_mode = \"unified\"\ntheme = \"dark\"\n";
         let out = set_ui_value(src, "diff_mode", "\"split\"");
@@ -1449,6 +1465,10 @@ push = true
             ui("[ui]\nright_panel = \"git\"").right_panel,
             RightPanelMode::Git
         );
+        assert_eq!(
+            ui("[ui]\nright_panel = \"schedules\"").right_panel,
+            RightPanelMode::Schedules
+        );
         assert!(parse_err("[ui]\nright_panel = \"left\"").contains("unknown variant `left`"));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1457,6 +1477,7 @@ push = true
             RightPanelMode::Files,
             RightPanelMode::Session,
             RightPanelMode::Git,
+            RightPanelMode::Schedules,
             RightPanelMode::Hidden,
         ] {
             write_ui_value(&path, "right_panel", &format!("\"{}\"", mode.name())).unwrap();

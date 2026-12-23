@@ -175,7 +175,12 @@ impl Shell {
                     let db_busy = (shell.dbs.values()).any(|ui| {
                         matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
                     });
+                    // The Schedules tab's "in 5m" and "started 2h" move once a minute.
+                    let minute_due = now / 60_000 != last / 60_000
+                        && (shell.spaces_shown())
+                            .any(|(key, _)| shell.schedules_shown(HostId::Space(key)));
                     let due = board_due
+                        || minute_due
                         || shell.starting_pane.is_some()
                         || transcribing
                         || jira_busy
@@ -443,6 +448,12 @@ impl Shell {
             db_connections: None,
             db_cell_menu: None,
             db_menu: None,
+            schedule_menu: None,
+            schedule_dialog: None,
+            schedule_repeat_menu: false,
+            schedule_dialog_scroll: ScrollHandle::new(),
+            schedule_dialog_drag: scrollbar::Drag::default(),
+            schedule_prompt_scroll: ScrollHandle::new(),
             db_picker: None,
             db_dialog: None,
             db_dialog_then: None,
@@ -533,6 +544,7 @@ impl Shell {
             panel_default: right_panel,
             no_view: shell::hosts::HostView::default(),
             git_summaries: HashMap::new(),
+            schedules: HashMap::new(),
             git_summary_busy: HashSet::new(),
             git_summary_again: HashSet::new(),
             menu_host: first,
@@ -867,6 +879,7 @@ impl Shell {
         self.db_picker = None;
         self.db_dialog = None;
         self.db_dialog_then = None;
+        self.schedule_dialog = None;
         self.run_reveal = None;
         self.ports = Ports::default();
         self.plans = Plans::default();
@@ -911,6 +924,7 @@ impl Shell {
             .filter_map(|(id, view)| Some((id, view.into_commit_draft()?)))
             .collect();
         self.git_summaries.clear();
+        self.schedules.clear();
         self.limits.clear();
         self.close_popups(window, cx);
     }
@@ -1460,6 +1474,9 @@ impl Shell {
                     {
                         self.load_git_summary(changed.project_id, cx);
                     }
+                }
+                if let Event::ScheduleChanged(changed) = event {
+                    self.schedules_event(changed.project_id, window, cx);
                 }
                 if let Event::AiGenerated(done) = event {
                     let result = ai_result(done);

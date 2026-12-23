@@ -626,6 +626,7 @@ impl Sidebar {
                     | Event::CommentUpdated(_)
                     | Event::AiGenerated(_)
                     | Event::ProjectCloned(_)
+                    | Event::ScheduleChanged(_)
             )
         {
             since_load.push(event.clone());
@@ -661,6 +662,7 @@ impl Sidebar {
             | Event::DocChanged(_)
             | Event::CommentUpdated(_)
             | Event::GitChanged(_)
+            | Event::ScheduleChanged(_)
             | Event::SessionTurn(_)
             | Event::SessionQueue(_)
             | Event::SessionEdited(_)

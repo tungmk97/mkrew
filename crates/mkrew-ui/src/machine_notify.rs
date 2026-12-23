@@ -65,7 +65,7 @@ impl MachineNotices {
         };
         notifier.show(
             Notice {
-                session_id: session.id,
+                session_id: Some(session.id),
                 project_id: project.id,
                 title: format!("{} · {}", project.name, crate::history::label(session)),
                 body: alert.body.to_owned(),
@@ -79,7 +79,7 @@ impl MachineNotices {
     /// The (session, workspace) of every notice clicked since the last call.
     pub fn take_clicks(&mut self) -> Vec<(Ulid, Ulid)> {
         std::iter::from_fn(|| self.clicks.try_recv().ok())
-            .map(|notice| (notice.session_id, notice.project_id))
+            .filter_map(|notice| Some((notice.session_id?, notice.project_id)))
             .collect()
     }
 }
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(
             notices(&fake),
             [Notice {
-                session_id: agent.id,
+                session_id: Some(agent.id),
                 project_id: repo.id,
                 title: "repo · Fix login".into(),
                 body: "Needs input".into(),

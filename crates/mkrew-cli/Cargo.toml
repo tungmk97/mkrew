@@ -16,6 +16,8 @@ path = "src/main.rs"
 anyhow = "1.0.104"
 # `mk web` push (ADR 0067): base64url of keys and tokens; 0.22 is already in the tree.
 base64 = "0.22"
+# `mk schedule`: local times of `--at` and the run list; 0.4 is already in the tree.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive"] }
 crossterm = "0.29.0"
 # Home dir for the agents' config files (`mk integration`); same major as mkrew-core.

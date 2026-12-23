@@ -48,6 +48,7 @@ mod ports;
 mod resume;
 pub(crate) use resume::replace_session;
 mod run;
+mod schedule;
 mod session_read;
 mod slash;
 mod target;
@@ -72,6 +73,8 @@ pub struct Daemon {
     run_starting: tokio::sync::Mutex<()>,
     /// Database panes' engines and the keyring (ADR 0123).
     db: Arc<crate::db::DbHub>,
+    /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
+    schedule_wake: tokio::sync::Notify,
 }
 
 /// Where and to what `task.undo` resets (ADR 0005).
@@ -110,6 +113,7 @@ impl Daemon {
             db: Arc::new(crate::db::DbHub::new(Arc::new(
                 crate::db::secret::KeyringStore,
             ))),
+            schedule_wake: tokio::sync::Notify::new(),
         })
     }
 
@@ -122,6 +126,7 @@ impl Daemon {
         let _settings_watch = settings::watch(Arc::clone(&self.settings))
             .inspect_err(|e| tracing::warn!("settings.toml is not watched: {e}"))
             .ok();
+        let schedule_notifier = notifier.clone();
         let notifications =
             notifier.map(|n| notify::start(Arc::clone(&self.hub), Arc::clone(&self.settings), n));
         let keep_awake = awake::start(
@@ -140,7 +145,11 @@ impl Daemon {
         tokio::task::spawn_blocking(move || crate::turns::delete_expired_refs(&hub, now_ms()));
         self.resume_sessions().await;
         self.autostart_runs().await;
+        let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
         Arc::clone(&self).accept(listener).await;
+        // Awaited, so no schedule starts a session after the hub shut down.
+        schedules.abort();
+        let _ = schedules.await;
         backups.abort();
         keep_awake.abort();
         // Awaited: dropping the task kills `mk web`, and that must have happened before the
@@ -519,6 +528,14 @@ impl Daemon {
             Request::DbPane(params) => (self.db_pane(params), After::Continue),
             Request::DbPaneSave(params) => (self.db_pane_save(params), After::Continue),
             Request::DbClose(params) => (self.db_close(params), After::Continue),
+            Request::ScheduleList(params) => (self.schedule_list(params), After::Continue),
+            Request::ScheduleCreate(params) => (self.schedule_create(params), After::Continue),
+            Request::ScheduleUpdate(params) => (self.schedule_update(params), After::Continue),
+            Request::ScheduleDelete(params) => (self.schedule_delete(params), After::Continue),
+            Request::ScheduleRuns(params) => (self.schedule_runs(params), After::Continue),
+            Request::ScheduleRunNow(params) => {
+                (self.schedule_run_now(params).await, After::Continue)
+            }
             Request::FsWrite(params) => (self.fs_write(params).await, After::Continue),
             Request::FsCreate(params) => (self.fs_create(params).await, After::Continue),
             Request::FsNewNote(params) => (self.fs_new_note(params).await, After::Continue),
@@ -725,15 +742,7 @@ impl Daemon {
             Ok(found) => found,
             Err(outcome) => return outcome,
         };
-        // An empty prompt starts the agent without one, whatever the mode.
-        let mut typed = None;
-        if !task.prompt.is_empty() {
-            match profile.prompt_mode {
-                PromptMode::Arg => profile.args.push(task.prompt),
-                PromptMode::Type => typed = Some(format!("{}\r", task.prompt)),
-                PromptMode::None => {}
-            }
-        }
+        let typed = deliver_prompt(&mut profile, &task.prompt);
         // Taken before HEAD is read, so every file the run creates is newer (undo).
         let checkpoint_at = now_ms();
         let checkpoint = self.head(&dir).await;
@@ -1774,6 +1783,23 @@ impl From<Vec<u8>> for Outgoing {
     }
 }
 
+/// How a prompt reaches a new agent by its profile's `prompt_mode` (SPEC §6): an extra
+/// argument, or text typed once the agent is ready (returned). An empty prompt starts the agent
+/// without one, whatever the mode.
+fn deliver_prompt(profile: &mut mkrew_core::AgentProfile, prompt: &str) -> Option<String> {
+    if prompt.is_empty() {
+        return None;
+    }
+    match profile.prompt_mode {
+        PromptMode::Arg => {
+            profile.args.push(prompt.to_owned());
+            None
+        }
+        PromptMode::Type => Some(format!("{prompt}\r")),
+        PromptMode::None => None,
+    }
+}
+
 /// What [`Daemon::start_session`] starts.
 struct Start {
     project: Project,
@@ -1908,6 +1934,7 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::TaskNotFound(_)
                 | StoreError::CommentNotFound(_)
                 | StoreError::DbConnectionNotFound(_)
+                | StoreError::ScheduleNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
                 StoreError::TaskHasLiveSession(_) => ErrorCode::InvalidState,
                 _ => {

@@ -10,6 +10,7 @@ mod integration;
 mod ports;
 mod project;
 mod proxy;
+mod schedule;
 mod session;
 mod statusline;
 mod task;
@@ -46,6 +47,11 @@ enum Command {
     Task {
         #[command(subcommand)]
         command: TaskCommand,
+    },
+    /// Timed agent prompts and commands (ADR 0127).
+    Schedule {
+        #[command(subcommand)]
+        command: schedule::ScheduleCommand,
     },
     /// List or start agent sessions.
     Session {
@@ -366,6 +372,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 TaskCommand::Undo { task_id, yes } => task::undo(&mut client, task_id, yes),
             }
             .map(|()| ExitCode::SUCCESS)
+        }
+        Command::Schedule { command } => {
+            let mut client = project::connect(&paths)?;
+            schedule::run(&mut client, command).map(|()| ExitCode::SUCCESS)
         }
         Command::Ports { command, json } => {
             let mut client = project::connect(&paths)?;
