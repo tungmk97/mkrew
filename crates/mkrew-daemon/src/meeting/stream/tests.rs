@@ -1,3 +1,4 @@
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -22,11 +23,32 @@ async fn accept(listener: &TcpListener) -> Socket {
         .unwrap()
 }
 
+fn is_ping(message: &Message) -> bool {
+    matches!(message, Message::Text(text) if text.contains("\"ping\""))
+}
+
+/// The next message of the stream that is not a ping; pings are answered, as the provider does.
+async fn message(socket: &mut Socket) -> Message {
+    loop {
+        let message = socket.next().await.unwrap().unwrap();
+        if !is_ping(&message) {
+            return message;
+        }
+        // The stream may be gone already.
+        let _ = socket
+            .send(Message::Text(r#"{"type":"pong"}"#.into()))
+            .await;
+    }
+}
+
+/// Reads up to the next ping and leaves it unanswered.
+async fn ping(socket: &mut Socket) {
+    while !is_ping(&socket.next().await.unwrap().unwrap()) {}
+}
+
 async fn text(socket: &mut Socket) -> serde_json::Value {
     loop {
-        if let Message::Text(text) = socket.next().await.unwrap().unwrap()
-            && !text.contains("\"ping\"")
-        {
+        if let Message::Text(text) = message(socket).await {
             return serde_json::from_str(text.as_str()).unwrap();
         }
     }
@@ -34,7 +56,7 @@ async fn text(socket: &mut Socket) -> serde_json::Value {
 
 async fn until_the_end(socket: &mut Socket) {
     loop {
-        if matches!(socket.next().await.unwrap().unwrap(), Message::Text(t) if t.is_empty()) {
+        if matches!(message(socket).await, Message::Text(t) if t.is_empty()) {
             break;
         }
     }
@@ -43,7 +65,7 @@ async fn until_the_end(socket: &mut Socket) {
 /// The first sample of the next audio message, which the tests use as its number.
 async fn audio(socket: &mut Socket) -> i16 {
     loop {
-        if let Message::Binary(bytes) = socket.next().await.unwrap().unwrap() {
+        if let Message::Binary(bytes) = message(socket).await {
             assert_eq!(bytes.len(), 3_200);
             return i16::from_le_bytes([bytes[0], bytes[1]]);
         }
@@ -258,6 +280,202 @@ async fn a_missing_last_text_loses_the_audio_instead_of_finishing() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// Moves the clock forward. It runs again afterwards: a paused clock also skips ahead while a
+/// message is still on its way.
+async fn advance(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+/// Accepts the first connection and gives the stream a way to reconnect to `url`.
+async fn resumable(
+    listener: &TcpListener,
+    url: &str,
+    output: &mut mpsc::UnboundedReceiver<(u32, Output)>,
+) -> Socket {
+    let mut socket = accept(listener).await;
+    text(&mut socket).await;
+    // The first ping leaves at once. Answered here, so that no test depends on whether it left
+    // before or after the stream could resume.
+    ping(&mut socket).await;
+    say(&mut socket, RECONNECT.replace("URL", url)).await;
+    say(&mut socket, r#"{"type":"pong"}"#.into()).await;
+    say(&mut socket, r#"{"tokens":[],"seq":1}"#.into()).await;
+    assert!(matches!(next(output).await, Output::Reply(_)));
+    socket
+}
+
+/// Resumes after the end of the audio was sent, more than `FINISH_WAIT` ago.
+async fn resume_after_the_end(last_request: u64) {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    let mut first = resumable(&listener, &url, &mut output).await;
+    // Only now: `resumable` reads past everything up to the first ping.
+    input.send(block(1)).unwrap();
+    input.send(Input::End).unwrap();
+    until_the_end(&mut first).await;
+    advance(8).await;
+    drop(first);
+    let mut second = accept(&listener).await;
+    text(&mut second).await;
+    advance(3).await;
+    let resumed =
+        format!(r#"{{"type":"reconnected","reconnect_token":"t2","last_request":{last_request}}}"#);
+    say(&mut second, resumed).await;
+    // The block and the end are messages 1 and 2.
+    if last_request < 2 {
+        until_the_end(&mut second).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    say(&mut second, r#"{"tokens":[],"finished":true}"#.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
+    match next(&mut output).await {
+        Output::Finished => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_last_text_survives_a_reconnect() {
+    resume_after_the_end(2).await;
+}
+
+#[tokio::test]
+async fn a_lost_end_is_sent_again() {
+    resume_after_the_end(1).await;
+}
+
+/// Sends a reply and expects it as the next output: the stream did not reconnect.
+async fn still_connected(socket: &mut Socket, output: &mut mpsc::UnboundedReceiver<(u32, Output)>) {
+    say(socket, r#"{"tokens":[],"seq":2}"#.into()).await;
+    let next = output.recv().await.unwrap().1;
+    assert!(matches!(next, Output::Reply(_)), "{next:?}");
+}
+
+#[tokio::test]
+async fn late_pings_do_not_drop_the_connection() {
+    let (listener, url) = listen().await;
+    let (_input, mut output) = start(&url);
+    let mut socket = resumable(&listener, &url, &mut output).await;
+    // Two ticks are due at once, as after a stall.
+    advance(11).await;
+    ping(&mut socket).await;
+    still_connected(&mut socket, &mut output).await;
+}
+
+#[tokio::test]
+async fn any_message_shows_that_the_provider_answers() {
+    let (listener, url) = listen().await;
+    let (_input, mut output) = start(&url);
+    let mut socket = resumable(&listener, &url, &mut output).await;
+    advance(6).await;
+    ping(&mut socket).await;
+    // A reply instead of a pong.
+    still_connected(&mut socket, &mut output).await;
+    advance(6).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    still_connected(&mut socket, &mut output).await;
+}
+
+#[tokio::test]
+async fn a_provider_that_never_speaks_gets_the_audio_taken_back() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    let mut socket = accept(&listener).await;
+    text(&mut socket).await;
+    tokio::time::pause();
+    match next(&mut output).await {
+        Output::Lost { audio, reason } => {
+            assert_eq!((audio.len(), reason.as_str()), (1, NO_ANSWER));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_unusable_reconnect_address_hands_the_audio_back() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    let mut first = accept(&listener).await;
+    text(&mut first).await;
+    assert_eq!(audio(&mut first).await, 1);
+    say(&mut first, RECONNECT.replace("URL", &format!("{url}?a b"))).await;
+    say(&mut first, r#"{"tokens":[],"seq":1}"#.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
+    drop(first);
+    match next(&mut output).await {
+        Output::Lost { audio, .. } => assert_eq!(audio.len(), 1),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_early_finish_hands_the_unfinished_audio_back() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    let mut socket = accept(&listener).await;
+    text(&mut socket).await;
+    assert_eq!(audio(&mut socket).await, 1);
+    say(&mut socket, r#"{"tokens":[],"finished":true}"#.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
+    match next(&mut output).await {
+        Output::Lost { audio, .. } => assert_eq!(audio.len(), 1),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_log_has_the_error_type_but_no_provider_text() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    // The runtime has one thread, so this sees the stream's task and no other test.
+    let _guard = tracing::subscriber::set_default(subscriber);
+    // With a second dispatcher, tracing never caches another thread's "nobody listens".
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+
+    let (listener, url) = listen().await;
+    let (_input, mut output) = start(&url);
+    let mut socket = accept(&listener).await;
+    text(&mut socket).await;
+    say(&mut socket, "secret words".into()).await;
+    say(&mut socket, "more secret words".into()).await;
+    let refused = r#"{"error_type":"unauthenticated","error_message":"Incorrect API key."}"#;
+    say(&mut socket, refused.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Failed(_)));
+
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("unreadable").count(), 1, "{log}");
+    assert!(
+        log.contains("unauthenticated") && log.contains("stream=1"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("Incorrect") && !log.contains("secret"),
+        "{log}"
+    );
 }
 
 /// Runs `test_key` against a provider that sends `answer` after the end of the audio.

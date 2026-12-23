@@ -10,7 +10,7 @@ use mkrew_protocol::Secret;
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, channel};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, MissedTickBehavior, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -31,6 +31,8 @@ const PING: Duration = Duration::from_secs(5);
 const RECONNECT_WINDOW: Duration = Duration::from_secs(10);
 /// How long the last text may take after the end of the audio.
 const FINISH_WAIT: Duration = Duration::from_secs(10);
+/// How long a new stream may stay without any message: no pong is expected before it runs.
+const FIRST_MESSAGE_WAIT: Duration = Duration::from_secs(15);
 const NO_ANSWER: &str = "Soniox does not answer.";
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -113,6 +115,11 @@ enum End {
     /// The provider ended the stream: a new one is needed.
     Over(String),
     Failed(String),
+    /// The provider's error. `message` is for the user, never for a log.
+    Refused {
+        kind: String,
+        message: String,
+    },
     Finished,
 }
 
@@ -145,11 +152,23 @@ pub async fn run(
         ending: None,
         end_sent: false,
     };
-    let last = match stream.live().await {
+    let end = stream.live().await;
+    let why = match &end {
+        End::Refused { kind, .. } => kind,
+        End::Dropped(reason) | End::Over(reason) | End::Failed(reason) => reason,
+        End::Finished => "finished",
+    };
+    tracing::info!(stream = id, "speech stream ended: {why}");
+    let last = match end {
         End::Finished => Output::Finished,
         End::Failed(reason) => Output::Failed(reason),
-        End::Dropped(reason) | End::Over(reason) => Output::Lost {
-            audio: stream.rest(),
+        End::Refused { kind, message } if for_good(&kind) => Output::Failed(message),
+        End::Dropped(reason)
+        | End::Over(reason)
+        | End::Refused {
+            message: reason, ..
+        } => Output::Lost {
+            audio: stream.rest().await,
             reason,
         },
     };
@@ -177,6 +196,10 @@ impl Stream {
                 End::Dropped(reason) => reason,
                 end => return end,
             };
+            tracing::info!(
+                stream = self.spec.id,
+                "speech provider connection dropped: {reason}"
+            );
             self.tell(Output::Reconnecting);
             socket = match self.reconnect(reason).await {
                 Ok(socket) => socket,
@@ -199,34 +222,54 @@ impl Stream {
         };
         tokio::pin!(writer);
         let mut ping = tokio::time::interval(PING);
+        // Ticks missed in a stall must not come at once: the second would find no answer yet.
+        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut unanswered = false;
+        let silent_at = Instant::now() + FIRST_MESSAGE_WAIT;
+        let mut heard = false;
+        let mut warned = false;
         loop {
             // Evaluated even when its branch is off.
             let give_up = self.ending.unwrap_or_else(Instant::now) + FINISH_WAIT;
             tokio::select! {
                 // An error message is read before a send fails on the closed connection.
                 biased;
-                message = source.next() => match message {
-                    Some(Ok(Message::Text(text))) => match serde_json::from_str::<Reply>(text.as_str()) {
-                        Ok(reply) if reply.kind.as_deref() == Some("pong") => unanswered = false,
+                message = source.next() => {
+                    let message = match message {
+                        Some(Ok(message)) => message,
+                        Some(Err(e)) => return End::Dropped(describe(&e)),
+                        None => return End::Dropped("the connection closed".into()),
+                    };
+                    heard = true;
+                    unanswered = false;
+                    let Message::Text(text) = message else {
+                        continue;
+                    };
+                    match serde_json::from_str::<Reply>(text.as_str()) {
                         Ok(reply) => if let Some(end) = self.reply(reply) {
                             return end;
                         },
                         // Only where it failed: serde's text can quote what was said.
-                        Err(e) => tracing::warn!(
-                            "unreadable speech provider message: {:?} error at line {} column {}",
-                            e.classify(),
-                            e.line(),
-                            e.column()
-                        ),
-                    },
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => return End::Dropped(describe(&e)),
-                    None => return End::Dropped("the connection closed".into()),
+                        Err(e) if !warned => {
+                            warned = true;
+                            tracing::warn!(
+                                stream = self.spec.id,
+                                "unreadable speech provider message: {:?} error at line {} column {}",
+                                e.classify(),
+                                e.line(),
+                                e.column()
+                            );
+                        }
+                        Err(_) => {}
+                    }
                 },
                 // It ends only by failing: `queue` lives as long as this loop.
                 Err(reason) = &mut writer => return End::Dropped(reason),
                 _ = tokio::time::sleep_until(give_up), if self.end_sent => {
+                    return End::Over(NO_ANSWER.into());
+                }
+                // A stream that can resume has spoken before.
+                _ = tokio::time::sleep_until(silent_at), if !heard && self.resume.is_none() => {
                     return End::Over(NO_ANSWER.into());
                 }
                 _ = ping.tick() => {
@@ -282,7 +325,13 @@ impl Stream {
         self.outbox.finish(reply.done_ms());
         let finished = reply.finished;
         self.tell(Output::Reply(reply));
-        finished.then_some(End::Finished)
+        finished.then(|| {
+            if self.end_sent {
+                End::Finished
+            } else {
+                End::Over("the speech provider ended the stream early".into())
+            }
+        })
     }
 
     async fn reconnect(&mut self, reason: String) -> Result<Socket, End> {
@@ -306,6 +355,10 @@ impl Stream {
         let host = |url: &str| url.split(['?']).next().unwrap_or_default().to_owned();
         if host(url).trim_end_matches('/') != host(&self.spec.url).trim_end_matches('/') {
             return Err(End::Over("the speech provider moved the stream".into()));
+        }
+        // `open` calls this for good; here the audio must come back.
+        if let Err(e) = url.into_client_request() {
+            return Err(End::Over(describe(&e)));
         }
         let mut socket = open(url, &self.spec.key).await?;
         let resume = json!({
@@ -336,6 +389,10 @@ impl Stream {
                 self.resume = Some((token, url.to_owned()));
                 // The end frame counts as a message after the last block.
                 self.end_sent = got > self.outbox.all();
+                if self.end_sent {
+                    // The wait for the last text starts again.
+                    self.ending = Some(Instant::now());
+                }
                 self.outbox.sent = got.clamp(self.outbox.done, self.outbox.all());
                 return Ok(socket);
             }
@@ -343,9 +400,10 @@ impl Stream {
     }
 
     /// Everything the provider has not finished, including blocks still waiting in the channel.
-    fn rest(&mut self) -> Vec<Block> {
+    async fn rest(&mut self) -> Vec<Block> {
         self.input.close();
-        while let Ok(input) = self.input.try_recv() {
+        // Not `try_recv`: it can miss a block that is being sent right now.
+        while let Some(input) = self.input.recv().await {
             if let Input::Block(block) = input {
                 self.outbox.blocks.push_back(block);
             }
@@ -360,16 +418,19 @@ fn refusal(reply: &Reply) -> Option<End> {
         .error_message
         .clone()
         .unwrap_or_else(|| kind.to_owned());
-    let for_good = kind.ends_with("_exhausted")
+    Some(End::Refused {
+        kind: kind.to_owned(),
+        message,
+    })
+}
+
+/// Trying again cannot help after this `error_type`.
+fn for_good(kind: &str) -> bool {
+    kind.ends_with("_exhausted")
         || matches!(
             kind,
             "unauthenticated" | "permission_denied" | "invalid_request" | "model_not_available"
-        );
-    Some(if for_good {
-        End::Failed(message)
-    } else {
-        End::Over(message)
-    })
+        )
 }
 
 async fn open(url: &str, key: &Secret) -> Result<Socket, End> {
