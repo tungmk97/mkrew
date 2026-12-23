@@ -1318,7 +1318,7 @@ impl Store {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([project_id.map(|id| id.to_string())], RawSchedule::from_row)?;
-        rows.map(|raw| raw?.into_schedule()).collect()
+        Ok(readable_schedules(rows))
     }
 
     pub fn schedule(&self, id: Ulid) -> Result<Schedule> {
@@ -1394,14 +1394,15 @@ impl Store {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([now], RawSchedule::from_row)?;
-        rows.map(|raw| raw?.into_schedule()).collect()
+        Ok(readable_schedules(rows))
     }
 
-    pub fn next_schedule_at(&self) -> Result<Option<i64>> {
+    /// The earliest next run later than `after` (ms).
+    pub fn next_schedule_at(&self, after: i64) -> Result<Option<i64>> {
         Ok(self.conn.query_row(
             "SELECT MIN(s.next_run_at) FROM schedule s JOIN project p ON p.id = s.project_id
-             WHERE s.enabled = 1 AND p.archived = 0",
-            [],
+             WHERE s.enabled = 1 AND p.archived = 0 AND s.next_run_at > ?1",
+            [after],
             |row| row.get(0),
         )?)
     }
@@ -2002,6 +2003,17 @@ fn parse_run_status(s: String) -> Result<RunStatus> {
         "failed" => Ok(RunStatus::Failed),
         _ => Err(corrupt("schedule_run.status", s)),
     }
+}
+
+/// Skips, with a warning, a row that cannot be read: one bad row must not stop every schedule.
+fn readable_schedules(rows: impl Iterator<Item = rusqlite::Result<RawSchedule>>) -> Vec<Schedule> {
+    rows.filter_map(|raw| {
+        raw.map_err(StoreError::from)
+            .and_then(RawSchedule::into_schedule)
+            .inspect_err(|e| tracing::warn!("schedule row skipped: {e}"))
+            .ok()
+    })
+    .collect()
 }
 
 struct RawSchedule {

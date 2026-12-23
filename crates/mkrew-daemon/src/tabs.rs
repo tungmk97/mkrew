@@ -46,7 +46,7 @@ fn cut(node: &Value, session: &str) -> Option<Cut> {
 
 /// `layout` without the pane of `session`; `None` if it is not in it, `Some(Value::Null)` if
 /// it was the last pane.
-fn without_session(layout: &Value, session: Ulid) -> Option<Value> {
+pub(crate) fn without_session(layout: &Value, session: Ulid) -> Option<Value> {
     match cut(layout, &session.to_string())? {
         Cut::Gone => Some(Value::Null),
         Cut::Became(layout) => Some(layout),
@@ -65,6 +65,14 @@ pub fn layout_sessions(layout: &Value) -> Vec<Ulid> {
         .flatten()
         .flat_map(layout_sessions)
         .collect()
+}
+
+/// How many panes of any kind `layout` has.
+pub(crate) fn pane_count(layout: &Value) -> usize {
+    match layout.get("children").and_then(Value::as_array) {
+        Some(children) => children.iter().map(pane_count).sum(),
+        None => usize::from(!layout.is_null()),
+    }
 }
 
 /// The pane id of every database leaf (`{"db": <connection>, "id": <pane>}`) in `layout`;

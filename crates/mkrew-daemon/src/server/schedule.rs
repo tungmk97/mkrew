@@ -11,6 +11,8 @@ use ulid::Ulid;
 
 use super::{Daemon, now_ms, ok, store_outcome};
 use crate::notify::{Clicked, Notice, Notifier};
+use crate::session::Command;
+use crate::tabs::{pane_count, without_session};
 
 /// Longest sleep between checks: a sleeping Mac stops tokio's clock, so the wall clock decides.
 const MAX_SLEEP: Duration = Duration::from_secs(30);
@@ -18,6 +20,26 @@ const MAX_SLEEP: Duration = Duration::from_secs(30);
 const ON_TIME_MS: i64 = 1_000;
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
+/// A full Scheduled tab opens the next one. Layouts are binary trees, so this also bounds their
+/// depth: serde_json refuses to read JSON nested 128 deep.
+const MAX_TAB_PANES: usize = 8;
+
+/// `Scheduled`, `Scheduled 2`, ...
+fn schedule_tab_title(n: u32) -> String {
+    match n {
+        1 => schedule::TAB_TITLE.to_string(),
+        n => format!("{} {n}", schedule::TAB_TITLE),
+    }
+}
+
+fn is_schedule_tab(title: &str) -> bool {
+    title.strip_prefix(schedule::TAB_TITLE).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix(' ')
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+    })
+}
 
 /// The user-facing text of a refused daemon call.
 fn reason(outcome: Outcome) -> String {
@@ -173,8 +195,12 @@ impl Daemon {
     pub(super) async fn run_schedules(self: Arc<Self>, notifier: Option<Arc<dyn Notifier>>) {
         let (clicked, mut clicks) = tokio::sync::mpsc::unbounded_channel::<Notice>();
         loop {
-            let handled = self.fire_due(now_ms(), notifier.as_deref(), &clicked).await;
-            let next = handled.and_then(|()| self.store().next_schedule_at());
+            let now = now_ms();
+            let handled = self.fire_due(now, notifier.as_deref(), &clicked).await;
+            // A fresh clock: a fire takes time, and a run that came due meanwhile must stay.
+            let handled = handled.and_then(|()| self.refresh_next(now_ms()));
+            // Past `now`, not all rows: a due row left unclaimed (unreadable) must not spin.
+            let next = handled.and_then(|()| self.store().next_schedule_at(now));
             // After a store error, wait the full sleep instead of spinning on a due row.
             let wait = match next {
                 Ok(Some(at)) => {
@@ -199,6 +225,37 @@ impl Daemon {
                 }
             }
         }
+    }
+
+    /// `next_run_at` is absolute, so a time zone change or a corrected clock leaves it stale
+    /// (spec §5): cron rows not yet due get it computed again. Due rows are left to
+    /// [`Self::claim_due`].
+    fn refresh_next(&self, now: i64) -> Result<(), StoreError> {
+        let mut changed = Vec::new();
+        {
+            let store = self.store();
+            for s in store.schedules(None)? {
+                let Some(at) = s.next_run_at else {
+                    continue;
+                };
+                if !s.enabled || at <= now || !matches!(s.when, When::Cron(_)) {
+                    continue;
+                }
+                let Some(next) = schedule::next_due(&s.when, now, &Local) else {
+                    continue;
+                };
+                if next != at {
+                    store.set_schedule_next(s.id, Some(next), true)?;
+                    changed.push(s.project_id);
+                }
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        for project_id in changed {
+            self.schedule_changed(project_id);
+        }
+        Ok(())
     }
 
     /// The earliest schedule due at `now`, already advanced past that run (`next_run_at` in the
@@ -394,7 +451,7 @@ impl Daemon {
         }
     }
 
-    /// Starts the session and adds it as a pane of the workspace's "Scheduled" tab.
+    /// Starts the session and adds it as a pane of one of the workspace's "Scheduled" tabs.
     fn start_in_schedule_tab(
         &self,
         project: Project,
@@ -423,44 +480,101 @@ impl Daemon {
             })
             .map_err(reason)?;
         // The session runs from here on: a tab error must not turn the run into a failed one.
-        match self.add_schedule_pane(project_id, session) {
-            Ok(tab) => {
-                let _ = self.hub.events.send(Event::TabUpdated(tab));
+        match self.add_schedule_pane(project_id, s.id, session) {
+            Ok(tabs) => {
+                for tab in tabs {
+                    let _ = self.hub.events.send(Event::TabUpdated(tab));
+                }
             }
-            Err(e) => tracing::warn!(%session, "pane not added to the Scheduled tab: {e}"),
+            Err(e) => tracing::warn!(%session, "pane not added to a Scheduled tab: {e}"),
         }
         Ok(session)
     }
 
+    /// Takes the panes of the schedule's finished runs out of the Scheduled tabs (killing their
+    /// idle command shells), then places `session` in the first of those tabs with room.
+    /// Returns the tabs it changed.
     fn add_schedule_pane(
         &self,
         project_id: Ulid,
+        schedule_id: Ulid,
         session: Ulid,
-    ) -> Result<TerminalTab, StoreError> {
+    ) -> Result<Vec<TerminalTab>, StoreError> {
+        let mut shells = Vec::new();
         // One lock, so a concurrent `tab.set_layout` is not overwritten.
         let store = self.store();
-        let existing = store
-            .list_tabs(project_id)?
-            .into_iter()
-            .find(|t| t.title == schedule::TAB_TITLE);
-        let tab = match existing {
-            Some(tab) => tab,
-            None => store.create_tab(project_id, schedule::TAB_TITLE, None)?,
-        };
-        // The new pane goes beside what the tab already has (the user's splits and file
-        // panes stay).
-        let leaf = serde_json::json!({ "session": session.to_string() });
-        let layout = if tab.layout.is_null() {
-            leaf
-        } else {
-            let panes = crate::tabs::layout_sessions(&tab.layout).len().max(1) as f64;
-            serde_json::json!({
-                "split": "vertical",
-                "ratio": panes / (panes + 1.0),
-                "children": [tab.layout, leaf],
-            })
-        };
-        store.set_tab_layout(tab.id, &layout)
+        let mut tabs = store.list_tabs(project_id)?;
+        let mut changed = vec![false; tabs.len()];
+        // The new run is not recorded yet, so every session here is an earlier one.
+        let earlier = store.schedule_runs(schedule_id, 50)?;
+        for id in earlier.iter().filter_map(|r| r.session_id) {
+            let Ok(old) = store.get_session(id) else {
+                continue;
+            };
+            if !matches!(
+                old.state,
+                SessionState::Idle | SessionState::Done | SessionState::Exited
+            ) {
+                continue;
+            }
+            for (tab, changed) in tabs.iter_mut().zip(&mut changed) {
+                if is_schedule_tab(&tab.title)
+                    && let Some(layout) = without_session(&tab.layout, id)
+                {
+                    tab.layout = layout;
+                    *changed = true;
+                    if old.kind == SessionKind::Shell && old.state != SessionState::Exited {
+                        shells.push(id);
+                    }
+                }
+            }
+        }
+        // Under the same lock as the exit's `leave_tabs`: a session that is already gone gets
+        // no pane, and one that exits later finds its pane.
+        if store.get_session(session)?.state != SessionState::Exited {
+            let mut n = 1;
+            let target = loop {
+                let title = schedule_tab_title(n);
+                let room = tabs
+                    .iter()
+                    .position(|t| t.title == title && pane_count(&t.layout) < MAX_TAB_PANES);
+                if let Some(at) = room {
+                    break at;
+                }
+                if !tabs.iter().any(|t| t.title == title) {
+                    tabs.push(store.create_tab(project_id, &title, None)?);
+                    changed.push(false);
+                    break tabs.len() - 1;
+                }
+                n += 1;
+            };
+            // The new pane goes beside what the tab already has (the user's splits and file
+            // panes stay).
+            let tab = &mut tabs[target];
+            let leaf = serde_json::json!({ "session": session.to_string() });
+            tab.layout = if tab.layout.is_null() {
+                leaf
+            } else {
+                let panes = pane_count(&tab.layout) as f64;
+                serde_json::json!({
+                    "split": "vertical",
+                    "ratio": panes / (panes + 1.0),
+                    "children": [tab.layout.take(), leaf],
+                })
+            };
+            changed[target] = true;
+        }
+        let updated = tabs
+            .iter()
+            .zip(changed)
+            .filter(|(_, changed)| *changed)
+            .map(|(tab, _)| store.set_tab_layout(tab.id, &tab.layout))
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(store);
+        for id in shells {
+            self.hub.command(id, Command::Kill { force: false });
+        }
+        Ok(updated)
     }
 
     fn notify_run(
@@ -545,6 +659,113 @@ mod tests {
         Daemon::new(store, paths)
     }
 
+    fn session(project_id: Ulid, kind: SessionKind, state: SessionState) -> Session {
+        Session {
+            id: Ulid::new(),
+            task_id: None,
+            project_id,
+            agent_profile: "fake".into(),
+            kind,
+            title: None,
+            terminal_title: None,
+            color: None,
+            pinned: false,
+            position: 0.0,
+            native_session_id: None,
+            state,
+            state_source: StateSource::Daemon,
+            state_changed_at: 1,
+            exit_code: None,
+            cols: COLS,
+            rows: ROWS,
+            started_at: 1,
+            ended_at: None,
+            plan_path: None,
+            tsp: TspState::Off,
+        }
+    }
+
+    // Command shells never exit, so without a cap every run nested the tab's layout one level
+    // deeper until it could no longer be read. Fires are the pane placement and the run row.
+    #[test]
+    fn many_runs_keep_the_scheduled_tabs_small_and_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let project = store.add_project(dir.path(), None).unwrap();
+        let [busy, idle] = [(); 2].map(|()| {
+            let s = due(project.id, When::Once(1), 1);
+            store.save_schedule(&s).unwrap().id
+        });
+        let daemon = daemon(&dir, store);
+        let mut at = 0;
+        let mut fire = |schedule_id: Ulid, state: SessionState| {
+            let new = session(project.id, SessionKind::Shell, state);
+            daemon.store().insert_session(&new).unwrap();
+            daemon
+                .add_schedule_pane(project.id, schedule_id, new.id)
+                .unwrap();
+            at += 1;
+            daemon.record(&ScheduleRun {
+                id: Ulid::new(),
+                schedule_id,
+                due_at: at,
+                at,
+                status: RunStatus::Started,
+                manual: true,
+                session_id: Some(new.id),
+                task_id: None,
+                error: None,
+            });
+            new.id
+        };
+        let panes = || -> Vec<usize> {
+            let tabs = daemon.store().list_tabs(project.id).unwrap();
+            tabs.iter().map(|t| pane_count(&t.layout)).collect()
+        };
+
+        for _ in 0..70 {
+            fire(busy, SessionState::Working);
+        }
+        assert_eq!(panes(), [8, 8, 8, 8, 8, 8, 8, 8, 6]);
+
+        // A finished run's pane makes way for the next one of its schedule.
+        for _ in 0..70 {
+            fire(idle, SessionState::Idle);
+        }
+        assert_eq!(panes(), [8, 8, 8, 8, 8, 8, 8, 8, 7]);
+
+        // Gone before it was placed: no dead pane (the earlier idle one still leaves).
+        let gone = fire(idle, SessionState::Exited);
+        assert_eq!(panes(), [8, 8, 8, 8, 8, 8, 8, 8, 6]);
+        let tabs = daemon.store().list_tabs(project.id).unwrap();
+        assert!(
+            tabs.iter()
+                .all(|t| !t.layout.to_string().contains(&gone.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_stale_next_run_is_computed_again_unless_it_is_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let project = store.add_project(dir.path(), None).unwrap();
+        let cron = When::Cron("0 2 * * *".into());
+        let now = now_ms();
+        let stale = due(project.id, cron.clone(), now + 30 * 86_400_000);
+        let stale = store.save_schedule(&stale).unwrap().id;
+        let late = store
+            .save_schedule(&due(project.id, cron.clone(), 1))
+            .unwrap()
+            .id;
+        let daemon = daemon(&dir, store);
+
+        daemon.refresh_next(now).unwrap();
+
+        let next = |id| daemon.store().schedule(id).unwrap().next_run_at;
+        assert_eq!(next(stale), schedule::next_due(&cron, now, &Local));
+        assert_eq!(next(late), Some(1));
+    }
+
     // A fire runs between two claims: what the user does then must not be written over.
     #[test]
     fn a_change_made_while_a_run_fires_is_kept() {
@@ -587,29 +808,7 @@ mod tests {
         let s = store
             .save_schedule(&due(project.id, When::Once(1), 1))
             .unwrap();
-        let session = Session {
-            id: Ulid::new(),
-            task_id: None,
-            project_id: project.id,
-            agent_profile: "fake".into(),
-            kind: SessionKind::Agent,
-            title: None,
-            terminal_title: None,
-            color: None,
-            pinned: false,
-            position: 0.0,
-            native_session_id: None,
-            state: SessionState::Working,
-            state_source: StateSource::Daemon,
-            state_changed_at: 1,
-            exit_code: None,
-            cols: COLS,
-            rows: ROWS,
-            started_at: 1,
-            ended_at: None,
-            plan_path: None,
-            tsp: TspState::Off,
-        };
+        let session = session(project.id, SessionKind::Agent, SessionState::Working);
         store.insert_session(&session).unwrap();
         store
             .add_schedule_run(&ScheduleRun {

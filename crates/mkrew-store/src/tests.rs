@@ -2175,12 +2175,28 @@ fn due_schedules_skip_disabled_future_and_archived() {
         })
         .unwrap();
     store.archive_project(q.id).unwrap();
+    // A row that cannot be read is skipped, not an error for all of them.
+    let bad = store
+        .save_schedule(&Schedule {
+            next_run_at: Some(20),
+            ..sched(p.id, "bad", When::Once(20))
+        })
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE schedule SET id = 'x' WHERE id = ?1",
+            [bad.id.to_string()],
+        )
+        .unwrap();
     assert_eq!(store.due_schedules(500).unwrap(), vec![due.clone()]);
-    assert_eq!(store.next_schedule_at().unwrap(), Some(100));
+    assert_eq!(store.next_schedule_at(0).unwrap(), Some(20));
+    // Past the claim time: an unhandled row does not come back as "next".
+    assert_eq!(store.next_schedule_at(500).unwrap(), Some(900));
     store.set_schedule_next(due.id, None, false).unwrap();
     let after = store.schedule(due.id).unwrap();
     assert_eq!((after.next_run_at, after.enabled), (None, false));
-    assert_eq!(store.next_schedule_at().unwrap(), Some(900));
+    assert_eq!(store.next_schedule_at(100).unwrap(), Some(900));
 }
 
 #[test]
