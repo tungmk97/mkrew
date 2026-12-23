@@ -1,4 +1,5 @@
 use super::*;
+use mkrew_protocol::{Glossary, Meeting, MeetingSource, MeetingState, Segment, SegmentKind, Term};
 
 const DOC: CommentContext = CommentContext::Doc;
 
@@ -2279,4 +2280,205 @@ fn migration_0025_adds_the_schedule_tables_to_a_populated_database() {
     let store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
     assert!(store.schedules(Some(project)).unwrap().is_empty());
+}
+
+fn store_with_project() -> (tempfile::TempDir, Store, Ulid) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+    let project = Ulid::new();
+    (store.conn)
+        .execute(
+            "INSERT INTO project (id, name, path, created_at) VALUES (?1, 'p', '/p', 0)",
+            [project.to_string()],
+        )
+        .unwrap();
+    (dir, store, project)
+}
+fn meeting(project_id: Ulid, title: &str, started_at: i64) -> Meeting {
+    Meeting {
+        id: Ulid::new(),
+        project_id,
+        title: title.into(),
+        started_at,
+        ended_at: None,
+        state: MeetingState::Live,
+    }
+}
+
+fn segment(seq: u32, start_ms: i64, text: &str, translation: Option<&str>) -> Segment {
+    Segment {
+        seq,
+        kind: SegmentKind::Speech,
+        source: MeetingSource::Client,
+        speaker: Some("1".into()),
+        start_ms,
+        end_ms: start_ms + 500,
+        text: text.into(),
+        translation: translation.map(Into::into),
+    }
+}
+
+#[test]
+fn a_meeting_keeps_its_segments_in_spoken_order() {
+    let (_dir, store, project) = store_with_project();
+    let m = meeting(project, "Weekly", 1_000);
+    store.add_meeting(&m).unwrap();
+    store
+        .save_segments(
+            m.id,
+            &[
+                segment(0, 900, "later", None),
+                segment(1, 100, "first", None),
+            ],
+        )
+        .unwrap();
+    // The same row again with its translation: replaced, not added.
+    store
+        .save_segments(m.id, &[segment(1, 100, "first", Some("đầu tiên"))])
+        .unwrap();
+    store.set_meeting_info(m.id, None, Some("my note")).unwrap();
+    let detail = store.meeting_detail(m.id).unwrap();
+    assert_eq!(detail.notes, "my note");
+    let rows: Vec<_> = detail
+        .segments
+        .iter()
+        .map(|s| (s.seq, s.translation.as_deref()))
+        .collect();
+    assert_eq!(rows, [(1, Some("đầu tiên")), (0, None)]);
+}
+
+#[test]
+fn meetings_are_found_by_title_text_translation_and_notes() {
+    let (_dir, store, project) = store_with_project();
+    let (a, b) = (
+        meeting(project, "Budget 100%", 1),
+        meeting(project, "Weekly", 2),
+    );
+    store.add_meeting(&a).unwrap();
+    store.add_meeting(&b).unwrap();
+    store
+        .save_segments(
+            b.id,
+            &[segment(
+                0,
+                0,
+                "the rollback plan",
+                Some("kế hoạch khôi phục"),
+            )],
+        )
+        .unwrap();
+    store
+        .set_meeting_info(b.id, None, Some("call Anna"))
+        .unwrap();
+    let found = |q: &str| -> Vec<Ulid> {
+        store
+            .meetings(project, Some(q))
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    };
+    assert_eq!(
+        store.meetings(project, None).unwrap()[0].id,
+        b.id,
+        "newest first"
+    );
+    assert_eq!(found("100%"), [a.id]);
+    assert_eq!(found("rollback"), [b.id]);
+    assert_eq!(found("khôi phục"), [b.id]);
+    assert_eq!(found("anna"), [b.id]);
+    assert!(
+        found("%").contains(&a.id) && !found("%").contains(&b.id),
+        "% is plain text"
+    );
+}
+
+#[test]
+fn a_live_meeting_is_interrupted_at_its_last_segment() {
+    let (_dir, store, project) = store_with_project();
+    let (a, b) = (meeting(project, "A", 10_000), meeting(project, "B", 20_000));
+    store.add_meeting(&a).unwrap();
+    store.add_meeting(&b).unwrap();
+    store
+        .save_segments(a.id, &[segment(0, 1_000, "x", None)])
+        .unwrap();
+    assert_eq!(store.interrupt_live_meetings().unwrap(), 2);
+    let (a, b) = (store.meeting(a.id).unwrap(), store.meeting(b.id).unwrap());
+    assert_eq!(
+        (a.state, a.ended_at),
+        (MeetingState::Interrupted, Some(11_500))
+    );
+    assert_eq!(
+        (b.state, b.ended_at),
+        (MeetingState::Interrupted, Some(20_000))
+    );
+}
+
+#[test]
+fn a_live_meeting_is_not_removed_and_an_ended_one_goes_with_its_rows() {
+    let (_dir, store, project) = store_with_project();
+    let m = meeting(project, "A", 0);
+    store.add_meeting(&m).unwrap();
+    store
+        .save_segments(m.id, &[segment(0, 0, "x", None)])
+        .unwrap();
+    assert!(matches!(
+        store.remove_meeting(m.id),
+        Err(StoreError::MeetingLive(_))
+    ));
+    assert_eq!(store.end_meeting(m.id, 5).unwrap().ended_at, Some(5));
+    store.remove_meeting(m.id).unwrap();
+    assert!(matches!(
+        store.meeting(m.id),
+        Err(StoreError::MeetingNotFound(_))
+    ));
+    let left: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM meeting_segment", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_glossary_is_replaced_in_order() {
+    let (_dir, store, project) = store_with_project();
+    assert_eq!(store.glossary(project).unwrap(), Glossary::default());
+    let term = |s: &str| Term {
+        source: s.into(),
+        target: None,
+    };
+    let first = Glossary {
+        description: "d".into(),
+        terms: vec![term("b"), term("a")],
+    };
+    store.save_glossary(project, &first).unwrap();
+    assert_eq!(store.glossary(project).unwrap(), first);
+    let second = Glossary {
+        description: String::new(),
+        terms: vec![term("c")],
+    };
+    store.save_glossary(project, &second).unwrap();
+    assert_eq!(store.glossary(project).unwrap(), second);
+}
+
+#[test]
+fn migration_0026_adds_the_meeting_tables_to_a_populated_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mkrew.db");
+    let project = Ulid::new();
+    {
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..25] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 25).unwrap();
+        conn.execute(
+            "INSERT INTO project (id, name, path, created_at) VALUES (?1, 'old', '/old', 0)",
+            [project.to_string()],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    assert!(store.meetings(project, None).unwrap().is_empty());
 }
