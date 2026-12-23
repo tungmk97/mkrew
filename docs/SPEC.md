@@ -1929,7 +1929,7 @@ The terminal is the hero; everything else steps back.
    of a colored pane.
 3. **One accent color** for selection, primary buttons, focus. Status colors only for agent states.
 4. **Progressive disclosure.** Secondary actions on cards and rows appear on hover/focus.
-5. **Gentle motion.** Panels, view switches, drag & drop: 120–180 ms ease-out. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086).
+5. **Gentle motion.** Panels, menus, toasts, view and tab switches, switches and new rows: 120–180 ms ease-out, then still (ADR 0130). Sizes of panes and panels, terminals and typed text never move. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086).
    Respect the OS reduce-motion setting.
 6. **Helpful empty states.** One short sentence plus one primary action with its shortcut.
 7. **Keyboard = mouse.** Everything clickable has a visible focus ring; tooltips show shortcuts.
@@ -2046,6 +2046,8 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - One look per kind of control (ADR 0128): a row or check row you can click has `radius::CHIP`; a small label chip or count has `radius::TAG`;
   an icon button that stays on (Board, Docs, Chat, Reading width, Share, the panel, ignored files) is `toggle_icon_button` (`accent-bg` fill, `accent-text` icon); every check box is `check_box` (14 px, an l4 ring, an accent fill with a check);
   a failure of a view, dialog or request is an `error_note`, a field's own refusal is `danger-text` META text under it; error notes, banners, the composer's status and queue rows are marked with `circle-alert`, `triangle-alert` and `hourglass`, not text glyphs (sentences that start with `✕`, such as a pane that exited, stay text).
+- Motion comes only from `shell/motion.rs` (ADR 0130): `enter` for a panel, a menu, the content of a view, right panel tab or Settings page; `arrive` for a row or card that was just added (`Arrivals`; never for a list that loads, scrolls or is filtered); `follow` for switches, segments and check boxes; `leave` for a hidden toast and the scrim of a closed dialog.
+  Every animated element has an id that is unique among what is drawn.
 - Edits show before the daemon answers (ADR 0129).
   At once, undone with an error toast when refused (`Shell::send_edit`): moving a card; renaming, pinning, coloring and reordering tabs and sessions; pinning, coloring and reordering workspaces, their run commands and defaults; resolving and reopening a comment; turning a schedule on or off.
   Staging and unstaging files moves them to their new group at once and queues the next ones; a commit waits until none is running.

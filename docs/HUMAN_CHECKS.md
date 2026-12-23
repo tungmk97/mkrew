@@ -34,6 +34,16 @@ Nothing on this branch was compiled, tested or screenshotted (C: was full); the 
 - [ ] **Notifications (Windows and macOS):** the "⏰ <name>" started notification appears and a click opens the pane; a failed run (agent profile deleted) shows a failure notification; `[notify] schedules = false` silences both. On Windows, clicking a failure toast that has no session must not open PowerShell or anything else.
 - [ ] **Busy skip:** a schedule every 5 minutes whose agent stops on a permission question: later runs show `skipped_busy` and no second agent starts.
 
+### To verify - 2026-12-23 motion (ADR 0130, plan docs/superpowers/plans/2026-12-23-motion.md)
+
+Check in dark and light, with Windows "Animation effects" on and off (off: everything shows at once).
+
+- [ ] **Views:** switch Board, Docs, workspaces, right panel tabs and Settings pages; open menus, dialogs and the palette. Each fades in once; the terminal is readable at once; the keyboard works from the first moment.
+- [ ] **Controls:** a switch's knob slides, segments and check boxes fade, and nothing plays when their page opens.
+- [ ] **Rows:** a new session, tab, card, comment, schedule and changed file fades in; starting the app, reconnecting, scrolling and filtering play nothing.
+- [ ] **Toasts and scrim:** a dismissed toast fades in its place; closing a dialog fades the shade without a flash.
+- [ ] **CPU:** with nothing happening, Task Manager shows the UI as idle as before.
+
 ### To verify - 2026-12-23 optimistic edits (ADR 0129, plan docs/superpowers/plans/2026-12-23-optimistic-edits.md)
 
 - [ ] **At once:** drag a card, a tab, a session and a workspace; pin, rename and color; resolve a comment; switch a schedule. Nothing waits and nothing jumps back.

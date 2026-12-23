@@ -1,7 +1,7 @@
 # Motion and optimistic UI - Design
 
 - Date: 2026-12-23
-- Status: direction approved in chat (motion level A), accepted; part 1 is ADR 0129
+- Status: direction approved in chat (motion level A), accepted; part 1 is ADR 0129, parts 2 and 3 are ADR 0130
 - ADR: the next free number when the plan starts (master has 0128, calmer look; the meetings spec also names 0128 and has to move).
 - Protocol and migration: none.
 - SPEC sections to update with the implementation: §10, §11, §12, §14.
@@ -118,7 +118,7 @@ A new file `shell/motion.rs` holds every helper; `appear` and the `+` row's anim
 | `appear` | A floating panel: fade and rise |
 | `enter` | The content of a view, tab page or opened section: fade and 4 px slide, keyed by what is shown |
 | `arrive` | A row or card that is new: fade in |
-| `slide_to` | A value that follows a state (spring): switch knob, segment highlight |
+| `follow` | A value that follows a state (spring): switch knob, segment highlight, check |
 
 Components never call `with_animation` or `with_spring` themselves, except the voice ring, which follows sound.
 
@@ -136,12 +136,12 @@ An optimistic row that gets its real id does not arrive twice.
 | 2 | Toasts | Slide and fade in; fade out |
 | 2 | Sidebar, right panel | The width changes in one step; the content enters with `enter` |
 | 2 | Workspace, view and panel tab switches, Settings pages | `enter` |
-| 2 | Switches, segments, check boxes | `slide_to`; the check fades in |
-| 3 | Board and Jira cards | `arrive`; a card that moved column fades in at its new place |
+| 2 | Switches, segments, check boxes | The knob follows its state; the lifted segment and the check fade |
+| 3 | Board cards | `arrive`; a card that moved column fades in at its new place |
 | 3 | Sidebar sessions, Inbox, tabs | `arrive` |
 | 3 | Git file rows | `arrive`, also after a stage |
-| 3 | Files and Docs tree, collapsible groups | The opened children use `enter` as one block |
-| 3 | Comments, schedules, history | `arrive` |
+| 3 | Files tree, sidebar workspaces | The rows of an opened folder or workspace use `arrive` together (the trees are flat virtual lists) |
+| 3 | Comments, schedules | `arrive` (Jira and History are read again as whole lists: they come in with their view) |
 | 3 | Chat | A new message uses `arrive`; streamed text does not |
 
 A terminal tab switch moves nothing inside the terminal: its text must be readable in the first frame.
