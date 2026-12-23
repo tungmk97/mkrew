@@ -77,6 +77,7 @@ mod prompt_keys;
 mod prompts;
 mod prompts_render;
 mod run;
+mod schedule_dialog;
 mod schedules;
 mod sessions;
 mod settings;

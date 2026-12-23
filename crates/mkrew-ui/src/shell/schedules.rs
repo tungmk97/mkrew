@@ -203,9 +203,27 @@ impl Shell {
         self.finish_menu(window.last_input_was_keyboard(), window, cx);
     }
 
+    /// The listed schedule `id`.
+    fn listed_schedule(&self, id: Ulid) -> Option<&Schedule> {
+        (self.schedules.values())
+            .filter_map(|view| view.list.as_ref()?.as_ref().ok())
+            .flatten()
+            .find(|s| s.id == id)
+    }
+
     /// The `⋯` menu of a schedule row.
     pub(crate) fn schedule_menu_rows(&self, id: Ulid) -> Rows {
         vec![
+            MenuItem::new(
+                "Edit",
+                act(move |shell, window, cx| {
+                    if let Some(s) = shell.listed_schedule(id).cloned() {
+                        shell.open_schedule_dialog(s.project_id, Some(s), window, cx);
+                    }
+                }),
+            )
+            .lead(Lead::Icon(Icon::Pencil))
+            .row(),
             MenuItem::new(
                 "Delete",
                 act(move |shell, window, cx| shell.delete_schedule(id, window, cx)),
@@ -218,11 +236,7 @@ impl Shell {
 
     /// Asks, then `schedule.delete`.
     fn delete_schedule(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let name = (self.schedules.values())
-            .filter_map(|view| view.list.as_ref()?.as_ref().ok())
-            .flatten()
-            .find(|s| s.id == id)
-            .map_or("this schedule", |s| s.name.as_str());
+        let name = (self.listed_schedule(id)).map_or("this schedule", |s| s.name.as_str());
         let answer = window.prompt(
             PromptLevel::Critical,
             &format!("Delete the schedule {name}?"),
@@ -286,6 +300,13 @@ impl Shell {
                 "Run an agent prompt or a command at a set time.".into(),
                 None,
             )
+            .child(
+                primary_button("schedule-empty-new", "New schedule", None, theme)
+                    .mt(px(space::XS))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.open_schedule_dialog(project_id, None, window, cx);
+                    })),
+            )
             .into_any_element(),
             Some(Ok(list)) => {
                 let menu_here = self.menu_host == self.space_host(window);
@@ -317,9 +338,17 @@ impl Shell {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .px(px(space::M))
-                    .py(px(space::S))
-                    .child(section_title("Schedules", theme)),
+                    .py(px(space::XS))
+                    .child(section_title("Schedules", theme))
+                    .child(
+                        icon_button_in("schedule-new", Icon::Plus, theme.text_muted, theme)
+                            .tooltip(tooltip(theme, "New schedule", ""))
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.open_schedule_dialog(project_id, None, window, cx);
+                            })),
+                    ),
             )
             .child(body)
             .into_any_element()

@@ -449,6 +449,11 @@ impl Shell {
             db_cell_menu: None,
             db_menu: None,
             schedule_menu: None,
+            schedule_dialog: None,
+            schedule_repeat_menu: false,
+            schedule_dialog_scroll: ScrollHandle::new(),
+            schedule_dialog_drag: scrollbar::Drag::default(),
+            schedule_prompt_scroll: ScrollHandle::new(),
             db_picker: None,
             db_dialog: None,
             db_dialog_then: None,
@@ -874,6 +879,7 @@ impl Shell {
         self.db_picker = None;
         self.db_dialog = None;
         self.db_dialog_then = None;
+        self.schedule_dialog = None;
         self.run_reveal = None;
         self.ports = Ports::default();
         self.plans = Plans::default();

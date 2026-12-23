@@ -257,6 +257,12 @@ impl Shell {
                             .map(|dialog| self.render_db_dialog(dialog, window, &theme, cx)),
                     )
                     .children(
+                        self.schedule_dialog
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .map(|dialog| self.render_schedule_dialog(dialog, window, &theme, cx)),
+                    )
+                    .children(
                         self.broadcast
                             .as_ref()
                             .filter(|_| dialogs)

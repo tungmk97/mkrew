@@ -1001,6 +1001,13 @@ struct Shell {
     schedules: HashMap<Ulid, SchedulesView>,
     /// The schedule whose `⋯` menu is open.
     schedule_menu: Option<Ulid>,
+    /// The new / edit schedule dialog.
+    schedule_dialog: Option<mkrew_ui::schedule_dialog::ScheduleDialog>,
+    /// Its "Repeat" dropdown is open.
+    schedule_repeat_menu: bool,
+    schedule_dialog_scroll: ScrollHandle,
+    schedule_dialog_drag: scrollbar::Drag,
+    schedule_prompt_scroll: ScrollHandle,
     /// Workspaces whose `git.repos` + `git.status` is in flight, and those that changed
     /// meanwhile (asked once more when the answer arrives).
     git_summary_busy: HashSet<Ulid>,

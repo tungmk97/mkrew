@@ -479,6 +479,12 @@ impl TextBox {
         &self.input
     }
 
+    /// The box as one field, for a form that edits all its fields alike. Type line breaks
+    /// with [`Self::insert`], which normalizes them.
+    pub fn input_mut(&mut self) -> &mut Input {
+        &mut self.input
+    }
+
     pub fn clear(&mut self) {
         self.input.clear();
     }

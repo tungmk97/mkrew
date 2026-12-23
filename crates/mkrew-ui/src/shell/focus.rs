@@ -27,6 +27,7 @@ impl Shell {
             || self.slash_picker.is_some()
             || self.run_setup.is_some()
             || self.db_dialog.is_some()
+            || self.schedule_dialog.is_some()
             || self.settings_dialog.is_some()
             || self.open_ask.is_some()
             || self.split_picker.is_some()
@@ -136,6 +137,7 @@ impl Shell {
         self.git_menu = None;
         self.db_menu = None;
         self.schedule_menu = None;
+        self.schedule_repeat_menu = false;
         self.db_cell_menu = None;
         self.db_picker = None;
         self.menu_return = None;

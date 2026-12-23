@@ -334,6 +334,7 @@ impl Shell {
             || self.db_menu.is_some()
             || self.db_cell_menu.is_some()
             || self.schedule_menu.is_some()
+            || self.schedule_repeat_menu
     }
 
     /// The rows of the open menu, rebuilt: the keyboard decides on the same rows the screen
@@ -382,6 +383,9 @@ impl Shell {
         }
         if let Some(id) = self.schedule_menu {
             return Some(self.schedule_menu_rows(id));
+        }
+        if self.schedule_repeat_menu {
+            return Some(self.schedule_repeat_rows());
         }
         if let Some(menu) = &self.card_menu {
             return Some(self.card_menu_rows(menu));
