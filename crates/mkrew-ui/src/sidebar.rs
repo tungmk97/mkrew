@@ -627,6 +627,9 @@ impl Sidebar {
                     | Event::AiGenerated(_)
                     | Event::ProjectCloned(_)
                     | Event::ScheduleChanged(_)
+                    | Event::MeetingUpdate(_)
+                    | Event::MeetingStatus(_)
+                    | Event::MeetingLevel(_)
             )
         {
             since_load.push(event.clone());

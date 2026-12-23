@@ -131,3 +131,30 @@ fn an_update_event_keeps_its_segments() {
         Message::Event(event)
     );
 }
+
+#[test]
+fn every_meeting_event_has_its_wire_name() {
+    let update = MeetingUpdate {
+        id: id(2),
+        rev: 1,
+        segments: Vec::new(),
+        pending: Vec::new(),
+    };
+    let level = MeetingLevel {
+        client: 0.5,
+        me: 0.0,
+    };
+    let all = [
+        ("meeting.update", Event::MeetingUpdate(update)),
+        (
+            "meeting.status",
+            Event::MeetingStatus(MeetingStatus::default()),
+        ),
+        ("meeting.level", Event::MeetingLevel(level)),
+    ];
+    for (name, event) in all {
+        assert!(event.is_meeting(), "{name}");
+        let value = serde_json::to_value(Message::Event(event)).unwrap();
+        assert_eq!(value["event"], name);
+    }
+}
