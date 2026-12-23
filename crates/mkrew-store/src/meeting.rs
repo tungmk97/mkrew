@@ -3,10 +3,21 @@
 use mkrew_protocol::{
     Glossary, Meeting, MeetingDetail, MeetingSource, MeetingState, Segment, SegmentKind, Term,
 };
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::functions::FunctionFlags;
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use ulid::Ulid;
 
-use crate::{Result, Store, StoreError, corrupt};
+use crate::{Result, Store, StoreError, corrupt, parse_ulid};
+
+/// `unicode_lower(text)`: SQLite's own `lower` and `LIKE` fold ASCII only.
+pub(crate) fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "unicode_lower",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(ctx.get_raw(0).as_str_or_null()?.map(str::to_lowercase)),
+    )
+}
 
 const COLUMNS: &str = "id, project_id, title, started_at, ended_at, state";
 
@@ -23,14 +34,10 @@ fn raw(row: &Row<'_>) -> rusqlite::Result<RawMeeting> {
     ))
 }
 
-fn ulid(column: &'static str, text: &str) -> Result<Ulid> {
-    Ulid::from_string(text).map_err(|_| corrupt(column, text.into()))
-}
-
 fn into_meeting((id, project, title, started_at, ended_at, state): RawMeeting) -> Result<Meeting> {
     Ok(Meeting {
-        id: ulid("meeting.id", &id)?,
-        project_id: ulid("meeting.project_id", &project)?,
+        id: parse_ulid("meeting.id", id)?,
+        project_id: parse_ulid("meeting.project_id", project)?,
         title,
         started_at,
         ended_at,
@@ -92,26 +99,25 @@ impl Store {
         into_meeting(found.ok_or(StoreError::MeetingNotFound(id))?)
     }
 
-    /// Newest first; `query` is plain text looked for in the title, notes, text and translation.
-    // ponytail: LIKE scans every segment of the workspace; add FTS5 if the search gets slow.
+    /// Newest first; `query` is plain text looked for, ignoring case, in the title, notes, text and
+    /// translation.
+    // ponytail: this scans every segment of the workspace; add FTS5 if the search gets slow.
     pub fn meetings(&self, project: Ulid, query: Option<&str>) -> Result<Vec<Meeting>> {
-        let like = query.map(str::trim).filter(|q| !q.is_empty()).map(|q| {
-            let escaped = q
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            format!("%{escaped}%")
-        });
+        let needle = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_lowercase);
         let sql = format!(
             "SELECT {COLUMNS} FROM meeting m
              WHERE project_id = ?1 AND (?2 IS NULL
-                OR title LIKE ?2 ESCAPE '\\' OR notes LIKE ?2 ESCAPE '\\'
+                OR instr(unicode_lower(title), ?2) > 0 OR instr(unicode_lower(notes), ?2) > 0
                 OR EXISTS (SELECT 1 FROM meeting_segment s WHERE s.meeting_id = m.id
-                    AND (s.text LIKE ?2 ESCAPE '\\' OR s.translation LIKE ?2 ESCAPE '\\')))
+                    AND (instr(unicode_lower(s.text), ?2) > 0
+                        OR instr(unicode_lower(s.translation), ?2) > 0)))
              ORDER BY started_at DESC, id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![project.to_string(), like], raw)?;
+        let rows = stmt.query_map(params![project.to_string(), needle], raw)?;
         rows.map(|row| into_meeting(row?)).collect()
     }
 
@@ -165,7 +171,7 @@ impl Store {
         })
     }
 
-    /// Adds rows, or replaces those with the same `seq`.
+    /// Adds rows. For an existing `seq` only the end time, text and translation are updated.
     pub fn save_segments(&self, id: Ulid, segments: &[Segment]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
@@ -213,9 +219,10 @@ impl Store {
         Ok(())
     }
 
+    /// Ends a live meeting; one already ended or interrupted is returned unchanged.
     pub fn end_meeting(&self, id: Ulid, at: i64) -> Result<Meeting> {
         self.conn.execute(
-            "UPDATE meeting SET state = 'ended', ended_at = ?2 WHERE id = ?1",
+            "UPDATE meeting SET state = 'ended', ended_at = ?2 WHERE id = ?1 AND state = 'live'",
             params![id.to_string(), at],
         )?;
         self.meeting(id)

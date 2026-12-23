@@ -148,6 +148,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut conn)?;
+        meeting::register_functions(&conn)?;
         Ok(Self { conn })
     }
 

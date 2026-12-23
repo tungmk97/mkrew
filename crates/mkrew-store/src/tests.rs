@@ -2348,6 +2348,52 @@ fn a_meeting_keeps_its_segments_in_spoken_order() {
 }
 
 #[test]
+fn segments_and_title_read_back_as_saved() {
+    let (_dir, store, project) = store_with_project();
+    let m = meeting(project, "A", 0);
+    store.add_meeting(&m).unwrap();
+    let gap = Segment {
+        kind: SegmentKind::Gap,
+        source: MeetingSource::Me,
+        speaker: None,
+        ..segment(0, 0, "", None)
+    };
+    let reset = Segment {
+        kind: SegmentKind::SpeakersReset,
+        ..segment(1, 500, "", None)
+    };
+    let mut speech = segment(2, 1_000, "hel", None);
+    store
+        .save_segments(m.id, &[gap.clone(), reset.clone(), speech.clone()])
+        .unwrap();
+    speech.text = "hello".into();
+    speech.end_ms = 2_000;
+    store
+        .save_segments(m.id, std::slice::from_ref(&speech))
+        .unwrap();
+    store.set_meeting_info(m.id, Some("B"), None).unwrap();
+    let detail = store.meeting_detail(m.id).unwrap();
+    assert_eq!(detail.meeting.title, "B");
+    assert_eq!(detail.segments, [gap, reset, speech]);
+}
+
+#[test]
+fn ending_a_meeting_again_keeps_its_first_end() {
+    let (_dir, store, project) = store_with_project();
+    let (a, b) = (meeting(project, "A", 0), meeting(project, "B", 0));
+    store.add_meeting(&a).unwrap();
+    store.end_meeting(a.id, 5).unwrap();
+    store.add_meeting(&b).unwrap();
+    store.interrupt_live_meetings().unwrap();
+    let (a, b) = (
+        store.end_meeting(a.id, 9).unwrap(),
+        store.end_meeting(b.id, 9).unwrap(),
+    );
+    assert_eq!((a.state, a.ended_at), (MeetingState::Ended, Some(5)));
+    assert_eq!((b.state, b.ended_at), (MeetingState::Interrupted, Some(0)));
+}
+
+#[test]
 fn meetings_are_found_by_title_text_translation_and_notes() {
     let (_dir, store, project) = store_with_project();
     let (a, b) = (
@@ -2387,6 +2433,10 @@ fn meetings_are_found_by_title_text_translation_and_notes() {
     assert_eq!(found("rollback"), [b.id]);
     assert_eq!(found("khôi phục"), [b.id]);
     assert_eq!(found("anna"), [b.id]);
+    assert_eq!(found("KHÔI PHỤC"), [b.id], "upper case query");
+    let c = meeting(project, "Đầu tiên", 0);
+    store.add_meeting(&c).unwrap();
+    assert_eq!(found("đầu"), [c.id], "upper case title");
     assert!(
         found("%").contains(&a.id) && !found("%").contains(&b.id),
         "% is plain text"
