@@ -132,7 +132,8 @@ impl Shell {
                     shell.list_failed(format!("{error:#}"));
                     cx.notify();
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }

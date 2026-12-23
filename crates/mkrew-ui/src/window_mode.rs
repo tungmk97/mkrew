@@ -7,7 +7,7 @@ use gpui::Keystroke;
 use mkrew_core::settings::{OpenWorkspace, WindowMode};
 use ulid::Ulid;
 
-use crate::detached::SpaceKey;
+use crate::detached::{HostId, SpaceKey};
 use crate::inbox::Entry;
 use crate::sidebar;
 use crate::task_dialog::{DialogKey, dialog_key};
@@ -40,6 +40,27 @@ pub fn plan_split(listed: &[Ulid], ticked: &[Ulid], shown: Option<Ulid>) -> Opti
 /// The Space windows a combine into `keep` closes.
 pub fn plan_combine(keep: SpaceKey, spaces: &[SpaceKey]) -> Vec<SpaceKey> {
     spaces.iter().copied().filter(|key| *key != keep).collect()
+}
+
+/// What a window's controls do while a dialog is open somewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// They work.
+    Clear,
+    /// They do nothing: this window shows the dialog, or the connection is down.
+    Inert,
+    /// Another window shows the dialog: a press brings that window forward.
+    Raise,
+}
+
+/// The [`Cover`] of `host` while `modal` is the window showing the open dialog.
+pub fn cover(host: HostId, modal: Option<HostId>, reconnecting: bool) -> Cover {
+    match modal {
+        Some(shown) if shown != host => Cover::Raise,
+        Some(_) => Cover::Inert,
+        None if reconnecting => Cover::Inert,
+        None => Cover::Clear,
+    }
 }
 
 /// Where opening a workspace goes.

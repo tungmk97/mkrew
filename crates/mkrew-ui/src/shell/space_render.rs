@@ -47,12 +47,14 @@ impl Shell {
             self.modal_host = Some(self.primary_host());
         }
         let dialogs = self.modal_host.is_none_or(|shown| shown == host);
+        // A menu opened here is not drawn while another window shows a dialog: show the dialog.
+        if self.menu_open() && self.menu_host == host && self.raise_modal(window, cx) {
+            self.dismiss_menus(window, cx);
+        }
         // A dialog control that vanished while focused (a button swapped for its disabled twin
         // while saving, the next step of a dialog) would leave the keyboard on nothing and Esc
         // would miss the dialog: the dialog itself takes the keyboard back.
-        if self.modal_open()
-            && dialogs
-            && self.popup_host().is_none_or(|popup| popup == host)
+        if self.modal_window() == Some(host)
             && !window.has_active_prompt()
             && !self.dialog_focus.contains_focused(window, cx)
             // The schedule dialog's dropdown holds the keyboard before this frame draws it.

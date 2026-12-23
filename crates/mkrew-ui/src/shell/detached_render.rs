@@ -22,6 +22,10 @@ impl Shell {
         if !self.menu_open() && self.menu_focus.contains_focused(window, cx) {
             self.focus_pane(window, cx);
         }
+        // A menu opened here is not drawn while another window shows a dialog: show the dialog.
+        if self.menu_open() && self.menu_host == host && self.raise_modal(window, cx) {
+            self.dismiss_menus(window, cx);
+        }
         if self.popup_host() == Some(host)
             && !window.has_active_prompt()
             && !self.dialog_focus.contains_focused(window, cx)
