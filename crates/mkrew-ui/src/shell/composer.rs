@@ -636,20 +636,10 @@ impl Shell {
         };
         let panel = floating_panel("prompt-picker", theme)
             .w(px(theme::DIALOG_WIDTH))
-            .flex()
-            .flex_col()
-            .gap(px(space::M))
-            .p(px(space::XL))
-            .font_family(theme.ui_font_family.clone())
             .track_focus(&self.dialog_focus)
-            .on_key_down(cx.listener(Self::prompt_picker_key_down))
-            .child(
-                div()
-                    .text_size(font_size::CARD_TITLE)
-                    .font_weight(FontWeight(weight::SEMIBOLD))
-                    .text_color(rgb(theme.text))
-                    .child("Insert prompt"),
-            )
+            .on_key_down(cx.listener(Self::prompt_picker_key_down));
+        let body = dialog_body()
+            .gap(px(space::M))
             .when(empty, |el| {
                 el.child(
                     div()
@@ -722,8 +712,21 @@ impl Shell {
                             "{unreadable} prompt file(s) could not be read (see the log)."
                         ))),
                 )
-            })
-            .child(muted(into.to_owned()));
+            });
+        let panel = dialog_frame(
+            panel,
+            DialogHead {
+                icon: Icon::Library,
+                tone: DialogTone::Normal,
+                title: "Insert prompt".into(),
+                sub: None,
+                wrap: false,
+            },
+            None,
+            Some(body),
+            Some(dialog_foot(theme).child(dialog_hint(into, theme))),
+            theme,
+        );
         Self::modal_shade("prompt-picker-shade", panel, cx)
     }
 

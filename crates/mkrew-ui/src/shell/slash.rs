@@ -451,25 +451,12 @@ impl Shell {
         let unreadable = picker.unreadable();
         let panel = floating_panel("slash-picker", theme)
             .w(px(theme::DIALOG_WIDTH))
-            .flex()
-            .flex_col()
-            .gap(px(space::M))
-            .p(px(space::XL))
-            .font_family(theme.ui_font_family.clone())
             .track_focus(&self.dialog_focus)
             .on_key_down(cx.listener(Self::slash_picker_key_down))
             .relative()
-            .child(self.typing(&self.dialog_focus, Self::slash_picker_key_down, cx))
-            .child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(font_size::CARD_TITLE)
-                    .font_weight(FontWeight(weight::SEMIBOLD))
-                    .text_color(rgb(theme.text))
-                    .child(format!("Insert command · {}", picker.scope().0)),
-            )
+            .child(self.typing(&self.dialog_focus, Self::slash_picker_key_down, cx));
+        let body = dialog_body()
+            .gap(px(space::M))
             .child(caret_field(
                 "slash-query",
                 picker.query(),
@@ -498,7 +485,6 @@ impl Shell {
                 )
             })
             .children(note)
-            .child(muted(keys.to_owned()))
             .when(picker.cli() == Some(mkrew_protocol::Cli::Claude), |el| {
                 el.child(muted(
                     "MCP prompts are not listed; type /mcp__server__prompt".to_owned(),
@@ -516,6 +502,20 @@ impl Shell {
                         .child(muted(slash_picker::unreadable_note(unreadable.len()))),
                 )
             });
+        let panel = dialog_frame(
+            panel,
+            DialogHead {
+                icon: Icon::Terminal,
+                tone: DialogTone::Normal,
+                title: format!("Insert command · {}", picker.scope().0).into(),
+                sub: None,
+                wrap: false,
+            },
+            None,
+            Some(body),
+            Some(dialog_foot(theme).child(dialog_hint(keys, theme))),
+            theme,
+        );
         Self::modal_shade("slash-picker-shade", panel, cx)
     }
 }

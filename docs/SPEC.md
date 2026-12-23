@@ -2082,7 +2082,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The list is at most `PALETTE_LIST_HEIGHT` tall and scrolls.
   It has section overlines, `list_row` rows (the selected one has a `layer[0]` fill and a 2 px `PALETTE_SELECTED_BAR` accent bar inset 8 px top and bottom) and a muted "+N more ›" row; matched characters are accent and semibold, `detail` is muted after the title, `age` is right-aligned, shortcuts are `kbd` key caps.
   A scope that waits shows a muted "Loading…" and one that failed a muted error line with an `x` icon, in its own tab only.
-  Footer: "↑↓ navigate · ↵ run · Tab next scope" on the left and "esc close" on the right.
+  Footer (a foot band like a dialog's): "↑↓ navigate · ↵ run · Tab next scope" on the left and "esc close" on the right.
   The theme picker and the `@` file picker have no tabs; the theme picker keeps its muted "Dark" / "Light" text instead of key caps.
   The theme picker footer reads "↑↓ preview · ↵ save" and "esc restore".
   The `@` footer reads "↑↓ navigate · ↵ type its path" and "esc type @", under the title "Insert file · <workspace>".
