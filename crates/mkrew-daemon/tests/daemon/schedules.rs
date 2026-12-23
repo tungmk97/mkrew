@@ -403,6 +403,19 @@ fn a_command_schedule_types_into_a_shell_pane() {
     let session_id = run.session_id.unwrap();
     client.attach(session_id);
     client.wait_output(session_id, "sched-ok");
+    // The next run takes the quiet shell's pane but must not end it: a silent command also
+    // reads as idle.
+    client.wait_state(session_id, SessionState::Idle);
+    let next = run_now(&mut client, made.id);
+    assert_eq!(next.status, RunStatus::Started, "{:?}", next.error);
+    let tabs = list_tabs(&mut client, &project);
+    assert!(
+        tabs.iter()
+            .all(|t| !t.layout.to_string().contains(&session_id.to_string()))
+    );
+    // A kill would take a moment to show.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_ne!(client.session(session_id).state, SessionState::Exited);
     client.stop();
 }
 

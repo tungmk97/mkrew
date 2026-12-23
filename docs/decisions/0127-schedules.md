@@ -21,7 +21,7 @@ It must work the same on Windows and macOS, and survive a sleeping machine.
 - A run missed while the machine slept or the daemon was stopped runs once when it is inside the schedule's grace (default 60 min); else it is recorded as `missed`.
   Many missed occurrences give one run.
 - Runs are at-most-once: the schedule is advanced before it fires, so a daemon crash between claim and fire loses that run without a history row.
-- A "Scheduled" tab holds at most 8 panes; then "Scheduled 2", "Scheduled 3" open. A new run takes the place of the same schedule's finished (idle, done or exited) panes, and closes its idle command shell.
+- A "Scheduled" tab holds at most 8 panes; then "Scheduled 2", "Scheduled 3" open. A new run takes the place of the same schedule's finished (idle, done or exited) panes. It never kills their sessions: `idle` is read off the screen, so a silent command may still be running; the session stays in the sidebar.
 - A run whose previous session is still `working` or `needs_input` is recorded as `skipped_busy`; Run now ignores this.
 - An agent run opens a session in the workspace's "Scheduled" tab, or creates and runs a task; a command run types the command into a shell in that tab.
 - The UI is a "Schedules" tab in the right panel; the CLI is `mk schedule`.

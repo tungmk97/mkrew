@@ -11,7 +11,6 @@ use ulid::Ulid;
 
 use super::{Daemon, now_ms, ok, store_outcome};
 use crate::notify::{Clicked, Notice, Notifier};
-use crate::session::Command;
 use crate::tabs::{pane_count, without_session};
 
 /// Longest sleep between checks: a sleeping Mac stops tokio's clock, so the wall clock decides.
@@ -491,16 +490,15 @@ impl Daemon {
         Ok(session)
     }
 
-    /// Takes the panes of the schedule's finished runs out of the Scheduled tabs (killing their
-    /// idle command shells), then places `session` in the first of those tabs with room.
-    /// Returns the tabs it changed.
+    /// Takes the panes of the schedule's finished runs out of the Scheduled tabs, then places
+    /// `session` in the first of those tabs with room. Returns the tabs it changed.
+    /// No session is killed: `idle` is read off the screen, so a silent command may still run.
     fn add_schedule_pane(
         &self,
         project_id: Ulid,
         schedule_id: Ulid,
         session: Ulid,
     ) -> Result<Vec<TerminalTab>, StoreError> {
-        let mut shells = Vec::new();
         // One lock, so a concurrent `tab.set_layout` is not overwritten.
         let store = self.store();
         let mut tabs = store.list_tabs(project_id)?;
@@ -523,9 +521,6 @@ impl Daemon {
                 {
                     tab.layout = layout;
                     *changed = true;
-                    if old.kind == SessionKind::Shell && old.state != SessionState::Exited {
-                        shells.push(id);
-                    }
                 }
             }
         }
@@ -570,10 +565,6 @@ impl Daemon {
             .filter(|(_, changed)| *changed)
             .map(|(tab, _)| store.set_tab_layout(tab.id, &tab.layout))
             .collect::<Result<Vec<_>, _>>()?;
-        drop(store);
-        for id in shells {
-            self.hub.command(id, Command::Kill { force: false });
-        }
         Ok(updated)
     }
 
@@ -728,11 +719,21 @@ mod tests {
         }
         assert_eq!(panes(), [8, 8, 8, 8, 8, 8, 8, 8, 6]);
 
-        // A finished run's pane makes way for the next one of its schedule.
-        for _ in 0..70 {
+        // A finished run's pane makes way for the next one of its schedule; its shell stays.
+        let old = fire(idle, SessionState::Idle);
+        for _ in 0..69 {
             fire(idle, SessionState::Idle);
         }
         assert_eq!(panes(), [8, 8, 8, 8, 8, 8, 8, 8, 7]);
+        assert_eq!(
+            daemon.store().get_session(old).unwrap().state,
+            SessionState::Idle
+        );
+        let tabs = daemon.store().list_tabs(project.id).unwrap();
+        assert!(
+            tabs.iter()
+                .all(|t| !t.layout.to_string().contains(&old.to_string()))
+        );
 
         // Gone before it was placed: no dead pane (the earlier idle one still leaves).
         let gone = fire(idle, SessionState::Exited);
