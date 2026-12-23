@@ -59,7 +59,7 @@ struct Probe {
 #[derive(Default)]
 struct State {
     /// A start is opening devices, or a stop waits for the last text: nothing else may start,
-    /// stop or change a meeting. So no command follows `Stop` to the live task.
+    /// stop or change a meeting. Only `Flush` and `Title` can follow `Stop` to the live task.
     busy: bool,
     /// Stays here while a stop waits, so that `meeting.get` and a daemon stop still reach it.
     running: Option<Running>,

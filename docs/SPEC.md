@@ -3406,7 +3406,7 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
    A row is one stretch of speech by one speaker, and is split after 240 characters at a sentence end once its translation is there.
    A `gap` row marks sound that never became text (audio that fell out of the buffer, a sleeping computer, a failed provider) and time of 1 s or longer without a device.
    A `speakers_reset` row marks where speaker numbers start again.
-   These marks come with the first answer of the next stream.
+   These marks come with the first answer of the next stream; time without a device is marked when a device opens again or the meeting ends.
    Only final text is saved, every 500 ms; unfinished text is in `meeting.update.pending`.
 4. **Lifecycle.**
    One meeting is live at a time, and a start or a stop refuses every other start, stop and change until it is done.

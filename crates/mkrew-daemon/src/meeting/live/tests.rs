@@ -1063,6 +1063,19 @@ async fn a_lost_device_and_a_failed_provider_do_not_mark_the_same_time() {
 }
 
 #[tokio::test]
+async fn a_provider_that_fails_after_the_stop_does_not_mark_the_lost_device_again() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.unplug(120);
+    meeting.wait_until(10_100);
+    meeting
+        .live
+        .end_audio(meeting.started + Duration::from_millis(10_100));
+    meeting.live.output(1, Output::Failed("no".into()));
+    assert_eq!(meeting.apart(), [(0, 100), (100, 10_100)]);
+}
+
+#[tokio::test]
 async fn a_lost_device_and_a_sleep_do_not_mark_the_same_time() {
     let mut meeting = stepped();
     meeting.hear(100, 0.5);

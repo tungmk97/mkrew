@@ -377,6 +377,7 @@ From the build and its reviews:
 - When the last text does not come in time, the unfinished audio is marked as a gap.
 - A key test succeeds only when the provider finishes the stream.
 - `gap` and `speakers_reset` rows are written at the first answer of the next stream, once per outage, so the mark appears when text comes back.
+  Time without a device is marked when a device opens again or the meeting ends.
 - A settings change during an outage waits for the stream, so no waiting audio is dropped.
 - A stop that could not save the last text ends the meeting and answers with an error that says so.
 - When the store cannot end a meeting, the user gets the error and the row stays live until the next daemon start marks it interrupted.
