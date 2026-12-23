@@ -648,7 +648,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `db.pane_save` | `pane`, `connection`, `state` | `null` |
 | `db.close` | `pane`, `forget?` | `null` - closes the pane's engine; `forget` also deletes its saved state |
 | `meeting.list` | `project_id`, `query?` | `Meeting[]`, newest first; `query` is looked for in the title, notes, transcript and translation, ignoring case (ADR 0132) |
-| `meeting.get` | `id` | `MeetingDetail {meeting, notes, segments}`; for the live meeting it holds every row that an event has shown |
+| `meeting.get` | `id` | `MeetingDetail {meeting, notes, segments}`; for the live meeting it holds every row that an event has shown, and it is `invalid_state` when those rows cannot be saved |
 | `meeting.status` | - | `MeetingStatus {live?}` |
 | `meeting.devices` | - | `{available, outputs, inputs, has_key}`; `available` is false outside Windows; runs beside the read loop |
 | `meeting.probe` | `output`, `input`, `on` | `null` - loudness events for 10 s, sends nothing; `on` again renews, `false` ends it; runs beside the read loop |

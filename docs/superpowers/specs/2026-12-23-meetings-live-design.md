@@ -380,4 +380,7 @@ From the build and its reviews:
 - `meeting.get` saves the live meeting's waiting rows before it answers, because `MeetingDetail` has no `rev`.
   Events that arrive while the request is open are applied on top of the answer, by `seq`.
 - While a meeting starts or ends, another start, stop or change is refused.
+- A daemon stop refuses new starts, and lets a stop that is running finish.
+- For plan B: a client can miss the final `meeting.status`.
+  While it shows a live meeting, it asks `meeting.status` again when it sees no `meeting.level` for 2 s, and after every reconnect.
 - The daemon's log filter keeps `tungstenite` and `tokio_tungstenite` at `info`, after the user's `MKREW_LOG`.

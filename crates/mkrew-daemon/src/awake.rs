@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use mkrew_protocol::{Event, SessionKind, SessionState};
@@ -73,6 +74,7 @@ pub fn start(
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!(n, "keep awake missed events, re-reading sessions");
                         working = working_agents(&hub);
+                        meeting = hub.meeting_live.load(Ordering::SeqCst);
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
@@ -529,6 +531,34 @@ mod tests {
         assert_eq!(fake.calls(), [true]);
 
         status(None);
+        settle().await;
+        tokio::time::sleep(LINGER).await;
+        settle().await;
+        assert_eq!(fake.calls(), [true, false]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_missed_events_it_asks_whether_a_meeting_is_live() {
+        let s = setup();
+        let fake = Fake::default();
+        let task = s.start(&fake);
+        settle().await;
+        // The status is the oldest event of a full channel, so the task never sees it.
+        let missed = |live: bool| {
+            s.hub.meeting_live.store(live, Ordering::SeqCst);
+            let status = Event::MeetingStatus(MeetingStatus { live: None });
+            s.hub.events.send(status).unwrap();
+            for _ in 0..300 {
+                s.state(Ulid::new(), SessionState::Idle);
+            }
+        };
+
+        missed(true);
+        settle().await;
+        assert_eq!(fake.calls(), [true]);
+
+        missed(false);
         settle().await;
         tokio::time::sleep(LINGER).await;
         settle().await;

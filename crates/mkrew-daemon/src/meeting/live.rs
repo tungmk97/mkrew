@@ -58,8 +58,8 @@ pub enum Command {
     Set(MeetingSetParams),
     /// The user replaced the API key: the next streams use it, and a failed source tries again.
     Key(Secret),
-    /// Answered when what was published so far is saved, or could not be.
-    Flush(oneshot::Sender<()>),
+    /// Saves what was published so far; answered `false` when it could not be.
+    Flush(oneshot::Sender<bool>),
     /// Answered when the last text is saved: `false` when some of it could not be.
     /// No other command but `Flush` follows it.
     Stop(oneshot::Sender<bool>),
@@ -110,14 +110,16 @@ pub async fn run<S: Sink>(setup: Setup, sink: S, mut commands: UnboundedReceiver
                     live.set(MeetingSetParams::default());
                 }
                 Some(Command::Flush(done)) => {
-                    live.save();
-                    let _ = done.send(());
+                    let _ = done.send(live.save());
                 }
                 Some(Command::Stop(done)) => {
                     let now = Instant::now();
                     live.end_audio(now);
                     stopping = Some((now + STOP_WAIT, done));
                 }
+                // The daemon lets go while the meeting stops: the stop goes on, and the guard
+                // turns this branch off.
+                None if stopping.is_some() => {}
                 // The daemon is stopping: keep what is final and leave.
                 None => {
                     live.save();
@@ -521,9 +523,16 @@ impl<S: Sink> Live<S> {
                     lane.stream = None;
                     lane.link = SourceState::Failed;
                     lane.error = Some(reason);
+                    // What already fell out gets its own row: a mark from there on would
+                    // stretch over the words of a replaced stream.
+                    let gap = lane.backlog.take_gap();
                     let since = lane.backlog.start_ms().unwrap_or(feed.open_ms);
-                    lane.failed_ms = Some(since.min(feed.open_ms));
+                    let since = since.min(feed.open_ms);
+                    lane.failed_ms = Some(gap.map_or(since, |(_, end)| since.max(end)));
                     lane.backlog = Backlog::default();
+                    if let Some((start_ms, end_ms)) = gap {
+                        self.mark(source, SegmentKind::Gap, start_ms, end_ms);
+                    }
                     self.clear_pending(source);
                 } else {
                     self.mark_unfinished(&feed);

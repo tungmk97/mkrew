@@ -68,6 +68,8 @@ enum Act {
     Say(&'static str),
     /// Says it, then closes the connection without a way to resume.
     SayAndDrop(&'static str),
+    /// Keeps it until the end of the audio, and then a while.
+    SayLate(&'static str),
 }
 
 /// The `Authorization` header of each client connection.
@@ -97,6 +99,7 @@ async fn provider_with(acts: Vec<Act>) -> (String, Keys) {
                 let start = socket.next().await.unwrap().unwrap().into_text().unwrap();
                 let client = start.contains("diarization");
                 let mut act = None;
+                let mut late = None;
                 if client {
                     keys.lock().unwrap().push(key);
                     act = acts.lock().unwrap().next();
@@ -111,9 +114,14 @@ async fn provider_with(acts: Vec<Act>) -> (String, Keys) {
                                 socket.send(Message::Text(text.into())).await.unwrap();
                                 let _ = socket.close(None).await;
                             }
+                            Some(Act::SayLate(text)) => late = Some(text),
                             None => {}
                         },
                         Message::Text(text) if text.is_empty() => {
+                            if let Some(text) = late.take() {
+                                tokio::time::sleep(Duration::from_millis(600)).await;
+                                socket.send(Message::Text(text.into())).await.unwrap();
+                            }
                             let _ = socket
                                 .send(Message::Text(r#"{"tokens":[],"finished":true}"#.into()))
                                 .await;
@@ -877,4 +885,81 @@ async fn the_microphone_is_opened_before_the_output() {
         meeting.inner.recv().await.unwrap();
     }
     assert_eq!(*order.lock().unwrap(), [Me, Client, Me, Client]);
+}
+
+#[tokio::test]
+async fn a_daemon_stop_does_not_cut_off_a_meeting_stop() {
+    let running = begin(&provider(vec![Act::SayLate(HELLO)]).await);
+    let live =
+        |l: &Log| (l.states(MeetingSource::Client).iter()).any(|(s, _)| *s == SourceState::Live);
+    running.log.until("the stream", live).await;
+    let (done, stopped) = oneshot::channel();
+    running.commands.send(Command::Stop(done)).ok().unwrap();
+    // The meeting waits for the provider's text when the daemon lets go of it.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The loop may have woken for its tick together with this sleep: it parks again first.
+    tokio::task::yield_now().await;
+    drop(running.commands);
+    let saved = tokio::time::timeout(Duration::from_secs(15), stopped).await;
+    assert!(saved.unwrap().unwrap(), "not everything was saved");
+    let rows = running.log.saved();
+    assert!(rows.iter().any(|s| s.text == "Hello"), "{rows:?}");
+}
+
+#[tokio::test]
+async fn a_failed_provider_keeps_the_waiting_gap_apart() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.reply(1, ONE);
+    // Five minutes and more without a provider.
+    for n in 2..=3_011 {
+        meeting.hear(n * 100, 0.5);
+    }
+    meeting.lose(1, (1..3_011).map(|n| block(n * 100, 1)).collect());
+    meeting.retry_now();
+    meeting.hear(301_200, 0.5);
+    meeting.live.set(MeetingSetParams {
+        translate: Some(false),
+        ..Default::default()
+    });
+    meeting.live.output(2, Output::Open);
+    meeting.hear(301_300, 0.5);
+    // The third stream fails before the replaced second one has said anything.
+    meeting.live.output(3, Output::Failed("no".into()));
+    meeting.reply(2, TWO);
+    meeting.hear(301_400, 0.5);
+    meeting.live.end_audio(meeting.started);
+    let rows = meeting.rows();
+    let two = rows.iter().find(|s| s.text == "Two").unwrap();
+    let gaps: Vec<_> = rows.iter().filter(|s| s.kind == SegmentKind::Gap).collect();
+    assert!(!gaps.is_empty());
+    for gap in gaps {
+        assert!(
+            gap.end_ms <= two.start_ms || gap.start_ms >= two.end_ms,
+            "{gap:?} {two:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_flush_says_whether_the_rows_were_saved() {
+    let url = provider(vec![Act::Say(HELLO)]).await;
+    let running = begin(&url);
+    running.log.1.store(usize::MAX, SeqCst);
+    let shown = |l: &Log| {
+        let log = l.0.lock().unwrap();
+        log.1
+            .iter()
+            .any(|e| matches!(e, Event::MeetingUpdate(u) if !u.segments.is_empty()))
+    };
+    running.log.until("the update", shown).await;
+    let flush = || async {
+        let (done, saved) = oneshot::channel();
+        running.commands.send(Command::Flush(done)).ok().unwrap();
+        saved.await.unwrap()
+    };
+    assert!(!flush().await);
+    running.log.1.store(0, SeqCst);
+    assert!(flush().await);
+    stop(&running).await;
 }

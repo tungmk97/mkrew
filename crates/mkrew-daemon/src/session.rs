@@ -93,6 +93,9 @@ pub struct Hub {
     /// `fs.find`'s file lists; a watcher batch with changed files invalidates its project's.
     pub file_index: FileIndex,
     tasks: Mutex<JoinSet<()>>,
+    /// A meeting is live: set where `Meetings` changes its status, for keep awake after it
+    /// missed events. The meeting's row is not the same thing.
+    pub meeting_live: AtomicBool,
     /// Set by [`Hub::shutdown`]; refuses new sessions.
     stopping: AtomicBool,
     /// Held by a flooding session task while it handles one output batch; see [`take_turn`].
@@ -358,6 +361,7 @@ impl Hub {
             conflicts: Mutex::default(),
             file_index: FileIndex::default(),
             tasks: Mutex::default(),
+            meeting_live: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             flood_turn: tokio::sync::Mutex::default(),
             git: Arc::new(GitCli),

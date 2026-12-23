@@ -46,7 +46,9 @@ impl Daemon {
 
     /// Text that an event has shown is in the answer, also before its next timed save.
     pub(super) async fn meeting_get(&self, params: MeetingRef) -> Outcome {
-        self.meetings.flush(params.id).await;
+        if let Err(e) = self.meetings.flush(params.id).await {
+            return outcome::<()>(Err(e));
+        }
         store_outcome(self.store().meeting_detail(params.id))
     }
 

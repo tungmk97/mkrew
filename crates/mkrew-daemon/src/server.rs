@@ -201,8 +201,8 @@ impl Daemon {
         }
     }
 
-    /// The first request must be `hello`. Replies normally follow request order; `fs.search`
-    /// and the long `db.*` requests answer from their own task, so match replies by id. Once
+    /// The first request must be `hello`. Replies normally follow request order; `fs.search`,
+    /// the long `db.*` requests and the `meeting.*` requests that wait answer from their own task, so match replies by id. Once
     /// greeted, the client also receives every event (`session.state`, `session.exited`, …).
     ///
     /// The read loop is never cancelled (racing a pipe read against events in `select!`
@@ -255,9 +255,10 @@ impl Daemon {
                     });
                     continue;
                 }
-                // The long `db.*` requests also run beside the read loop: a slow query must
-                // not block the client's other requests, and `db.cancel` has to be read while
-                // it runs. The inner spawn turns a panic into an `internal` reply instead of
+                // The long `db.*` requests and the `meeting.*` requests that wait for a device,
+                // the network or the keyring also run beside the read loop: a slow one must not
+                // block the client's other requests, and `db.cancel` has to be read while a
+                // query runs. The inner spawn turns a panic into an `internal` reply instead of
                 // a request that never answers.
                 let request = if conn.greeted {
                     // Not `or_else`: clippy objects to a closure whose `Err` is a whole request.

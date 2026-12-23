@@ -1,5 +1,6 @@
 //! The one live meeting of this daemon, the loudness probe and the provider key.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,7 @@ fn refused(message: &str) -> MeetingError {
 
 const CHANGING: &str = "A meeting is starting or ending.";
 const NONE_LIVE: &str = "No meeting is live.";
+const CLOSING: &str = "Mkrew is stopping.";
 
 struct Running {
     meeting: Meeting,
@@ -63,6 +65,11 @@ struct State {
     running: Option<Running>,
     status: MeetingStatus,
     probe: Option<Probe>,
+    /// Raised by every probe call that does not only renew: an older one that is still opening
+    /// its devices drops them.
+    probes: u64,
+    /// The daemon is stopping: no meeting starts any more.
+    closing: bool,
 }
 
 pub struct Meetings {
@@ -75,6 +82,13 @@ pub struct Meetings {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The one place that changes the status, so that the hub knows whether a meeting is live.
+fn set_status(hub: &Hub, state: &mut State, status: MeetingStatus) {
+    hub.meeting_live
+        .store(status.live.is_some(), Ordering::SeqCst);
+    state.status = status;
 }
 
 /// The store and the broadcast, for the live task.
@@ -103,7 +117,7 @@ impl Sink for Out {
 
     fn event(&self, event: Event) {
         if let Event::MeetingStatus(status) = &event {
-            lock(&self.state).status = status.clone();
+            set_status(&self.hub, &mut lock(&self.state), status.clone());
         }
         let _ = self.hub.events.send(event);
     }
@@ -219,6 +233,9 @@ impl Meetings {
         }
         {
             let mut state = lock(&self.state);
+            if state.closing {
+                return Err(refused(CLOSING));
+            }
             if state.busy {
                 return Err(refused(CHANGING));
             }
@@ -234,8 +251,11 @@ impl Meetings {
             }
         }
         let _busy = Busy(&self.state);
-        let key = self.needed_key().await?;
+        // Before the devices open, so that a missing key is refused at once.
+        self.needed_key().await?;
         let (client, me) = self.open(&params.output, &params.input).await?;
+        // Again: the user can change the key while the devices open.
+        let key = self.needed_key().await?;
         let title = params.title.trim();
         let meeting = Meeting {
             id: Ulid::new(),
@@ -245,7 +265,6 @@ impl Meetings {
             ended_at: None,
             state: MeetingState::Live,
         };
-        self.hub.store().add_meeting(&meeting)?;
         let (commands, commands_rx) = unbounded_channel();
         let out = Out {
             hub: Arc::clone(&self.hub),
@@ -265,15 +284,21 @@ impl Meetings {
             url: self.url.clone(),
             key,
         };
-        // Held over the spawn: the task's first status must come after this one.
+        // Held over the row and the spawn: a daemon stop comes before both or after both, and
+        // the task's first status comes after this one.
         let mut state = lock(&self.state);
-        state.status.live = Some(LiveMeeting {
+        if state.closing {
+            return Err(refused(CLOSING));
+        }
+        self.hub.store().add_meeting(&meeting)?;
+        let live = LiveMeeting {
             meeting: meeting.clone(),
             translate: params.translate,
             output: params.output,
             input: params.input,
             sources: Vec::new(),
-        });
+        };
+        set_status(&self.hub, &mut state, MeetingStatus { live: Some(live) });
         state.running = Some(Running {
             meeting: meeting.clone(),
             commands,
@@ -293,18 +318,22 @@ impl Meetings {
     }
 
     /// Returns when every row the live meeting `id` has published is in the store, so that
-    /// `meeting.get` holds all of them.
-    pub async fn flush(&self, id: Ulid) {
+    /// `meeting.get` holds all of them; an error when they could not be saved.
+    pub async fn flush(&self, id: Ulid) -> Result<(), MeetingError> {
         let (done, saved) = oneshot::channel();
         {
             let state = lock(&self.state);
             let Some(running) = state.running.as_ref().filter(|r| r.meeting.id == id) else {
-                return;
+                return Ok(());
             };
             let _ = running.commands.send(Command::Flush(done));
         }
-        // An error means the task has ended, and it saves before it ends.
-        let _ = saved.await;
+        // No answer means the task has ended: it saved what it could, and a stop reports the rest.
+        if saved.await.unwrap_or(true) {
+            Ok(())
+        } else {
+            Err(refused("The meeting's last text could not be saved."))
+        }
     }
 
     pub async fn stop(&self) -> Result<Meeting, MeetingError> {
@@ -326,7 +355,7 @@ impl Meetings {
         {
             let mut state = lock(&self.state);
             state.running = None;
-            state.status = MeetingStatus::default();
+            set_status(&self.hub, &mut state, MeetingStatus::default());
         }
         // If this fails, the row stays live until the next daemon start marks it interrupted.
         // The user gets the error; that is accepted.
@@ -344,7 +373,11 @@ impl Meetings {
 
     /// The daemon stops: final text is saved, and the next start marks the meeting interrupted.
     pub async fn shutdown(&self) {
-        let running = lock(&self.state).running.take();
+        let running = {
+            let mut state = lock(&self.state);
+            state.closing = true;
+            state.running.take()
+        };
         if let Some(Running { commands, task, .. }) = running {
             drop(commands);
             if tokio::time::timeout(SHUTDOWN_WAIT, task).await.is_err() {
@@ -354,7 +387,7 @@ impl Meetings {
     }
 
     pub async fn probe(&self, params: MeetingProbeParams) -> Result<(), MeetingError> {
-        {
+        let newest = {
             let mut state = lock(&self.state);
             let live = state.busy || state.running.is_some();
             let same = state.probe.as_ref().is_some_and(|p| {
@@ -368,14 +401,21 @@ impl Meetings {
                 *lock(&probe.until) = Instant::now() + PROBE_LEASE;
                 return Ok(());
             }
+            state.probes += 1;
             if let Some(probe) = state.probe.take() {
                 probe.task.abort();
             }
             if !params.on || live {
                 return Ok(());
             }
-        }
+            state.probes
+        };
         let (mut client, mut me) = self.open(&params.output, &params.input).await?;
+        // A later call or a meeting may have come while the devices were opening.
+        let mut state = lock(&self.state);
+        if state.probes != newest || state.busy || state.running.is_some() {
+            return Ok(());
+        }
         let until = Arc::new(Mutex::new(Instant::now() + PROBE_LEASE));
         let (hub, lease) = (Arc::clone(&self.hub), Arc::clone(&until));
         let task = tokio::spawn(async move {
@@ -391,19 +431,13 @@ impl Meetings {
                 }));
             }
         });
-        let probe = Probe {
+        // The newest call took the old probe, so there is none to stop.
+        state.probe = Some(Probe {
             output: params.output,
             input: params.input,
             until,
             task: task.abort_handle(),
-        };
-        // A meeting may have started while the devices were opening.
-        let mut state = lock(&self.state);
-        if state.busy || state.running.is_some() {
-            probe.task.abort();
-        } else if let Some(old) = state.probe.replace(probe) {
-            old.task.abort();
-        }
+        });
         Ok(())
     }
 }
@@ -414,3 +448,6 @@ fn loudness(samples: &[f32]) -> f32 {
     }
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
 }
+
+#[cfg(test)]
+mod tests;
