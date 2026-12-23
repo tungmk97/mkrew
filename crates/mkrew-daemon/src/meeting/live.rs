@@ -82,6 +82,8 @@ struct Live<S> {
     next_seq: u32,
     rev: u64,
     unsaved: BTreeMap<u32, Segment>,
+    /// While stopping: the save after the last stream ended was made.
+    saved_at_end: bool,
     shown: Option<LiveMeeting>,
     opened: UnboundedSender<Opened>,
     streams: UnboundedSender<(u32, Output)>,
@@ -176,6 +178,7 @@ impl<S: Sink> Live<S> {
             next_seq: 0,
             rev: 0,
             unsaved: BTreeMap::new(),
+            saved_at_end: false,
             shown: None,
             opened,
             streams,
@@ -475,7 +478,7 @@ impl<S: Sink> Live<S> {
                     self.lane(source).retry_wait = RETRY_FIRST;
                 }
                 if first {
-                    self.answered(source, current, began, !reply.tokens.is_empty());
+                    self.answered(source, began);
                 }
                 self.text(id, source, current, &reply.tokens);
             }
@@ -521,15 +524,15 @@ impl<S: Sink> Live<S> {
     }
 
     /// A stream's first reply, before its text: only now is it known to work, so only now are
-    /// the rows written that stand before its text.
-    fn answered(&mut self, source: MeetingSource, current: bool, began: i64, words: bool) {
+    /// the rows written that stand before its text. A replaced stream writes them too: it may
+    /// be the one that transcribes the audio after the gap.
+    fn answered(&mut self, source: MeetingSource, began: i64) {
         let lane = self.lane(source);
         let spoke = lane.known_ms > i64::MIN;
-        if current && let Some((start_ms, end_ms)) = lane.backlog.take_gap() {
+        if let Some((start_ms, end_ms)) = lane.backlog.take_gap() {
             self.mark(source, SegmentKind::Gap, start_ms, end_ms);
         }
-        // A stream that was replaced before it answered numbers its speakers anew too.
-        if source == MeetingSource::Client && spoke && (current || words) {
+        if source == MeetingSource::Client && spoke {
             self.mark(source, SegmentKind::SpeakersReset, began, began);
         }
     }
@@ -633,6 +636,10 @@ impl<S: Sink> Live<S> {
 
     /// The answer to `Stop`, once nothing is left to wait for or the time is up.
     fn finish(&mut self, deadline: Instant, now: Instant) -> Option<bool> {
+        // The last text is saved at once; after a failure the tick tries again.
+        if self.feeds.is_empty() && !std::mem::replace(&mut self.saved_at_end, true) {
+            self.save();
+        }
         if now < deadline && !(self.feeds.is_empty() && self.unsaved.is_empty()) {
             return None;
         }

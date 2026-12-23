@@ -765,25 +765,74 @@ async fn a_chosen_device_that_is_still_opening_is_not_lost() {
 }
 
 #[tokio::test]
-async fn stopping_waits_until_the_last_text_is_saved() {
-    // The sink fails once, or for good.
-    for (failures, saved) in [(1, true), (usize::MAX, false)] {
+async fn stopping_saves_at_once_and_retries_on_the_tick() {
+    // The sink works, fails once, or fails for good.
+    for failures in [0, 1, usize::MAX] {
         let mut meeting = stepped();
         meeting.log.1.store(failures, SeqCst);
         meeting.hear(100, 0.5);
         meeting.reply(1, ONE);
         meeting.live.end_audio(meeting.started);
+        let (now, deadline) = (meeting.started, meeting.started + STOP_WAIT);
         meeting.live.output(1, Output::Finished);
-        let deadline = meeting.started + STOP_WAIT;
-        // The stream is done, but its text is not saved: stopping waits for the next try.
-        assert!(!meeting.live.save());
-        assert_eq!(meeting.live.finish(deadline, meeting.started), None);
-        assert_eq!(meeting.live.save(), saved);
-        let early = meeting.live.finish(deadline, meeting.started);
-        assert_eq!(early, saved.then_some(true));
-        if !saved {
+        let first = meeting.live.finish(deadline, now);
+        assert_eq!(first, (failures == 0).then_some(true), "{failures}");
+        if failures == 0 {
+            continue;
+        }
+        // No second try before the tick.
+        assert_eq!(meeting.live.finish(deadline, now), None);
+        meeting.live.save();
+        let next = meeting.live.finish(deadline, now);
+        assert_eq!(next, (failures == 1).then_some(true));
+        if next.is_none() {
             assert_eq!(meeting.live.finish(deadline, deadline), Some(false));
         }
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_stream_writes_the_marks_at_its_first_reply() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.reply(1, ONE);
+    // Five minutes and more without a provider.
+    for n in 2..=3_011 {
+        meeting.hear(n * 100, 0.5);
+    }
+    meeting.lose(1, (1..3_011).map(|n| block(n * 100, 1)).collect());
+    meeting.retry_now();
+    meeting.hear(301_200, 0.5);
+    // The settings change while the second stream connects, so it is replaced at `Open`.
+    meeting.live.set(MeetingSetParams {
+        translate: Some(false),
+        ..Default::default()
+    });
+    meeting.live.output(2, Output::Open);
+    assert_eq!(meeting.current(), None);
+    meeting.reply(2, "{}");
+    meeting.reply(2, TWO);
+    assert_eq!(
+        words(&meeting.rows()),
+        [
+            (SegmentKind::Speech, "One"),
+            (SegmentKind::Gap, ""),
+            (SegmentKind::SpeakersReset, ""),
+            (SegmentKind::Speech, "Two"),
+        ]
+    );
+    meeting.hear(301_300, 0.5);
+    meeting.live.output(3, Output::Failed("no".into()));
+    meeting.hear(301_400, 0.5);
+    meeting.live.end_audio(meeting.started);
+    let rows = meeting.rows();
+    let two = rows.iter().find(|s| s.text == "Two").unwrap();
+    let gaps = rows.iter().filter(|s| s.kind == SegmentKind::Gap);
+    for gap in gaps {
+        assert!(
+            gap.end_ms <= two.start_ms || gap.start_ms >= two.end_ms,
+            "{gap:?} {two:?}"
+        );
     }
 }
 
