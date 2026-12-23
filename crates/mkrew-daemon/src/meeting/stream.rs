@@ -2,8 +2,11 @@
 //! (https://docs.soniox.com/stt/rt/stream-reconnect).
 
 use std::collections::VecDeque;
+use std::io;
+use std::net::SocketAddr;
 use std::time::Duration;
 
+use futures_util::stream::FuturesUnordered;
 use futures_util::{Sink, SinkExt, StreamExt};
 use mkrew_core::meeting::Reply;
 use mkrew_protocol::Secret;
@@ -12,9 +15,11 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, channel};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::UrlError;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, client_async_tls_with_config};
 
 use super::audio::{BLOCK_MS, Block};
 
@@ -445,8 +450,11 @@ async fn open(url: &str, key: &Secret) -> Result<Socket, End> {
         .map_err(|_| End::Failed("The API key has characters a key cannot have.".into()))?;
     bearer.set_sensitive(true);
     request.headers_mut().insert("Authorization", bearer);
-    // `true` turns Nagle's algorithm off, so small audio blocks leave at once.
-    match timeout(PING, connect_async_with_config(request, None, true)).await {
+    let connect = async {
+        let tcp = dial(&request).await?;
+        client_async_tls_with_config(request, tcp, None, None).await
+    };
+    match timeout(PING, connect).await {
         Ok(Ok((socket, _))) => Ok(socket),
         Ok(Err(WsError::Http(r))) if matches!(r.status().as_u16(), 401 | 403) => {
             Err(End::Failed("Soniox refused the API key.".into()))
@@ -454,6 +462,66 @@ async fn open(url: &str, key: &Secret) -> Result<Socket, End> {
         Ok(Err(e)) => Err(End::Dropped(describe(&e))),
         Err(_) => Err(End::Dropped(NO_ANSWER.into())),
     }
+}
+
+/// How long one address has before the next one is tried beside it (RFC 8305).
+const STAGGER: Duration = Duration::from_millis(250);
+
+/// The order to try the addresses in: the families take turns, the first address's family first.
+fn alternate(addresses: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut addresses = addresses.peekable();
+    let v6 = addresses.peek().is_some_and(SocketAddr::is_ipv6);
+    let (first, second): (Vec<_>, Vec<_>) = addresses.partition(|a| a.is_ipv6() == v6);
+    let mut ordered = Vec::with_capacity(first.len() + second.len());
+    let (mut first, mut second) = (first.into_iter(), second.into_iter());
+    loop {
+        let (a, b) = (first.next(), second.next());
+        if a.is_none() && b.is_none() {
+            return ordered;
+        }
+        ordered.extend(a.into_iter().chain(b));
+    }
+}
+
+/// The first of the addresses that connects. The next one starts `STAGGER` after the one before,
+/// or at once when one fails; the earlier ones keep running and the rest are dropped. A dead
+/// address (an IPv6 route that drops packets) then costs a quarter second, not the whole wait.
+async fn race<A: Copy, T, F: Future<Output = io::Result<T>>>(
+    addresses: &[A],
+    connect: impl Fn(A) -> F,
+) -> io::Result<T> {
+    let mut waiting = addresses.iter().copied();
+    let mut running = FuturesUnordered::new();
+    running.extend(waiting.next().map(&connect));
+    let mut failed = io::Error::other("the speech provider's name has no address");
+    while !running.is_empty() {
+        tokio::select! {
+            Some(result) = running.next() => match result {
+                Ok(connected) => return Ok(connected),
+                Err(e) => {
+                    failed = e;
+                    running.extend(waiting.next().map(&connect));
+                }
+            },
+            _ = tokio::time::sleep(STAGGER), if waiting.len() > 0 => {
+                running.extend(waiting.next().map(&connect));
+            }
+        }
+    }
+    Err(failed)
+}
+
+/// A TCP connection to the host of `request`, with Nagle's algorithm off so that small audio
+/// blocks leave at once.
+async fn dial(request: &Request) -> Result<TcpStream, WsError> {
+    let uri = request.uri();
+    let host = uri.host().ok_or(WsError::Url(UrlError::NoHostName))?;
+    let plain = uri.scheme_str() == Some("ws");
+    let port = uri.port_u16().unwrap_or(if plain { 80 } else { 443 });
+    let addresses = alternate(tokio::net::lookup_host((host, port)).await?);
+    let tcp = race(&addresses, TcpStream::connect).await?;
+    tcp.set_nodelay(true)?;
+    Ok(tcp)
 }
 
 /// The library's text can quote a message, or a URL with its query.

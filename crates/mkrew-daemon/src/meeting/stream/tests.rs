@@ -575,3 +575,51 @@ fn tls_has_a_crypto_provider() {
     #[allow(deprecated)]
     let _ = rustls::ClientConfig::builder();
 }
+
+/// Address 1 never answers, address 2 is refused at once, any other connects.
+async fn dial_fake(address: u8) -> io::Result<u8> {
+    match address {
+        1 => std::future::pending().await,
+        2 => Err(io::Error::other("refused")),
+        other => Ok(other),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_address_does_not_hold_up_the_next() {
+    let began = Instant::now();
+    // The outer limit is what a sequential connect would run into.
+    let got = timeout(PING, race(&[1, 3], dial_fake)).await;
+    assert_eq!(got.unwrap().unwrap(), 3);
+    assert_eq!(began.elapsed(), STAGGER);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_address_is_not_waited_for() {
+    let began = Instant::now();
+    assert_eq!(race(&[2, 3], dial_fake).await.unwrap(), 3);
+    assert_eq!(began.elapsed(), Duration::ZERO);
+    // An earlier one that is still running keeps its turn.
+    let got = timeout(PING, race(&[1, 2, 3], dial_fake)).await;
+    assert_eq!(got.unwrap().unwrap(), 3);
+    assert_eq!(began.elapsed(), STAGGER);
+}
+
+#[tokio::test]
+async fn the_last_error_stands_when_no_address_connects() {
+    let refuse = |n: u8| async move { Err::<u8, _>(io::Error::other(format!("no {n}"))) };
+    assert_eq!(race(&[1, 2], refuse).await.unwrap_err().to_string(), "no 2");
+    assert!(race(&[], refuse).await.is_err());
+}
+
+#[test]
+fn the_address_families_take_turns() {
+    let order = |addresses: &[&str]| -> Vec<String> {
+        let parsed = addresses.iter().map(|a| a.parse::<SocketAddr>().unwrap());
+        alternate(parsed).iter().map(|a| a.to_string()).collect()
+    };
+    let (a, b, c, d) = ("[::1]:1", "[::2]:1", "1.0.0.3:1", "1.0.0.4:1");
+    assert_eq!(order(&[a, b, c, d]), [a, c, b, d]);
+    assert_eq!(order(&[c, a, b]), [c, a, b]);
+    assert_eq!(order(&[c, d, a]), [c, a, d]);
+}
