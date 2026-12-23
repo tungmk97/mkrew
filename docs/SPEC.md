@@ -431,6 +431,7 @@ icon = "π"
 command = "omp"
 prompt_mode = "type"
 resume = "omp --resume {session_id}"   # {session_id} reported by the Mkrew extension
+fork = "omp --fork {session_id}"   # `/fork pane|tab` (ADR 0131); this is omp's default, "" = off
 oneshot = "omp -p --no-session"  # one-shot text; prompt on stdin
 # tsp = true                      # native surface (ADR 0107): on by default for omp_jsonl profiles; false = omp draws as text
 [state]
@@ -610,6 +611,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.transcript` | `session_id`, `offset` (0 on the first read) | `found`, `format` (the profile's `[usage] format` as written, `""` without `[usage]`), `start`, `len`, `data` (base64): one window (at most `READ_WINDOW`) of the agent's transcript file. From `offset` while the file still reaches it, else from 0; from 0 the last window. `found: false` with empty `data` when there is no profile `[usage]`, native id or file. omp only: `recap` (`{text, at}`, `at` in Unix seconds), the newest row of `session_recaps` in omp's `history.db` for the session (ADR 0105); absent for the other agents and when omp wrote none |
 | `session.resume` | `session_id`, `tab_id?` | `SessionSpawnResult` — relaunches an exited agent session into its conversation with the profile's `resume` command, as a new session (same title, color, pin, plan, size; a task's session stays the task's, in its worktree); placed where the old pane still is, else into `tab_id` when that tab is empty (the client places it otherwise). `invalid_state` while the session is live, for a shell, without `native_session_id` or `resume`, in an archived workspace, or while a live session has the same `native_session_id` or task (ADR 0055) |
 | `session.relaunch` | `session_id`, `tsp` | `SessionSpawnResult` — stops a live agent session and resumes its conversation like `session.resume`, in the same pane, with TSP on (`tsp: true`) or off (omp's own terminal UI); the pane keeps the choice as `"tsp"` on its layout leaf, which every later resume of that pane follows (ADR 0121). `invalid_state` for a shell, an exited session, while the agent is `working`, or when the session could not resume; `timeout` when it does not stop within 10 s |
+| `session.fork` | `session_id`, `native_session_id?` (default: the last one reported), `place` (`pane`/`tab`) | `SessionSpawnResult` — runs the profile's `fork` command as a new session in the source's folder (a task's worktree too, but never as part of the task); the source keeps running. `pane` splits the source's pane, the copy on the right with the same `chat`/`tsp`; `tab`, or a source no tab shows, makes a tab after the source's. Sends `tab.updated`, then `session.forked` (ADR 0131). `invalid_state` for a shell, without a native id or `fork`, or in an archived workspace |
 | `session.link_plan` | `session_id`, `path?` (a `.md` file, absolute or project-relative; `null` unlinks) | the Session (also `session.updated`) — live sessions only (`invalid_state`/`not_found` otherwise); `invalid_request` when the file is not `.md`, missing, a folder, over 2 MiB or not UTF-8; the daemon then watches that one file (ADR 0039) |
 | `session.plan` | `project_id` | `[{session_id, name, done, total, items[], error?}]` of the project's live sessions with a plan (the last announced checklist, for a client that connects later) |
 | `tsp.snapshot` | `session_id` | `{state, surfaces, blobs, reason?}` (ADR 0107): `state` is the session's `tsp`; `surfaces` = `[{id, mode, role?, title?, read_only, seq, root}]` (`mode` `inline` or `screen`, `seq` the last applied frame of omp, `root` the node tree `{id, k, p?, c?}`; at most 3 surfaces); `blobs` = `[{id, mime, data}]` (`data` base64) of the images an `image` node still names, at most 4 MiB; `reason?` is why the session fell back, for the toast. A session that is not TSP, or has no open surface, answers its `state` with empty lists; a session that is not live is answered as `session.attach` answers it. A reply that would pass the 16 MiB frame limit is sent without its blobs (an image then draws its alt text); if it is still too large the call fails with `internal` ("snapshot too large") and the connection stays open |
@@ -683,6 +685,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `conflict.detected` | two sessions edited the same file within 60 s (M5): `project_id`, `path`, `session_ids`, `task_ids` |
 | `doc.changed` | a watched md file changed (`project_id`, `file_path`, new `hash`, `null` = deleted); its comments are re-anchored right after (`comment.updated`) |
 | `comment.updated` | comment created/replied/state changed (incl. agent replies via CLI) |
+| `session.forked` | a `session.fork` placed its session (`session_id`, `project_id`); the UI focuses that pane |
 | `notification.clicked` | user clicked an OS notification on Linux (UI focuses that pane; Windows uses a `mkrew://` link, §8) |
 | `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing) |
 | `ai.generated` | answer to an `ai.generate` (`generation_id`, `project_id?` = the request's, `text?` trimmed and, except for `ask`, unfenced, `error?`) |
@@ -853,6 +856,7 @@ mk task undo <task-id> [--yes]         # prints files + diff since the checkpoin
 mk session list [--project P]
 mk session history <session-id>        # prints the session's raw output log (also exited ones)
 mk session resume <session-id>         # relaunches an exited agent session's conversation; prints the new id
+mk session fork [<session-id>] [--tab] [--native-id ID]   # copies its conversation into a pane beside it (or a tab); default: this pane's session; prints the new id
 mk session spawn <project> --agent <profile>   # prints the new session id
 mk attach <session-id>                 # raw-mode attach; detach with Ctrl+]
 mk web [--listen ADDR] [--host NAME] [--new-token]  # phone page over the tailnet (ADR 0052); --new-token also drops push subscriptions (ADR 0067)

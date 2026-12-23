@@ -1479,6 +1479,11 @@ impl Shell {
                 if let Event::NotificationClicked(clicked) = event {
                     self.notification_clicked(clicked.session_id, clicked.project_id, window, cx);
                 }
+                // Placed by the daemon, so its tab came just before; the sidebar may not list
+                // the session yet.
+                if let Event::SessionForked(forked) = event {
+                    self.open_session_of(forked.project_id, forked.session_id, window, cx);
+                }
                 if matches!(event, Event::DocChanged(_) | Event::CommentUpdated(_)) {
                     self.doc_event(event, window, cx);
                 }

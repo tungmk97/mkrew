@@ -21,6 +21,18 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-23 omp /fork pane and /fork tab (branch feat/fork-pane, ADR 0131)
+
+First: install the new build, restart the daemon, run `mk integration install omp`, reopen the omp panes.
+
+- [ ] **Pane:** in an omp pane with a finished turn, `/fork pane` opens a copy on the right with the whole conversation and the keyboard; the source goes on.
+- [ ] **Tab:** `/fork tab` and `/fork window` open the copy in a tab right after this one.
+- [ ] **Both ways to type it:** from Mkrew's composer and in omp's own terminal UI (`Ctrl+Alt+T`).
+- [ ] **While omp answers:** the source is not interrupted; the copy may lack the unfinished reply.
+- [ ] **Nothing saved yet:** in a new omp without a turn, `/fork pane` only shows "Nothing to fork yet".
+- [ ] **Bare `/fork`** still forks in place.
+- [ ] **Detached window:** `/fork pane` there splits that window's tab and keeps the keyboard in it.
+
 ### To verify - 2026-12-23 input lock and UI log (branch fix/ui-input-lock)
 
 Written without a build or tests, at the user's request.

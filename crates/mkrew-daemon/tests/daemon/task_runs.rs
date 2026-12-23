@@ -925,6 +925,127 @@ fn an_omp_pane_relaunches_with_tsp_off_and_back_on_in_the_same_pane() {
     client.stop();
 }
 
+/// ADR 0131: `session.fork` runs a copy of a live agent's conversation beside its pane or in a
+/// tab after its own, and the source keeps running. Refused without an id or a `fork` command.
+#[test]
+fn a_live_agent_session_forks_into_a_pane_and_a_tab() {
+    let env = Env::new();
+    let fake = built_bin("mkrew-fakeagent");
+    let profile = |name: &str, steps: &str, fork: bool| {
+        let scenario = env.dir.path().join(format!("{name}.toml"));
+        std::fs::write(&scenario, steps).unwrap();
+        env.write_fake_profile_as(name, &format!("['--scenario', '{}']", scenario.display()));
+        if fork {
+            let path = env.dir.path().join(format!("config/agents/{name}.toml"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            // `--resume` only prints the id it was given.
+            let fork = format!(
+                "fork = '\"{}\" --resume {{session_id}} --scenario \"{}\"'\n",
+                fake.display(),
+                scenario.display()
+            );
+            std::fs::write(&path, text.replace("[state]", &format!("{fork}\n[state]"))).unwrap();
+        }
+    };
+    let reports = "[[step]]\naction = \"hook\"\nevent = \"busy\"\nsession_id = \"native-7\"\n\
+                   [[step]]\naction = \"ask\"\n";
+    profile("forks", reports, true);
+    profile("plain", reports, false);
+    profile("silent", "[[step]]\naction = \"ask\"\n", true);
+    let fork = |session_id: Ulid, native: Option<&str>, place: ForkPlace| {
+        Request::SessionFork(SessionForkParams {
+            session_id,
+            native_session_id: native.map(Into::into),
+            place,
+        })
+    };
+    let leaf = |id: Ulid| json!({"session": id.to_string()});
+    let wait_screen = |client: &mut Client, id: Ulid, text: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let attached: SessionAttachResult = client.attach(id).into_result().unwrap();
+            if screen_text(&attached.snapshot).contains(text) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{text:?} never showed");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let source: SessionSpawnResult = client.spawn(&project, "forks").into_result().unwrap();
+    let source = source.session_id;
+    let tab: TerminalTab = client
+        .call(create_tab(&project, "agents"))
+        .into_result()
+        .unwrap();
+    client
+        .call(Request::TabSetLayout(TabSetLayoutParams {
+            tab_id: tab.id,
+            layout: leaf(source),
+        }))
+        .into_result::<()>()
+        .unwrap();
+    let last: TerminalTab = client
+        .call(create_tab(&project, "last"))
+        .into_result()
+        .unwrap();
+    client.wait_state(source, SessionState::NeedsInput);
+
+    // Beside the source, with the id it reported.
+    let first: SessionSpawnResult = client
+        .call(fork(source, None, ForkPlace::Pane))
+        .into_result()
+        .unwrap();
+    let first = first.session_id;
+    client.wait_event(&Event::SessionForked(SessionForkedEvent {
+        session_id: first,
+        project_id: project.id,
+    }));
+    assert_eq!(
+        list_tabs(&mut client, &project)[0].layout,
+        pair(source, first)
+    );
+    wait_screen(&mut client, first, "Resumed: native-7");
+
+    // Again from inside a split: only the source's own pane is split. The given id wins.
+    let second: SessionSpawnResult = client
+        .call(fork(source, Some("native-8"), ForkPlace::Pane))
+        .into_result()
+        .unwrap();
+    let second = second.session_id;
+    let mut nested = pair(source, first);
+    nested["children"][0] = pair(source, second);
+    assert_eq!(list_tabs(&mut client, &project)[0].layout, nested);
+    wait_screen(&mut client, second, "Resumed: native-8");
+
+    // In a tab between the source's and the next one.
+    let third: SessionSpawnResult = client
+        .call(fork(source, None, ForkPlace::Tab))
+        .into_result()
+        .unwrap();
+    let tabs = list_tabs(&mut client, &project);
+    assert_eq!(tabs.len(), 3);
+    assert_eq!((tabs[0].id, tabs[2].id), (tab.id, last.id));
+    assert_eq!(tabs[0].layout, nested, "the source's tab is untouched");
+    assert_eq!(tabs[1].layout, leaf(third.session_id));
+    assert_eq!(client.session(source).state, SessionState::NeedsInput);
+
+    // Nothing starts and no tab changes when it cannot fork.
+    for (name, why) in [("silent", "no native id"), ("plain", "no `fork` command")] {
+        let refused: SessionSpawnResult = client.spawn(&project, name).into_result().unwrap();
+        client.wait_state(refused.session_id, SessionState::NeedsInput);
+        assert_eq!(
+            error_code(client.call(fork(refused.session_id, None, ForkPlace::Tab))),
+            ErrorCode::InvalidState,
+            "{why}"
+        );
+    }
+    assert_eq!(list_tabs(&mut client, &project).len(), 3);
+    client.stop();
+}
+
 /// ADR 0033: a session that exits while the daemon runs leaves its tab (shell or agent
 /// alike, the sibling takes its place). What a daemon stop cuts off is cleared at the next
 /// start instead (ADR 0093, `restart_clears_the_panes_it_cannot_bring_back`).

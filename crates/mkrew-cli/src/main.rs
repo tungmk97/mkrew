@@ -157,6 +157,17 @@ enum SessionCommand {
     History { session_id: Ulid },
     /// Relaunch an exited agent session into its conversation; prints the new session id.
     Resume { session_id: Ulid },
+    /// Copy an agent session's conversation into a new pane beside it; prints the new session id.
+    Fork {
+        /// The session to copy; the one this command runs in by default.
+        session_id: Option<Ulid>,
+        /// Open the copy in a new tab instead.
+        #[arg(long)]
+        tab: bool,
+        /// The agent's own id of the conversation (default: the last one it reported).
+        #[arg(long)]
+        native_id: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -394,6 +405,18 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 SessionCommand::History { session_id } => session::history(&mut client, session_id),
                 SessionCommand::Resume { session_id } => session::resume(&mut client, session_id),
+                SessionCommand::Fork {
+                    session_id,
+                    tab,
+                    native_id,
+                } => {
+                    let place = if tab {
+                        mkrew_protocol::ForkPlace::Tab
+                    } else {
+                        mkrew_protocol::ForkPlace::Pane
+                    };
+                    session::fork(&mut client, session_id, native_id, place)
+                }
             }
             .map(|()| ExitCode::SUCCESS)
         }
