@@ -99,25 +99,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let request = Request::ScheduleRuns(ScheduleRunsParams {
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let call = connection.call::<Vec<ScheduleRun>>(Request::ScheduleRuns(ScheduleRunsParams {
             id,
             limit: RUNS_SHOWN,
-        });
-        self.schedule_request(
-            request,
-            "Cannot read the runs",
-            move |shell, runs: Vec<ScheduleRun>, cx| {
+        }));
+        cx.spawn_in(window, async move |this, cx| {
+            let runs = call.await.map_err(|error| format!("{error:#}"));
+            let _ = Shell::answer(&this, cx, |shell, _, cx| {
                 // Another row may have been expanded meanwhile.
                 if let Some(view) = shell.schedules.get_mut(&project_id)
                     && view.expanded == Some(id)
                 {
-                    view.runs = runs;
+                    view.runs = Some(runs);
                     cx.notify();
                 }
-            },
-            window,
-            cx,
-        );
+            });
+        })
+        .detach();
     }
 
     /// Sends a `schedule.*` request; an error is a toast, `done` gets the reply. Changes come
@@ -256,6 +257,19 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let view = self.schedules.get(&project_id);
+        // Some paths bring the tab on screen without a refresh (and `schedule.changed` drops a
+        // hidden tab's data), so a shown tab with no entry asks here. `refresh_schedules` inserts
+        // the entry before it sends, so this cannot loop.
+        if view.is_none() && self.connection.is_some() {
+            let this = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |shell, cx| {
+                    if !shell.schedules.contains_key(&project_id) {
+                        shell.refresh_schedules(project_id, window, cx);
+                    }
+                });
+            });
+        }
         let body = match view.and_then(|view| view.list.as_ref()) {
             None => message(theme, None, "Loading schedules…".into(), None).into_any_element(),
             Some(Err(error)) => message(
@@ -288,7 +302,7 @@ impl Shell {
                         let row = self.schedule_row(project_id, s, menu_open, now, theme, cx);
                         let runs = view
                             .filter(|view| view.expanded == Some(s.id))
-                            .map(|view| self.schedule_runs_block(project_id, s, view, theme, cx));
+                            .map(|view| self.schedule_runs_block(project_id, view, theme, cx));
                         div().flex_none().child(row).children(runs)
                     }))
                     .into_any_element()
@@ -401,11 +415,10 @@ impl Shell {
             }))
     }
 
-    /// The newest runs of the expanded schedule `s`.
+    /// The newest runs of the expanded schedule.
     fn schedule_runs_block(
         &self,
         project_id: Ulid,
-        s: &Schedule,
         view: &SchedulesView,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
@@ -417,15 +430,18 @@ impl Shell {
             .pl(px(space::XL))
             .pr(px(space::M))
             .pb(px(space::S));
-        if view.runs.is_empty() {
-            let note = if s.last_run.is_none() {
-                "No runs yet."
-            } else {
-                "Loading runs…"
-            };
-            return block.child(meta_line(theme, note.into()));
-        }
-        block.children(view.runs.iter().map(|run| {
+        let runs = match &view.runs {
+            None => return block.child(meta_line(theme, "Loading runs…".into())),
+            Some(Err(error)) => {
+                let text = format!("Cannot read the runs: {error}");
+                return block.child(meta_line(theme, text.into()));
+            }
+            Some(Ok(runs)) if runs.is_empty() => {
+                return block.child(meta_line(theme, "No runs yet.".into()));
+            }
+            Some(Ok(runs)) => runs,
+        };
+        block.children(runs.iter().map(|run| {
             let at = chrono::Local
                 .timestamp_millis_opt(run.at)
                 .single()
@@ -465,7 +481,7 @@ impl Shell {
                 .children(run.error.clone().map(|error| {
                     div()
                         .text_size(font_size::META)
-                        .text_color(rgb(theme.text_subtle))
+                        .text_color(rgb(theme.text_dim))
                         .child(error)
                 }))
         }))

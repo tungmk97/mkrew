@@ -8,8 +8,8 @@ pub struct SchedulesView {
     /// `None` = loading.
     pub list: Option<Result<Vec<Schedule>, String>>,
     pub expanded: Option<Ulid>,
-    /// Runs of the expanded schedule, newest first.
-    pub runs: Vec<ScheduleRun>,
+    /// Runs of the expanded schedule, newest first; `None` = loading.
+    pub runs: Option<Result<Vec<ScheduleRun>, String>>,
 }
 
 impl SchedulesView {
@@ -18,7 +18,7 @@ impl SchedulesView {
             project_id,
             list: None,
             expanded: None,
-            runs: Vec::new(),
+            runs: None,
         }
     }
 
@@ -29,14 +29,14 @@ impl SchedulesView {
         };
         if gone {
             self.expanded = None;
-            self.runs.clear();
+            self.runs = None;
         }
         self.list = Some(list);
     }
 
     /// Expands `id` (closing another) or collapses it; `true` = now expanded (fetch its runs).
     pub fn toggle_expanded(&mut self, id: Ulid) -> bool {
-        self.runs.clear();
+        self.runs = None;
         self.expanded = (self.expanded != Some(id)).then_some(id);
         self.expanded.is_some()
     }

@@ -43,7 +43,7 @@ pub struct FeatureSettings {
     /// Turn snapshots and the agent pane's "Turns…" dialog (SPEC §20C.1–§20C.2).
     pub turns: bool,
     /// The right panel's Session tab (session cards and thread). Off for now: the panel
-    /// shows `Files │ Git` and a saved `right_panel = "session"` opens on Files.
+    /// shows `Files │ Git │ Schedules` and a saved `right_panel = "session"` opens on Files.
     pub session: bool,
     /// The pane's Share button (its menu: Follow in Zed). Off: the code stays, nothing draws it;
     /// Follow in Zed stays in the tab menu and the palette.
