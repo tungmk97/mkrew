@@ -455,6 +455,22 @@ pub fn wanted_reads(
     wanted
 }
 
+/// What becomes of the read of `key`: `Some(false)` polled while wanted; `Some(true)` parked
+/// (no polling, its page kept) while only a Chat pane off screen (`chat_kept`) has it and no
+/// other key of its session is wanted, so the pane comes back with its page and scroll; `None`
+/// dropped.
+pub fn read_parked(
+    key: &(Ulid, String),
+    wanted: &[(Ulid, String)],
+    chat_kept: bool,
+) -> Option<bool> {
+    if wanted.contains(key) {
+        Some(false)
+    } else {
+        (chat_kept && !wanted.iter().any(|(session, _)| *session == key.0)).then_some(true)
+    }
+}
+
 /// The scroll offset after moving `delta` px down (negative: up): gpui offsets are 0 at the top
 /// and `-max_y` at the end.
 pub fn scrolled(offset_y: f32, max_y: f32, delta: f32) -> f32 {
@@ -969,6 +985,17 @@ mod tests {
             wanted_reads(None, vec![key(b, "n2"), key(b, "n3")]),
             [key(b, "n2")]
         );
+    }
+
+    #[test]
+    fn a_chat_pane_off_screen_parks_its_read_until_another_conversation_is_wanted() {
+        let [a, b] = [Ulid::new(), Ulid::new()];
+        let key = |id, native: &str| (id, native.to_owned());
+        let wanted = [key(a, "n1")];
+        assert_eq!(read_parked(&key(a, "n1"), &wanted, false), Some(false));
+        assert_eq!(read_parked(&key(b, "n2"), &wanted, true), Some(true));
+        assert_eq!(read_parked(&key(b, "n2"), &wanted, false), None);
+        assert_eq!(read_parked(&key(a, "old"), &wanted, true), None);
     }
 
     fn labels(turn: &ChatTurn<'_>) -> Vec<String> {

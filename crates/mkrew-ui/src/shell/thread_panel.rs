@@ -17,6 +17,9 @@ pub(crate) struct ThreadRead {
     _poll: gpui::Task<()>,
     /// Built off the UI thread on each change; `None` until a read found turns.
     pub(crate) page: Option<Rc<thread_view::Page>>,
+    /// Only a Chat pane off screen wants it: the poll waits (no read) and the page stays, so
+    /// the pane comes back on screen with its page and scroll, then reads on from where it was.
+    parked: bool,
     /// omp's newest recap of the session, as the last `session.transcript` reply said (ADR
     /// 0105); `None` for the other agents.
     pub(crate) recap: Option<mkrew_protocol::Recap>,
@@ -56,7 +59,12 @@ impl Shell {
         // The panels first: a session shown in both keeps the panel's key.
         let keys = chat::wanted_reads(None, panels.iter().cloned().chain(chats).collect());
         let before = self.reads.len();
-        self.reads.retain(|_, read| keys.contains(&read.key));
+        let kept_chats = &self.chats;
+        self.reads.retain(|id, read| {
+            let parked = chat::read_parked(&read.key, &keys, kept_chats.contains_key(id));
+            read.parked = parked == Some(true);
+            parked.is_some()
+        });
         let mut changed = self.reads.len() != before;
         for key in keys {
             if !self.reads.contains_key(&key.0) {
@@ -67,6 +75,7 @@ impl Shell {
                         key,
                         _poll: poll,
                         page: None,
+                        parked: false,
                         recap: None,
                     },
                 );
@@ -129,8 +138,17 @@ impl Shell {
             let mut file: Option<ThreadFile> = None;
             loop {
                 let offset = file.as_ref().map_or(0, ThreadFile::offset);
-                let connection = this.update(cx, |shell, _| shell.connection.clone());
-                let Ok(connection) = connection else { return };
+                let state = this.update(cx, |shell, _| {
+                    let parked = shell.reads.get(&key.0).is_some_and(|read| read.parked);
+                    (shell.connection.clone(), parked)
+                });
+                let Ok((connection, parked)) = state else {
+                    return;
+                };
+                if parked {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    continue;
+                }
                 let read = match connection {
                     Some(connection) => Some(
                         connection

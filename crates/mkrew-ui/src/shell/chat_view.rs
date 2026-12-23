@@ -196,15 +196,18 @@ impl Shell {
             .collect()
     }
 
-    /// Keeps the Chat state of the panes on screen, drops the rest, and shows each Chat
-    /// pane's composer (a Chat pane always has it). A pane that starts on a session whose
-    /// shared read has a page already gets no first page: it starts at the end. Status tick.
-    /// Returns whether anything a pane draws changed (a new state or a newly shown composer),
-    /// so the caller redraws at once.
+    /// Keeps the Chat state of the panes on screen and of the Chat panes off screen (another
+    /// tab or a file tab in front: back on screen they show where they were scrolled to), drops
+    /// the rest, and shows each Chat pane's composer (a Chat pane always has it). A pane that
+    /// starts on a session whose shared read has a page already gets no first page: it starts
+    /// at the end. Status tick. Returns whether anything a pane draws changed (a new state or a
+    /// newly shown composer), so the caller redraws at once.
     pub(crate) fn sync_chats(&mut self, panes: &[(Ulid, Option<String>)]) -> bool {
         let before = self.chats.len();
-        self.chats
-            .retain(|id, _| panes.iter().any(|(pane, _)| pane == id));
+        let kept: Vec<Ulid> = (self.chats.keys().copied())
+            .filter(|id| panes.iter().any(|(pane, _)| pane == id) || self.has_chat_pane(*id))
+            .collect();
+        self.chats.retain(|id, _| kept.contains(id));
         let mut changed = self.chats.len() != before;
         for (id, _) in panes {
             if !self.chats.contains_key(id) {
