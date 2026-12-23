@@ -1,11 +1,13 @@
 //! Retention (SPEC §8, ADR 0060): the log files of sessions that ended more than
 //! [`attachment::KEEP_MS`] ago and that no tab shows, and older `files_changed`, `hook` and
 //! `edited` events, are deleted. Session rows, turns and `usage` stay (resume, usage totals).
-//! Saved states of database panes that no tab shows are deleted too.
+//! Saved states of database panes that no tab shows are deleted too, and so are all but the
+//! newest [`KEEP_RUNS`] runs of each schedule (ADR 0127).
 
 use std::collections::HashSet;
 use std::path::Path;
 
+use mkrew_core::schedule::KEEP_RUNS;
 use mkrew_store::{Store, StoreError};
 use ulid::Ulid;
 
@@ -21,6 +23,7 @@ pub struct Purged {
     pub events: usize,
     /// `db_pane` rows that no saved layout shows (the pane was closed or its tab deleted).
     pub db_panes: usize,
+    pub schedule_runs: usize,
 }
 
 /// One retention pass at `now_ms`. A file that cannot be deleted is logged and retried next
@@ -42,6 +45,7 @@ pub fn run(store: &Store, sessions_dir: &Path, now_ms: i64) -> Result<Purged, St
     }
     purged.events = store.prune_session_events(before, &PRUNED_EVENT_KINDS)?;
     purged.db_panes = prune_db_panes(store)?;
+    purged.schedule_runs = store.prune_schedule_runs(KEEP_RUNS)?;
     Ok(purged)
 }
 
@@ -218,6 +222,57 @@ mod tests {
                 .db_panes,
             0
         );
+    }
+
+    #[test]
+    fn run_keeps_only_the_newest_runs_of_a_schedule() {
+        use mkrew_protocol::{RunStatus, Schedule, ScheduleRun, When};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let project = store.add_project(dir.path(), None).unwrap();
+        let schedule = store
+            .save_schedule(&Schedule {
+                id: Ulid::new(),
+                project_id: project.id,
+                name: "s".into(),
+                enabled: true,
+                action: Default::default(),
+                agent_profile: None,
+                prompt: "p".into(),
+                command: String::new(),
+                target: Default::default(),
+                worktree: false,
+                when: When::Once(1),
+                grace_min: 60,
+                next_run_at: None,
+                created_at: 1,
+                updated_at: 1,
+                last_run: None,
+            })
+            .unwrap();
+        for at in 0..=KEEP_RUNS as i64 {
+            store
+                .add_schedule_run(&ScheduleRun {
+                    id: Ulid::new(),
+                    schedule_id: schedule.id,
+                    due_at: at,
+                    at,
+                    status: RunStatus::Started,
+                    manual: false,
+                    session_id: None,
+                    task_id: None,
+                    error: None,
+                })
+                .unwrap();
+        }
+
+        let purged = run(&store, &dir.path().join("sessions"), 100 * DAY).unwrap();
+
+        assert_eq!(purged.schedule_runs, 1);
+        let runs = store.schedule_runs(schedule.id, u32::MAX).unwrap();
+        assert_eq!(runs.len(), KEEP_RUNS);
+        assert_eq!(runs.last().unwrap().at, 1, "the oldest run went");
     }
 
     fn test_session(project_id: Ulid) -> Session {

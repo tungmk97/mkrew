@@ -1920,6 +1920,7 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::TaskNotFound(_)
                 | StoreError::CommentNotFound(_)
                 | StoreError::DbConnectionNotFound(_)
+                | StoreError::ScheduleNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
                 StoreError::TaskHasLiveSession(_) => ErrorCode::InvalidState,
                 _ => {
