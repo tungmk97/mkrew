@@ -45,8 +45,8 @@ pub enum ScheduleCommand {
     #[command(group(clap::ArgGroup::new("what").required(true).args(["prompt", "command"])))]
     #[command(group(clap::ArgGroup::new("time_given").required(true).args(["at", "every", "cron"])))]
     Add {
-        /// Workspace id, name or folder.
-        project: String,
+        /// Workspace id, name or folder; default = this session's, else the current folder's.
+        project: Option<String>,
         #[arg(long)]
         name: String,
         #[command(flatten)]
@@ -85,6 +85,10 @@ pub enum ScheduleCommand {
         json: bool,
     },
     /// Change a schedule; `--agent default` uses the workspace's default agent.
+    #[command(group(clap::ArgGroup::new("change").required(true).multiple(true).args([
+        "name", "at", "every", "cron", "prompt", "agent", "task", "worktree", "command", "grace",
+        "enable", "disable",
+    ])))]
     Edit {
         id: Ulid,
         #[arg(long)]
@@ -95,6 +99,13 @@ pub enum ScheduleCommand {
         prompt: Option<String>,
         #[arg(long, conflicts_with = "command")]
         agent: Option<String>,
+        /// Run as a board task.
+        #[arg(long, conflicts_with = "command")]
+        task: bool,
+        /// Give the board task its own worktree.
+        #[arg(long, conflicts_with = "command")]
+        worktree: bool,
+        /// Run this shell command (no longer as a board task).
         #[arg(long)]
         command: Option<String>,
         #[arg(long)]
@@ -135,6 +146,9 @@ pub fn when_from(args: &WhenArgs, now: i64) -> anyhow::Result<Option<When>> {
         }
         None => (9, 0),
     };
+    if args.day.is_some() && every != Every::Weekly {
+        bail!("--day only works with --every weekly");
+    }
     let day = match &args.day {
         Some(d) => schedule::parse_weekday(d).with_context(|| format!("not a weekday: {d}"))?,
         None => Weekday::Mon,
@@ -165,7 +179,7 @@ pub fn run(client: &mut Client, command: ScheduleCommand) -> anyhow::Result<()> 
             disabled,
             json,
         } => {
-            let project_id = current_project(client, Some(project))?.id;
+            let project_id = current_project(client, project)?.id;
             let when = when_from(&when, chrono::Utc::now().timestamp_millis())?
                 .context("give --at, --every or --cron")?;
             add(
@@ -201,6 +215,8 @@ pub fn run(client: &mut Client, command: ScheduleCommand) -> anyhow::Result<()> 
             when,
             prompt,
             agent,
+            task,
+            worktree,
             command,
             grace,
             enable,
@@ -211,6 +227,13 @@ pub fn run(client: &mut Client, command: ScheduleCommand) -> anyhow::Result<()> 
                 (None, Some(_)) => Some(ScheduleAction::Command),
                 (None, None) => None,
             };
+            // A command cannot run as a board task; clap rejects the two flags with it.
+            let to_command = command.is_some();
+            let target = if to_command {
+                Some(ScheduleTarget::Session)
+            } else {
+                task.then_some(ScheduleTarget::Task)
+            };
             edit(
                 client,
                 ScheduleUpdateParams {
@@ -220,8 +243,8 @@ pub fn run(client: &mut Client, command: ScheduleCommand) -> anyhow::Result<()> 
                     agent_profile: agent.map(|a| (a != "default").then_some(a)),
                     prompt,
                     command,
-                    target: None,
-                    worktree: None,
+                    target,
+                    worktree: (to_command || worktree).then_some(worktree),
                     when: when_from(&when, chrono::Utc::now().timestamp_millis())?,
                     grace_min: grace,
                     // clap rejects `--enable` with `--disable`.
@@ -258,7 +281,7 @@ fn list(client: &mut Client, project: Option<String>, json: bool) -> anyhow::Res
     }
     if schedules.is_empty() {
         println!(
-            "no schedules; add one with mk schedule add <project> --name N --at HH:MM --prompt \"...\""
+            "no schedules; add one with mk schedule add [project] --name N --at HH:MM --prompt \"...\""
         );
         return Ok(());
     }
@@ -404,13 +427,39 @@ mod tests {
             ..Default::default()
         };
         assert!(when_from(&at, 0).is_err());
+        assert!(when_from(&every(Every::Daily, None, Some("fri")), 0).is_err());
+    }
+
+    fn parse(args: &[&str]) -> Result<crate::Cli, clap::Error> {
+        crate::Cli::try_parse_from(args)
+    }
+
+    /// `mk schedule add p --name n` followed by `more`.
+    fn with<'a>(more: &[&'a str]) -> Vec<&'a str> {
+        [&["mk", "schedule", "add", "p", "--name", "n"][..], more].concat()
+    }
+
+    #[test]
+    fn add_needs_no_project_and_edit_needs_a_change() {
+        let add = [
+            "mk", "schedule", "add", "--name", "n", "--at", "09:00", "--prompt", "x",
+        ];
+        assert!(parse(&add).is_ok());
+        let id = Ulid::nil().to_string();
+        let edit = |more: &[&str]| {
+            let args = [&["mk", "schedule", "edit", id.as_str()][..], more].concat();
+            parse(&args).is_ok()
+        };
+        assert!(!edit(&[]));
+        assert!(edit(&["--task"]));
+        assert!(edit(&["--worktree"]));
+        assert!(edit(&["--every", "daily"]));
+        assert!(!edit(&["--command", "y", "--task"]));
+        assert!(!edit(&["--command", "y", "--worktree"]));
     }
 
     #[test]
     fn flags_that_exclude_each_other_are_refused() {
-        let parse = |args: &[&str]| crate::Cli::try_parse_from(args);
-        let base = ["mk", "schedule", "add", "p", "--name", "n"];
-        let with = |more: &[&str]| [base.as_slice(), more].concat();
         assert!(
             parse(&with(&[
                 "--at",

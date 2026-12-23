@@ -1121,6 +1121,30 @@ fn schedule_add_list_edit_run_and_rm() {
     assert!(!past.status.success());
     let by_path = env.ok(&["schedule", "list", "--project", repo.to_str().unwrap()]);
     assert!(by_path.contains("no schedules"), "{by_path}");
+
+    // `edit` moves a schedule onto the board and back off it when it becomes a command.
+    let id = env
+        .ok(&[
+            "schedule", "add", "demo", "--name", "board", "--every", "daily", "--prompt", "p",
+        ])
+        .trim()
+        .to_string();
+    let saved = || -> serde_json::Value {
+        serde_json::from_str(&env.ok(&["schedule", "list", "--json"])).unwrap()
+    };
+    env.ok(&["schedule", "edit", &id, "--task", "--worktree"]);
+    let json = saved();
+    assert_eq!(
+        (&json[0]["target"], &json[0]["worktree"]),
+        (&"task".into(), &true.into())
+    );
+    env.ok(&["schedule", "edit", &id, "--command", "echo hi"]);
+    let json = saved();
+    assert_eq!(json[0]["action"], "command");
+    assert_eq!(
+        (&json[0]["target"], &json[0]["worktree"]),
+        (&"session".into(), &false.into())
+    );
 }
 
 /// An agent inside a session lists its project's review comments and answers them: the reply
