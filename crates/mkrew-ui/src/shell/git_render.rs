@@ -213,7 +213,9 @@ impl Shell {
                     .pt(px(space::S))
                     .children(self.git_base_line(project_id, view, status, theme, cx))
                     .children(view.refresh_error.clone().map(|text| {
-                        git_error_line(format!("✕ Refresh failed: {text}"), theme).px(px(space::M))
+                        div()
+                            .px(px(space::M))
+                            .child(error_note(format!("Refresh failed: {text}"), theme))
                     })),
             )
     }
@@ -282,7 +284,7 @@ impl Shell {
                 view.remotes
                     .error
                     .clone()
-                    .map(|text| git_error_line(format!("✕ {text}"), theme)),
+                    .map(|text| error_note(text, theme)),
             )
             .child(line)
     }
@@ -951,12 +953,7 @@ impl Shell {
                 })),
             )
             // Wrapped like the Fetch / Push error: hook output says what to fix.
-            .children(draft.error.clone().map(|error| {
-                div()
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.text))
-                    .child(format!("✕ {error}"))
-            }))
+            .children(draft.error.clone().map(|error| error_note(error, theme)))
             // Counts and buttons on rows of their own: on one row the buttons squeezed the
             // counts into fragments (`0 /` `72` `No…`) at the default panel width.
             .child(
@@ -1007,12 +1004,4 @@ impl Shell {
                     ))),
             )
     }
-}
-
-/// A git error line (Fetch, Push, refresh). Wrapped, not cut: git's errors say what to do.
-fn git_error_line(text: String, theme: &Theme) -> gpui::Div {
-    div()
-        .text_size(font_size::META)
-        .text_color(rgb(theme.text))
-        .child(text)
 }

@@ -612,12 +612,7 @@ pub(crate) fn git_viewed_line(view: &GitView, theme: &Theme) -> Option<gpui::Sta
                     .child(format!("Viewed {viewed}/{listed}")),
             )
             .when(viewed == listed, |el| {
-                el.child(
-                    div()
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.accent))
-                        .child("✓"),
-                )
+                el.child(icon_svg(Icon::Check, theme::ICON_SIZE_SMALL, theme.accent))
             }),
     )
 }

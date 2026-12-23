@@ -759,12 +759,9 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let status = if draft.busy {
-            Some(("…", theme.text_muted, "Saving".to_owned()))
+            Some(meta_line(theme, "Saving…".into()))
         } else {
-            draft
-                .error
-                .clone()
-                .map(|error| ("✕", theme.status_exited, error))
+            draft.error.clone().map(|error| error_note(error, theme))
         };
         div()
             .flex()
@@ -790,13 +787,6 @@ impl Shell {
                     cx.notify();
                 })),
             )
-            .children(status.map(|(icon, color, text)| {
-                div()
-                    .flex()
-                    .gap(px(space::XS))
-                    .text_size(font_size::META)
-                    .child(div().text_color(rgb(color)).child(icon))
-                    .child(div().text_color(rgb(theme.text)).child(text))
-            }))
+            .children(status)
     }
 }
