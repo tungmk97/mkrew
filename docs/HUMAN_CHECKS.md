@@ -34,6 +34,13 @@ Nothing on this branch was compiled, tested or screenshotted (C: was full); the 
 - [ ] **Notifications (Windows and macOS):** the "⏰ <name>" started notification appears and a click opens the pane; a failed run (agent profile deleted) shows a failure notification; `[notify] schedules = false` silences both. On Windows, clicking a failure toast that has no session must not open PowerShell or anything else.
 - [ ] **Busy skip:** a schedule every 5 minutes whose agent stops on a permission question: later runs show `skipped_busy` and no second agent starts.
 
+### To verify - 2026-12-23 optimistic edits (ADR 0129, plan docs/superpowers/plans/2026-12-23-optimistic-edits.md)
+
+- [ ] **At once:** drag a card, a tab, a session and a workspace; pin, rename and color; resolve a comment; switch a schedule. Nothing waits and nothing jumps back.
+- [ ] **Git:** press `s` on several files quickly: each moves to Staged at once and all are staged in the end (`git status`). Commit right after works, or says it is still staging.
+- [ ] **Git failure:** create an empty `.git/index.lock`, stage two files: both go back and the reason shows. Delete the lock file.
+- [ ] **Prompt:** send in the composer, in Chat, in the peek and on a card: the field empties at once and takes the next text; the status line shows "Sending…".
+
 ### To verify - 2026-12-23 calmer look (ADR 0128, plan docs/superpowers/plans/2026-12-23-ui-look-and-feel.md)
 
 Written without a build or tests, at the user's request (drive C: was full).

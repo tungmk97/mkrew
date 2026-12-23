@@ -1,7 +1,7 @@
 # Motion and optimistic UI - Design
 
 - Date: 2026-12-23
-- Status: direction approved in chat (motion level A), waiting for spec review
+- Status: direction approved in chat (motion level A), accepted; part 1 is ADR 0129
 - ADR: the next free number when the plan starts (master has 0128, calmer look; the meetings spec also names 0128 and has to move).
 - Protocol and migration: none.
 - SPEC sections to update with the implementation: §10, §11, §12, §14.
@@ -55,7 +55,8 @@ Rules:
 | Success of an older edit | `confirmed` takes that edit's value; the screen does not change |
 | Failure of the latest edit | The model gets `confirmed` back, the entry is dropped, an error toast says why |
 | Failure of an older edit | A toast; the screen does not change |
-| The connection closes or the model is loaded again | The ledger is cleared; the loaded values win |
+| The model is loaded again on the same connection | Like an event: the loaded value becomes `confirmed`, `shown` stays |
+| The connection closes | The ledger is cleared; the next lists win |
 | There is no connection | The edit is not shown; the existing "not connected" message is |
 
 Known limit: replies and events reach the UI on separate paths, so an older echo can arrive after the last reply.
@@ -67,10 +68,10 @@ The old value may then show until the next echo, which carries the right one.
 
 | Area | Actions |
 |---|---|
-| Board | Move a card, change a task's fields |
+| Board | Move a card |
 | Tabs | Rename, pin, reorder |
 | Sessions | Rename, pin, color, reorder |
-| Workspaces | Rename, pin, color, reorder, run command order |
+| Workspaces | Pin, color, reorder, run command order, default agent and shell |
 | Comments | Resolve, reopen |
 | Schedules | Turn on, turn off |
 | Git | Stage and unstage of whole files |
@@ -92,7 +93,8 @@ A hunk keeps waiting, because its line numbers depend on the new diff.
 
 **Still waits for the daemon**
 
-Commit, push, pull, checkout, discard, delete, archive, close, kill, database writes and file saves.
+Commit, push, pull, checkout, discard, delete, archive, close, kill, database writes, file saves and the task dialog (closing it early could lose the typed prompt).
+A commit is refused while a stage is running, because it could miss a file.
 Showing success early there could hide lost work.
 Their button shows its busy state on the press.
 

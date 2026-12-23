@@ -2046,6 +2046,11 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - One look per kind of control (ADR 0128): a row or check row you can click has `radius::CHIP`; a small label chip or count has `radius::TAG`;
   an icon button that stays on (Board, Docs, Chat, Reading width, Share, the panel, ignored files) is `toggle_icon_button` (`accent-bg` fill, `accent-text` icon); every check box is `check_box` (14 px, an l4 ring, an accent fill with a check);
   a failure of a view, dialog or request is an `error_note`, a field's own refusal is `danger-text` META text under it; error notes, banners, the composer's status and queue rows are marked with `circle-alert`, `triangle-alert` and `hourglass`, not text glyphs (sentences that start with `✕`, such as a pane that exited, stay text).
+- Edits show before the daemon answers (ADR 0129).
+  At once, undone with an error toast when refused (`Shell::send_edit`): moving a card; renaming, pinning, coloring and reordering tabs and sessions; pinning, coloring and reordering workspaces, their run commands and defaults; resolving and reopening a comment; turning a schedule on or off.
+  Staging and unstaging files moves them to their new group at once and queues the next ones; a commit waits until none is running.
+  A sent prompt (composer, Chat, peek, card follow-up) leaves its field at once, shows "Sending…", and returns before what was typed since when the send fails; one send at a time.
+  Commit, push, pull, checkout, discard, delete, archive, kill, database writes, file saves and the task dialog show the result only once the daemon confirms it.
 - Shared controls (`shell/widgets.rs`): segmented control, primary / secondary / ghost / destructive
   buttons (`CONTROL_HEIGHT` 32), 32 px icon button, panel icon tab, underlined tab, search box, status pill, tinted chip, overline, key hint (18 px tall, `layer` fill and ring); the switch is 36 x 22 with a white knob; a segmented control is a `layer[0]` track whose selected segment is a lifted `surface_raised` chip with a ring.
   The terminal find bar is a glass panel (`radius::LARGE`, `layer[1]` ring, `shadow_pop`) with a `well` query field in the terminal font, a 72 px right-aligned match count (`danger_text` with no match) and a 24 px close button.
