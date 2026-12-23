@@ -739,7 +739,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let status = if draft.busy {
-            Some(meta_line(theme, "Saving…".into()))
+            Some(meta_line(theme, "Sending…".into()))
         } else {
             draft.error.clone().map(|error| error_note(error, theme))
         };
@@ -752,12 +752,13 @@ impl Shell {
                     "comment-draft",
                     &draft.text,
                     placeholder,
-                    focused,
+                    focused && !draft.busy,
                     theme,
                     cx,
                     Shell::click_comment_draft,
                 )
                 .bg(rgb(theme.surface))
+                .when(draft.busy, |el| el.opacity(opacity::DISABLED))
                 .track_focus(&self.comment_focus)
                 .on_key_down(cx.listener(Shell::comment_key_down))
                 .relative()

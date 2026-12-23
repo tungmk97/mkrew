@@ -108,8 +108,10 @@ pub struct Draft {
     pub prompt: Prompt,
     /// Docked under the pane (Esc hides it, the draft stays).
     pub shown: bool,
-    /// A `session.send` is in flight.
+    /// A `session.send` is in flight (typing goes on; the next one waits for its answer).
     pub busy: bool,
+    /// What it sends: back in the box if it fails.
+    pub sending: String,
     /// Why the last send or rewrite failed.
     pub error: Option<String>,
     /// Whether the composer was shown before the pane went to Chat.
@@ -158,22 +160,20 @@ impl Composers {
         self.drafts.get(&session).filter(|draft| draft.shown)
     }
 
-    /// The picker typing `key` opens in `session`'s composer (§20B.1); none while it is hidden
-    /// or sending.
+    /// The picker typing `key` opens in `session`'s composer (§20B.1); none while it is hidden.
     pub fn trigger(&self, session: Ulid, key: &DialogKey) -> Option<Trigger> {
-        let draft = self.shown(session).filter(|draft| !draft.busy)?;
+        let draft = self.shown(session)?;
         trigger(key, draft.prompt.text.input())
     }
 
-    /// Applies a key typed in `session`'s composer (ignored while sending or rewriting, except
-    /// Esc).
+    /// Applies a key typed in `session`'s composer (ignored while rewriting, except Esc).
     pub fn key(&mut self, session: Ulid, key: DialogKey) -> text_box::Outcome {
         let Some(draft) = self.drafts.get_mut(&session) else {
             return text_box::Outcome::Edited;
         };
         match key {
             DialogKey::Cancel => text_box::Outcome::Cancel,
-            _ if draft.busy || draft.prompt.rewriting() => text_box::Outcome::Edited,
+            _ if draft.prompt.rewriting() => text_box::Outcome::Edited,
             key => {
                 let outcome = draft.prompt.text.key(key);
                 if outcome == text_box::Outcome::Edited {
@@ -184,10 +184,9 @@ impl Composers {
         }
     }
 
-    /// Pastes `text` into `session`'s draft (ignored while sending; held until the answer
-    /// while rewriting).
+    /// Pastes `text` into `session`'s draft (held until the answer while rewriting).
     pub fn insert(&mut self, session: Ulid, text: &str) {
-        let Some(draft) = self.drafts.get_mut(&session).filter(|d| !d.busy) else {
+        let Some(draft) = self.drafts.get_mut(&session) else {
             return;
         };
         draft.prompt.insert(text);
@@ -201,7 +200,7 @@ impl Composers {
         }
     }
 
-    /// Marks `session`'s draft as sending and returns its `session.send` (text + Enter);
+    /// Empties `session`'s draft and returns its `session.send` (text + Enter);
     /// `None` while one is in flight or when nothing but blanks was typed.
     pub fn begin_send(&mut self, session: Ulid) -> Option<SessionSendParams> {
         let draft = self.drafts.get_mut(&session).filter(|draft| {
@@ -209,9 +208,11 @@ impl Composers {
         })?;
         draft.busy = true;
         draft.error = None;
+        draft.sending = draft.prompt.text.text().to_owned();
+        draft.prompt.text.clear();
         Some(SessionSendParams {
             session_id: session,
-            text: without_blank_edges(draft.prompt.text.text()).to_owned(),
+            text: without_blank_edges(&draft.sending).to_owned(),
             submit: true,
         })
     }
@@ -269,15 +270,16 @@ impl Composers {
         self.queues.get(&session).map_or(&[], Vec::as_slice)
     }
 
-    /// The send finished: written or queued empties the draft, a failure keeps it.
+    /// The send finished; a failure puts its text back, before what was typed since.
     pub fn sent(&mut self, session: Ulid, result: Result<(), String>) {
         let Some(draft) = self.drafts.get_mut(&session) else {
             return;
         };
         draft.busy = false;
-        match result {
-            Ok(()) => draft.prompt.text.clear(),
-            Err(error) => draft.error = Some(format!("Cannot send: {error}")),
+        let sent = std::mem::take(&mut draft.sending);
+        if let Err(error) = result {
+            draft.prompt.text.input_mut().put_back(&sent, "\n");
+            draft.error = Some(format!("Cannot send: {error}"));
         }
     }
 }
@@ -661,17 +663,32 @@ mod tests {
             })
         );
         assert_eq!(composers.begin_send(session), None, "already sending");
-        composers.key(session, DialogKey::Insert("x".into()));
-        composers.insert(session, "y");
         assert_eq!(
-            composers.shown(session).map(|d| d.prompt.text.text()),
-            Some(" \n\n  explain\nthis\n"),
-            "no edits while sending"
+            composers.shown(session).unwrap().prompt.text.text(),
+            "",
+            "empty before the answer"
         );
+        composers.insert(session, "next");
+        assert_eq!(composers.begin_send(session), None, "one send at a time");
 
         composers.sent(session, Ok(()));
         let draft = composers.shown(session).unwrap();
-        assert_eq!((draft.prompt.text.text(), draft.busy), ("", false));
+        assert_eq!((draft.prompt.text.text(), draft.busy), ("next", false));
+        assert!(composers.begin_send(session).is_some());
+    }
+
+    #[test]
+    fn a_failed_send_comes_back_before_what_was_typed_since() {
+        let session = Ulid::new();
+        let mut composers = Composers::default();
+        composers.open(session);
+        composers.insert(session, "first");
+        composers.begin_send(session);
+        composers.insert(session, "second");
+        composers.sent(session, Err("session exited".into()));
+        let draft = composers.shown(session).unwrap();
+        assert_eq!(draft.prompt.text.text(), "first\nsecond");
+        assert!(draft.error.is_some() && draft.sending.is_empty());
     }
 
     #[test]
@@ -914,7 +931,11 @@ mod tests {
         assert_eq!(composers.trigger(session, &slash), Some(Trigger::Slash));
 
         composers.begin_send(session);
-        assert_eq!(composers.trigger(session, &slash), None, "sending");
+        assert_eq!(
+            composers.trigger(session, &slash),
+            Some(Trigger::Slash),
+            "the emptied box"
+        );
         composers.sent(session, Err("session exited".into()));
         composers.hide(session);
         assert_eq!(composers.trigger(session, &slash), None, "hidden");

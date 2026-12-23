@@ -643,7 +643,7 @@ impl Shell {
         }
     }
 
-    /// `session.send` of the draft (text + Enter); the field empties once it is written.
+    /// `session.send` of the draft (text + Enter); the field empties at once, a failure puts it back.
     pub(crate) fn send_follow_up(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
@@ -651,37 +651,34 @@ impl Shell {
         let Some(draft) = self.follow_up.as_mut() else {
             return;
         };
-        let Some(params) = draft.send_params() else {
+        let Some(params) = draft.begin_send() else {
             return;
         };
         let (task_id, session_id) = (draft.task_id, draft.session_id);
-        draft.busy = true;
-        draft.error = None;
         cx.notify();
         let sent = connection.request(Request::SessionSend(params));
         cx.spawn_in(window, async move |this, cx| {
-            let failure = match sent.await {
-                Ok(Outcome::Result(_)) => None,
-                Ok(Outcome::Error(body)) => Some(body.message),
-                Err(error) => Some(format!("{error:#}")),
+            let result = match sent.await {
+                Ok(Outcome::Result(_)) => Ok(()),
+                Ok(Outcome::Error(body)) => Err(body.message),
+                Err(error) => Err(format!("{error:#}")),
             };
             let _ = this.update(cx, |shell, cx| {
+                if let Err(error) = &result {
+                    tracing::warn!(%session_id, "session.send failed: {error}");
+                }
                 // The field was closed or moved to another session meanwhile.
                 let Some(draft) = shell
                     .follow_up
                     .as_mut()
                     .filter(|d| (d.task_id, d.session_id) == (task_id, session_id))
                 else {
+                    if let Err(error) = result {
+                        shell.toast_error(format!("Cannot send: {error}"), cx);
+                    }
                     return;
                 };
-                draft.busy = false;
-                match failure {
-                    None => draft.text.clear(),
-                    Some(error) => {
-                        tracing::warn!(%session_id, "session.send failed: {error}");
-                        draft.error = Some(format!("Cannot send: {error}"));
-                    }
-                }
+                draft.sent(result);
                 cx.notify();
             });
         })

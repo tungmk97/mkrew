@@ -264,6 +264,19 @@ impl Input {
         self.typing = false;
     }
 
+    /// `sent` could not be sent: it is back in the field, before anything typed since.
+    pub fn put_back(&mut self, sent: &str, separator: &str) {
+        if sent.is_empty() {
+            return;
+        }
+        let text = if self.text.trim().is_empty() {
+            sent.to_owned()
+        } else {
+            format!("{sent}{separator}{}", self.text)
+        };
+        self.replace_all(&text, text.len());
+    }
+
     /// Ctrl+Z: back to the state before the last undo step. `true` when there was one.
     pub fn undo(&mut self) -> bool {
         let Some(before) = self.undo.pop() else {

@@ -26,8 +26,10 @@ pub struct FollowUp {
     /// The card's session when the field was opened.
     pub session_id: Ulid,
     pub text: TextBox,
-    /// A `session.send` is in flight.
+    /// A `session.send` is in flight (typing goes on).
     pub busy: bool,
+    /// What it sends: back in the field if it fails.
+    sending: String,
     pub error: Option<String>,
 }
 
@@ -38,12 +40,15 @@ impl FollowUp {
             session_id,
             text: TextBox::default(),
             busy: false,
+            sending: String::new(),
             error: None,
         }
     }
 
-    /// The draft as it carries over a lost connection (spec §8): typed text, nothing in flight.
+    /// The draft as it carries over a lost connection (spec §8): typed text, and the text whose
+    /// answer was lost; nothing in flight.
     pub fn into_draft(mut self) -> Option<FollowUp> {
+        self.put_back();
         if self.text.text().is_empty() {
             return None;
         }
@@ -52,12 +57,11 @@ impl FollowUp {
         Some(self)
     }
 
-    /// Enter types a new line, Ctrl+Enter sends, Esc leaves; edits are ignored while sending.
+    /// Enter types a new line, Ctrl+Enter sends, Esc leaves.
     pub fn key(&mut self, key: DialogKey) -> Outcome {
         match key {
             DialogKey::Cancel => Outcome::Leave,
             DialogKey::Save => Outcome::Send,
-            _ if self.busy => Outcome::Edited,
             key => {
                 if self.text.key(key) == text_box::Outcome::Edited {
                     self.error = None;
@@ -67,23 +71,44 @@ impl FollowUp {
         }
     }
 
-    /// Appends typed or pasted text (ignored while sending).
+    /// Appends typed or pasted text.
     pub fn insert(&mut self, text: &str) {
-        if self.busy {
-            return;
-        }
         self.text.insert(text);
         self.error = None;
     }
 
-    /// The `session.send` (text + Enter) for the draft; `None` while one is in flight or when
-    /// nothing but blanks was typed.
-    pub fn send_params(&self) -> Option<SessionSendParams> {
-        (!self.busy && !self.text.is_blank()).then(|| SessionSendParams {
+    /// Empties the field and returns its `session.send` (text + Enter); `None` while one is in
+    /// flight or when nothing but blanks was typed.
+    pub fn begin_send(&mut self) -> Option<SessionSendParams> {
+        if self.busy || self.text.is_blank() {
+            return None;
+        }
+        self.busy = true;
+        self.error = None;
+        self.sending = self.text.text().to_owned();
+        self.text.clear();
+        Some(SessionSendParams {
             session_id: self.session_id,
-            text: self.text.text().trim().to_owned(),
+            text: self.sending.trim().to_owned(),
             submit: true,
         })
+    }
+
+    /// The send finished; a failure is shown and puts its text back, before what was typed since.
+    pub fn sent(&mut self, result: Result<(), String>) {
+        self.busy = false;
+        match result {
+            Ok(()) => self.sending.clear(),
+            Err(error) => {
+                self.put_back();
+                self.error = Some(format!("Cannot send: {error}"));
+            }
+        }
+    }
+
+    fn put_back(&mut self) {
+        let sent = std::mem::take(&mut self.sending);
+        self.text.input_mut().put_back(&sent, "\n");
     }
 }
 
@@ -95,7 +120,7 @@ mod tests {
     fn enter_types_a_new_line_and_ctrl_enter_sends_the_trimmed_text() {
         let session = Ulid::new();
         let mut draft = FollowUp::new(Ulid::new(), session);
-        assert_eq!(draft.send_params(), None, "nothing typed");
+        assert_eq!(draft.begin_send(), None, "nothing typed");
         for key in [
             DialogKey::Insert(" fix".into()),
             DialogKey::Enter,
@@ -108,7 +133,7 @@ mod tests {
         }
         assert_eq!(draft.key(DialogKey::Save), Outcome::Send);
         assert_eq!(
-            draft.send_params(),
+            draft.begin_send(),
             Some(SessionSendParams {
                 session_id: session,
                 text: "fix\nthe tests".into(),
@@ -119,25 +144,25 @@ mod tests {
     }
 
     #[test]
-    fn pasted_lines_stay_and_nothing_changes_while_sending() {
+    fn a_send_empties_the_field_and_a_failure_puts_it_back() {
         let mut draft = FollowUp::new(Ulid::new(), Ulid::new());
         draft.error = Some("Cannot send".into());
         draft.insert("one\r\ntwo");
         assert_eq!(draft.text.text(), "one\ntwo");
         assert_eq!(draft.error, None, "typing again clears the failure");
 
-        draft.busy = true;
+        assert!(draft.begin_send().is_some());
+        assert_eq!(draft.text.text(), "", "empty before the answer");
         draft.insert("more");
-        draft.key(DialogKey::Backspace);
-        draft.key(DialogKey::Enter);
-        assert_eq!(draft.text.text(), "one\ntwo");
-        assert_eq!(draft.send_params(), None);
-        assert_eq!(draft.key(DialogKey::Save), Outcome::Send);
+        assert_eq!(draft.begin_send(), None, "one send at a time");
+        draft.sent(Err("session exited".into()));
+        assert_eq!(draft.text.text(), "one\ntwo\nmore");
+        assert_eq!(draft.error.as_deref(), Some("Cannot send: session exited"));
 
-        draft.busy = false;
-        draft.text.clear();
+        assert!(draft.begin_send().is_some());
+        draft.sent(Ok(()));
         draft.insert(" \n ");
-        assert_eq!(draft.send_params(), None, "blanks only");
+        assert_eq!(draft.begin_send(), None, "blanks only");
     }
 
     #[test]
@@ -146,9 +171,10 @@ mod tests {
         assert_eq!(FollowUp::new(task, session).into_draft(), None);
         let mut draft = FollowUp::new(task, session);
         draft.insert("fix it");
-        draft.busy = true;
-        draft.error = Some("Cannot send".into());
-        let kept = draft.into_draft().expect("typed text is kept");
+        draft.begin_send();
+        let kept = draft
+            .into_draft()
+            .expect("a text without an answer is kept");
         assert_eq!((kept.task_id, kept.session_id), (task, session));
         assert_eq!(kept.text.text(), "fix it");
         assert!(!kept.busy && kept.error.is_none());

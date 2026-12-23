@@ -50,8 +50,10 @@ pub struct Peek {
     pub screen: Screen,
     /// The reply being typed.
     pub text: Input,
-    /// A `session.send` is in flight.
+    /// A `session.send` is in flight (typing goes on).
     pub busy: bool,
+    /// The reply it sends (empty for `y` / `n`): back in the field if it fails.
+    sending: String,
     pub error: Option<String>,
     /// The keyboard is in the popover (opened with the shortcut, or clicked).
     pub focused: bool,
@@ -68,6 +70,7 @@ impl Peek {
             screen: Screen::Reading,
             text: Input::default(),
             busy: false,
+            sending: String::new(),
             error: None,
             focused,
             hovered: false,
@@ -128,20 +131,14 @@ impl Peek {
             Some(DialogKey::SwitchField | DialogKey::Copy) | None => Outcome::Edited,
             // The caller copies the selection before Cut.
             Some(key) => {
-                if !self.busy {
-                    self.text.edit(&key);
-                }
+                self.text.edit(&key);
                 Outcome::Edited
             }
         }
     }
 
-    /// Appends typed or pasted text; line breaks become spaces (Enter sends). Ignored while
-    /// sending.
+    /// Appends typed or pasted text; line breaks become spaces (Enter sends).
     pub fn insert(&mut self, text: &str) {
-        if self.busy {
-            return;
-        }
         let line: String = text
             .chars()
             .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
@@ -169,13 +166,24 @@ impl Peek {
         })
     }
 
-    /// The send finished: a sent draft empties, a failure is shown.
-    pub fn sent(&mut self, result: Result<(), String>, draft: bool) {
+    /// A `session.send` goes out; a sent `draft` empties the field at once.
+    pub fn begin_send(&mut self, draft: bool) {
+        self.busy = true;
+        self.error = None;
+        if draft {
+            self.sending = self.text.as_str().to_owned();
+            self.text.clear();
+        }
+    }
+
+    /// The send finished; a failure is shown and puts the reply back, before what was typed
+    /// since.
+    pub fn sent(&mut self, result: Result<(), String>) {
         self.busy = false;
-        match result {
-            Ok(()) if draft => self.text.clear(),
-            Ok(()) => {}
-            Err(error) => self.error = Some(format!("Cannot send: {error}")),
+        let sent = std::mem::take(&mut self.sending);
+        if let Err(error) = result {
+            self.text.put_back(&sent, " ");
+            self.error = Some(format!("Cannot send: {error}"));
         }
     }
 
@@ -341,19 +349,18 @@ mod tests {
             })
         );
 
-        peek.busy = true;
-        assert_eq!(peek.send_params(), None, "one send at a time");
+        peek.begin_send(true);
+        assert_eq!(peek.text, "", "empty before the answer");
         peek.insert("more");
-        peek.key(&keystroke("backspace"));
-        assert_eq!(peek.text, " go on");
-        peek.sent(Err("session ended".into()), true);
+        assert_eq!(peek.send_params(), None, "one send at a time");
+        peek.sent(Err("session ended".into()));
         assert_eq!(peek.error.as_deref(), Some("Cannot send: session ended"));
-        assert_eq!(peek.text, " go on", "a failed reply is kept");
+        assert_eq!(peek.text, " go on more", "a failed reply comes back first");
         peek.insert("\r\nnow");
-        assert_eq!(peek.text, " go on  now");
+        assert_eq!(peek.text, " go on more  now");
         assert_eq!(peek.error, None, "typing again clears the failure");
-        peek.busy = true;
-        peek.sent(Ok(()), true);
+        peek.begin_send(true);
+        peek.sent(Ok(()));
         assert_eq!((peek.busy, peek.text.as_str()), (false, ""));
     }
 
@@ -382,9 +389,9 @@ mod tests {
         );
         assert_eq!(peek.answer('n', SessionState::Working), None);
         peek.text = "draft".into();
-        peek.busy = true;
+        peek.begin_send(false);
         assert_eq!(peek.answer('n', SessionState::NeedsInput), None);
-        peek.sent(Ok(()), false);
+        peek.sent(Err("busy".into()));
         assert_eq!(peek.text, "draft", "a button keeps the draft");
     }
 
