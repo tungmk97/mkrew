@@ -9,7 +9,7 @@ use serde_json::json;
 #[cfg(test)]
 mod tests;
 
-/// A segment longer than this ends at the next sentence end.
+/// A segment longer than this ends at the next sentence end whose translation, if any, has come.
 const SEGMENT_CHARS: usize = 240;
 /// Audio kept behind the provider's position while no text is open.
 const DONE_MARGIN_MS: u64 = 2_000;
