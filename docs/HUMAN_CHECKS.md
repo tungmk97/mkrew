@@ -21,6 +21,19 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-23 Schedules (ADR 0127, plan docs/superpowers/plans/2026-12-20-schedules.md)
+
+Nothing on this branch was compiled, tested or screenshotted (C: was full); the code was only reviewed by reading.
+
+- [ ] **Build and tests:** run `sh scripts/verify.sh` (or the release CI); fix any compile error, failing test or clippy warning before trusting the items below.
+- [ ] **Screenshots:** take `docs/screenshots/schedules-panel-{dark,light}.png` and `schedules-dialog-{dark,light}.png` with `scripts/smoke.ps1`, then run the ui-reviewer checklist of skill `mkrew-ui-design` on them.
+- [ ] **End to end:** `mk schedule add <ws> --name "Morning triage" --every weekdays --time 09:00 --prompt "triage"`, and a once schedule one minute ahead with `--command "echo hi"`; Ctrl+Shift+6 shows both; the once one fires into the "Scheduled" tab and its row shows `started`.
+- [ ] **Dialog:** open it with **+**, the empty-state button and **Edit**; Create stays disabled with a bad date or cron and says why; the Repeat dropdown works with arrows, Enter and Esc; collapsing Advanced keeps a custom grace.
+- [ ] **Windows sleep:** a schedule 5 minutes ahead; sleep the laptop through it; wake within grace: it runs once; wake after grace: the row shows `missed`.
+- [ ] **macOS sleep:** the same two checks.
+- [ ] **Notifications (Windows and macOS):** the "⏰ <name>" started notification appears and a click opens the pane; a failed run (agent profile deleted) shows a failure notification; `[notify] schedules = false` silences both.
+- [ ] **Busy skip:** a schedule every 5 minutes whose agent stops on a permission question: later runs show `skipped_busy` and no second agent starts.
+
 ### To verify - 2026-12-04 update leaves no old daemon (ADR 0125)
 
 - [ ] **In-app update on a Mac with a running agent:** the new window connects without "client speaks protocol ..."; the agent resumes in its conversation. Try it twice, once with Files edits left unsaved (the old window asks before it quits).
