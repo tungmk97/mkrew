@@ -7,7 +7,7 @@
 //! lists commits instead ([`crate::git_history`]); their files' diffs show here too.
 //! Pure and tested headlessly; `main.rs` does the requests and renders it.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -768,8 +768,12 @@ pub struct GitView {
     viewed_asked: u64,
     /// The diff `comments.selection` was picked on.
     commented: Option<Target>,
-    /// A stage / unstage is in flight (another is not sent meanwhile).
-    staging: bool,
+    /// The stage / unstage in flight, and the ones waiting for it; their files are listed in
+    /// their new group already.
+    staging: Option<StageRequest>,
+    stage_queue: VecDeque<StageRequest>,
+    /// The `git.status` in flight was asked for before the last stage / unstage landed.
+    status_outrun: bool,
     /// A status was ever asked for (the view loads when first shown).
     started: bool,
     /// The mode (and task checkpoint) of the `git.status` in flight, and whether another was
@@ -816,7 +820,9 @@ impl GitView {
             unfolded: None,
             viewed_asked: 0,
             commented: None,
-            staging: false,
+            staging: None,
+            stage_queue: VecDeque::new(),
+            status_outrun: false,
             started: false,
             loading: None,
             load_again: false,
@@ -883,7 +889,8 @@ impl GitView {
     pub fn status_loaded(&mut self, loaded: Result<GitStatus, String>) -> Requests {
         let listed = self.loading.take();
         let again = std::mem::take(&mut self.load_again);
-        if listed != Some(self.listed()) {
+        let outrun = std::mem::take(&mut self.status_outrun);
+        if outrun || listed != Some(self.listed()) {
             return Requests {
                 status: true,
                 ..Requests::default()
@@ -910,6 +917,13 @@ impl GitView {
             }
         };
         self.status = Status::Loaded(Box::new(status));
+        let unanswered: Vec<StageRequest> = (self.staging.iter())
+            .chain(&self.stage_queue)
+            .cloned()
+            .collect();
+        for change in &unanswered {
+            self.show_staged(change);
+        }
         // The History lists commits; the status only feeds the header there.
         if self.history.is_some() {
             return Requests {
@@ -918,9 +932,13 @@ impl GitView {
             };
         }
         self.refresh_error = None;
+        // A refused stage moves the selection back with its file: its reason stays.
+        let stage_error = self.stage_error.take();
+        let diff = self.reselect();
+        self.stage_error = stage_error;
         Requests {
             status: again,
-            diff: self.reselect(),
+            diff,
             ..Requests::default()
         }
     }
@@ -1809,37 +1827,111 @@ impl GitView {
     }
 
     /// `s` / `u`: the current hunk if there is one (and it can go by hunk), else the selected
-    /// file; nothing if the selected file cannot go that way or a change is in flight.
+    /// file; nothing if the selected file cannot go that way, or for a hunk while a change is in
+    /// flight.
     pub fn stage_key(&self, stage: Stage) -> Option<StageRequest> {
         let selected = self.selected.as_ref()?;
-        if self.staging || Stage::of(selected.group) != Some(stage) {
+        if Stage::of(selected.group) != Some(stage) {
             return None;
         }
         // A collapsed diff hides its hunks: `s` / `u` take the whole file then.
-        self.hunk
+        let hunk = (self.hunk)
             .filter(|_| !self.diff_collapsed())
-            .and_then(|hunk| self.hunk_change(hunk))
-            .or_else(|| self.file_change(selected))
-    }
-
-    /// A stage / unstage is about to be sent; `false` = one is in flight already.
-    pub fn begin_stage(&mut self) -> bool {
-        if self.staging {
-            return false;
+            .and_then(|hunk| self.hunk_change(hunk));
+        match hunk {
+            Some(hunk) => (!self.staging()).then_some(hunk),
+            None => self.file_change(selected),
         }
-        self.staging = true;
-        self.stage_error = None;
-        true
     }
 
-    /// The stage / unstage answered: on success the status and diff are read again.
-    pub fn staged(&mut self, result: Result<(), String>) -> Requests {
-        self.staging = false;
+    /// A stage / unstage was asked for: its files move to their new group at once. Returns it
+    /// when it has to be sent now; while another one is in flight it waits in line, except a
+    /// hunk, whose line numbers the one in flight may change (it is ignored).
+    pub fn begin_stage(&mut self, change: StageRequest) -> Option<StageRequest> {
+        if self.staging.is_some() && change.params.hunk.is_some() {
+            return None;
+        }
+        self.stage_error = None;
+        self.show_staged(&change);
+        if self.staging.is_some() {
+            self.stage_queue.push_back(change);
+            return None;
+        }
+        self.staging = Some(change.clone());
+        Some(change)
+    }
+
+    /// Whether a stage / unstage is in flight or waiting: a commit now could miss its files.
+    pub fn staging(&self) -> bool {
+        self.staging.is_some()
+    }
+
+    /// The stage / unstage in flight answered. Returns the next one to send, else what to read:
+    /// the status and diff, also after a failure (which drops the ones waiting).
+    pub fn staged(&mut self, result: Result<(), String>) -> (Option<StageRequest>, Requests) {
         match result {
-            Ok(()) => self.refresh(),
+            Ok(()) => self.staging = self.stage_queue.pop_front(),
             Err(error) => {
+                self.staging = None;
+                self.stage_queue.clear();
                 self.stage_error = Some(error);
-                Requests::default()
+            }
+        }
+        if let Some(next) = &self.staging {
+            return (Some(next.clone()), Requests::default());
+        }
+        // A status asked for earlier may predate this change.
+        self.status_outrun = self.loading.is_some();
+        (None, self.refresh())
+    }
+
+    /// Moves the files `change` names to the group it puts them in (nothing for a hunk); the
+    /// selection follows its file, whose shown diff stays until it is read again.
+    fn show_staged(&mut self, change: &StageRequest) {
+        let Status::Loaded(status) = &mut self.status else {
+            return;
+        };
+        let GitStatus {
+            staged,
+            unstaged,
+            untracked,
+            ..
+        } = &mut **status;
+        let named = |file: &ChangedFile| change.params.paths.contains(&file.path);
+        let sources = match change.stage {
+            Stage::Stage => vec![&mut *unstaged, &mut *untracked],
+            Stage::Unstage => vec![&mut *staged],
+        };
+        let mut moved = Vec::new();
+        for source in sources {
+            let (gone, kept) = std::mem::take(source).into_iter().partition(named);
+            *source = kept;
+            moved.extend::<Vec<ChangedFile>>(gone);
+        }
+        for mut file in moved {
+            let (group, list) = match (change.stage, file.kind) {
+                (Stage::Stage, ChangeKind::Untracked) => {
+                    file.kind = ChangeKind::Added;
+                    (Group::Staged, &mut *staged)
+                }
+                (Stage::Stage, _) => (Group::Staged, &mut *staged),
+                (Stage::Unstage, ChangeKind::Added) => {
+                    file.kind = ChangeKind::Untracked;
+                    (Group::Untracked, &mut *untracked)
+                }
+                (Stage::Unstage, _) => (Group::Unstaged, &mut *unstaged),
+            };
+            if let Some(selected) = &mut self.selected
+                && selected.path == file.path
+                && Stage::of(selected.group) == Some(change.stage)
+            {
+                selected.group = group;
+                self.hunk = None;
+            }
+            // A file with staged and unstaged changes is listed in both groups already.
+            if !list.iter().any(|listed| listed.path == file.path) {
+                let at = list.partition_point(|listed| listed.path < file.path);
+                list.insert(at, file);
             }
         }
     }
