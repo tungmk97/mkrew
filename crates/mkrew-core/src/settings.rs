@@ -375,6 +375,8 @@ pub enum RightPanelMode {
     Session,
     /// Open on the Git changes.
     Git,
+    /// Open on the workspace's schedules.
+    Schedules,
     #[default]
     Hidden,
 }
@@ -385,6 +387,7 @@ impl RightPanelMode {
             RightPanelMode::Files => "files",
             RightPanelMode::Session => "session",
             RightPanelMode::Git => "git",
+            RightPanelMode::Schedules => "schedules",
             RightPanelMode::Hidden => "hidden",
         }
     }
@@ -521,7 +524,7 @@ pub struct UiSettings {
     pub sidebar_width: u16,
     /// `[ui] sidebar`: full, compact rail or hidden at start; the sidebar toggles write it.
     pub sidebar: SidebarMode,
-    /// `[ui] right_panel`: hidden, or open on the Files, Session or Git tab at start.
+    /// `[ui] right_panel`: hidden, or open on the Files, Session, Git or Schedules tab at start.
     pub right_panel: RightPanelMode,
     /// `[ui] reading_width`: agent panes start at reading width (≈ 120–140 columns, centered);
     /// each pane's Reading width toggle overrides it until restart. Shell panes are full width.
@@ -1462,6 +1465,10 @@ push = true
             ui("[ui]\nright_panel = \"git\"").right_panel,
             RightPanelMode::Git
         );
+        assert_eq!(
+            ui("[ui]\nright_panel = \"schedules\"").right_panel,
+            RightPanelMode::Schedules
+        );
         assert!(parse_err("[ui]\nright_panel = \"left\"").contains("unknown variant `left`"));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1470,6 +1477,7 @@ push = true
             RightPanelMode::Files,
             RightPanelMode::Session,
             RightPanelMode::Git,
+            RightPanelMode::Schedules,
             RightPanelMode::Hidden,
         ] {
             write_ui_value(&path, "right_panel", &format!("\"{}\"", mode.name())).unwrap();

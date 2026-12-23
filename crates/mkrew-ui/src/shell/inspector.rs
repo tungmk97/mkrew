@@ -87,9 +87,9 @@ impl Shell {
         }
     }
 
-    /// After the panel opened, closed or switched tab: a tree or Git list that came on screen
-    /// is refreshed, a hidden one gives the keyboard back, the grip of a hidden panel ends its
-    /// drag, and `[ui] right_panel` is saved.
+    /// After the panel opened, closed or switched tab: a tree, Git list or Schedules tab that
+    /// came on screen is refreshed, a hidden one gives the keyboard back, the grip of a hidden
+    /// panel ends its drag, and `[ui] right_panel` is saved.
     fn panel_changed(
         &mut self,
         tree_before: bool,
@@ -119,6 +119,13 @@ impl Shell {
             && let Some(project_id) = self.workspace_of(host)
         {
             self.refresh_git(project_id, window, cx);
+        }
+        // A view change that brings the tab on screen refreshes in `show_view`.
+        if self.schedules_shown(host)
+            && panel.mode() != mode_before
+            && let Some(project_id) = self.workspace_of(host)
+        {
+            self.refresh_schedules(project_id, window, cx);
         }
         // The Git tab went away under the keyboard: its list, filter field or commit box.
         if !self.git_panel_shown(host)
@@ -288,7 +295,7 @@ impl Shell {
             .on_click(cx.listener(|shell, _, window, cx| shell.toggle_sidebar(window, cx)))
     }
 
-    /// The right panel (SPEC §10, §12A, §12B): `Files | Session | Git` tabs, right of
+    /// The right panel (SPEC §10, §12A, §12B): `Files | Session | Git | Schedules` tabs, right of
     /// Terminals. Rendered only while open; it is a sibling of the
     /// panes, never inside the terminal element.
     pub(crate) fn render_right_panel(
@@ -352,38 +359,48 @@ impl Shell {
             .border_b(px(theme::BORDER_WIDTH))
             .border_color(rgb(theme.divider))
             .children(
-                [PanelTab::Files, PanelTab::Session, PanelTab::Git]
-                    .into_iter()
-                    .filter(|&each| each != PanelTab::Session || self.features.session)
-                    .map(|each| {
-                        let (title, icon, keys) = match each {
-                            PanelTab::Files => (
-                                "Files",
-                                Icon::Files,
-                                self.keymap.label(Command::ShowFileTree),
-                            ),
-                            PanelTab::Session => ("Session", Icon::Bot, String::new()),
-                            PanelTab::Git => (
-                                "Git",
-                                Icon::GitBranch,
-                                self.keymap.label(Command::ShowGitPanel),
-                            ),
-                        };
-                        panel_tab(
-                            SharedString::from(format!("panel-{title}")),
-                            icon,
-                            each == tab,
-                            theme,
-                        )
-                        .tooltip(tooltip(theme, title, keys))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.show_panel_tab(each, window, cx);
-                        }))
-                        // The workspace's changed files over all repositories, hidden at 0.
-                        .when(each == PanelTab::Git && changed > 0, |el| {
-                            el.child(tinted_chip(changed.to_string(), theme.accent_text, theme))
-                        })
-                    }),
+                [
+                    PanelTab::Files,
+                    PanelTab::Session,
+                    PanelTab::Git,
+                    PanelTab::Schedules,
+                ]
+                .into_iter()
+                .filter(|&each| each != PanelTab::Session || self.features.session)
+                .map(|each| {
+                    let (title, icon, keys) = match each {
+                        PanelTab::Files => (
+                            "Files",
+                            Icon::Files,
+                            self.keymap.label(Command::ShowFileTree),
+                        ),
+                        PanelTab::Session => ("Session", Icon::Bot, String::new()),
+                        PanelTab::Git => (
+                            "Git",
+                            Icon::GitBranch,
+                            self.keymap.label(Command::ShowGitPanel),
+                        ),
+                        PanelTab::Schedules => (
+                            "Schedules",
+                            Icon::Clock,
+                            self.keymap.label(Command::ShowSchedules),
+                        ),
+                    };
+                    panel_tab(
+                        SharedString::from(format!("panel-{title}")),
+                        icon,
+                        each == tab,
+                        theme,
+                    )
+                    .tooltip(tooltip(theme, title, keys))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.show_panel_tab(each, window, cx);
+                    }))
+                    // The workspace's changed files over all repositories, hidden at 0.
+                    .when(each == PanelTab::Git && changed > 0, |el| {
+                        el.child(tinted_chip(changed.to_string(), theme.accent_text, theme))
+                    })
+                }),
             );
         let body = match tab {
             PanelTab::Files => self.render_file_tree(project_id, theme, window, cx),
@@ -432,6 +449,7 @@ impl Shell {
                 }
             }
             PanelTab::Git => self.render_git_panel(project_id, theme, window, cx),
+            PanelTab::Schedules => self.render_schedules_panel(project_id, now, theme, window, cx),
         };
         div()
             .flex_none()

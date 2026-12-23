@@ -135,6 +135,7 @@ impl Shell {
         self.card_menu = None;
         self.git_menu = None;
         self.db_menu = None;
+        self.schedule_menu = None;
         self.db_cell_menu = None;
         self.db_picker = None;
         self.menu_return = None;
@@ -176,6 +177,11 @@ impl Shell {
     /// The right panel of `host` shows the Git list (header, changes or History, commit box).
     pub(crate) fn git_panel_shown(&self, host: HostId) -> bool {
         self.panel_shown(host) && self.panel(host).tab == PanelTab::Git
+    }
+
+    /// The right panel of `host` shows the Schedules tab.
+    pub(crate) fn schedules_shown(&self, host: HostId) -> bool {
+        self.panel_shown(host) && self.panel(host).tab == PanelTab::Schedules
     }
 
     /// Some of `host`'s workspace's Git is drawn (the panel's list or a diff pane), so it

@@ -96,6 +96,7 @@ pub mod redraw;
 pub mod router;
 pub mod run;
 pub mod run_setup;
+pub mod schedules;
 pub mod scrollbar;
 pub mod settings_dialog;
 pub mod sidebar;

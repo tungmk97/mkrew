@@ -113,7 +113,9 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         | Event::SessionEdited(_)
         | Event::DocChanged(_)
         | Event::GitChanged(_) => true,
-        Event::ScheduleChanged(_) => false,
+        Event::ScheduleChanged(e) => {
+            in_workspace(e.project_id) && shown.panel == Some(PanelTab::Schedules)
+        }
     }
 }
 
@@ -539,6 +541,19 @@ mod tests {
         assert!(!redraws(&w, &s, &ai));
         s.panel = Some(PanelTab::Git);
         assert!(redraws(&w, &s, &ai), "commit box in the Git tab");
+    }
+
+    #[test]
+    fn schedule_changes_redraw_only_the_shown_schedules_tab() {
+        let w = world();
+        let changed = |project_id| {
+            Event::ScheduleChanged(mkrew_protocol::ScheduleChangedEvent { project_id })
+        };
+        let mut s = terminals(&w);
+        assert!(!redraws(&w, &s, &changed(w.ws)), "tab not shown");
+        s.panel = Some(PanelTab::Schedules);
+        assert!(redraws(&w, &s, &changed(w.ws)));
+        assert!(!redraws(&w, &s, &changed(w.other)), "other workspace");
     }
 
     #[test]
