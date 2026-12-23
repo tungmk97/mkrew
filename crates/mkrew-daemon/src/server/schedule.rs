@@ -247,12 +247,22 @@ impl Daemon {
         Ok(())
     }
 
-    /// `schedule.run_now`: fires at once, busy or disabled, and keeps the next run. No
-    /// notification: the user just clicked.
+    /// `schedule.run_now`: fires at once, busy or disabled, and keeps the next run. Refused in
+    /// an archived workspace. No notification: the user just clicked.
     pub(super) async fn schedule_run_now(&self, p: ScheduleRef) -> Outcome {
-        let found = self.store().schedule(p.id);
+        let found = {
+            let store = self.store();
+            store.schedule(p.id).and_then(|s| {
+                let project = store.get_project(s.project_id)?;
+                Ok((s, project.archived))
+            })
+        };
         let s = match found {
-            Ok(s) => s,
+            Ok((s, false)) => s,
+            Ok((_, true)) => {
+                let message = "the workspace is archived; restore it to run its schedules";
+                return Outcome::error(ErrorCode::InvalidState, message);
+            }
             Err(e) => return store_outcome::<()>(Err(e)),
         };
         let (unused, _) = tokio::sync::mpsc::unbounded_channel();
@@ -280,14 +290,18 @@ impl Daemon {
             task_id: None,
             error: None,
         };
-        if !manual && self.schedule_busy(s.id) {
-            run.status = RunStatus::SkippedBusy;
+        let blocker = if manual {
+            None
         } else {
-            match self.start_schedule(s).await {
-                Ok((session, task)) => {
-                    run.session_id = Some(session);
-                    run.task_id = task;
-                }
+            self.schedule_busy(s.id)
+        };
+        if blocker.is_some() {
+            run.status = RunStatus::SkippedBusy;
+            // Carried forward, so the blocker is still known after any number of skips.
+            run.session_id = blocker;
+        } else {
+            match self.start_schedule(s, &mut run.task_id).await {
+                Ok(session) => run.session_id = Some(session),
                 Err(error) => {
                     run.status = RunStatus::Failed;
                     run.error = Some(error);
@@ -307,31 +321,27 @@ impl Daemon {
         }
     }
 
-    /// The newest started run's session is still starting, working or waiting for input.
-    // ponytail: looks at the newest 50 runs (retention keeps as many), so a session busy
-    // through 50 skips no longer blocks; a store query kept by retention if that matters.
-    fn schedule_busy(&self, id: Ulid) -> bool {
+    /// The session that blocks the next timed run: that of the newest run with one (a started
+    /// run, or a skip that carried it), while it is starting, working or waiting for input.
+    fn schedule_busy(&self, id: Ulid) -> Option<Ulid> {
         let store = self.store();
-        let Ok(runs) = store.schedule_runs(id, 50) else {
-            return false;
-        };
-        let newest = runs
-            .iter()
-            .find(|r| r.status == RunStatus::Started)
-            .and_then(|r| r.session_id);
-        let Some(session) = newest else {
-            return false;
-        };
-        store.get_session(session).is_ok_and(|s| {
-            matches!(
-                s.state,
-                SessionState::Starting | SessionState::Working | SessionState::NeedsInput
-            )
-        })
+        let runs = store.schedule_runs(id, 50).ok()?;
+        let session = runs.iter().find_map(|r| r.session_id)?;
+        let state = store.get_session(session).ok()?.state;
+        matches!(
+            state,
+            SessionState::Starting | SessionState::Working | SessionState::NeedsInput
+        )
+        .then_some(session)
     }
 
-    /// Starts what `s` asks for: the session, and the task for a board run.
-    async fn start_schedule(&self, s: &Schedule) -> Result<(Ulid, Option<Ulid>), String> {
+    /// Starts what `s` asks for and returns the session. A board run stores its card in
+    /// `task_id` as soon as it exists, so a run that then fails still names it.
+    async fn start_schedule(
+        &self,
+        s: &Schedule,
+        task_id: &mut Option<Ulid>,
+    ) -> Result<Ulid, String> {
         let project = self
             .store()
             .get_project(s.project_id)
@@ -350,6 +360,7 @@ impl Daemon {
                     })
                     .into_result()
                     .map_err(response_reason)?;
+                *task_id = Some(task.id);
                 let spawned: SessionSpawnResult = self
                     .task_run(TaskRunParams {
                         task_id: task.id,
@@ -359,7 +370,7 @@ impl Daemon {
                     .await
                     .into_result()
                     .map_err(response_reason)?;
-                Ok((spawned.session_id, Some(task.id)))
+                Ok(spawned.session_id)
             }
             (ScheduleAction::Agent, ScheduleTarget::Session) => {
                 let id = s
@@ -371,20 +382,14 @@ impl Daemon {
                     .map_err(reason)?;
                 let mut profile = self.load_profile(&id).map_err(reason)?;
                 let typed = super::deliver_prompt(&mut profile, &s.prompt);
-                Ok((
-                    self.start_in_schedule_tab(project, profile, s, typed)?,
-                    None,
-                ))
+                self.start_in_schedule_tab(project, profile, s, typed)
             }
             (ScheduleAction::Command, _) => {
                 let id = project.default_shell.as_deref().unwrap_or("shell");
                 let profile = self.load_profile(id).map_err(reason)?;
                 let program = crate::launch::program(&profile);
                 let typed = Some(mkrew_core::run::typed_line(&program, &s.command, false));
-                Ok((
-                    self.start_in_schedule_tab(project, profile, s, typed)?,
-                    None,
-                ))
+                self.start_in_schedule_tab(project, profile, s, typed)
             }
         }
     }
@@ -417,39 +422,45 @@ impl Daemon {
                 plan_path: None,
             })
             .map_err(reason)?;
-        let tab = {
-            // One lock, so a concurrent `tab.set_layout` is not overwritten.
-            let store = self.store();
-            let existing = store
-                .list_tabs(project_id)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .find(|t| t.title == schedule::TAB_TITLE);
-            let tab = match existing {
-                Some(tab) => tab,
-                None => store
-                    .create_tab(project_id, schedule::TAB_TITLE, None)
-                    .map_err(|e| e.to_string())?,
-            };
-            // The new pane goes beside what the tab already has (the user's splits and file
-            // panes stay).
-            let leaf = serde_json::json!({ "session": session.to_string() });
-            let layout = if tab.layout.is_null() {
-                leaf
-            } else {
-                let panes = crate::tabs::layout_sessions(&tab.layout).len().max(1) as f64;
-                serde_json::json!({
-                    "split": "vertical",
-                    "ratio": panes / (panes + 1.0),
-                    "children": [tab.layout, leaf],
-                })
-            };
-            store
-                .set_tab_layout(tab.id, &layout)
-                .map_err(|e| e.to_string())?
-        };
-        let _ = self.hub.events.send(Event::TabUpdated(tab));
+        // The session runs from here on: a tab error must not turn the run into a failed one.
+        match self.add_schedule_pane(project_id, session) {
+            Ok(tab) => {
+                let _ = self.hub.events.send(Event::TabUpdated(tab));
+            }
+            Err(e) => tracing::warn!(%session, "pane not added to the Scheduled tab: {e}"),
+        }
         Ok(session)
+    }
+
+    fn add_schedule_pane(
+        &self,
+        project_id: Ulid,
+        session: Ulid,
+    ) -> Result<TerminalTab, StoreError> {
+        // One lock, so a concurrent `tab.set_layout` is not overwritten.
+        let store = self.store();
+        let existing = store
+            .list_tabs(project_id)?
+            .into_iter()
+            .find(|t| t.title == schedule::TAB_TITLE);
+        let tab = match existing {
+            Some(tab) => tab,
+            None => store.create_tab(project_id, schedule::TAB_TITLE, None)?,
+        };
+        // The new pane goes beside what the tab already has (the user's splits and file
+        // panes stay).
+        let leaf = serde_json::json!({ "session": session.to_string() });
+        let layout = if tab.layout.is_null() {
+            leaf
+        } else {
+            let panes = crate::tabs::layout_sessions(&tab.layout).len().max(1) as f64;
+            serde_json::json!({
+                "split": "vertical",
+                "ratio": panes / (panes + 1.0),
+                "children": [tab.layout, leaf],
+            })
+        };
+        store.set_tab_layout(tab.id, &layout)
     }
 
     fn notify_run(
@@ -565,6 +576,64 @@ mod tests {
         for id in [first.id, second.id] {
             let s = daemon.store().schedule(id).unwrap();
             assert_eq!((s.enabled, s.next_run_at), (false, None));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_session_still_blocks_after_more_skips_than_runs_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let project = store.add_project(dir.path(), None).unwrap();
+        let s = store
+            .save_schedule(&due(project.id, When::Once(1), 1))
+            .unwrap();
+        let session = Session {
+            id: Ulid::new(),
+            task_id: None,
+            project_id: project.id,
+            agent_profile: "fake".into(),
+            kind: SessionKind::Agent,
+            title: None,
+            terminal_title: None,
+            color: None,
+            pinned: false,
+            position: 0.0,
+            native_session_id: None,
+            state: SessionState::Working,
+            state_source: StateSource::Daemon,
+            state_changed_at: 1,
+            exit_code: None,
+            cols: COLS,
+            rows: ROWS,
+            started_at: 1,
+            ended_at: None,
+            plan_path: None,
+            tsp: TspState::Off,
+        };
+        store.insert_session(&session).unwrap();
+        store
+            .add_schedule_run(&ScheduleRun {
+                id: Ulid::new(),
+                schedule_id: s.id,
+                due_at: 1,
+                at: 1,
+                status: RunStatus::Started,
+                manual: false,
+                session_id: Some(session.id),
+                task_id: None,
+                error: None,
+            })
+            .unwrap();
+        let daemon = daemon(&dir, store);
+        let (clicked, _clicks) = tokio::sync::mpsc::unbounded_channel();
+
+        for skip in 0..60 {
+            let run = daemon.fire(&s, 1, false, None, &clicked).await;
+            assert_eq!(
+                (run.status, run.session_id),
+                (RunStatus::SkippedBusy, Some(session.id)),
+                "skip {skip}"
+            );
         }
     }
 

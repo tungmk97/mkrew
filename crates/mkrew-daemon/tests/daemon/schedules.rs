@@ -304,13 +304,13 @@ fn a_run_due_while_stopped_fires_once_inside_grace_and_is_missed_past_it() {
         .call(Request::ScheduleCreate(create(
             &project,
             "inside",
-            When::Once(now() + 1_000),
+            When::Once(now() + 5_000),
         )))
         .into_result()
         .unwrap();
     let late_params = ScheduleCreateParams {
         grace_min: 0,
-        ..create(&project, "late", When::Once(now() + 1_000))
+        ..create(&project, "late", When::Once(now() + 5_000))
     };
     let late: Schedule = client
         .call(Request::ScheduleCreate(late_params))
@@ -318,7 +318,7 @@ fn a_run_due_while_stopped_fires_once_inside_grace_and_is_missed_past_it() {
         .unwrap();
     client.stop();
     daemon.wait_exit();
-    std::thread::sleep(Duration::from_millis(2_500));
+    std::thread::sleep(Duration::from_millis(6_500));
     let (_daemon, mut client) = env.start();
     let fired = wait_run(&mut client, inside.id, 20, |_| true);
     assert_eq!(fired.status, RunStatus::Started, "{:?}", fired.error);
@@ -444,7 +444,7 @@ fn an_archived_workspace_does_not_fire() {
         .call(Request::ScheduleCreate(create(
             &project,
             "quiet",
-            When::Once(now() + 1_000),
+            When::Once(now() + 5_000),
         )))
         .into_result()
         .unwrap();
@@ -454,7 +454,9 @@ fn an_archived_workspace_does_not_fire() {
         }))
         .into_result::<Project>()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(2_500));
+    std::thread::sleep(Duration::from_millis(6_500));
     assert!(runs(&mut client, made.id).is_empty());
+    let refused = client.call(Request::ScheduleRunNow(ScheduleRef { id: made.id }));
+    assert_eq!(error_code(refused), ErrorCode::InvalidState);
     client.stop();
 }
