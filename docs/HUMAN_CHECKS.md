@@ -27,7 +27,7 @@ Written without a build or tests, at the user's request (drive C: was full).
 
 - [ ] **First build:** `sh scripts/verify.sh` is green (compile, clippy, the theme contrast tests, the three edited snapshots).
 - [ ] **Dark grounds:** in Mkrew Dark and Tern Dark the sidebar and title bar are dark grey, not black, and the page, panel and raised fill still read as steps.
-- [ ] **Sidebar:** workspace cards have no border and still stand apart in Mkrew Light and Nord; at 200 px width a pinned workspace with a working and a waiting agent truncates its name and keeps its marks whole.
+- [ ] **Sidebar:** workspace cards have no border and still stand apart in Mkrew Light and Nord; at 200 px width a pinned workspace with a working and a waiting agent has less room than its marks need (as before this change): say if the pill should shrink to a number there.
 - [ ] **Title bar:** Board, Docs, Chat, Reading width and Share have an accent fill while on.
 - [ ] **Font size 18:** check boxes, board column headers and the "Pane zoomed" badge grow with the text and nothing clips.
 - [ ] **Check boxes:** New task (also with the worktree locked), Run setup, Broadcast, Open workspaces in windows and the database dialog; a disabled row still looks disabled.

@@ -581,16 +581,18 @@ pub(crate) fn icon_button(
 }
 
 /// The frame of [`icon_button_in`], [`small_icon_button`] and [`disabled_icon_button`]: a square
-/// of `box_size`, an icon of `icon_size`.
+/// of `box_size`, an icon of `icon_size`. `rest` is its fill at rest ([`toggle_icon_button`]): the
+/// hover is laid over it, so the fill stays under the pointer.
 fn icon_frame(
     id: impl Into<gpui::ElementId>,
     glyph: Icon,
     (box_size, icon_size): (f32, f32),
     color: u32,
     enabled: bool,
+    rest: Option<u32>,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
+    let frame = div()
         .id(id)
         .flex_none()
         .size(theme::rems_px(box_size))
@@ -599,7 +601,8 @@ fn icon_frame(
         .justify_center()
         .rounded(px(radius::MEDIUM))
         .text_color(rgb(theme.text_muted))
-        .pressable(Look::Icon, enabled, theme)
+        .when_some(rest, |el, fill| el.bg(rgb(fill)));
+    apply_press(frame, press_style_on(Look::Icon, enabled, theme, rest))
         .child(icon_svg(glyph, icon_size, color))
 }
 
@@ -617,6 +620,7 @@ pub(crate) fn icon_button_in(
         (theme::CONTROL_HEIGHT, theme::ICON_SIZE),
         color,
         true,
+        None,
         theme,
     )
 }
@@ -634,7 +638,15 @@ pub(crate) fn toggle_icon_button(
     } else {
         theme.text_muted
     };
-    icon_button_in(id, glyph, color, theme).when(on, |el| el.bg(rgb(theme.accent_bg)))
+    icon_frame(
+        id,
+        glyph,
+        (theme::CONTROL_HEIGHT, theme::ICON_SIZE),
+        color,
+        true,
+        on.then_some(theme.accent_bg),
+        theme,
+    )
 }
 
 /// A check box: a `layer[3]` ring; checked, an accent fill with a check. Only the box: the row
@@ -674,6 +686,7 @@ pub(crate) fn small_icon_button(
         (theme::ICON_BUTTON_SIZE, theme::ICON_SIZE_SMALL),
         theme.text_subtle,
         true,
+        None,
         theme,
     )
 }
@@ -692,6 +705,7 @@ pub(crate) fn disabled_icon_button(
         (theme::CONTROL_HEIGHT, theme::ICON_SIZE),
         color,
         false,
+        None,
         theme,
     )
 }

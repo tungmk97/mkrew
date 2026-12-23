@@ -705,6 +705,7 @@ impl Shell {
                 el.child(
                     div()
                         .flex()
+                        .items_center()
                         .gap(px(space::XS))
                         .text_size(font_size::META)
                         .child(icon_svg(
@@ -1073,6 +1074,8 @@ impl Shell {
                             |(icon, color, text)| {
                                 div()
                                     .flex()
+                                    // An error wraps: its icon stays on the first line.
+                                    .when(draft.error.is_none(), |el| el.items_center())
                                     .min_w_0()
                                     .gap(px(space::XS))
                                     .text_size(font_size::META)
@@ -1292,6 +1295,7 @@ impl Shell {
         let middle = match status {
             Some((icon, color, text)) => div()
                 .flex()
+                .when(draft.error.is_none(), |el| el.items_center())
                 .min_w_0()
                 .gap(px(space::XS))
                 .text_size(font_size::META)

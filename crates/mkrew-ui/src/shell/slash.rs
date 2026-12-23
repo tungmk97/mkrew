@@ -491,6 +491,7 @@ impl Shell {
                     div()
                         .id("slash-unreadable")
                         .flex()
+                        .items_center()
                         .gap(px(space::XS))
                         .text_size(font_size::META)
                         .tooltip(tooltip(theme, &unreadable.join("\n"), ""))

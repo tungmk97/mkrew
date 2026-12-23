@@ -1282,7 +1282,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   Any other omp `spinner`, and a progress of unknown amount, is the orbit mark: a 12 px ring at 22 % with a 3 px dot that moves one of 8 places per tick (ADR 0116).
   A pane shows dots in one place only; the model pill, the todo HUD, checklist phases and subagent chips show still marks.
 - Pane signals (ADR 0054, ADR 0106): a pane has no header.
-  Transient signals are a small stack of floating badges in the pane's top-right corner, drawn only while they apply: a conflict warning, `⧗ N queued`, `Copy mode` with the key hints, and while the pane is zoomed `⤢ Pane zoomed` with a "Show all panes" button.
+  Transient signals are a small stack of floating badges in the pane's top-right corner, drawn only while they apply: a conflict warning, an hourglass icon and `N queued`, `Copy mode` with the key hints, and while the pane is zoomed a maximize icon and `Pane zoomed` with a "Show all panes" button.
   Nothing is drawn in the normal case.
   The badges that only show text let clicks pass through to the terminal; the conflict warning's Dismiss and the "Show all panes" button take their own clicks.
   The agent controls (Terminal | Chat, Reading width, `Share`) are icon toggles in the title bar (§10), acting on the focused agent pane.
@@ -2013,7 +2013,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The title bar's pane toggles are 32 px icon buttons (`toggle_icon_button`).
 - One look per kind of control (ADR 0128): a row or check row you can click has `radius::CHIP`; a small label chip or count has `radius::TAG`;
   an icon button that stays on (Board, Docs, Chat, Reading width, Share, the panel, ignored files) is `toggle_icon_button` (`accent-bg` fill, `accent-text` icon); every check box is `check_box` (14 px, an l4 ring, an accent fill with a check);
-  a failure of a view, dialog or request is an `error_note`, a field's own refusal is `danger-text` META text under it; errors, warnings and waiting items are marked with `circle-alert`, `triangle-alert` and `hourglass`, not text glyphs.
+  a failure of a view, dialog or request is an `error_note`, a field's own refusal is `danger-text` META text under it; error notes, banners, the composer's status and queue rows are marked with `circle-alert`, `triangle-alert` and `hourglass`, not text glyphs (sentences that start with `✕`, such as a pane that exited, stay text).
 - Shared controls (`shell/widgets.rs`): segmented control, primary / secondary / ghost / destructive
   buttons (`CONTROL_HEIGHT` 32), 32 px icon button, panel icon tab, underlined tab, search box, status pill, tinted chip, overline, key hint (18 px tall, `layer` fill and ring); the switch is 36 x 22 with a white knob; a segmented control is a `layer[0]` track whose selected segment is a lifted `surface_raised` chip with a ring.
   The terminal find bar is a glass panel (`radius::LARGE`, `layer[1]` ring, `shadow_pop`) with a `well` query field in the terminal font, a 72 px right-aligned match count (`danger_text` with no match) and a 24 px close button.
@@ -2112,7 +2112,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   Chip: `well` fill, `text-muted` icon and name, `radius::PILL`, `PILL_HEIGHT` (22), `ICON_SIZE_SMALL` (14), `META` text, `space::XS` between parts, `TITLE_CHIP_MAX_WIDTH` (160).
   Dot (`status_dot`, also on the Machines rows): `status-done` #57C78A / #23854F, `status-needs-input` #E4A452 / #8B570D, `status-exited` #EF7B6C / #C2412F, `text-muted` for a closed window.
   Banner: `warning-bg` #322B23 / #F4EDE2 fill, a `BORDER_WIDTH` bottom edge in `divider`, `space::M` x `space::S` padding, `META` text in `text` (the detail line in `text-muted`), **Try now** a primary button.
-  The Machines rows and Add card use `space::S` / `space::M`, `radius::MEDIUM` and `surface-raised`; a broken-file error shows `status-exited` ✕ and `text`.
+  Machine rows are cards (ADR 0128): `space::L` / `space::M` padding, `radius::LARGE`, the `surface` fill and a `layer[1]` ring; the Add card keeps `space::S` / `space::M`, `radius::MEDIUM` and `surface-raised`; a broken file shows an `error_note`.
 - Density: one "comfortable" density in v1 (a compact option is backlog).
 - Focused pane: a 1 px stripe of `pane-focus-stripe` at its top edge when its tab has two or more panes (needs-input and a pane color win); unfocused panes dimmed ~5%.
 - Focus ring (ADR 0085, amended by ADR 0117): a dialog control that has the keyboard shows a 1 px accent border, only while it was reached with the keyboard (`focus_visible`), in both themes; an accent-filled button shows a 1 px `focus-ring` (the text color) border instead, which reads on the fill. A text field, a search box, an open dropdown and the focused button of a confirm prompt add a 3 px ring of the accent at 18 % outside the border (`focus_ring`, an absolute child that never paints the interior).
@@ -2721,7 +2721,7 @@ context_window = 200000        # tokens, for the % shown
    (first line each) with ✕ to remove. Daemon: each queued text gets a `send_id`; `session.send`
    returns `{send_id, queued: bool}`; `session.unqueue` removes a not-yet-written text (`not_found`
    once written); event `session.queue` carries the session's current queue after every change
-   (an exiting session announces it empty). A floating badge in the pane shows `⧗ 2 queued`.
+   (an exiting session announces it empty). A floating badge in the pane shows an hourglass icon and `2 queued`.
 3. **Prompt library.** Markdown files in `<config>/mkrew/prompts/*.md`; file stem = name; optional
    first line `# Title`. Variables: `{file}` (current file of the Editor/Git, project-relative),
    `{selection}` (picked lines, as quoted text), `{task}` (task title), `{project}` (name). An unknown

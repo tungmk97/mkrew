@@ -757,6 +757,7 @@ impl Shell {
                 .child(
                     div()
                         .flex()
+                        .items_center()
                         .gap(px(space::XS))
                         .text_size(font_size::META)
                         .text_color(rgb(changes_color))

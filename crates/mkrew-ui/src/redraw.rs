@@ -69,7 +69,7 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
                 || (shown.all_board && on_a_card(e.session_id))
                 || (shown.view == View::Board && in_shown_workspace(e.session_id))
         }
-        // Pane status pill, `⧗ N queued` and the composer's queue.
+        // Pane status pill, the queued badge and the composer's queue.
         Event::SessionTurn(e) => on_pane(e.session_id),
         Event::SessionQueue(e) => on_pane(e.session_id),
         // The native surface of an omp pane (spec 2026-11-23 section 6.4).

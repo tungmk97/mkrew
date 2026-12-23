@@ -822,7 +822,7 @@ impl Shell {
     }
 
     /// The transient signals of `info`'s pane as a stack of floating badges in its top-right
-    /// corner, each drawn only while it applies: the conflict warning, `⧗ N queued` sends,
+    /// corner, each drawn only while it applies: the conflict warning, the queued badge,
     /// Copy mode with its hint and, while `zoomed`, "Pane zoomed" with "Show all panes".
     /// `None` in the normal case. The text badges have no mouse handling, so clicks pass through
     /// to the terminal; only the conflict Dismiss and "Show all panes" buttons take clicks.
