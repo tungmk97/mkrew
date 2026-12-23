@@ -48,6 +48,7 @@ mod ports;
 mod resume;
 pub(crate) use resume::replace_session;
 mod run;
+mod schedule;
 mod session_read;
 mod slash;
 mod target;
@@ -72,6 +73,8 @@ pub struct Daemon {
     run_starting: tokio::sync::Mutex<()>,
     /// Database panes' engines and the keyring (ADR 0123).
     db: Arc<crate::db::DbHub>,
+    /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
+    schedule_wake: tokio::sync::Notify,
 }
 
 /// Where and to what `task.undo` resets (ADR 0005).
@@ -110,6 +113,7 @@ impl Daemon {
             db: Arc::new(crate::db::DbHub::new(Arc::new(
                 crate::db::secret::KeyringStore,
             ))),
+            schedule_wake: tokio::sync::Notify::new(),
         })
     }
 
@@ -519,15 +523,15 @@ impl Daemon {
             Request::DbPane(params) => (self.db_pane(params), After::Continue),
             Request::DbPaneSave(params) => (self.db_pane_save(params), After::Continue),
             Request::DbClose(params) => (self.db_close(params), After::Continue),
-            Request::ScheduleList(_)
-            | Request::ScheduleCreate(_)
-            | Request::ScheduleUpdate(_)
-            | Request::ScheduleDelete(_)
-            | Request::ScheduleRunNow(_)
-            | Request::ScheduleRuns(_) => (
+            Request::ScheduleList(params) => (self.schedule_list(params), After::Continue),
+            Request::ScheduleCreate(params) => (self.schedule_create(params), After::Continue),
+            Request::ScheduleUpdate(params) => (self.schedule_update(params), After::Continue),
+            Request::ScheduleDelete(params) => (self.schedule_delete(params), After::Continue),
+            Request::ScheduleRuns(params) => (self.schedule_runs(params), After::Continue),
+            Request::ScheduleRunNow(_) => (
                 Outcome::error(
                     ErrorCode::InvalidRequest,
-                    "schedules arrive in the next commit",
+                    "run now arrives in the next commit",
                 ),
                 After::Continue,
             ),
