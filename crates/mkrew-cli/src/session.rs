@@ -1,7 +1,9 @@
-//! `mk session list | spawn | history | resume`, `mk send`, `mk wait` (SPEC §9).
+//! `mk session list | spawn | history | resume`, `mk send`, `mk wait` (SPEC §9), and which
+//! project and session a command means.
 
 use std::fs::File;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use mkrew_protocol::{
@@ -16,13 +18,64 @@ use crate::client::Client;
 /// Terminal size for sessions spawned without a terminal to size them after.
 pub const DEFAULT_SIZE: (u16, u16) = (120, 40);
 
-/// Finds a project by id or name.
+const ENV_SESSION_ID: &str = "MKREW_SESSION_ID";
+
+/// Finds a project by id, name or folder.
 pub fn resolve_project(projects: &[Project], key: &str) -> anyhow::Result<Project> {
     projects
         .iter()
         .find(|p| p.id.to_string() == key || p.name == key)
+        .or_else(|| {
+            let folder = dunce::canonicalize(key).ok()?;
+            projects.iter().find(|p| Path::new(&p.path) == folder)
+        })
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("no project with id or name {key:?}"))
+        .ok_or_else(|| anyhow::anyhow!("no project with id, name or folder {key:?}"))
+}
+
+/// `MKREW_SESSION_ID`, if set.
+pub fn session_id() -> anyhow::Result<Option<Ulid>> {
+    match std::env::var(ENV_SESSION_ID) {
+        Ok(id) if !id.is_empty() => id
+            .parse()
+            .map(Some)
+            .with_context(|| format!("{ENV_SESSION_ID}={id:?} is not a session id")),
+        _ => Ok(None),
+    }
+}
+
+/// `--project`, else the project of `MKREW_SESSION_ID`, else the project containing the
+/// current directory.
+pub fn current_project(client: &mut Client, key: Option<String>) -> anyhow::Result<Project> {
+    let projects: Vec<Project> = client.call(Request::ProjectList)?;
+    if let Some(key) = key {
+        return resolve_project(&projects, &key);
+    }
+    if let Some(id) = session_id()? {
+        let sessions: Vec<Session> =
+            client.call(Request::SessionList(SessionListParams::default()))?;
+        let session = sessions
+            .iter()
+            .find(|s| s.id == id)
+            .with_context(|| format!("no session with id {id} ({ENV_SESSION_ID})"))?;
+        return projects
+            .into_iter()
+            .find(|p| p.id == session.project_id)
+            .with_context(|| format!("session {id} has no project"));
+    }
+    let cwd = cwd()?;
+    projects
+        .into_iter()
+        .filter(|p| cwd.starts_with(&p.path))
+        .max_by_key(|p| p.path.len())
+        .context("the current directory is in no project; pass --project")
+}
+
+/// The current directory, canonical like project paths.
+pub fn cwd() -> anyhow::Result<PathBuf> {
+    std::env::current_dir()
+        .and_then(dunce::canonicalize)
+        .context("read the current directory")
 }
 
 pub fn list(client: &mut Client, project: Option<String>) -> anyhow::Result<()> {

@@ -3,19 +3,14 @@
 //! Inside a Mkrew PTY, `MKREW_SESSION_ID` names the session: `list` uses its project and
 //! `reply` is authored by its agent (the daemon moves the thread to `addressed`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::Context;
 use mkrew_protocol::{
-    CommentId, CommentListParams, CommentReplyParams, CommentStatus, DocComment, Project, Request,
-    Session, SessionListParams,
+    CommentId, CommentListParams, CommentReplyParams, CommentStatus, DocComment, Request,
 };
-use ulid::Ulid;
 
 use crate::client::Client;
-use crate::session::resolve_project;
-
-const ENV_SESSION_ID: &str = "MKREW_SESSION_ID";
+use crate::session::{current_project, cwd, session_id};
 
 /// Prints the threads of `file` (or of every file), each root followed by its replies.
 pub fn list(
@@ -51,51 +46,6 @@ pub fn reply(client: &mut Client, comment_id: CommentId, text: String) -> anyhow
     let thread = reply.parent_id.unwrap_or(reply.id);
     println!("replied to {thread}");
     Ok(())
-}
-
-/// `MKREW_SESSION_ID`, if set.
-fn session_id() -> anyhow::Result<Option<Ulid>> {
-    match std::env::var(ENV_SESSION_ID) {
-        Ok(id) if !id.is_empty() => id
-            .parse()
-            .map(Some)
-            .with_context(|| format!("{ENV_SESSION_ID}={id:?} is not a session id")),
-        _ => Ok(None),
-    }
-}
-
-/// `--project`, else the project of `MKREW_SESSION_ID`, else the project containing the
-/// current directory.
-fn current_project(client: &mut Client, key: Option<String>) -> anyhow::Result<Project> {
-    let projects: Vec<Project> = client.call(Request::ProjectList)?;
-    if let Some(key) = key {
-        return resolve_project(&projects, &key);
-    }
-    if let Some(id) = session_id()? {
-        let sessions: Vec<Session> =
-            client.call(Request::SessionList(SessionListParams::default()))?;
-        let session = sessions
-            .iter()
-            .find(|s| s.id == id)
-            .with_context(|| format!("no session with id {id} ({ENV_SESSION_ID})"))?;
-        return projects
-            .into_iter()
-            .find(|p| p.id == session.project_id)
-            .with_context(|| format!("session {id} has no project"));
-    }
-    let cwd = cwd()?;
-    projects
-        .into_iter()
-        .filter(|p| cwd.starts_with(&p.path))
-        .max_by_key(|p| p.path.len())
-        .context("the current directory is in no project; pass --project")
-}
-
-/// The current directory, canonical like project paths.
-fn cwd() -> anyhow::Result<PathBuf> {
-    std::env::current_dir()
-        .and_then(dunce::canonicalize)
-        .context("read the current directory")
 }
 
 /// `file` as given relative to the project root (`/` separators): resolved against `cwd`
@@ -145,6 +95,8 @@ fn status_name(status: CommentStatus) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ulid::Ulid;
+
     use super::*;
 
     fn comment(id: CommentId, parent: Option<CommentId>, author: &str, body: &str) -> DocComment {
