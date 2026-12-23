@@ -113,6 +113,20 @@ async fn next(output: &mut mpsc::UnboundedReceiver<(u32, Output)>) -> Output {
     }
 }
 
+#[tokio::test]
+async fn open_is_told_at_the_first_message() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    let mut socket = accept(&listener).await;
+    text(&mut socket).await;
+    assert_eq!(audio(&mut socket).await, 1);
+    assert!(output.try_recv().is_err());
+    say(&mut socket, r#"{"tokens":[]}"#.into()).await;
+    assert!(matches!(output.recv().await.unwrap().1, Output::Open));
+    assert!(matches!(output.recv().await.unwrap().1, Output::Reply(_)));
+}
+
 const RECONNECT: &str = r#"{"type":"reconnect","reconnect_token":"t1","reconnect_url":"URL"}"#;
 
 #[tokio::test]
@@ -378,6 +392,23 @@ async fn any_message_shows_that_the_provider_answers() {
     advance(6).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     still_connected(&mut socket, &mut output).await;
+}
+
+#[tokio::test]
+async fn pings_count_once_the_provider_has_spoken() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    input.send(block(1)).unwrap();
+    let mut socket = accept(&listener).await;
+    text(&mut socket).await;
+    ping(&mut socket).await;
+    // No way to reconnect is given.
+    say(&mut socket, r#"{"tokens":[]}"#.into()).await;
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
+    advance(6).await;
+    ping(&mut socket).await;
+    advance(6).await;
+    assert!(matches!(next(&mut output).await, Output::Lost { .. }));
 }
 
 #[tokio::test]

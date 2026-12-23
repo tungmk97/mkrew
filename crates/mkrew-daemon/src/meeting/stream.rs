@@ -44,7 +44,7 @@ pub enum Input {
 
 #[derive(Debug)]
 pub enum Output {
-    /// The provider accepted the connection.
+    /// The provider's first message arrived, or a dropped connection resumed.
     Open,
     Reply(Reply),
     Reconnecting,
@@ -131,6 +131,8 @@ struct Stream {
     /// Token and URL of the provider's last `reconnect` or `reconnected`.
     resume: Option<(String, String)>,
     last_seq: u64,
+    /// `Open` was told for the new stream.
+    opened: bool,
     /// When the end of the audio was asked for, then when it was sent.
     ending: Option<Instant>,
     end_sent: bool,
@@ -149,6 +151,7 @@ pub async fn run(
         outbox: Outbox::default(),
         resume: None,
         last_seq: 0,
+        opened: false,
         ending: None,
         end_sent: false,
     };
@@ -190,7 +193,6 @@ impl Stream {
         if let Err(reason) = send(&mut socket, start).await {
             return End::Dropped(reason);
         }
-        self.tell(Output::Open);
         loop {
             let reason = match self.connection(socket).await {
                 End::Dropped(reason) => reason,
@@ -278,8 +280,8 @@ impl Stream {
                     }
                     // A full queue means audio is on its way, which keeps the stream alive too.
                     if queue.try_send(Message::Text(r#"{"type":"ping"}"#.into())).is_ok() {
-                        // Pongs count once the stream runs, which `reconnect` shows.
-                        unanswered = self.resume.is_some();
+                        // Pongs count once the stream runs: it has spoken, or can resume.
+                        unanswered = heard || self.resume.is_some();
                     }
                 }
                 input = self.input.recv(), if self.ending.is_none() => match input {
@@ -314,6 +316,10 @@ impl Stream {
     fn reply(&mut self, reply: Reply) -> Option<End> {
         if let Some(end) = refusal(&reply) {
             return Some(end);
+        }
+        if !self.opened {
+            self.opened = true;
+            self.tell(Output::Open);
         }
         if reply.kind.is_some() {
             if let (Some(token), Some(url)) = (reply.reconnect_token, reply.reconnect_url) {

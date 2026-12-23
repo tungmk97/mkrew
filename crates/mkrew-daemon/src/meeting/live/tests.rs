@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use futures_util::{SinkExt, StreamExt};
 use mkrew_protocol::MeetingState;
@@ -12,14 +13,19 @@ use ulid::Ulid;
 use super::*;
 use crate::meeting::audio::FakeDevices;
 
+/// What was saved and sent, and how many saves still fail.
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<(Vec<Segment>, Vec<Event>)>>);
+struct Log(Arc<Mutex<(Vec<Segment>, Vec<Event>)>>, Arc<AtomicUsize>);
 
 impl Sink for Log {
     fn glossary(&self) -> Glossary {
         Glossary::default()
     }
     fn save(&self, segments: &[Segment]) -> bool {
+        if self.1.load(SeqCst) > 0 {
+            self.1.fetch_sub(1, SeqCst);
+            return false;
+        }
         let mut log = self.0.lock().unwrap();
         for segment in segments {
             log.0.retain(|s| s.seq != segment.seq);
@@ -173,10 +179,8 @@ fn begin(url: &str) -> Running {
 async fn stop(running: &Running) {
     let (done, stopped) = oneshot::channel();
     running.commands.send(Command::Stop(done)).ok().unwrap();
-    tokio::time::timeout(Duration::from_secs(15), stopped)
-        .await
-        .unwrap()
-        .unwrap();
+    let saved = tokio::time::timeout(Duration::from_secs(15), stopped).await;
+    assert!(saved.unwrap().unwrap(), "not everything was saved");
 }
 
 const HELLO: &str = r#"{"tokens":[
@@ -370,7 +374,7 @@ fn audio_beyond_the_buffer_leaves_a_gap() {
     for n in 0..3_010 {
         backlog.push(Block {
             at_ms: n * 100,
-            samples: Vec::new(),
+            samples: vec![1],
         });
     }
     assert_eq!(backlog.blocks.len(), 3_000);
@@ -379,7 +383,7 @@ fn audio_beyond_the_buffer_leaves_a_gap() {
     // Returned audio goes in front, and the limit still holds.
     backlog.give_back(vec![Block {
         at_ms: 900,
-        samples: Vec::new(),
+        samples: vec![1],
     }]);
     assert_eq!(backlog.blocks.len(), 3_000);
     assert_eq!(backlog.take_gap(), Some((900, 1_000)));
@@ -390,7 +394,7 @@ struct Stepped {
     live: Live<Log>,
     log: Log,
     started: Instant,
-    inner: mpsc::UnboundedReceiver<Inner>,
+    inner: mpsc::UnboundedReceiver<Opened>,
     _streams: mpsc::UnboundedReceiver<(u32, Output)>,
 }
 
@@ -472,6 +476,7 @@ async fn audio_lost_with_a_replaced_stream_is_marked() {
     for (sample, gaps) in [(1, vec![(200, 400)]), (0, vec![])] {
         let mut meeting = stepped();
         meeting.hear(100, 0.5);
+        meeting.live.output(1, Output::Open);
         meeting.live.set(MeetingSetParams {
             translate: Some(false),
             ..Default::default()
@@ -488,6 +493,12 @@ async fn stopping_marks_audio_that_still_waits_for_a_stream() {
         meeting.hear(100, 0.0);
         meeting.lose(1, vec![block(0, sample)]);
         meeting.live.end_audio(meeting.started);
+        // Audio with sound gets one more stream; the mark comes only if that fails too.
+        assert_eq!(meeting.live.feeds.len(), usize::from(sample != 0));
+        assert_eq!(meeting.gaps(), []);
+        if sample != 0 {
+            meeting.lose(2, vec![block(0, sample)]);
+        }
         assert_eq!(meeting.gaps(), gaps);
     }
 }
@@ -537,6 +548,245 @@ async fn text_that_is_not_final_leaves_the_screen_with_its_stream() {
     assert_eq!(pending, [1, 0]);
 }
 
+impl Stepped {
+    fn reply(&mut self, id: u32, json: &str) {
+        let reply = serde_json::from_str(json).unwrap();
+        self.live.output(id, Output::Reply(reply));
+    }
+
+    /// The wait before the next stream is over.
+    fn retry_now(&mut self) {
+        self.live.lanes[0].retry_at = self.started;
+    }
+
+    fn rows(&mut self) -> Vec<Segment> {
+        self.live.save();
+        let mut rows = self.log.saved();
+        rows.sort_by_key(|s| s.seq);
+        rows
+    }
+
+    /// The first stream is lost with more audio than the backlog holds, and another one opens.
+    fn overflow(&mut self, sample: i16) {
+        self.hear(100, 0.5);
+        self.lose(1, (0..3_010).map(|n| block(n * 100, sample)).collect());
+        self.retry_now();
+        self.hear(200, 0.5);
+    }
+}
+
+fn words(rows: &[Segment]) -> Vec<(SegmentKind, &str)> {
+    rows.iter().map(|s| (s.kind, s.text.as_str())).collect()
+}
+
+const ONE: &str =
+    r#"{"tokens":[{"text":"One","is_final":true,"start_ms":0,"end_ms":50,"speaker":"1"}]}"#;
+const TWO: &str =
+    r#"{"tokens":[{"text":"Two","is_final":true,"start_ms":0,"end_ms":50,"speaker":"1"}]}"#;
+
+#[tokio::test]
+async fn a_long_outage_leaves_one_gap() {
+    for (sample, gaps) in [(1, vec![(0, 1_200)]), (0, vec![])] {
+        let mut meeting = stepped();
+        meeting.overflow(sample);
+        assert_eq!(meeting.gaps(), []);
+        // The second attempt fails too.
+        meeting.lose(2, (10..3_011).map(|n| block(n * 100, sample)).collect());
+        meeting.retry_now();
+        meeting.hear(300, 0.5);
+        assert_eq!(meeting.gaps(), []);
+        meeting.reply(3, "{}");
+        assert_eq!(meeting.gaps(), gaps);
+    }
+}
+
+#[tokio::test]
+async fn a_gap_that_waits_for_a_reply_is_marked_by_a_stop_or_a_refusal() {
+    for fails in [false, true] {
+        let mut meeting = stepped();
+        meeting.overflow(1);
+        if fails {
+            meeting.live.output(2, Output::Failed("no".into()));
+        }
+        meeting.live.end_audio(meeting.started);
+        let gaps = meeting.gaps();
+        assert_eq!((gaps.len(), gaps[0].0), (1, 0), "{gaps:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_marks_the_speaker_reset_before_its_text() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.reply(1, ONE);
+    meeting.lose(1, vec![]);
+    meeting.retry_now();
+    meeting.hear(200, 0.5);
+    assert_eq!(words(&meeting.rows()), [(SegmentKind::Speech, "One")]);
+    meeting.reply(2, TWO);
+    let rows = meeting.rows();
+    assert_eq!(
+        words(&rows),
+        [
+            (SegmentKind::Speech, "One"),
+            (SegmentKind::SpeakersReset, ""),
+            (SegmentKind::Speech, "Two"),
+        ]
+    );
+    assert_eq!(rows[1].start_ms, 100);
+}
+
+#[tokio::test]
+async fn a_gap_does_not_cover_audio_the_provider_is_done_with() {
+    let mut meeting = stepped();
+    for n in 1..=50 {
+        meeting.hear(n * 100, 0.5);
+    }
+    meeting.reply(1, r#"{"tokens":[],"total_audio_proc_ms":3000}"#);
+    meeting.live.output(1, Output::Failed("no".into()));
+    meeting.live.set(MeetingSetParams::default());
+    assert_eq!(meeting.gaps(), [(1_000, 5_000)]);
+}
+
+#[tokio::test]
+async fn a_switch_waits_for_a_stream_that_is_not_live_yet() {
+    let off = || MeetingSetParams {
+        translate: Some(false),
+        ..Default::default()
+    };
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.live.set(off());
+    assert_eq!(meeting.current(), Some((1, 0)));
+    meeting.live.output(1, Output::Open);
+    assert_eq!(meeting.current(), None);
+
+    // Lost instead: its replacement has the new settings and gets the audio back.
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.live.set(off());
+    meeting.lose(1, vec![block(0, 1)]);
+    meeting.retry_now();
+    meeting.hear(200, 0.5);
+    assert_eq!(meeting.current(), Some((2, 0)));
+    assert_eq!(meeting.gaps(), []);
+}
+
+#[tokio::test]
+async fn an_old_stream_is_replaced_before_the_provider_ends_it() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.reply(1, ONE);
+    // As if the stream had begun 290 minutes before the 200 ms mark.
+    meeting.live.lanes[0].stream.as_mut().unwrap().1 = 200 - STREAM_MAX_MS;
+    meeting.hear(200, 0.5);
+    assert_eq!(meeting.current().map(|c| c.0), Some(1));
+    meeting.hear(300, 0.5);
+    assert_eq!(meeting.current(), None);
+    meeting.hear(400, 0.5);
+    assert_eq!(meeting.current(), Some((2, 300)));
+    meeting.reply(2, TWO);
+    assert_eq!(meeting.rows()[1].kind, SegmentKind::SpeakersReset);
+}
+
+#[tokio::test]
+async fn the_retry_wait_grows_and_a_reply_resets_it() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    let lose = |meeting: &mut Stepped, id: u32, wait: u64| {
+        let wait = Duration::from_secs(wait);
+        let before = Instant::now();
+        meeting.lose(id, vec![]);
+        let at = meeting.live.lanes[0].retry_at;
+        assert!(at >= before + wait && at <= Instant::now() + wait, "{id}");
+        meeting.retry_now();
+        meeting.hear(u64::from(id + 1) * 100, 0.5);
+        assert_eq!(meeting.current().map(|c| c.0), Some(id + 1));
+    };
+    for (id, wait) in (1..).zip([1, 2, 4, 8, 16, 30, 30]) {
+        lose(&mut meeting, id, wait);
+    }
+    meeting.reply(8, "{}");
+    lose(&mut meeting, 8, 1);
+}
+
+#[tokio::test]
+async fn late_text_of_a_replaced_stream_keeps_its_own_rows() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.live.output(1, Output::Open);
+    meeting.reply(1, ONE);
+    meeting.live.set(MeetingSetParams {
+        translate: Some(false),
+        ..Default::default()
+    });
+    meeting.hear(200, 0.5);
+    meeting.reply(2, TWO);
+    meeting.reply(
+        1,
+        r#"{"tokens":[{"text":" more","is_final":true,"start_ms":60,"end_ms":90,"speaker":"1"}]}"#,
+    );
+    assert_eq!(
+        words(&meeting.rows()),
+        [
+            (SegmentKind::Speech, "One more"),
+            (SegmentKind::SpeakersReset, ""),
+            (SegmentKind::Speech, "Two"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_lost_default_device_is_opened_again_after_a_moment() {
+    let mut meeting = stepped();
+    let devices = FakeDevices::default();
+    let lane = &mut meeting.live.lanes[0];
+    lane.device = String::new();
+    lane.audio = Some(devices.open(MeetingSource::Client, "").unwrap());
+    devices.unplug();
+    let now = meeting.started;
+    meeting.live.pull(now);
+    assert!(!meeting.live.lanes[0].opening);
+    meeting.live.pull(now + Duration::from_millis(200));
+    assert!(meeting.live.lanes[0].opening);
+}
+
+#[tokio::test]
+async fn a_chosen_device_that_is_still_opening_is_not_lost() {
+    let mut meeting = stepped();
+    meeting.live.set(MeetingSetParams {
+        output: Some("other".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        meeting.live.lanes[0].status().state,
+        SourceState::Connecting
+    );
+}
+
+#[tokio::test]
+async fn stopping_waits_until_the_last_text_is_saved() {
+    // The sink fails once, or for good.
+    for (failures, saved) in [(1, true), (usize::MAX, false)] {
+        let mut meeting = stepped();
+        meeting.log.1.store(failures, SeqCst);
+        meeting.hear(100, 0.5);
+        meeting.reply(1, ONE);
+        meeting.live.end_audio(meeting.started);
+        meeting.live.output(1, Output::Finished);
+        let deadline = meeting.started + STOP_WAIT;
+        // The stream is done, but its text is not saved: stopping waits for the next try.
+        assert!(!meeting.live.save());
+        assert_eq!(meeting.live.finish(deadline, meeting.started), None);
+        assert_eq!(meeting.live.save(), saved);
+        let early = meeting.live.finish(deadline, meeting.started);
+        assert_eq!(early, saved.then_some(true));
+        if !saved {
+            assert_eq!(meeting.live.finish(deadline, deadline), Some(false));
+        }
+    }
+}
+
 /// Records the order in which devices are opened.
 struct Ordered(Arc<Mutex<Vec<MeetingSource>>>);
 
@@ -566,7 +816,7 @@ async fn the_microphone_is_opened_before_the_output() {
     });
     for _ in 0..2 {
         let opened = meeting.inner.recv().await.unwrap();
-        meeting.live.inner(opened);
+        meeting.live.opened(opened);
     }
     assert_eq!(*order.lock().unwrap(), [Me, Client]);
     // Both default devices are gone.

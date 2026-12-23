@@ -1,6 +1,6 @@
 //! The live meeting: two sources, their provider streams, and the segments they produce.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,13 +8,15 @@ use mkrew_core::meeting::{Segmenter, Token, start_request};
 use mkrew_protocol::{
     Event, Glossary, LiveMeeting, Meeting, MeetingLevel, MeetingSetParams, MeetingSource,
     MeetingStatus, MeetingUpdate, PendingText, Secret, Segment, SegmentKind, SourceState,
-    SourceStatus,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
-use super::audio::{Audio, BLOCK_MS, Block, Devices, Track, rms};
+use super::audio::{Audio, BLOCK_MS, Block, Devices, rms};
 use super::stream::{self, Input, Output, Spec};
+use lane::{Backlog, Feed, Lane, RETRY_FIRST, has_sound};
+
+mod lane;
 
 #[cfg(test)]
 mod tests;
@@ -23,10 +25,7 @@ const TICK: Duration = Duration::from_millis(20);
 const LEVEL_EVERY: Duration = Duration::from_millis(200);
 const SAVE_EVERY: Duration = Duration::from_millis(500);
 const REOPEN_EVERY: Duration = Duration::from_secs(1);
-const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
-/// Five minutes of audio wait for a provider that is away.
-const BACKLOG_MAX: usize = 3_000;
 /// The provider ends a stream after 300 minutes.
 const STREAM_MAX_MS: i64 = 290 * 60 * 1_000;
 /// A little more than a stream waits for its own last text.
@@ -59,182 +58,15 @@ pub enum Command {
     Set(MeetingSetParams),
     /// The user replaced the API key: the next streams use it, and a failed source tries again.
     Key(Secret),
-    /// Answered when the last text is saved.
-    Stop(oneshot::Sender<()>),
+    /// Answered when the last text is saved: `false` when some of it could not be.
+    Stop(oneshot::Sender<bool>),
 }
 
-fn has_sound(block: &Block) -> bool {
-    block.samples.iter().any(|s| *s != 0)
-}
-
-/// Audio waiting for a stream; the oldest falls out and leaves a gap.
-#[derive(Default)]
-struct Backlog {
-    blocks: VecDeque<Block>,
-    gap: Option<(i64, i64)>,
-}
-
-impl Backlog {
-    fn push(&mut self, block: Block) {
-        self.blocks.push_back(block);
-        self.trim();
-    }
-
-    /// Audio that a lost stream did not finish, older than anything here.
-    fn give_back(&mut self, audio: Vec<Block>) {
-        for block in audio.into_iter().rev() {
-            self.blocks.push_front(block);
-        }
-        self.trim();
-    }
-
-    fn trim(&mut self) {
-        while self.blocks.len() > BACKLOG_MAX
-            && let Some(lost) = self.blocks.pop_front()
-        {
-            let start = self.gap.map_or(lost.at_ms, |(start, _)| start);
-            self.gap = Some((start, lost.at_ms + BLOCK_MS));
-        }
-    }
-
-    fn take_gap(&mut self) -> Option<(i64, i64)> {
-        self.gap.take()
-    }
-
-    /// Where the waiting audio begins, with what already fell out of it.
-    fn start_ms(&self) -> Option<i64> {
-        let front = self.blocks.front().map(|b| b.at_ms);
-        self.gap.map(|(start, _)| start).or(front)
-    }
-
-    /// The stretch that is lost when no stream will take this audio; `None` for only silence.
-    fn lost(&self) -> Option<(i64, i64)> {
-        if self.gap.is_none() && !self.blocks.iter().any(has_sound) {
-            return None;
-        }
-        let back = self.blocks.back().map(|b| b.at_ms + BLOCK_MS);
-        Some((self.start_ms()?, back.or(self.gap.map(|(_, end)| end))?))
-    }
-}
-
-struct Lane {
+/// A device that was opened off the async threads.
+struct Opened {
     source: MeetingSource,
-    device: String,
-    audio: Option<Box<dyn Audio>>,
-    /// Counts device changes, so a late open of an old choice is dropped.
     serial: u32,
-    opening: bool,
-    reopen_at: Instant,
-    track: Track,
-    backlog: Backlog,
-    /// The stream that gets the audio now, and the meeting time it began.
-    stream: Option<(u32, i64, UnboundedSender<Input>)>,
-    retry_at: Instant,
-    retry_wait: Duration,
-    /// Words up to here are in the transcript; a replacement stream repeats some.
-    known_ms: i64,
-    /// End of the last block that held sound.
-    sound_ms: i64,
-    link: SourceState,
-    error: Option<String>,
-    /// Meeting time since when a failed provider gets no audio.
-    failed_ms: Option<i64>,
-    device_error: Option<String>,
-    pending: Vec<PendingText>,
-    level: f32,
-}
-
-impl Lane {
-    fn new(source: MeetingSource, device: String, audio: Box<dyn Audio>, started: Instant) -> Self {
-        Self {
-            source,
-            device,
-            audio: Some(audio),
-            serial: 0,
-            opening: false,
-            reopen_at: started,
-            track: Track::new(started),
-            backlog: Backlog::default(),
-            stream: None,
-            retry_at: started,
-            retry_wait: RETRY_FIRST,
-            known_ms: i64::MIN,
-            sound_ms: 0,
-            link: SourceState::Connecting,
-            error: None,
-            failed_ms: None,
-            device_error: None,
-            pending: Vec::new(),
-            level: 0.0,
-        }
-    }
-
-    fn status(&self) -> SourceStatus {
-        // A failed provider matters more than a device that is being looked for.
-        let (state, error) = if self.link != SourceState::Failed && self.audio.is_none() {
-            (SourceState::DeviceLost, self.device_error.clone())
-        } else {
-            (self.link, self.error.clone())
-        };
-        SourceStatus {
-            source: self.source,
-            state,
-            error,
-        }
-    }
-
-    /// The device's samples since the last call; a device that fails is let go.
-    fn take(&mut self, now: Instant) -> Vec<f32> {
-        match self.audio.as_mut().map(|audio| audio.take()) {
-            Some(Ok(samples)) => samples,
-            Some(Err(error)) => {
-                self.audio = None;
-                self.device_error = Some(error);
-                self.reopen_at = now;
-                Vec::new()
-            }
-            None => Vec::new(),
-        }
-    }
-
-    /// Lets the current stream finish; the next block opens a new one.
-    fn switch(&mut self, now: Instant) {
-        if let Some((_, _, input)) = self.stream.take() {
-            let _ = input.send(Input::End);
-        }
-        self.link = SourceState::Connecting;
-        self.error = None;
-        self.retry_wait = RETRY_FIRST;
-        self.retry_at = now;
-    }
-}
-
-/// The segments of one stream, also after another stream took over.
-struct Feed {
-    source: MeetingSource,
-    segmenter: Segmenter,
-    /// Segment number in the stream to `seq` in the meeting.
-    seqs: HashMap<u32, u32>,
-    /// From here on the stream has given no final text.
-    open_ms: i64,
-    /// End of the audio it was given.
-    end_ms: i64,
-    /// End of the last block with sound it was given.
-    sound_ms: i64,
-}
-
-impl Feed {
-    fn given(&mut self, block: &Block) {
-        self.end_ms = block.at_ms + BLOCK_MS;
-        if has_sound(block) {
-            self.sound_ms = self.end_ms;
-        }
-    }
-}
-
-enum Inner {
-    Opened(MeetingSource, u32, Result<Box<dyn Audio>, String>),
-    Stream(u32, Output),
+    result: Result<Box<dyn Audio>, String>,
 }
 
 struct Live<S> {
@@ -251,17 +83,17 @@ struct Live<S> {
     rev: u64,
     unsaved: BTreeMap<u32, Segment>,
     shown: Option<LiveMeeting>,
-    inner: UnboundedSender<Inner>,
+    opened: UnboundedSender<Opened>,
     streams: UnboundedSender<(u32, Output)>,
 }
 
 pub async fn run<S: Sink>(setup: Setup, sink: S, mut commands: UnboundedReceiver<Command>) {
     let started = setup.started;
-    let (mut live, mut inner_rx, mut streams_rx) = Live::new(setup, sink);
+    let (mut live, mut opened_rx, mut streams_rx) = Live::new(setup, sink);
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (mut level_at, mut save_at) = (started, started);
-    let mut stopping: Option<(Instant, oneshot::Sender<()>)> = None;
+    let mut stopping: Option<(Instant, oneshot::Sender<bool>)> = None;
     loop {
         tokio::select! {
             command = commands.recv(), if stopping.is_none() => match command {
@@ -281,7 +113,7 @@ pub async fn run<S: Sink>(setup: Setup, sink: S, mut commands: UnboundedReceiver
                     return;
                 }
             },
-            Some(message) = inner_rx.recv() => live.inner(message),
+            Some(opened) = opened_rx.recv() => live.opened(opened),
             Some((id, output)) = streams_rx.recv() => live.output(id, output),
             _ = tick.tick() => {
                 let now = Instant::now();
@@ -305,10 +137,8 @@ pub async fn run<S: Sink>(setup: Setup, sink: S, mut commands: UnboundedReceiver
         match stopping.take() {
             // The devices are closed on purpose now, so no status is shown.
             Some((deadline, done)) => {
-                if live.feeds.is_empty() || Instant::now() >= deadline {
-                    live.give_up();
-                    live.save();
-                    let _ = done.send(());
+                if let Some(saved) = live.finish(deadline, Instant::now()) {
+                    let _ = done.send(saved);
                     return;
                 }
                 stopping = Some((deadline, done));
@@ -324,10 +154,10 @@ impl<S: Sink> Live<S> {
         sink: S,
     ) -> (
         Self,
-        UnboundedReceiver<Inner>,
+        UnboundedReceiver<Opened>,
         UnboundedReceiver<(u32, Output)>,
     ) {
-        let (inner, inner_rx) = unbounded_channel();
+        let (opened, opened_rx) = unbounded_channel();
         let (streams, streams_rx) = unbounded_channel();
         let started = setup.started;
         let live = Self {
@@ -347,10 +177,10 @@ impl<S: Sink> Live<S> {
             rev: 0,
             unsaved: BTreeMap::new(),
             shown: None,
-            inner,
+            opened,
             streams,
         };
-        (live, inner_rx, streams_rx)
+        (live, opened_rx, streams_rx)
     }
 
     fn lane(&mut self, source: MeetingSource) -> &mut Lane {
@@ -393,8 +223,7 @@ impl<S: Sink> Live<S> {
                 > STREAM_MAX_MS
         });
         if old {
-            let at = lane.track.next_ms();
-            self.switch(source, now, at);
+            self.switch(source, now);
         } else if lane.stream.is_none()
             && lane.link != SourceState::Failed
             && !lane.backlog.blocks.is_empty()
@@ -413,10 +242,16 @@ impl<S: Sink> Live<S> {
             lane.sound_ms = first;
             return;
         }
-        let from = lane.backlog.start_ms().unwrap_or(before);
-        lane.backlog = Backlog::default();
+        let backlog = std::mem::take(&mut lane.backlog);
+        let mut from = before;
+        if !backlog.blocks.is_empty() {
+            from = backlog.start_ms().unwrap_or(before);
+        } else if let Some((start_ms, end_ms)) = backlog.gap {
+            // The audio between this and `before` went to the stream, which may still finish it.
+            self.mark(source, SegmentKind::Gap, start_ms, end_ms);
+        }
         self.mark(source, SegmentKind::Gap, from, first);
-        self.switch(source, now, first);
+        self.switch(source, now);
     }
 
     fn send(&mut self, source: MeetingSource, block: Block) {
@@ -478,10 +313,15 @@ impl<S: Sink> Live<S> {
                 (source, lane.serial, lane.device.clone())
             })
             .collect();
-        let (devices, inner) = (Arc::clone(&self.devices), self.inner.clone());
+        let (devices, opened) = (Arc::clone(&self.devices), self.opened.clone());
         tokio::task::spawn_blocking(move || {
             for (source, serial, name) in picks {
-                let _ = inner.send(Inner::Opened(source, serial, devices.open(source, &name)));
+                let result = devices.open(source, &name);
+                let _ = opened.send(Opened {
+                    source,
+                    serial,
+                    result,
+                });
             }
         });
     }
@@ -499,13 +339,15 @@ impl<S: Sink> Live<S> {
         };
         let (input, input_rx) = unbounded_channel();
         let lane = self.lane(source);
-        let gap = lane.backlog.take_gap();
+        lane.switch_due = false;
         let began = lane.backlog.blocks.front().map_or(0, |b| b.at_ms);
         let known_ms = lane.known_ms;
         let mut feed = Feed {
             source,
             segmenter: Segmenter::new(began, known_ms),
             seqs: HashMap::new(),
+            began,
+            replied: false,
             open_ms: began.max(known_ms),
             end_ms: began,
             sound_ms: began,
@@ -518,20 +360,12 @@ impl<S: Sink> Live<S> {
         lane.stream = Some((id, began, input));
         self.feeds.insert(id, feed);
         tokio::spawn(stream::run(spec, input_rx, self.streams.clone()));
-        if let Some((start_ms, end_ms)) = gap {
-            self.mark(source, SegmentKind::Gap, start_ms, end_ms);
-        }
     }
 
-    /// Replaces a source's stream while it works; speaker numbers may start again at `at`.
-    fn switch(&mut self, source: MeetingSource, now: Instant, at: i64) {
-        let lane = self.lane(source);
-        let spoke = lane.known_ms > i64::MIN;
-        lane.switch(now);
+    /// Replaces a source's stream while it works.
+    fn switch(&mut self, source: MeetingSource, now: Instant) {
+        self.lane(source).switch(now);
         self.clear_pending(source);
-        if source == MeetingSource::Client && spoke {
-            self.mark(source, SegmentKind::SpeakersReset, at, at);
-        }
     }
 
     fn set(&mut self, params: MeetingSetParams) {
@@ -555,11 +389,13 @@ impl<S: Sink> Live<S> {
         for source in [MeetingSource::Client, MeetingSource::Me] {
             let client = source == MeetingSource::Client;
             if params.apply_keywords || (client && translate.is_some()) {
-                // The new stream starts with the audio that waits, or else the next block.
                 let lane = self.lane(source);
-                let next = lane.track.next_ms();
-                let at = lane.backlog.blocks.front().map_or(next, |b| b.at_ms);
-                self.switch(source, now, at);
+                // A stream that is not live still holds audio that a switch would give up.
+                if lane.stream.is_some() && lane.link != SourceState::Live {
+                    lane.switch_due = true;
+                } else {
+                    self.switch(source, now);
+                }
             }
         }
         for source in [MeetingSource::Client, MeetingSource::Me] {
@@ -588,26 +424,21 @@ impl<S: Sink> Live<S> {
         }
     }
 
-    fn inner(&mut self, message: Inner) {
-        match message {
-            Inner::Opened(source, serial, result) => {
-                let lane = self.lane(source);
-                if lane.serial != serial {
-                    return;
-                }
-                lane.opening = false;
-                match result {
-                    Ok(audio) => {
-                        lane.audio = Some(audio);
-                        lane.device_error = None;
-                    }
-                    Err(error) => {
-                        lane.device_error = Some(error);
-                        lane.reopen_at = Instant::now() + REOPEN_EVERY;
-                    }
-                }
+    fn opened(&mut self, opened: Opened) {
+        let lane = self.lane(opened.source);
+        if lane.serial != opened.serial {
+            return;
+        }
+        lane.opening = false;
+        match opened.result {
+            Ok(audio) => {
+                lane.audio = Some(audio);
+                lane.device_error = None;
             }
-            Inner::Stream(id, output) => self.output(id, output),
+            Err(error) => {
+                lane.device_error = Some(error);
+                lane.reopen_at = Instant::now() + REOPEN_EVERY;
+            }
         }
     }
 
@@ -622,12 +453,29 @@ impl<S: Sink> Live<S> {
             .as_ref()
             .is_some_and(|(now, ..)| *now == id);
         match output {
-            Output::Open if current => self.lane(source).link = SourceState::Live,
+            Output::Open if current => {
+                let lane = self.lane(source);
+                lane.link = SourceState::Live;
+                if lane.switch_due {
+                    self.switch(source, Instant::now());
+                }
+            }
             Output::Reconnecting if current => self.lane(source).link = SourceState::Reconnecting,
             Output::Open | Output::Reconnecting => {}
             Output::Reply(reply) => {
+                let Some(feed) = self.feeds.get_mut(&id) else {
+                    return;
+                };
+                // The provider is done with this audio, with or without words in it.
+                let done_ms = feed.began.saturating_add_unsigned(reply.done_ms());
+                feed.open_ms = feed.open_ms.max(done_ms);
+                let first = !std::mem::replace(&mut feed.replied, true);
+                let began = feed.began;
                 if current {
                     self.lane(source).retry_wait = RETRY_FIRST;
+                }
+                if first {
+                    self.answered(source, current, began, !reply.tokens.is_empty());
                 }
                 self.text(id, source, current, &reply.tokens);
             }
@@ -661,13 +509,28 @@ impl<S: Sink> Live<S> {
                     lane.stream = None;
                     lane.link = SourceState::Failed;
                     lane.error = Some(reason);
-                    lane.failed_ms = Some(feed.open_ms);
+                    let since = lane.backlog.start_ms().unwrap_or(feed.open_ms);
+                    lane.failed_ms = Some(since.min(feed.open_ms));
                     lane.backlog = Backlog::default();
                     self.clear_pending(source);
                 } else {
                     self.mark_unfinished(&feed);
                 }
             }
+        }
+    }
+
+    /// A stream's first reply, before its text: only now is it known to work, so only now are
+    /// the rows written that stand before its text.
+    fn answered(&mut self, source: MeetingSource, current: bool, began: i64, words: bool) {
+        let lane = self.lane(source);
+        let spoke = lane.known_ms > i64::MIN;
+        if current && let Some((start_ms, end_ms)) = lane.backlog.take_gap() {
+            self.mark(source, SegmentKind::Gap, start_ms, end_ms);
+        }
+        // A stream that was replaced before it answered numbers its speakers anew too.
+        if source == MeetingSource::Client && spoke && (current || words) {
+            self.mark(source, SegmentKind::SpeakersReset, began, began);
         }
     }
 
@@ -755,14 +618,26 @@ impl<S: Sink> Live<S> {
         }));
     }
 
-    fn save(&mut self) {
+    /// `false` when rows are left for the next try.
+    fn save(&mut self) -> bool {
         if self.unsaved.is_empty() {
-            return;
+            return true;
         }
-        let rows: Vec<Segment> = self.unsaved.values().cloned().collect();
-        if self.sink.save(&rows) {
-            self.unsaved.clear();
+        let rows: Vec<Segment> = std::mem::take(&mut self.unsaved).into_values().collect();
+        let saved = self.sink.save(&rows);
+        if !saved {
+            self.unsaved = rows.into_iter().map(|row| (row.seq, row)).collect();
         }
+        saved
+    }
+
+    /// The answer to `Stop`, once nothing is left to wait for or the time is up.
+    fn finish(&mut self, deadline: Instant, now: Instant) -> Option<bool> {
+        if now < deadline && !(self.feeds.is_empty() && self.unsaved.is_empty()) {
+            return None;
+        }
+        self.give_up();
+        Some(self.save())
     }
 
     /// Sends what the devices still hold, closes them, and asks the streams for their last text.
@@ -774,6 +649,11 @@ impl<S: Sink> Live<S> {
             lane.audio = None;
             // A device that is still being opened is dropped when it arrives.
             lane.serial += 1;
+            // Audio with sound that still waits gets one try now; a failed provider has none.
+            if lane.link != SourceState::Failed && lane.backlog.blocks.iter().any(has_sound) {
+                self.open_stream(source);
+            }
+            let lane = self.lane(source);
             if let Some((_, _, input)) = lane.stream.take() {
                 let _ = input.send(Input::End);
             }
