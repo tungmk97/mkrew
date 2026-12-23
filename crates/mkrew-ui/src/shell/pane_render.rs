@@ -856,7 +856,11 @@ impl Shell {
         if queued > 0 {
             badges.push(
                 badge_frame(theme)
-                    .child(format!("⧗ {queued} queued"))
+                    .child(icon_text(
+                        Icon::Hourglass,
+                        format!("{queued} queued"),
+                        theme.text_muted,
+                    ))
                     .into_any_element(),
             );
         }
@@ -881,14 +885,15 @@ impl Shell {
         if zoomed {
             badges.push(
                 badge_frame(theme)
-                    .child("⤢ Pane zoomed")
+                    .child(icon_text(Icon::Maximize2, "Pane zoomed", theme.text_muted))
                     .child(
                         button_frame(
                             "pane-unzoom",
                             icon_text(Icon::Minimize2, "Show all panes", theme.text_muted),
                         )
+                        .h(theme::rems_px(theme::CHIP_HEIGHT))
                         .px(px(space::S))
-                        .py_0()
+                        .rounded(px(radius::PILL))
                         .text_size(font_size::META)
                         .text_color(rgb(theme.text_muted))
                         .pressable(Look::Chip, true, theme)

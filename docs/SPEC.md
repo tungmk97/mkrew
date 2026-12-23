@@ -898,9 +898,9 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   above 0) is the top of the sidebar and narrows the list (the numbers count the sessions matching the filter text). *Needs
   you* is what the Inbox listed before: needs_input, plus done and not yet viewed (ADR 0036).
   While a filter or chip is on, only workspaces with a match show, open.
-  Each workspace is a card (ADR 0062): `card` fill, faint border, radius 8, 8 px between cards,
+  Each workspace is a card (ADR 0062): `card` fill, no border (ADR 0128), radius 10, 8 px between cards,
   a 3 px stripe of the workspace color on its left edge (none without a color). Its header row:
-  chevron, colored letter avatar, bold name (card-title size), a pin icon, then its status: a
+  chevron, colored letter avatar, semibold name (body size), a pin icon, then its status: a
   `● 1 working` pill (a still dot) while an agent works, else muted `2 idle`, plus amber `? N`
   while N need input; the ⋯ menu on hover (or right-click). Its sessions sit indented in the
   card, agents first without a label (TERMINAL is labeled beside agents or RUN): agent glyph

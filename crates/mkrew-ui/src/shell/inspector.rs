@@ -300,8 +300,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let side = self.panel_side;
-        let grip = div()
-            .id("inspector-grip")
+        let grip = grip_hover(div().id("inspector-grip"), theme)
             .absolute()
             .top_0()
             .bottom_0()
@@ -404,7 +403,10 @@ impl Shell {
                             vec![self.render_session_card(session, now, theme, cx)]
                         }
                         None => {
-                            vec![meta_line(theme, "No session focused".into()).into_any_element()]
+                            vec![
+                                message(theme, None, "No session focused".into(), None)
+                                    .into_any_element(),
+                            ]
                         }
                     })
                     // Follows the workspace, not the focused pane.

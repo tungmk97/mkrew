@@ -81,6 +81,7 @@ impl Shell {
                     .min_w_0()
                     .truncate()
                     .font_family(theme.terminal_font_family.clone())
+                    .text_size(font_size::META)
                     .font_weight(FontWeight(weight::REGULAR))
                     .text_color(rgb(theme.status_done))
                     .child(ports),
@@ -316,7 +317,7 @@ impl Shell {
             .items_center()
             .gap(px(space::S))
             .px(px(space::S))
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::CHIP))
             .text_size(font_size::META)
             .text_color(rgb(theme.text_muted))
             .pressable(Look::Row, true, theme)
@@ -554,11 +555,9 @@ impl Shell {
         let errors = [&self.keymap_error].map(|error| {
             error.clone().map(|error| {
                 div()
-                    .px(px(space::M))
+                    .px(px(space::S))
                     .pb(px(space::S))
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.text_muted))
-                    .child(format!("✕ {error}"))
+                    .child(error_note(error, theme))
             })
         });
         let body = if connected && self.sidebar.is_empty() {
@@ -731,13 +730,7 @@ impl Shell {
             if list.is_empty() && filtering {
                 // A query or chip that nothing matches.
                 list.push(
-                    div()
-                        .px(px(space::S))
-                        .py(px(space::XS))
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.text_muted))
-                        .child("No sessions match.")
-                        .into_any_element(),
+                    message(theme, None, "No sessions match.".into(), None).into_any_element(),
                 );
             }
             // Cards apart from each other and from the sidebar edges.
@@ -847,10 +840,12 @@ impl Shell {
                         .flex()
                         .justify_center()
                         .py(px(space::XS))
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.text_muted))
                         .tooltip(tooltip(theme, error, ""))
-                        .child("✕")
+                        .child(icon_svg(
+                            Icon::CircleAlert,
+                            theme::ICON_SIZE_SMALL,
+                            theme.danger_text,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -1038,11 +1033,11 @@ impl Shell {
             .mt(px(space::S))
             .px(px(space::S))
             .py(px(space::XS))
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::CHIP))
             .pressable(Look::Row, true, theme)
-            .text_size(font_size::META)
-            .font_weight(FontWeight(weight::MEDIUM))
-            .text_color(rgb(theme.text_muted))
+            .text_size(font_size::OVERLINE)
+            .font_weight(FontWeight(weight::SEMIBOLD))
+            .text_color(rgb(theme.text_subtle))
             .tooltip(tooltip(
                 theme,
                 if collapsed {
@@ -1105,20 +1100,13 @@ pub(crate) fn workspace_row(
         .as_deref()
         .and_then(|name| theme.workspace_color(name));
     let status = if row.working > 0 {
-        Some(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(space::XS))
-                .px(px(space::S))
-                .rounded_full()
-                .bg(rgb(theme.accent_bg))
-                .text_size(font_size::META)
-                .text_color(rgb(theme.accent_text))
-                .child(status_dot(theme.status_working, false))
-                .child(format!("{} working", row.working)),
-        )
+        Some(status_pill(
+            format!("{} working", row.working),
+            theme.status_working,
+            false,
+            theme.accent_text,
+            rgb(theme.accent_bg),
+        ))
     } else {
         (row.idle > 0).then(|| {
             div()
@@ -1193,7 +1181,7 @@ pub(crate) fn workspace_row(
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_size(font_size::CARD_TITLE)
+            .text_size(font_size::BODY)
             .font_weight(FontWeight(weight::SEMIBOLD))
             .text_color(rgb(theme.text))
             .child(row.name),
@@ -1255,8 +1243,6 @@ fn workspace_card(
         .p(px(space::XS))
         .rounded(px(radius::CARD))
         .bg(rgb(theme.card))
-        .border(px(theme::BORDER_WIDTH))
-        .border_color(rgb(theme.divider))
         .children(color.map(|color| {
             div()
                 .absolute()
@@ -1417,7 +1403,7 @@ pub(crate) fn session_row(
         )
         .when(row.pinned, |el| {
             el.child(
-                icon_svg(Icon::Pin, theme::PIN_ICON_SIZE, theme.status_needs_input)
+                icon_svg(Icon::Pin, theme::PIN_ICON_SIZE, theme.text_muted)
                     .id(SharedString::from(format!("session-pin-{session_id}")))
                     .tooltip(tooltip(theme, "Pinned", "")),
             )
