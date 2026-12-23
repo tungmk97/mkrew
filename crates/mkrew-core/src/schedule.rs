@@ -1,10 +1,9 @@
 //! Schedule math (SPEC §8, ADR 0127): pure, no clock, no I/O. Callers pass `now` and a time
 //! zone (`chrono::Local` in the apps, a fixed `chrono_tz` zone in tests).
 
-use std::str::FromStr;
-
 use chrono::{DateTime, NaiveDateTime, NaiveTime, TimeZone, Timelike, Weekday};
 use croner::Cron;
+use croner::parser::{CronParser, FixedTimeRule};
 use mkrew_protocol::{Schedule, ScheduleAction, ScheduleTarget, When};
 
 /// Title of the terminal tab that holds scheduled panes.
@@ -46,13 +45,18 @@ fn parse(expr: &str) -> Result<Cron, ScheduleError> {
     if fields != 5 {
         return Err(ScheduleError::FieldCount(fields));
     }
-    Cron::from_str(expr).map_err(|e| ScheduleError::Cron(e.to_string()))
+    // croner's default rule treats lists and ranges (`30 2,14 * * *`) as interval jobs.
+    CronParser::builder()
+        .fixed_time_rule(FixedTimeRule::NoWildcard)
+        .build()
+        .parse(expr)
+        .map_err(|e| ScheduleError::Cron(e.to_string()))
 }
 
 fn next_cron<Tz: TimeZone>(cron: &Cron, after_ms: i64, tz: &Tz) -> Option<i64> {
     let after: DateTime<Tz> = tz.timestamp_millis_opt(after_ms).single()?;
-    // croner owns DST: a fixed time runs once (in the autumn repeated hour, or right after the
-    // spring gap); a wildcard minute or hour runs on every real instant.
+    // croner owns DST: a fixed-time cron runs once (in the autumn repeated hour, or right after
+    // the spring gap); a wildcard or step in minute or hour runs on every real instant.
     let next = cron.find_next_occurrence(&after, false).ok()?;
     Some(next.timestamp_millis())
 }
@@ -335,6 +339,31 @@ mod tests {
         assert!(
             second - first >= 23 * 3_600_000,
             "fired twice in the repeated hour"
+        );
+    }
+
+    #[test]
+    fn list_cron_fires_once_in_the_repeated_hour() {
+        let before = at(&Berlin, 2026, 10, 25, 0, 0);
+        assert_eq!(
+            upcoming(&cron("30 2,14 * * *"), before, &Berlin, 3),
+            [
+                at(&Berlin, 2026, 10, 25, 2, 30),
+                at(&Berlin, 2026, 10, 25, 14, 30),
+                at(&Berlin, 2026, 10, 26, 2, 30),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_cron_runs_a_skipped_time_right_after_the_gap() {
+        let before = at(&New_York, 2026, 3, 8, 0, 0);
+        assert_eq!(
+            upcoming(&cron("30 2,14 * * *"), before, &New_York, 2),
+            [
+                at(&New_York, 2026, 3, 8, 3, 0),
+                at(&New_York, 2026, 3, 8, 14, 30),
+            ]
         );
     }
 

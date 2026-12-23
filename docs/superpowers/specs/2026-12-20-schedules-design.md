@@ -99,7 +99,7 @@ Pure functions, no async, no SQLite, generic over `chrono::TimeZone` so tests ca
 - `decide(now, due, grace_min) -> Decision`: `Fire` when `now - due <= grace`, else `Missed`.
 - `describe(&When, tz) -> String`: the list line, e.g. `Weekdays 09:00`, `Once · 22/12 18:00`, else the cron text.
 
-DST: a time skipped by a spring-forward change fires at the next valid occurrence; a repeated hour fires once (croner's behavior, pinned by tests).
+DST: fixed-time crons (single values, lists or ranges in minute and hour) run once in a repeated hour and at the next valid time in a gap; crons with a wildcard or step in minute or hour run at every real occurrence (croner's `NoWildcard` rule, pinned by tests).
 
 ## 5. Daemon (§8)
 
