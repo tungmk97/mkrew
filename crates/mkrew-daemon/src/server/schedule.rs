@@ -3,6 +3,7 @@
 use chrono::Local;
 use mkrew_core::schedule;
 use mkrew_protocol::*;
+use mkrew_store::Store;
 use ulid::Ulid;
 
 use super::{Daemon, now_ms, ok, store_outcome};
@@ -20,8 +21,13 @@ impl Daemon {
     }
 
     pub(super) fn schedule_create(&self, p: ScheduleCreateParams) -> Outcome {
+        if let Some(id) = &p.agent_profile
+            && let Err(outcome) = self.check_profile_kind(id, mkrew_core::ProfileKind::Agent)
+        {
+            return outcome;
+        }
         let now = now_ms();
-        self.save_schedule(Schedule {
+        let s = Schedule {
             id: Ulid::new(),
             project_id: p.project_id,
             name: p.name.trim().to_string(),
@@ -38,14 +44,25 @@ impl Daemon {
             created_at: now,
             updated_at: now,
             last_run: None,
-        })
+        };
+        let saved = save_schedule(&self.store(), s, None);
+        self.schedule_saved(saved)
     }
 
     pub(super) fn schedule_update(&self, p: ScheduleUpdateParams) -> Outcome {
-        let mut s = match self.store().schedule(p.id) {
+        if let Some(Some(id)) = &p.agent_profile
+            && let Err(outcome) = self.check_profile_kind(id, mkrew_core::ProfileKind::Agent)
+        {
+            return outcome;
+        }
+        // One lock from read to save, so a concurrent delete or edit is not undone.
+        let store = self.store();
+        let mut s = match store.schedule(p.id) {
             Ok(s) => s,
             Err(e) => return store_outcome::<()>(Err(e)),
         };
+        let was_enabled = s.enabled;
+        let same_when = p.when.as_ref().is_none_or(|when| *when == s.when);
         if let Some(name) = p.name {
             s.name = name.trim().to_string();
         }
@@ -75,33 +92,23 @@ impl Daemon {
             s.when = when;
         }
         s.enabled = p.enabled.unwrap_or(s.enabled || new_time);
-        self.save_schedule(s)
+        // An unchanged time keeps its next run, which may be due and not yet handled.
+        let due = s
+            .next_run_at
+            .filter(|_| was_enabled && s.enabled && same_when);
+        let saved = save_schedule(&store, s, due);
+        drop(store);
+        self.schedule_saved(saved)
     }
 
-    /// Checks `s`, computes its next run from now, saves it and replies with the saved row.
-    fn save_schedule(&self, mut s: Schedule) -> Outcome {
-        let now = now_ms();
-        if let Err(message) = schedule::check(&s, now, &Local) {
-            return Outcome::error(ErrorCode::InvalidRequest, message);
+    fn schedule_saved(&self, saved: Result<Schedule, Outcome>) -> Outcome {
+        match saved {
+            Ok(saved) => {
+                self.schedule_changed(saved.project_id);
+                ok(&saved)
+            }
+            Err(outcome) => outcome,
         }
-        if s.action == ScheduleAction::Agent
-            && let Some(id) = &s.agent_profile
-            && let Err(outcome) = self.check_profile_kind(id, mkrew_core::ProfileKind::Agent)
-        {
-            return outcome;
-        }
-        s.next_run_at = if s.enabled {
-            schedule::next_due(&s.when, now, &Local)
-        } else {
-            None
-        };
-        s.updated_at = now;
-        let saved = match self.store().save_schedule(&s) {
-            Ok(saved) => saved,
-            Err(e) => return store_outcome::<()>(Err(e)),
-        };
-        self.schedule_changed(saved.project_id);
-        ok(&saved)
     }
 
     pub(super) fn schedule_delete(&self, p: ScheduleRef) -> Outcome {
@@ -134,5 +141,79 @@ impl Daemon {
         let event = Event::ScheduleChanged(ScheduleChangedEvent { project_id });
         let _ = self.hub.events.send(event);
         self.schedule_wake.notify_one();
+    }
+}
+
+/// Checks and saves `s`. `due` is a stored next run to keep; `None` computes it from now.
+fn save_schedule(store: &Store, mut s: Schedule, due: Option<i64>) -> Result<Schedule, Outcome> {
+    let now = now_ms();
+    // A kept run may be past: check as of just before it.
+    let as_of = due.map_or(now, |due| now.min(due - 1));
+    schedule::check(&s, as_of, &Local)
+        .map_err(|message| Outcome::error(ErrorCode::InvalidRequest, message))?;
+    s.next_run_at = if s.enabled {
+        due.or_else(|| schedule::next_due(&s.when, now, &Local))
+    } else {
+        None
+    };
+    s.updated_at = now;
+    store
+        .save_schedule(&s)
+        .map_err(|e| store_outcome::<()>(Err(e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use mkrew_core::Paths;
+
+    use super::*;
+
+    // No `serve`, so no scheduler: the due run stays unhandled.
+    #[test]
+    fn an_edit_keeps_a_due_run_that_is_not_handled_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let project = store.add_project(dir.path(), None).unwrap();
+        let made = store
+            .save_schedule(&Schedule {
+                id: Ulid::new(),
+                project_id: project.id,
+                name: "s".into(),
+                enabled: true,
+                action: ScheduleAction::Agent,
+                agent_profile: None,
+                prompt: "p".into(),
+                command: String::new(),
+                target: ScheduleTarget::Session,
+                worktree: false,
+                when: When::Once(1),
+                grace_min: 60,
+                next_run_at: Some(1),
+                created_at: 1,
+                updated_at: 1,
+                last_run: None,
+            })
+            .unwrap();
+        let paths = Paths {
+            data_dir: dir.path().into(),
+            config_dir: dir.path().into(),
+            socket: String::new(),
+        };
+        let daemon = Daemon::new(store, paths);
+
+        let renamed: Schedule = daemon
+            .schedule_update(ScheduleUpdateParams {
+                id: made.id,
+                name: Some("renamed".into()),
+                when: Some(When::Once(1)),
+                ..Default::default()
+            })
+            .into_result()
+            .unwrap();
+
+        assert_eq!(
+            (renamed.name.as_str(), renamed.next_run_at),
+            ("renamed", Some(1))
+        );
     }
 }
