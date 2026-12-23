@@ -88,6 +88,23 @@ The probe also answers:
 If a target is missed, work stops and the user decides about another provider.
 The findings go into this spec before the remaining tasks start.
 
+### Results (2026-12-23)
+
+Three runs of 2 minutes, one after another, with two Windows voices reading English, captured by loopback from Bluetooth headphones (WF-1000XM4).
+
+| Run | English median / 90% | Vietnamese, first text, median / 90% | Vietnamese, final text, median / 90% |
+|---|---|---|---|
+| 1 | 1.10 s / 1.17 s | 1.55 s / 2.35 s | 1.50 s / 2.34 s |
+| 2 | 1.10 s / 1.17 s | 1.54 s / 2.32 s | 1.53 s / 2.32 s |
+| 3 | 1.10 s / 1.17 s | 1.57 s / 2.37 s | 1.56 s / 2.37 s |
+
+- Both targets are met, and every word got a translation.
+- Vietnamese arrives in whole phrases, about 50 ms after the English words of that phrase become final.
+  No translated token was ever non-final.
+- Every translation came right after its own words, before the endpoint and before the next speaker.
+- Not tested: a Teams or Zoom call, headphones in call mode, real accents, noise and people talking over each other.
+  HUMAN_CHECKS covers them with the finished feature.
+
 ## 6. Architecture
 
 ```mermaid
@@ -149,8 +166,9 @@ The keyring code in `db/secret.rs` takes an account name instead of a connection
 - Final tokens are appended to the open segment.
   Non-final tokens are shown after them in a muted color and replaced by every new response.
 - A segment closes at an endpoint, at a speaker change, or at the end of a sentence once it holds more than 240 characters.
-- Translated tokens go to the oldest segment of that stream that still waits for its translation.
-  The probe in section 5 confirms or corrects this rule.
+- Translated tokens belong to the final words just before them in the stream, so they go to the segment of those words.
+  The probe in section 5 confirmed this order in all three runs.
+- A segment can hold several phrases, each with its own translation, which are joined in order.
 - Only final text is saved, at most 500 ms after it arrives.
 
 ## 7. Failures
