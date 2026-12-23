@@ -166,6 +166,7 @@ The keyring code in `db/secret.rs` takes an account name instead of a connection
 - Final tokens are appended to the open segment.
   Non-final tokens are shown after them in a muted color and replaced by every new response.
 - A segment closes at an endpoint, at a speaker change, or at the end of a sentence once it holds more than 240 characters.
+  That last split waits until the segment's words have their translation, and never cuts inside a word or number.
 - Translated tokens belong to the final words just before them in the stream, so they go to the segment of those words.
   The probe in section 5 confirmed this order in all three runs.
 - A segment can hold several phrases, each with its own translation, which are joined in order.
