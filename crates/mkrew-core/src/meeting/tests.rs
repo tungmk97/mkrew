@@ -22,6 +22,14 @@ fn vi(text: &str) -> Token {
     }
 }
 
+/// A word of a stream that does not translate it.
+fn plain(text: &str, start: u64, end: u64) -> Token {
+    Token {
+        translation_status: Some("none".into()),
+        ..word(text, start, end, "1")
+    }
+}
+
 fn end() -> Token {
     Token {
         text: "<end>".into(),
@@ -76,10 +84,77 @@ fn a_translation_after_the_endpoint_still_reaches_its_words() {
 #[test]
 fn long_speech_splits_at_a_sentence_end() {
     let mut s = Segmenter::new(0, i64::MIN);
-    s.step(&[word(&"a".repeat(241), 0, 100, "1")]);
+    s.step(&[plain(&"a".repeat(241), 0, 100)]);
     // Long, but not at a sentence end: still the same segment.
-    assert_eq!(s.step(&[word(" b.", 100, 200, "1")]).changed[0].0, 0);
-    assert_eq!(s.step(&[word(" Next", 200, 300, "1")]).changed[0].0, 1);
+    assert_eq!(s.step(&[plain(" b.", 100, 200)]).changed[0].0, 0);
+    assert_eq!(s.step(&[plain(" Next", 200, 300)]).changed[0].0, 1);
+}
+
+#[test]
+fn long_speech_does_not_split_before_its_translation() {
+    let mut s = Segmenter::new(0, i64::MIN);
+    s.step(&[word(&"a".repeat(241), 0, 100, "1"), vi("A.")]);
+    let step = s.step(&[
+        word(" done.", 100, 200, "1"),
+        word(" Next", 200, 300, "1"),
+        vi(" xong. Tiếp"),
+    ]);
+    assert_eq!(step.changed.len(), 1);
+    assert_eq!(step.changed[0].0, 0);
+    assert_eq!(
+        step.changed[0].1.translation.as_deref(),
+        Some("A. xong. Tiếp")
+    );
+    let step = s.step(&[word(" one.", 300, 400, "1"), vi(" một.")]);
+    assert_eq!(step.changed[0].0, 0);
+    assert_eq!(s.step(&[word(" After", 400, 500, "1")]).changed[0].0, 1);
+}
+
+#[test]
+fn long_speech_does_not_split_inside_a_number() {
+    let mut s = Segmenter::new(0, i64::MIN);
+    s.step(&[plain(&"a".repeat(241), 0, 100), plain(" 3.", 100, 200)]);
+    assert_eq!(s.step(&[plain("5", 200, 300)]).changed[0].0, 0);
+}
+
+#[test]
+fn a_saved_word_with_shifted_times_is_not_repeated() {
+    // The transcript ends at 5,000 ms; the replacement stream starts at 4,000 ms.
+    let mut s = Segmenter::new(4_000, 5_000);
+    let step = s.step(&[word("saved", 800, 1_040, "1"), vi("cũ")]);
+    assert!(step.changed.is_empty());
+    let step = s.step(&[word(" new", 1_000, 1_200, "1")]);
+    assert_eq!(step.changed[0].1.text, "new");
+    assert_eq!(step.changed[0].1.translation, None);
+}
+
+#[test]
+fn a_fin_marker_ends_a_segment() {
+    let mut s = Segmenter::new(0, i64::MIN);
+    let fin = Token {
+        text: "<fin>".into(),
+        ..end()
+    };
+    s.step(&[word("Yes.", 0, 200, "1"), fin]);
+    let step = s.step(&[word(" Good.", 400, 600, "1")]);
+    assert_eq!(step.changed[0].0, 1);
+    assert_eq!(step.changed[0].1.text, "Good.");
+}
+
+#[test]
+fn a_word_without_times_takes_the_last_end() {
+    let mut s = Segmenter::new(1_000, i64::MIN);
+    let untimed = |speaker| Token {
+        start_ms: None,
+        end_ms: None,
+        ..word(" um", 0, 0, speaker)
+    };
+    let first = s.step(&[untimed("1")]);
+    let draft = &first.changed[0].1;
+    assert_eq!((draft.start_ms, draft.end_ms), (1_000, 1_000));
+    let step = s.step(&[word(" so", 100, 200, "1"), untimed("2")]);
+    let draft = &step.changed[1].1;
+    assert_eq!((draft.start_ms, draft.end_ms), (1_200, 1_200));
 }
 
 #[test]

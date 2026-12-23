@@ -55,7 +55,9 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Audio before this needs no second look: its text is final, or it held none.
+    /// Audio before this is not replayed to a replacement stream: its text is final, or it held
+    /// none. A stream replaced between a phrase's final words and their translation (about 50 ms)
+    /// loses that translation; an accepted limit.
     pub fn done_ms(&self) -> u64 {
         if self.tokens.iter().any(|t| !t.is_final) {
             self.final_audio_proc_ms
@@ -86,13 +88,15 @@ pub struct Step {
 pub struct Segmenter {
     /// Meeting time of the stream's first audio.
     offset_ms: i64,
-    /// Words that end at or before this are already in the transcript.
+    /// Words whose middle is at or before this are already in the transcript.
     skip_until_ms: i64,
     current: Option<Draft>,
     index: u32,
     closed: bool,
     /// The last final word was skipped, so its translation is too.
     skipping: bool,
+    /// Words of the current segment wait for their translation, so it cannot split by length.
+    untranslated: bool,
 }
 
 impl Segmenter {
@@ -104,6 +108,7 @@ impl Segmenter {
             index: 0,
             closed: false,
             skipping: false,
+            untranslated: false,
         }
     }
 
@@ -129,6 +134,7 @@ impl Segmenter {
                         Some(text) => text.push_str(&token.text),
                         None => draft.translation = Some(token.text.trim_start().to_owned()),
                     }
+                    self.untranslated = false;
                     changed.insert(self.index, draft.clone());
                 }
             } else {
@@ -152,9 +158,11 @@ impl Segmenter {
     }
 
     fn known(&self, token: &Token) -> bool {
-        token
-            .end_ms
-            .is_some_and(|end| self.at(end) <= self.skip_until_ms)
+        // The middle, not the end: a replacement stream times the same word a little differently.
+        token.end_ms.is_some_and(|end| {
+            let middle = token.start_ms.map_or(end, |start| start.midpoint(end));
+            self.at(middle) <= self.skip_until_ms
+        })
     }
 
     fn word(&mut self, token: &Token) {
@@ -162,11 +170,16 @@ impl Segmenter {
         let start = token.start_ms.map_or(last_end, |ms| self.at(ms));
         let end = token.end_ms.map_or(start, |ms| self.at(ms));
         let continues = self.current.as_ref().is_some_and(|d| {
-            !self.closed
-                && d.speaker == token.speaker
-                && !(is_long(&d.text) && ends_sentence(&d.text))
+            // A token without a leading space continues a word or number, as in "3." "5".
+            let splits = !self.untranslated
+                && token.text.starts_with(char::is_whitespace)
+                && ends_sentence(&d.text)
+                && is_long(&d.text);
+            !self.closed && d.speaker == token.speaker && !splits
         });
         self.closed = false;
+        let original = token.translation_status.as_deref() == Some("original");
+        self.untranslated = original || (continues && self.untranslated);
         match &mut self.current {
             Some(draft) if continues => {
                 draft.text.push_str(&token.text);
