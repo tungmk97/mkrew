@@ -623,3 +623,23 @@ fn the_address_families_take_turns() {
     assert_eq!(order(&[c, a, b]), [c, a, b]);
     assert_eq!(order(&[c, d, a]), [c, a, d]);
 }
+
+#[tokio::test]
+async fn a_refused_reconnect_is_never_the_end_of_the_meeting_source() {
+    let (listener, url) = listen().await;
+    let (input, mut output) = start(&url);
+    let first = resumable(&listener, &url, &mut output).await;
+    input.send(block(1)).unwrap();
+    drop(first);
+    let mut second = accept(&listener).await;
+    text(&mut second).await;
+    say(
+        &mut second,
+        r#"{"error_type":"invalid_request","error_message":"Invalid token."}"#.into(),
+    )
+    .await;
+    match next(&mut output).await {
+        Output::Lost { reason, .. } => assert_eq!(reason, "invalid_request"),
+        other => panic!("{other:?}"),
+    }
+}

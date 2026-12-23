@@ -31,6 +31,7 @@ Which speech model:
 
 - The daemon captures the output device in loopback and the microphone with `cpal`, and streams each to Soniox (`stt-rt-v6`) over a WebSocket.
   Soniox sends the transcript and the translation on the same stream.
+- Connecting races the provider's addresses (RFC 8305), because on one network its IPv6 addresses drop every packet and only IPv4 answers.
 - One meeting is live at a time.
   Meetings, rows, notes and keywords are saved in SQLite, and the key in the OS keyring.
 - The key and the text of a meeting never reach a log.

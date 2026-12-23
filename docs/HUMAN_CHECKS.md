@@ -27,6 +27,7 @@ There is no meeting pane yet: run these when plan B (the UI) is done.
 The automated tests use a fake audio device and a fake provider; nothing ran against real devices or Soniox.
 
 - [ ] **Teams and Zoom:** a real call with wired headphones, then with Bluetooth headphones; both sources show text and the client's text is translated.
+- [ ] **Communications device:** a call app can use the Windows communications device instead of the default device (set different ones in the Sound settings); "Windows default" then hears the default one, so choose the call's devices by name and check that both sources show text.
 - [ ] **Latency:** in a real call, English text comes about 1 s after the words and Vietnamese text within about 2 s.
 - [ ] **Headphones unplugged during a call:** the source comes back on the new default device, the times stay right, and the other source does not stop.
 - [ ] **Wi-Fi off for 10 s:** no word is missing or repeated.

@@ -265,3 +265,25 @@ fn the_key_is_tested_and_the_devices_are_probed() {
     client
         .wait_event_where(|e| matches!(e, Event::MeetingLevel(l) if l.client > 0.0 && l.me > 0.0));
 }
+
+#[test]
+fn a_new_title_reaches_the_live_meeting() {
+    let env = Env::new();
+    let (_daemon, mut client) = start(&env, &provider(), "debug");
+    let project = client.add_project(&env.repo());
+    let meeting = begin(&mut client, &project);
+    let _: () = ask(
+        &mut client,
+        Request::MeetingUpdateInfo(MeetingInfoParams {
+            id: meeting.id,
+            title: Some(" Renamed ".into()),
+            notes: None,
+        }),
+    );
+    let status: MeetingStatus = ask(&mut client, Request::MeetingStatus);
+    assert_eq!(status.live.unwrap().meeting.title, "Renamed");
+    client.wait_event_where(|e| {
+        matches!(e, Event::MeetingStatus(s)
+            if s.live.as_ref().is_some_and(|l| l.meeting.title == "Renamed"))
+    });
+}

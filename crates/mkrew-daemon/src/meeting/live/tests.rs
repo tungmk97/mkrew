@@ -685,6 +685,7 @@ async fn an_old_stream_is_replaced_before_the_provider_ends_it() {
     let mut meeting = stepped();
     meeting.hear(100, 0.5);
     meeting.reply(1, ONE);
+    meeting.live.output(1, Output::Open);
     // As if the stream had begun 290 minutes before the 200 ms mark.
     meeting.live.lanes[0].stream.as_mut().unwrap().1 = 200 - STREAM_MAX_MS;
     meeting.hear(200, 0.5);
@@ -962,4 +963,121 @@ async fn a_flush_says_whether_the_rows_were_saved() {
     running.log.1.store(0, SeqCst);
     assert!(flush().await);
     stop(&running).await;
+}
+
+impl Stepped {
+    /// Gives the client source a device and breaks it; the loss is seen `ms` after the start.
+    fn unplug(&mut self, ms: u64) {
+        let devices = FakeDevices::default();
+        let audio = devices.open(MeetingSource::Client, "").unwrap();
+        self.live.lanes[0].audio = Some(audio);
+        devices.unplug();
+        self.live.pull(self.started + Duration::from_millis(ms));
+    }
+
+    /// Time passes without a device.
+    fn wait_until(&mut self, ms: u64) {
+        self.live.pull(self.started + Duration::from_millis(ms));
+    }
+
+    fn replug(&mut self) {
+        let devices = FakeDevices::default();
+        self.live.opened(Opened {
+            source: MeetingSource::Client,
+            serial: self.live.lanes[0].serial,
+            result: devices.open(MeetingSource::Client, ""),
+        });
+    }
+
+    /// The client's gaps in order of time, which must not overlap.
+    fn apart(&mut self) -> Vec<(i64, i64)> {
+        let mut gaps: Vec<_> = (self.rows().iter())
+            .filter(|s| s.kind == SegmentKind::Gap && s.source == MeetingSource::Client)
+            .map(|s| (s.start_ms, s.end_ms))
+            .collect();
+        gaps.sort_unstable();
+        assert!(gaps.windows(2).all(|w| w[0].1 <= w[1].0), "{gaps:?}");
+        gaps
+    }
+}
+
+#[tokio::test]
+async fn time_without_a_device_leaves_a_gap() {
+    for (back, gaps) in [(10_100, vec![(100, 10_100)]), (400, vec![])] {
+        let mut meeting = stepped();
+        meeting.hear(100, 0.5);
+        meeting.unplug(120);
+        meeting.wait_until(back);
+        meeting.replug();
+        assert_eq!(meeting.apart(), gaps);
+    }
+}
+
+#[tokio::test]
+async fn choosing_another_device_counts_the_time_without_one() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.live.set(MeetingSetParams {
+        output: Some("other".into()),
+        ..Default::default()
+    });
+    meeting.wait_until(2_100);
+    meeting.replug();
+    assert_eq!(meeting.apart(), [(100, 2_100)]);
+}
+
+#[tokio::test]
+async fn a_stop_while_the_device_is_gone_marks_it() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.unplug(120);
+    meeting.wait_until(10_100);
+    meeting
+        .live
+        .end_audio(meeting.started + Duration::from_millis(10_100));
+    assert_eq!(meeting.apart(), [(100, 10_100)]);
+}
+
+#[tokio::test]
+async fn a_lost_device_and_a_failed_provider_do_not_mark_the_same_time() {
+    // The provider fails before the device goes, and after.
+    for fails_first in [true, false] {
+        let mut meeting = stepped();
+        meeting.hear(100, 0.5);
+        if fails_first {
+            meeting.live.output(1, Output::Failed("no".into()));
+        }
+        meeting.unplug(120);
+        meeting.wait_until(10_100);
+        if !fails_first {
+            meeting.live.output(1, Output::Failed("no".into()));
+        }
+        meeting.replug();
+        meeting.hear(10_200, 0.5);
+        meeting.live.end_audio(meeting.started);
+        let gaps = meeting.apart();
+        assert_eq!(gaps.first().map(|g| g.0), Some(0), "{gaps:?}");
+        assert_eq!(gaps.last().map(|g| g.1), Some(10_200), "{gaps:?}");
+        assert!(gaps.windows(2).all(|w| w[0].1 == w[1].0), "{gaps:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_lost_device_and_a_sleep_do_not_mark_the_same_time() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.unplug(120);
+    meeting.wait_until(HOUR);
+    meeting.replug();
+    assert_eq!(meeting.apart(), [(100, HOUR as i64)]);
+}
+
+#[tokio::test]
+async fn a_stream_that_is_not_live_is_not_replaced_for_its_age() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.live.output(1, Output::Reconnecting);
+    meeting.live.lanes[0].stream.as_mut().unwrap().1 = -STREAM_MAX_MS;
+    meeting.hear(200, 0.5);
+    assert_eq!(meeting.current().map(|c| c.0), Some(1));
 }

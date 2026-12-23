@@ -61,7 +61,13 @@ impl Daemon {
         if title == Some("") {
             return Outcome::error(ErrorCode::InvalidRequest, "Title is required.");
         }
-        store_outcome((self.store()).set_meeting_info(params.id, title, params.notes.as_deref()))
+        let saved = (self.store()).set_meeting_info(params.id, title, params.notes.as_deref());
+        if saved.is_ok()
+            && let Some(title) = title
+        {
+            self.meetings.rename(params.id, title);
+        }
+        store_outcome(saved)
     }
 
     /// Answers the glossary as it was saved (trimmed). The error of a refused one may name a

@@ -82,7 +82,10 @@ impl Devices for WindowsDevices {
             (MeetingSource::Me, _) => named(host.input_devices().map_err(text)?, name),
         }
         .ok_or_else(|| match name {
-            "" => "No audio device found.".to_owned(),
+            "" => match source {
+                MeetingSource::Client => "No output device found.".to_owned(),
+                MeetingSource::Me => "No microphone found.".to_owned(),
+            },
             _ => format!("The device \"{name}\" is not connected."),
         })?;
         // An input stream on an output device is a loopback of what it plays.

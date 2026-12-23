@@ -30,6 +30,8 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 const STREAM_MAX_MS: i64 = 290 * 60 * 1_000;
 /// A little more than a stream waits for its own last text.
 const STOP_WAIT: Duration = Duration::from_secs(12);
+/// A shorter time without a device is not worth a mark.
+const LOST_MIN_MS: i64 = 1_000;
 /// The microphone first: a Bluetooth headset then picks call mode before the output is opened.
 const OPEN_ORDER: [MeetingSource; 2] = [MeetingSource::Me, MeetingSource::Client];
 
@@ -58,10 +60,12 @@ pub enum Command {
     Set(MeetingSetParams),
     /// The user replaced the API key: the next streams use it, and a failed source tries again.
     Key(Secret),
+    /// The user renamed the meeting: the status says so.
+    Title(String),
     /// Saves what was published so far; answered `false` when it could not be.
     Flush(oneshot::Sender<bool>),
     /// Answered when the last text is saved: `false` when some of it could not be.
-    /// No other command but `Flush` follows it.
+    /// No other command but `Flush` and `Title` follows it.
     Stop(oneshot::Sender<bool>),
 }
 
@@ -109,6 +113,7 @@ pub async fn run<S: Sink>(setup: Setup, sink: S, mut commands: UnboundedReceiver
                     live.key = key;
                     live.set(MeetingSetParams::default());
                 }
+                Some(Command::Title(title)) => live.meeting.title = title,
                 Some(Command::Flush(done)) => {
                     let _ = done.send(live.save());
                 }
@@ -230,12 +235,14 @@ impl<S: Sink> Live<S> {
             self.send(source, block);
         }
         let lane = self.lane(source);
-        let old = lane.stream.as_ref().is_some_and(|(_, began, _)| {
-            now.saturating_duration_since(lane.track.started())
-                .as_millis() as i64
-                - began
-                > STREAM_MAX_MS
-        });
+        // Only a live one: a switch gives up the audio that another still holds.
+        let old = lane.link == SourceState::Live
+            && lane.stream.as_ref().is_some_and(|(_, began, _)| {
+                now.saturating_duration_since(lane.track.started())
+                    .as_millis() as i64
+                    - began
+                    > STREAM_MAX_MS
+            });
         if old {
             self.switch(source, now);
         } else if lane.stream.is_none()
@@ -262,9 +269,9 @@ impl<S: Sink> Live<S> {
             from = backlog.start_ms().unwrap_or(before);
         } else if let Some((start_ms, end_ms)) = backlog.gap {
             // The audio between this and `before` went to the stream, which may still finish it.
-            self.mark(source, SegmentKind::Gap, start_ms, end_ms);
+            self.mark_once(source, start_ms, end_ms);
         }
-        self.mark(source, SegmentKind::Gap, from, first);
+        self.mark_once(source, from, first);
         self.switch(source, now);
     }
 
@@ -390,6 +397,7 @@ impl<S: Sink> Live<S> {
                 let lane = self.lane(source);
                 lane.device = name;
                 lane.serial += 1;
+                lane.lost_ms.get_or_insert(lane.track.next_ms());
                 lane.audio = None;
                 lane.device_error = None;
                 changed.push(source);
@@ -427,7 +435,34 @@ impl<S: Sink> Live<S> {
         if let Some(since) = lane.failed_ms.take()
             && sound > since
         {
-            self.mark(source, SegmentKind::Gap, since, end);
+            self.mark_once(source, since, end);
+        }
+    }
+
+    /// Marks the time without a device, up to now.
+    fn mark_lost_device(&mut self, source: MeetingSource) {
+        let lane = self.lane(source);
+        let end = lane.track.next_ms();
+        if let Some(since) = lane.lost_ms.take()
+            && end - since >= LOST_MIN_MS
+        {
+            self.mark_once(source, since, end);
+        }
+    }
+
+    /// A gap for what of this stretch is not in `marked` yet.
+    fn mark_once(&mut self, source: MeetingSource, from: i64, to: i64) {
+        let lane = self.lane(source);
+        let mut pieces = vec![(from, to)];
+        for &(start, end) in &lane.marked {
+            pieces = (pieces.into_iter())
+                .flat_map(|(from, to)| [(from, to.min(start)), (from.max(end), to)])
+                .filter(|(from, to)| from < to)
+                .collect();
+        }
+        lane.marked.extend_from_slice(&pieces);
+        for (from, to) in pieces {
+            self.mark(source, SegmentKind::Gap, from, to);
         }
     }
 
@@ -448,6 +483,7 @@ impl<S: Sink> Live<S> {
             Ok(audio) => {
                 lane.audio = Some(audio);
                 lane.device_error = None;
+                self.mark_lost_device(opened.source);
             }
             Err(error) => {
                 lane.device_error = Some(error);
@@ -531,7 +567,7 @@ impl<S: Sink> Live<S> {
                     lane.failed_ms = Some(gap.map_or(since, |(_, end)| since.max(end)));
                     lane.backlog = Backlog::default();
                     if let Some((start_ms, end_ms)) = gap {
-                        self.mark(source, SegmentKind::Gap, start_ms, end_ms);
+                        self.mark_once(source, start_ms, end_ms);
                     }
                     self.clear_pending(source);
                 } else {
@@ -674,6 +710,8 @@ impl<S: Sink> Live<S> {
             lane.audio = None;
             // A device that is still being opened is dropped when it arrives.
             lane.serial += 1;
+            self.mark_lost_device(source);
+            let lane = self.lane(source);
             // Audio with sound that still waits gets one try now; a failed provider has none.
             if lane.link != SourceState::Failed && lane.backlog.blocks.iter().any(has_sound) {
                 self.open_stream(source);
@@ -685,7 +723,7 @@ impl<S: Sink> Live<S> {
             let waiting = std::mem::take(&mut lane.backlog).lost();
             self.clear_pending(source);
             if let Some((start_ms, end_ms)) = waiting {
-                self.mark(source, SegmentKind::Gap, start_ms, end_ms);
+                self.mark_once(source, start_ms, end_ms);
             }
             self.mark_failed(source);
         }

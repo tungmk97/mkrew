@@ -101,6 +101,11 @@ pub(super) struct Lane {
     /// Meeting time since when a failed provider gets no audio.
     pub(super) failed_ms: Option<i64>,
     pub(super) device_error: Option<String>,
+    /// Meeting time since when there is no device.
+    pub(super) lost_ms: Option<i64>,
+    /// What is marked as time without a device, a failed provider or a sleep: these marks do
+    /// not overlap.
+    pub(super) marked: Vec<(i64, i64)>,
     pub(super) pending: Vec<PendingText>,
     pub(super) level: f32,
 }
@@ -131,6 +136,8 @@ impl Lane {
             error: None,
             failed_ms: None,
             device_error: None,
+            lost_ms: None,
+            marked: Vec::new(),
             pending: Vec::new(),
             level: 0.0,
         }
@@ -159,6 +166,7 @@ impl Lane {
             Some(Ok(samples)) => samples,
             Some(Err(error)) => {
                 self.audio = None;
+                self.lost_ms.get_or_insert(self.track.next_ms());
                 self.device_error = Some(error);
                 self.reopen_at = now + REOPEN_AFTER_LOSS;
                 Vec::new()

@@ -371,7 +371,12 @@ impl Stream {
         if let Err(e) = url.into_client_request() {
             return Err(End::Over(describe(&e)));
         }
-        let mut socket = open(url, &self.spec.key).await?;
+        // A refusal here is about this stream only: a new one reports a real key or credit
+        // problem itself.
+        let mut socket = match open(url, &self.spec.key).await {
+            Err(End::Failed(reason)) => return Err(End::Over(reason)),
+            socket => socket?,
+        };
         let resume = json!({
             "type": "reconnect",
             "reconnect_token": token,
@@ -389,8 +394,8 @@ impl Stream {
             };
             let reply: Reply = serde_json::from_str(text.as_str())
                 .map_err(|_| End::Dropped("unreadable answer".into()))?;
-            if let Some(end) = refusal(&reply) {
-                return Err(end);
+            if let Some(kind) = reply.error_type {
+                return Err(End::Over(kind));
             }
             if let (Some("reconnected"), Some(token), Some(got)) = (
                 reply.kind.as_deref(),

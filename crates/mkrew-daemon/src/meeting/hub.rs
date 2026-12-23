@@ -317,6 +317,22 @@ impl Meetings {
         Ok(())
     }
 
+    /// The title of meeting `id` changed in the store: the live one shows it too.
+    pub fn rename(&self, id: Ulid, title: &str) {
+        let mut state = lock(&self.state);
+        if let Some(running) = &mut state.running
+            && running.meeting.id == id
+        {
+            running.meeting.title = title.to_owned();
+            let _ = running.commands.send(Command::Title(title.to_owned()));
+        }
+        if let Some(live) = &mut state.status.live
+            && live.meeting.id == id
+        {
+            live.meeting.title = title.to_owned();
+        }
+    }
+
     /// Returns when every row the live meeting `id` has published is in the store, so that
     /// `meeting.get` holds all of them; an error when they could not be saved.
     pub async fn flush(&self, id: Ulid) -> Result<(), MeetingError> {

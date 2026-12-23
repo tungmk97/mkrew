@@ -202,8 +202,9 @@ impl Daemon {
     }
 
     /// The first request must be `hello`. Replies normally follow request order; `fs.search`,
-    /// the long `db.*` requests and the `meeting.*` requests that wait answer from their own task, so match replies by id. Once
-    /// greeted, the client also receives every event (`session.state`, `session.exited`, …).
+    /// the long `db.*` requests and the `meeting.*` requests that wait answer from their own task,
+    /// so match replies by id. Once greeted, the client also receives every event
+    /// (`session.state`, `session.exited`, …).
     ///
     /// The read loop is never cancelled (racing a pipe read against events in `select!`
     /// loses requests on Windows); replies and events reach the socket through one writer task.

@@ -187,6 +187,8 @@ The keyring code in `db/secret.rs` takes an account name instead of a connection
 | Daemon stopped or crashed | Saved text stays; at the next start the meeting is marked "interrupted", ends at its last saved segment (or at its start time without one), and recording does not start by itself |
 | Computer going to sleep | The existing keep-awake code (`awake.rs`) holds the computer awake while a meeting is live |
 
+Connecting races the provider's addresses (RFC 8305), so an address that does not answer does not use up the time to connect.
+
 ## 8. Privacy
 
 - Nothing is captured until the user opens the setup screen, which reads loudness only and sends nothing, or starts a meeting.
@@ -249,6 +251,7 @@ App text is in English, like the rest of Mkrew.
 
 - The same view without live controls: both columns, notes, title editing and Delete.
 - Delete asks first and removes the meeting, its segments and its notes for good.
+  The daily database backups still hold them until they rotate out: the newest 7 are kept.
 - Archiving a project keeps its meetings.
 
 ## 10. Storage
@@ -383,4 +386,12 @@ From the build and its reviews:
 - A daemon stop refuses new starts, and lets a stop that is running finish.
 - For plan B: a client can miss the final `meeting.status`.
   While it shows a live meeting, it asks `meeting.status` again when it sees no `meeting.level` for 2 s, and after every reconnect.
+- For plan B: read `meeting.get` once when a meeting ends.
+- For plan B: renew a probe only after its previous answer.
+- For plan B: no event tells that notes changed or that a meeting was removed.
+- For plan B: a `meeting.stop` error does not say whether the meeting ended; ask `meeting.status` to tell.
+- Connecting races the provider's addresses (RFC 8305): the families take turns, the next address starts after 250 ms or when one fails, and the first that connects is used.
+  On one network both IPv6 addresses dropped every packet, and trying the addresses one after the other ran into the 5 s limit before IPv4.
+- A device that is away for 1 s or longer leaves a gap row, which does not overlap the gap of a failed provider or of a sleep.
+- A stream is replaced for its age only while it is live.
 - The daemon's log filter keeps `tungstenite` and `tokio_tungstenite` at `info`, after the user's `MKREW_LOG`.

@@ -33,7 +33,7 @@ pub enum MeetingSource {
 #[serde(rename_all = "snake_case")]
 pub enum SegmentKind {
     Speech,
-    /// Audio that never reached the provider.
+    /// Audio that got no text (never sent, or never answered), or time without a device.
     Gap,
     /// Speaker numbers start again after this row.
     SpeakersReset,

@@ -3398,12 +3398,13 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
    Windows only: elsewhere `meeting.devices` answers `available: false` and `meeting.start` is refused.
 2. **Provider.**
    Each source has one Soniox real-time stream (`stt-rt-v6`); the client stream has speaker diarization and, while translation is on, translation to Vietnamese.
+   Connecting races the provider's addresses (RFC 8305), so an address that does not answer costs 250 ms.
    A dropped connection resumes within 10 s without loss; else a new stream gets at most the last 5 minutes of audio.
-   A stream is replaced after 290 minutes, and when translation or keywords change; a change during an outage waits for the stream.
+   A live stream is replaced after 290 minutes, and a stream is also replaced when translation or keywords change; a change during an outage waits for the stream.
    A wrong key or no credit stops sending and the status shows the provider's reason; a new key or a settings change tries again.
 3. **Transcript.**
    A row is one stretch of speech by one speaker, and is split after 240 characters at a sentence end once its translation is there.
-   A `gap` row marks sound that never became text: audio that fell out of the buffer, a sleeping computer, a failed provider.
+   A `gap` row marks sound that never became text (audio that fell out of the buffer, a sleeping computer, a failed provider) and time of 1 s or longer without a device.
    A `speakers_reset` row marks where speaker numbers start again.
    These marks come with the first answer of the next stream.
    Only final text is saved, every 500 ms; unfinished text is in `meeting.update.pending`.

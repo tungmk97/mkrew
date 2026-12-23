@@ -75,6 +75,7 @@ impl Devices for NoDevices {
 }
 
 /// Averages the input samples that fall into each 16 kHz sample.
+#[cfg(any(windows, test))]
 pub struct Resampler {
     rate: u32,
     position: u32,
@@ -82,6 +83,7 @@ pub struct Resampler {
     count: f32,
 }
 
+#[cfg(any(windows, test))]
 impl Resampler {
     pub fn new(rate: u32) -> Self {
         Self {
