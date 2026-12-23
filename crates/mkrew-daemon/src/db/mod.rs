@@ -16,7 +16,7 @@ use tokio_postgres::Config;
 use tokio_postgres::config::SslMode;
 
 pub use hub::DbHub;
-use secret::SecretStore;
+use secret::{SecretStore, db_account};
 
 /// Why a database request failed. The message is user copy: it never holds a secret.
 #[derive(Debug, thiserror::Error)]
@@ -150,7 +150,7 @@ fn resolve_postgres(
             Some(typed) => Some(typed.0.clone()),
             None => match connection.secret {
                 DbSecret::Keyring => {
-                    let stored = secrets.get(connection.id)?;
+                    let stored = secrets.get(&db_account(connection.id))?;
                     Some(stored.map(|s| s.0).ok_or_else(|| {
                         DbError::Missing(format!(
                             "The password of {} is not in the OS keyring.",
@@ -227,7 +227,7 @@ mod resolve_tests {
     use mkrew_protocol::{DbConnection, DbKind, DbSecret, DbSsl, ErrorCode, Secret};
     use ulid::Ulid;
 
-    use super::secret::{MemoryStore, SecretStore};
+    use super::secret::{MemoryStore, SecretStore, db_account};
     use super::{DbError, Resolved, resolve};
 
     fn postgres(secret: DbSecret) -> DbConnection {
@@ -318,7 +318,9 @@ mod resolve_tests {
         assert!(matches!(error, DbError::Missing(_)));
         assert_eq!(error.code(), ErrorCode::NotFound);
 
-        secrets.set(c.id, &Secret("stored".into())).unwrap();
+        secrets
+            .set(&db_account(c.id), &Secret("stored".into()))
+            .unwrap();
         let (config, ssl, read_only) = pg(resolve(&c, dir.path(), &secrets, None).unwrap());
         assert_eq!(config.get_password(), Some(&b"stored"[..]));
         assert_eq!(config.get_user(), Some("app"));
@@ -456,7 +458,9 @@ mod resolve_tests {
         let dir = tempfile::tempdir().unwrap();
         let c = postgres(DbSecret::Keyring);
         let secrets = MemoryStore::default();
-        secrets.set(c.id, &Secret("hunter2".into())).unwrap();
+        secrets
+            .set(&db_account(c.id), &Secret("hunter2".into()))
+            .unwrap();
         let shown = format!("{:?}", resolve(&c, dir.path(), &secrets, None).unwrap());
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.contains("db.local"), "{shown}");

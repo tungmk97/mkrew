@@ -1,34 +1,50 @@
-//! Where database passwords live (ADR 0123): the OS keyring in production, a map in tests.
+//! Where secrets live (ADR 0123): the OS keyring in production, a map in tests.
 
-#[cfg(test)]
 use std::collections::HashMap;
-#[cfg(test)]
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mkrew_protocol::Secret;
 use ulid::Ulid;
 
 use super::DbError;
 
-/// Stores one password per connection id. Calls block: run them in `spawn_blocking` when many
+/// Set to `memory` by the e2e tests, so they never touch the real credential store.
+const ENV_SECRETS: &str = "MKREW_SECRETS";
+/// The speech provider's API key (ADR 0129).
+pub const SONIOX: &str = "soniox";
+
+/// The keyring user of a database password; existing entries depend on it.
+pub fn db_account(id: Ulid) -> String {
+    format!("db/{id}")
+}
+
+pub fn open() -> Arc<dyn SecretStore> {
+    if std::env::var_os(ENV_SECRETS).is_some_and(|v| v == "memory") {
+        tracing::warn!("secrets are kept in memory only ({ENV_SECRETS})");
+        return Arc::new(MemoryStore::default());
+    }
+    Arc::new(KeyringStore)
+}
+
+/// Stores one secret per account name. Calls block: run them in `spawn_blocking` when many
 /// can pile up (`db.list`).
 pub trait SecretStore: Send + Sync {
     /// The store works on this OS. `false` hides the Password choice in the dialog.
     fn available(&self) -> bool;
-    fn get(&self, id: Ulid) -> Result<Option<Secret>, DbError>;
-    fn set(&self, id: Ulid, secret: &Secret) -> Result<(), DbError>;
+    fn get(&self, account: &str) -> Result<Option<Secret>, DbError>;
+    fn set(&self, account: &str, secret: &Secret) -> Result<(), DbError>;
     /// An absent entry is `Ok`.
-    fn delete(&self, id: Ulid) -> Result<(), DbError>;
+    fn delete(&self, account: &str) -> Result<(), DbError>;
 }
 
-/// The OS credential store: service `mkrew`, user `db/<id>` (Windows Credential Manager,
+/// The OS credential store: service `mkrew`, user the account name (Windows Credential Manager,
 /// macOS Keychain). Linux has no backend (ponytail: Secret Service pulls in D-Bus; add it when
 /// Linux users ask), so `available` is false there and every call but `set` is a no-op.
 pub struct KeyringStore;
 
 impl KeyringStore {
-    fn entry(id: Ulid) -> Result<keyring::Entry, DbError> {
-        keyring::Entry::new("mkrew", &format!("db/{id}")).map_err(keyring_error)
+    fn entry(account: &str) -> Result<keyring::Entry, DbError> {
+        keyring::Entry::new("mkrew", account).map_err(keyring_error)
     }
 }
 
@@ -41,68 +57,65 @@ impl SecretStore for KeyringStore {
         cfg!(any(windows, target_os = "macos"))
     }
 
-    fn get(&self, id: Ulid) -> Result<Option<Secret>, DbError> {
+    fn get(&self, account: &str) -> Result<Option<Secret>, DbError> {
         if !self.available() {
             return Ok(None);
         }
-        match Self::entry(id)?.get_password() {
+        match Self::entry(account)?.get_password() {
             Ok(password) => Ok(Some(Secret(password))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(keyring_error(e)),
         }
     }
 
-    fn set(&self, id: Ulid, secret: &Secret) -> Result<(), DbError> {
+    fn set(&self, account: &str, secret: &Secret) -> Result<(), DbError> {
         if !self.available() {
             return Err(DbError::Internal(
                 "The OS keyring is not available on this system.".into(),
             ));
         }
-        Self::entry(id)?
+        Self::entry(account)?
             .set_password(&secret.0)
             .map_err(keyring_error)
     }
 
-    fn delete(&self, id: Ulid) -> Result<(), DbError> {
+    fn delete(&self, account: &str) -> Result<(), DbError> {
         if !self.available() {
             return Ok(());
         }
-        match Self::entry(id)?.delete_credential() {
+        match Self::entry(account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(keyring_error(e)),
         }
     }
 }
 
-/// Passwords in memory, so tests never touch the real credential store.
-#[cfg(test)]
+/// Secrets in memory, so tests never touch the real credential store.
 #[derive(Default)]
-pub struct MemoryStore(Mutex<HashMap<Ulid, Secret>>);
+pub struct MemoryStore(Mutex<HashMap<String, Secret>>);
 
-#[cfg(test)]
 impl MemoryStore {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<Ulid, Secret>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Secret>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-#[cfg(test)]
 impl SecretStore for MemoryStore {
     fn available(&self) -> bool {
         true
     }
 
-    fn get(&self, id: Ulid) -> Result<Option<Secret>, DbError> {
-        Ok(self.map().get(&id).cloned())
+    fn get(&self, account: &str) -> Result<Option<Secret>, DbError> {
+        Ok(self.map().get(account).cloned())
     }
 
-    fn set(&self, id: Ulid, secret: &Secret) -> Result<(), DbError> {
-        self.map().insert(id, secret.clone());
+    fn set(&self, account: &str, secret: &Secret) -> Result<(), DbError> {
+        self.map().insert(account.to_owned(), secret.clone());
         Ok(())
     }
 
-    fn delete(&self, id: Ulid) -> Result<(), DbError> {
-        self.map().remove(&id);
+    fn delete(&self, account: &str) -> Result<(), DbError> {
+        self.map().remove(account);
         Ok(())
     }
 }
@@ -112,24 +125,28 @@ mod tests {
     use mkrew_protocol::Secret;
     use ulid::Ulid;
 
-    use super::{MemoryStore, SecretStore};
+    use super::{MemoryStore, SONIOX, SecretStore, db_account};
 
     #[test]
     fn the_memory_store_keeps_replaces_and_deletes() {
         let store = MemoryStore::default();
-        let (id, other) = (Ulid::new(), Ulid::new());
         assert!(store.available());
-        assert_eq!(store.get(id).unwrap(), None);
+        assert_eq!(store.get("a").unwrap(), None);
+        store.set("a", &Secret("1".into())).unwrap();
+        store.set("a", &Secret("2".into())).unwrap();
+        store.set("b", &Secret("3".into())).unwrap();
+        assert_eq!(store.get("a").unwrap(), Some(Secret("2".into())));
+        store.delete("a").unwrap();
+        store.delete("a").unwrap(); // an absent entry is not an error
+        assert_eq!(store.get("a").unwrap(), None);
+        assert_eq!(store.get("b").unwrap(), Some(Secret("3".into())));
+    }
 
-        store.set(id, &Secret("a".into())).unwrap();
-        store.set(id, &Secret("b".into())).unwrap();
-        store.set(other, &Secret("c".into())).unwrap();
-        assert_eq!(store.get(id).unwrap(), Some(Secret("b".into())));
-
-        store.delete(id).unwrap();
-        store.delete(id).unwrap(); // an absent entry is not an error
-        assert_eq!(store.get(id).unwrap(), None);
-        assert_eq!(store.get(other).unwrap(), Some(Secret("c".into())));
+    #[test]
+    fn stored_database_passwords_keep_their_account_name() {
+        let id = Ulid::new();
+        assert_eq!(db_account(id), format!("db/{id}"));
+        assert_ne!(SONIOX, db_account(id));
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -144,7 +161,7 @@ mod tests {
     fn the_keyring_store_is_off_where_there_is_no_backend() {
         use super::KeyringStore;
         let store = KeyringStore;
-        let id = Ulid::new();
+        let id = "a";
         assert!(!store.available());
         assert_eq!(store.get(id).unwrap(), None);
         store.delete(id).unwrap();

@@ -100,6 +100,7 @@ enum After {
 impl Daemon {
     pub fn new(store: Store, paths: Paths) -> Arc<Self> {
         let hub = Arc::new(Hub::new(store));
+        let secrets = crate::db::secret::open();
         Arc::new(Self {
             git: Arc::clone(&hub.git),
             hub,
@@ -110,9 +111,7 @@ impl Daemon {
             started_at: now_ms(),
             shutdown: watch::channel(false).0,
             run_starting: tokio::sync::Mutex::new(()),
-            db: Arc::new(crate::db::DbHub::new(Arc::new(
-                crate::db::secret::KeyringStore,
-            ))),
+            db: Arc::new(crate::db::DbHub::new(Arc::clone(&secrets))),
             schedule_wake: tokio::sync::Notify::new(),
         })
     }

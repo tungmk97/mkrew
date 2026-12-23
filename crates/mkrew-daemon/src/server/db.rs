@@ -20,7 +20,7 @@ use ulid::Ulid;
 
 use super::{Daemon, ok, store_outcome};
 use crate::db::engine::Engine;
-use crate::db::secret::SecretStore;
+use crate::db::secret::{SecretStore, db_account};
 use crate::db::{DbError, DbHub, resolve};
 
 /// A request run beside the read loop; resolves to the reply.
@@ -90,18 +90,19 @@ fn keyring_after_save(
     password: Option<&Secret>,
 ) -> Result<bool, DbError> {
     let id = saved.id;
+    let account = db_account(id);
     if saved.secret != DbSecret::Keyring || saved.kind == DbKind::Sqlite {
         // A connection that stopped using the keyring leaves no entry behind.
-        if let Err(e) = secrets.delete(id) {
+        if let Err(e) = secrets.delete(&account) {
             tracing::warn!(%id, "keyring entry not deleted: {e}");
         }
         return Ok(false);
     }
     if let Some(password) = password.filter(|p| !p.0.is_empty()) {
-        secrets.set(id, password)?;
+        secrets.set(&account, password)?;
         return Ok(true);
     }
-    Ok(secrets.get(id)?.is_some())
+    Ok(secrets.get(&account)?.is_some())
 }
 
 /// The pane's engine. Resolving reads the env file and the keyring synchronously, like
@@ -296,7 +297,7 @@ impl Daemon {
         let filled = tokio::task::spawn_blocking(move || {
             for c in &mut connections {
                 c.has_password = c.secret == DbSecret::Keyring
-                    && match hub.secrets().get(c.id) {
+                    && match hub.secrets().get(&db_account(c.id)) {
                         Ok(password) => password.is_some(),
                         Err(e) => {
                             tracing::warn!(id = %c.id, "keyring read failed: {e}");
@@ -358,7 +359,7 @@ impl Daemon {
         self.db.close_connection(params.id);
         let hub = Arc::clone(&self.db);
         let id = params.id;
-        match tokio::task::spawn_blocking(move || hub.secrets().delete(id)).await {
+        match tokio::task::spawn_blocking(move || hub.secrets().delete(&db_account(id))).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::warn!(%id, "keyring entry not deleted: {e}"),
             Err(e) => tracing::warn!(%id, "keyring cleanup failed: {e}"),
@@ -487,7 +488,7 @@ mod tests {
 
     #[test]
     fn a_sqlite_connection_never_stores_a_password() {
-        use crate::db::secret::{MemoryStore, SecretStore};
+        use crate::db::secret::{MemoryStore, SecretStore, db_account};
         let store = MemoryStore::default();
         let password = Secret("hunter2".into());
         let mut c = connection();
@@ -495,10 +496,10 @@ mod tests {
 
         c.kind = DbKind::Sqlite;
         assert!(!keyring_after_save(&store, &c, Some(&password)).unwrap());
-        assert!(store.get(c.id).unwrap().is_none());
+        assert!(store.get(&db_account(c.id)).unwrap().is_none());
 
         c.kind = DbKind::Postgres;
         assert!(keyring_after_save(&store, &c, Some(&password)).unwrap());
-        assert!(store.get(c.id).unwrap().is_some());
+        assert!(store.get(&db_account(c.id)).unwrap().is_some());
     }
 }
