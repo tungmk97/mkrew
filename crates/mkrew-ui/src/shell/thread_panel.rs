@@ -69,6 +69,7 @@ impl Shell {
         for key in keys {
             if !self.reads.contains_key(&key.0) {
                 let poll = self.poll_thread(key.clone(), cx);
+                self.arrivals.forget(("turns", key.0));
                 self.reads.insert(
                     key.0,
                     ThreadRead {

@@ -139,9 +139,8 @@ impl Shell {
                         shell.apply_themes_dir(window, cx);
                     }
                     // Toasts hide here, within one tick of their time (SPEC §14).
-                    let now_at = Instant::now();
-                    let faded = shell.toasts.purge(now_at);
-                    if shell.toasts.expire(now_at) || faded {
+                    if shell.toasts.expire(Instant::now()) {
+                        shell.toasts_left(cx);
                         cx.notify();
                     }
                     shell.warn_running_sessions(cx);

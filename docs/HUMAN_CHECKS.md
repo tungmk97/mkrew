@@ -41,6 +41,7 @@ Check in dark and light, with Windows "Animation effects" on and off (off: every
 - [ ] **Views:** switch Board, Docs, workspaces, right panel tabs and Settings pages; open menus, dialogs and the palette. Each fades in once; the terminal is readable at once; the keyboard works from the first moment.
 - [ ] **Controls:** a switch's knob slides, segments and check boxes fade, and nothing plays when their page opens.
 - [ ] **Rows:** a new session, tab, card, comment, schedule and changed file fades in; starting the app, reconnecting, scrolling and filtering play nothing.
+- [ ] **Late click:** open a folder in Files, rest the pointer on a file in it for half a second, click once: it opens. The same for a session of a workspace just opened.
 - [ ] **Toasts and scrim:** a dismissed toast fades in its place; closing a dialog fades the shade without a flash.
 - [ ] **CPU:** with nothing happening, Task Manager shows the UI as idle as before.
 

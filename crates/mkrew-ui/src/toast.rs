@@ -67,7 +67,8 @@ impl Toasts {
             hovered: false,
         });
         if self.items.len() > MAX_VISIBLE {
-            self.items.remove(0);
+            let oldest = self.items.remove(0);
+            self.leaving.push((oldest, now));
         }
     }
 
@@ -101,6 +102,11 @@ impl Toasts {
     /// window needs a redraw).
     pub fn expire(&mut self, now: Instant) -> bool {
         self.hide(|toast| !toast.hovered && toast.expires <= now, now)
+    }
+
+    /// Some toast is fading out: [`Toasts::purge`] has to run once it ended.
+    pub fn is_leaving(&self) -> bool {
+        !self.leaving.is_empty()
     }
 
     /// Drops the leaving toasts whose fade ended by `now`. True when one went.
@@ -309,6 +315,12 @@ mod tests {
         toasts.expire(base + TOAST_DURATION);
         assert!(!toasts.purge(base + TOAST_DURATION), "still fading");
         assert!(toasts.purge(base + TOAST_DURATION + motion::SLOW));
-        assert!(toasts.drawn().is_empty());
+        assert!(toasts.drawn().is_empty() && !toasts.is_leaving());
+        // One past the most shown fades out too.
+        for text in ["a", "b", "c", "d"] {
+            toasts.push(Kind::Info, text, base);
+        }
+        assert_eq!(toasts.items().len(), MAX_VISIBLE);
+        assert_eq!(drawn(&toasts)[0], ("a".into(), true));
     }
 }

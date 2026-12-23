@@ -148,7 +148,7 @@ impl Shell {
                                 let files_view::Row::Entry { entry, .. } = row else {
                                     return element;
                                 };
-                                // A folder it is in was just opened (or listed after it was).
+                                // A folder it is in was just opened.
                                 let fresh = (entry.path.match_indices('/')).any(|(at, _)| {
                                     let folder = ("folder", project_id, &entry.path[..at]);
                                     shell.arrivals.fresh(folder, now)

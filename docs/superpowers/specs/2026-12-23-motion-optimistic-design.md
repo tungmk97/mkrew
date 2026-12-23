@@ -115,7 +115,8 @@ A new file `shell/motion.rs` holds every helper; `appear` and the `+` row's anim
 
 | Helper | Use |
 |---|---|
-| `appear` | A floating panel: fade and rise |
+| `appear`, `enter_left` | A floating panel; one that opens to the right of its button |
+| `leave` | A hidden toast, the scrim of a closed dialog: fade out |
 | `enter` | The content of a view, tab page or opened section: fade and 4 px slide, keyed by what is shown |
 | `arrive` | A row or card that is new: fade in |
 | `follow` | A value that follows a state (spring): switch knob, segment highlight, check |
@@ -131,7 +132,7 @@ An optimistic row that gets its real id does not arrive twice.
 
 | Part | Place | Motion |
 |---|---|---|
-| 2 | Dialogs, palette, pickers, confirmations | `appear`; on close the panel goes at once and the scrim fades out |
+| 2 | Dialogs, palette, pickers, confirmations | `appear`; on close the panel goes at once and a dialog's scrim fades out (a detached window's palette and confirmations close at once) |
 | 2 | Menus, popovers | `appear` without scrim; close at once |
 | 2 | Toasts | Slide and fade in; fade out |
 | 2 | Sidebar, right panel | The width changes in one step; the content enters with `enter` |

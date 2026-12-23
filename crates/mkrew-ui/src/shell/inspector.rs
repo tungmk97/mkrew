@@ -583,7 +583,7 @@ impl Shell {
                         card.rows
                             .iter()
                             .enumerate()
-                            .map(|(index, row)| plan_row(index, row, theme)),
+                            .map(|(index, row)| plan_row(id, index, row, theme)),
                     )
                     .children(
                         (card.more > 0)
@@ -823,13 +823,14 @@ pub(crate) fn inspector_card(theme: &Theme, title: &'static str) -> gpui::Div {
 
 /// One checklist line of the Plan card: a check box and the item text; the first unchecked
 /// item is in the accent text color, checked ones are muted.
-pub(crate) fn plan_row(index: usize, row: &plan::Row, theme: &Theme) -> gpui::Div {
+pub(crate) fn plan_row(session: Ulid, index: usize, row: &plan::Row, theme: &Theme) -> gpui::Div {
     let color = match (row.done, row.current) {
         (true, _) => theme.text_muted,
         (false, true) => theme.accent_text,
         (false, false) => theme.text_dim,
     };
-    let check = check_box(("plan-box", index), row.done, theme).mt(px(space::XS / 2.0));
+    let box_id = SharedString::from(format!("plan-box-{session}-{index}"));
+    let check = check_box(box_id, row.done, theme).mt(px(space::XS / 2.0));
     div()
         .flex()
         .items_start()

@@ -417,7 +417,11 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(space::XS))
-                    .child(check_box("git-viewed-box", on, theme))
+                    .child(check_box(
+                        SharedString::from(format!("git-viewed-box-{}", target.path)),
+                        on,
+                        theme,
+                    ))
                     .child("Viewed"),
                 theme,
             )

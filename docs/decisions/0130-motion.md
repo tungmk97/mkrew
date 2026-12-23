@@ -22,6 +22,8 @@ The user asked for motion everywhere and chose the level where every motion ends
 
 ## Consequences
 
+- `arrive` keeps its id in the element path after the fade: gpui stores a pressed mouse button under that path, and a path that changed between press and release lost the click.
+- A Git file that changed while the panel was hidden fades in when the panel opens again.
 - An animated element needs an id that is unique among what is drawn.
   Two springs with one id and different targets would repaint for ever, which is why `check_box` takes an id.
 - A motion drawn by a Space window or the sidebar repaints that view for up to 180 ms; the cached panes reuse their paint (ADR 0114).

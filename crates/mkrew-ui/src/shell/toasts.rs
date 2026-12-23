@@ -7,13 +7,31 @@ impl Shell {
     /// A failure that has no place of its own to show in (its dialog closed, its view moved).
     pub(crate) fn toast_error(&mut self, text: impl Into<String>, cx: &mut Context<'_, Self>) {
         self.toasts.push(toast::Kind::Error, text, Instant::now());
+        self.toasts_left(cx);
         cx.notify();
     }
 
     /// Feedback for an action that otherwise shows nothing (a copy).
     pub(crate) fn toast_info(&mut self, text: impl Into<String>, cx: &mut Context<'_, Self>) {
         self.toasts.push(toast::Kind::Info, text, Instant::now());
+        self.toasts_left(cx);
         cx.notify();
+    }
+
+    /// Drops the hidden toasts as soon as they faded out, so they hold no empty place.
+    pub(crate) fn toasts_left(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.toasts.is_leaving() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(theme::motion::SLOW).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.toasts.purge(Instant::now()) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// In a machine window an entry that opens files on this computer (Zed, Explorer, Reveal,
@@ -96,7 +114,14 @@ impl Shell {
                     .child(item.text.clone());
                 let card = frame
                     .child(icon_svg(glyph, theme::ICON_SIZE_SMALL, color))
-                    .child(text);
+                    .child(text)
+                    // The room of the ✕, so the text wraps as before.
+                    .child(
+                        div()
+                            .flex_none()
+                            .p(px(space::XS))
+                            .child(div().size(theme::rems_px(theme::ICON_SIZE_SMALL))),
+                    );
                 return leave(("toast-leave", id), card).into_any_element();
             }
             let text = item.text.clone();
@@ -151,6 +176,7 @@ impl Shell {
                             true,
                             cx.listener(move |shell, _, _, cx| {
                                 shell.toasts.dismiss(id, Instant::now());
+                                shell.toasts_left(cx);
                                 cx.notify();
                             }),
                         ),

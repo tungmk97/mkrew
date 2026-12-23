@@ -79,6 +79,8 @@ pub mod motion {
     /// What follows a state (a switch's knob): critically damped, so it never overshoots, and
     /// still within [`SLOW`].
     pub const SPRING: gpui::SpringConfig = gpui::SpringConfig::new(1600.0, 80.0, 1.0);
+    /// How close to its end (of 0 to 1) a spring stops: gpui's default runs past [`SLOW`].
+    pub const SPRING_EPSILON: f32 = 0.01;
 }
 
 /// In-app toasts auto-hide after this long (expired on the [`STATUS_TICK`], so up to one tick
@@ -4225,7 +4227,7 @@ mod tests {
             velocity: 0.0,
         };
         let at = |seconds: f32| motion::SPRING.step(start, 1.0, seconds).position;
-        assert!((1.0 - at(motion::SLOW.as_secs_f32())).abs() < 0.01);
+        assert!((1.0 - at(motion::SLOW.as_secs_f32())).abs() < motion::SPRING_EPSILON);
         assert!((0..40).all(|step| at(step as f32 * 0.01) <= 1.0 + 1e-4));
     }
 }

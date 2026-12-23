@@ -36,13 +36,16 @@ pub(crate) fn enter_left<E: Styled + IntoElement + 'static>(
 }
 
 /// A row or card that is new (`fresh`, from `Arrivals`) fades in; others are drawn as they are.
+/// `id` stays in the element's path either way: gpui keeps a pressed mouse button under that
+/// path, so a row that stopped being new between press and release would lose the click.
 pub(crate) fn arrive(
     id: impl Into<gpui::ElementId>,
     fresh: bool,
     el: impl Styled + IntoElement + 'static,
 ) -> gpui::AnyElement {
+    let id = id.into();
     if !fresh {
-        return el.into_any_element();
+        return follow(id, true, el, |el, _| el).into_any_element();
     }
     el.with_animation(id, fast(), |el, delta| el.opacity(delta))
         .into_any_element()
@@ -67,7 +70,9 @@ pub(crate) fn follow<E: IntoElement + 'static>(
     let target = if on { 1.0_f32 } else { 0.0 };
     el.with_spring(
         id,
-        SpringAnimation::new(theme::motion::SPRING).to(target),
+        SpringAnimation::new(theme::motion::SPRING)
+            .with_epsilon(theme::motion::SPRING_EPSILON)
+            .to(target),
         move |el, value| draw(el, value.clamp(0.0, 1.0)),
     )
 }

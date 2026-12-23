@@ -827,7 +827,11 @@ impl Shell {
                     }
                     cx.notify();
                 }))
-                .child(check_box(("split-box", index), picker.is_ticked(id), theme))
+                .child(check_box(
+                    SharedString::from(format!("split-box-{id}")),
+                    picker.is_ticked(id),
+                    theme,
+                ))
                 .child(super::sidebar::workspace_avatar(&row.name, color, theme))
                 .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                 .children(meta.map(|meta| {

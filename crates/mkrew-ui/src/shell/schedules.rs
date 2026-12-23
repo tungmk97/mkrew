@@ -91,6 +91,7 @@ impl Shell {
             self.refresh_schedules(project_id, window, cx);
         } else {
             self.schedules.remove(&project_id);
+            self.arrivals.forget(("schedules", project_id));
         }
     }
 

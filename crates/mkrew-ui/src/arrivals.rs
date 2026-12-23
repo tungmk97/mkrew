@@ -56,6 +56,11 @@ impl Arrivals {
         (self.at.get(&key(row))).is_some_and(|at| now.duration_since(*at) < FRESH)
     }
 
+    /// `scope` is not followed any more: its next list is a first list again.
+    pub fn forget(&mut self, scope: impl Hash) {
+        self.lists.remove(&key(scope));
+    }
+
     /// Another connection: its first lists are not news.
     pub fn clear(&mut self) {
         self.lists.clear();
@@ -92,6 +97,18 @@ mod tests {
         arrivals.list("rows", [1u8], later);
         arrivals.list("rows", [1u8, 2], later);
         assert!(arrivals.fresh(2u8, later));
+    }
+
+    #[test]
+    fn a_forgotten_list_starts_over() {
+        let now = Instant::now();
+        let mut arrivals = Arrivals::default();
+        arrivals.list("rows", [1u8], now);
+        arrivals.forget("rows");
+        arrivals.list("rows", [1u8, 2], now);
+        assert!(!arrivals.fresh(2u8, now));
+        arrivals.list("rows", [1u8, 2, 3], now);
+        assert!(arrivals.fresh(3u8, now));
     }
 
     #[test]

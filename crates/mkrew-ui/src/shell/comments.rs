@@ -69,6 +69,12 @@ impl Shell {
                 if let Some(comments) = shell.comments_mut(project_id, context) {
                     comments.listed(&file_path, listed);
                 }
+                // What was added while the file was not shown is not news.
+                let place = match context {
+                    CommentContext::Doc => "docs",
+                    CommentContext::Diff => "diff",
+                };
+                (shell.arrivals).forget((place, project_id, Some(&file_path)));
                 shell.reapply_edits();
                 cx.notify();
             });
@@ -560,7 +566,8 @@ impl Shell {
             arrive(
                 SharedString::from(format!("thread-arrive-{id}")),
                 self.arrivals.fresh(("comment", id.0), Instant::now()),
-                self.comment_thread(project_id, &thread, comments, focused, theme, cx),
+                // The thread has an opacity of its own (resolved).
+                div().child(self.comment_thread(project_id, &thread, comments, focused, theme, cx)),
             )
         }))
     }

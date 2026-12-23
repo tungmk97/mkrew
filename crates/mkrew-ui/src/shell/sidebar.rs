@@ -707,18 +707,19 @@ impl Shell {
                         let at = Instant::now();
                         let fresh = self.arrivals.fresh(("session", session_id), at)
                             || self.arrivals.fresh(("workspace", project_of_row), at);
-                        let row = arrive(
-                            SharedString::from(format!("session-arrive-{session_id}")),
-                            fresh,
-                            div().child(row),
-                        );
                         let row = self.with_peek(row, session_id, now, theme, cx);
                         // Dragging reorders the whole group: off while a filter hides rows.
-                        rows_of.push(if filtering {
+                        let row = if filtering {
                             row
                         } else {
                             self.reorderable(row, item, false, 0.0, theme, cx)
-                        });
+                        };
+                        // Outermost: the id above it names the place, which a newer row takes.
+                        rows_of.push(arrive(
+                            SharedString::from(format!("session-arrive-{session_id}")),
+                            fresh,
+                            div().child(row),
+                        ));
                     }
                     // Hide what's empty: an open workspace without sessions shows nothing.
                     Row::NoSessions { .. } => {}
