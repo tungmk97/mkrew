@@ -248,7 +248,7 @@ fn a_rename_reply_sets_only_the_title() {
         session_id: live.id,
         exit_code: Some(3),
     }));
-    sidebar.set_title(live.id, Some("Fix login".into()));
+    sidebar.swap(Edit::SessionTitle(live.id, Some("Fix login".into())));
     let session = &sidebar.sessions()[0];
     assert_eq!(session.title.as_deref(), Some("Fix login"));
     assert_eq!(session.state, SessionState::Exited);
@@ -265,7 +265,7 @@ fn a_color_reply_sets_only_the_color() {
         session_id: live.id,
         exit_code: Some(0),
     }));
-    sidebar.set_color(live.id, Some("teal".into()));
+    sidebar.swap(Edit::SessionColor(live.id, Some("teal".into())));
     let shown = &sidebar.sessions()[0];
     assert_eq!(shown.color.as_deref(), Some("teal"));
     assert_eq!(
@@ -370,7 +370,7 @@ fn pinned_workspaces_lead_and_unpinning_restores_the_old_order() {
     let order = sidebar.workspace_order(false);
     assert_eq!(order, [a.id, b.id]);
     for (project_id, position) in reordered(&order, 1, 0) {
-        sidebar.set_project_position(project_id, position as i64);
+        sidebar.swap(Edit::ProjectPosition(project_id, position as i64));
     }
     assert_eq!(names(&sidebar), ["c", "b", "a"]);
     assert_eq!(sidebar.workspace_order(true), [c.id]);
@@ -432,7 +432,7 @@ fn agents_lead_terminals_and_a_drag_reorders_only_its_group() {
     let order = sidebar.group_order(api.id, true);
     assert_eq!(order, [t2.id, t1.id]);
     for (id, position) in reordered(&order, 0, 1) {
-        sidebar.set_position(id, position);
+        sidebar.swap(Edit::SessionPosition(id, position));
     }
     assert_eq!(session_ids(&sidebar.rows()), [a2.id, a1.id, t1.id, t2.id]);
 

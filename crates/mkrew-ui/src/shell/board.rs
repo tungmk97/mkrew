@@ -170,8 +170,8 @@ impl Shell {
     }
 
     /// A card was dropped into the `status` column right before `before` (`None` = at the
-    /// end): `task.move` it (and renumber the column if its gap collapsed). Each reply is
-    /// shown at once, without waiting for the `task.updated` echo.
+    /// end): `task.move` it (and renumber the column if its gap collapsed), shown at
+    /// once.
     pub(crate) fn drop_card(
         &mut self,
         task_id: Ulid,
@@ -181,7 +181,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let moves = self.board.drop_moves(task_id, status, before);
-        self.move_cards(task_id, moves, "Cannot move the card", window, cx);
+        self.move_cards(moves, "Cannot move the card", window, cx);
     }
 
     /// Approve on a Review card: it moves to the end of Done.
@@ -192,7 +192,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let moves = self.board.approve_moves(task_id);
-        self.move_cards(task_id, moves, "Cannot approve the task", window, cx);
+        self.move_cards(moves, "Cannot approve the task", window, cx);
     }
 
     /// "Changes" on a Review card: the Git tab and Diff pane with the task's changes since its checkpoint.
@@ -235,50 +235,19 @@ impl Shell {
         self.open_git(project_id, window, cx);
     }
 
-    /// Sends the `task.move`s of one action on `task_id`'s card; a failure shows `what` and
-    /// the error on its board.
+    /// Sends the `task.move`s of one action: the cards move at once, a refused one goes back and
+    /// `what` toasts.
     pub(crate) fn move_cards(
         &mut self,
-        task_id: Ulid,
         moves: Vec<TaskMoveParams>,
         what: &'static str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let Some(project_id) = self.board.task(task_id).map(|task| task.project_id) else {
-            return;
-        };
-        let moves: Vec<_> = moves
-            .into_iter()
-            .map(|params| connection.call::<Task>(Request::TaskMove(params)))
-            .collect();
-        if moves.is_empty() {
-            return;
+        for params in moves {
+            let edit = Edit::TaskPlace(params.task_id, params.status, params.position);
+            self.send_edit(vec![edit], Request::TaskMove(params), what, window, cx);
         }
-        // Cleared once per action: a later move of the same batch must not hide a failure.
-        self.card_error = None;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            for moved in moves {
-                let moved = moved.await;
-                let _ = this.update(cx, |shell, cx| {
-                    match moved {
-                        Ok(task) => {
-                            shell.board.apply(&Event::TaskUpdated(task));
-                        }
-                        Err(error) => {
-                            tracing::warn!(%task_id, "task.move failed: {error:#}");
-                            shell.card_error = Some((project_id, format!("{what}: {error:#}")));
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
     }
 
     /// Run on a Todo card (or Ctrl+Enter on the selected one): `task.run`. The card follows
@@ -576,7 +545,7 @@ impl Shell {
             board::CardKey::MoveLeft | board::CardKey::MoveRight => {
                 if let Some(task_id) = selected {
                     let moves = self.board.shift_moves(task_id, key);
-                    self.move_cards(task_id, moves, "Cannot move the card", window, cx);
+                    self.move_cards(moves, "Cannot move the card", window, cx);
                 }
             }
             board::CardKey::Open => {

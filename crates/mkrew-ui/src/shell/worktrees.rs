@@ -335,7 +335,7 @@ impl Shell {
                         .is_some_and(|task| task.status != TaskStatus::Review)
                 }) {
                     let moves = shell.board.drop_moves(original, TaskStatus::Review, None);
-                    shell.move_cards(original, moves, "Cannot move the task", window, cx);
+                    shell.move_cards(moves, "Cannot move the task", window, cx);
                 }
                 if reload {
                     shell.load_worktree_dialog(window, cx);

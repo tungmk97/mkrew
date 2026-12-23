@@ -29,20 +29,21 @@ use mkrew_core::prompt::PromptVars;
 use mkrew_core::settings::{DiffMode, NotifySettings, OpenWorkspace, PanelSide, WindowMode};
 use mkrew_protocol::{
     AgentProfilesResult, AiGenerateParams, AiGeneratedEvent, AiKind, CommentContext, CommentId,
-    CommentListParams, CommentRef, Commit, CommitDetail, DEFAULT_COLS, DEFAULT_ROWS, DiffLineKind,
-    DocComment, DocContent, DocFile, DocListParams, DocReadParams, Event, FileDiff, FsContent,
-    FsCreateParams, FsCreated, FsEntry, FsIgnoreParams, FsListParams, FsMatch, FsNewNoteParams,
-    FsWritten, GitCheckoutParams, GitCommitResult, GitMarker, GitMode, GitStatus, GitStatusParams,
-    Outcome, Project, ProjectAddParams, ProjectClonedEvent, ProjectRef, ProjectUpdateParams,
-    RemoveWorktreeResult, Request, RunStartParams, RunStarted, RunStopParams, Session,
-    SessionAttachResult, SessionFiles, SessionKillParams, SessionKind, SessionLinkPlanParams,
-    SessionListParams, SessionLogTail, SessionLogTailParams, SessionMoveParams, SessionPinParams,
-    SessionPlanEvent, SessionPortsEvent, SessionReadResult, SessionRef, SessionRelaunchParams,
-    SessionResumeParams, SessionSendParams, SessionSendResult, SessionSpawnResult, SessionState,
-    SessionTranscript, SessionTranscriptParams, SessionUnqueueParams, SessionUsageEvent,
-    SlashListResult, StateSource, TabCreateParams, TabListParams, TabPinParams, TabRef,
-    TabSetLayoutParams, Task, TaskFanoutParams, TaskListParams, TaskMoveParams, TaskRef,
-    TaskStatus, TerminalTab, Turn, UndoPreview, ViewedFile,
+    CommentListParams, CommentRef, CommentStatus, Commit, CommitDetail, DEFAULT_COLS, DEFAULT_ROWS,
+    DiffLineKind, DocComment, DocContent, DocFile, DocListParams, DocReadParams, Event, FileDiff,
+    FsContent, FsCreateParams, FsCreated, FsEntry, FsIgnoreParams, FsListParams, FsMatch,
+    FsNewNoteParams, FsWritten, GitCheckoutParams, GitCommitResult, GitMarker, GitMode, GitStatus,
+    GitStatusParams, Outcome, Project, ProjectAddParams, ProjectClonedEvent, ProjectRef,
+    ProjectUpdateParams, RemoveWorktreeResult, Request, RunStartParams, RunStarted, RunStopParams,
+    Session, SessionAttachResult, SessionFiles, SessionKillParams, SessionKind,
+    SessionLinkPlanParams, SessionListParams, SessionLogTail, SessionLogTailParams,
+    SessionMoveParams, SessionPinParams, SessionPlanEvent, SessionPortsEvent, SessionReadResult,
+    SessionRef, SessionRelaunchParams, SessionResumeParams, SessionSendParams, SessionSendResult,
+    SessionSpawnResult, SessionState, SessionTranscript, SessionTranscriptParams,
+    SessionUnqueueParams, SessionUsageEvent, SlashListResult, StateSource, TabCreateParams,
+    TabListParams, TabPinParams, TabRef, TabSetLayoutParams, Task, TaskFanoutParams,
+    TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn, UndoPreview,
+    ViewedFile,
 };
 use mkrew_ui::ask::{self, Ask};
 use mkrew_ui::attention::{self, Tracker};
@@ -92,6 +93,7 @@ use mkrew_ui::machine_notify::MachineNotices;
 use mkrew_ui::machines::{Machine, MachineState, Machines};
 use mkrew_ui::media;
 use mkrew_ui::menu::{self as menu_model, Dot, Lead, MenuItem, MenuKey, MenuRow, Tone, Trail};
+use mkrew_ui::optimistic::{Edit, Edits};
 use mkrew_ui::palette::{self, Extra, Palette, Scope};
 use mkrew_ui::pane_text;
 use mkrew_ui::peek::{self, Peek};
@@ -999,6 +1001,8 @@ struct Shell {
     git_summaries: HashMap<Ulid, GitSummary>,
     /// The Schedules tab of each workspace it was shown for.
     schedules: HashMap<Ulid, SchedulesView>,
+    /// The edits shown before the daemon answered them.
+    edits: Edits,
     /// The schedule whose `⋯` menu is open.
     schedule_menu: Option<Ulid>,
     /// The new / edit schedule dialog.

@@ -65,7 +65,9 @@ impl Shell {
                     return;
                 };
                 view.loaded(listed);
-                if let Some(id) = view.expanded {
+                let expanded = view.expanded;
+                shell.reapply_edits();
+                if let Some(id) = expanded {
                     shell.load_schedule_runs(project_id, id, window, cx);
                 }
                 cx.notify();
@@ -157,13 +159,8 @@ impl Shell {
             enabled: Some(enabled),
             ..Default::default()
         });
-        self.schedule_request(
-            request,
-            "Cannot change the schedule",
-            |_, _: IgnoredAny, _| {},
-            window,
-            cx,
-        );
+        let edits = vec![Edit::ScheduleEnabled(id, enabled)];
+        self.send_edit(edits, request, "Cannot change the schedule", window, cx);
     }
 
     fn run_schedule_now(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {

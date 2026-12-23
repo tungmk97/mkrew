@@ -524,8 +524,15 @@ fn removing_an_inactive_tab_keeps_the_active_one() {
     assert_eq!(tabs.tabs().len(), 2);
 }
 
+/// Writes a move into the strip, as the shell does when it sends it.
+fn moved(tabs: &mut Tabs, sent: Option<TabMoveParams>) -> Option<TabMoveParams> {
+    let sent = sent?;
+    tabs.swap(Edit::TabPosition(sent.tab_id, sent.position))?;
+    Some(sent)
+}
+
 /// A dragged tab lands between its new neighbors (or past the ends) of its own pin group, and
-/// the strip reorders at once.
+/// the strip reorders with it.
 #[test]
 fn moving_a_tab_stays_in_its_pin_group() {
     let project = Ulid::new();
@@ -543,13 +550,16 @@ fn moving_a_tab_stays_in_its_pin_group() {
     let titles =
         |tabs: &Tabs| -> Vec<String> { tabs.tabs().iter().map(|t| t.title.clone()).collect() };
 
-    let sent = tabs.move_tab(three.id, 0).unwrap();
+    let sent = tabs.move_tab(three.id, 0);
+    let sent = moved(&mut tabs, sent).unwrap();
     assert_eq!((sent.tab_id, sent.position), (three.id, 0.0));
     assert_eq!(titles(&tabs), ["pin", "three", "one", "two"]);
-    assert_eq!(tabs.move_tab(three.id, 1).unwrap().position, 1.5);
+    let sent = tabs.move_tab(three.id, 1);
+    assert_eq!(moved(&mut tabs, sent).unwrap().position, 1.5);
     assert_eq!(titles(&tabs), ["pin", "one", "three", "two"]);
     // Past the end clamps to last.
-    assert_eq!(tabs.move_tab(one.id, 9).unwrap().position, 3.0);
+    let sent = tabs.move_tab(one.id, 9);
+    assert_eq!(moved(&mut tabs, sent).unwrap().position, 3.0);
     assert_eq!(titles(&tabs), ["pin", "three", "two", "one"]);
     // The only pinned tab has nowhere to go.
     assert!(tabs.move_tab(pin.id, 1).is_none());
@@ -573,13 +583,16 @@ fn a_tab_moves_before_another_within_its_pin_group() {
     let titles =
         |tabs: &Tabs| -> Vec<String> { tabs.tabs().iter().map(|t| t.title.clone()).collect() };
 
-    tabs.move_tab_before(three.id, Some(two.id)).unwrap();
+    let sent = tabs.move_tab_before(three.id, Some(two.id));
+    moved(&mut tabs, sent).unwrap();
     assert_eq!(titles(&tabs), ["pin", "one", "three", "two"]);
     // No anchor: the end of its group.
-    tabs.move_tab_before(one.id, None).unwrap();
+    let sent = tabs.move_tab_before(one.id, None);
+    moved(&mut tabs, sent).unwrap();
     assert_eq!(titles(&tabs), ["pin", "three", "two", "one"]);
     // An anchor in the pinned group puts an unpinned tab first among the unpinned.
-    tabs.move_tab_before(one.id, Some(pin.id)).unwrap();
+    let sent = tabs.move_tab_before(one.id, Some(pin.id));
+    moved(&mut tabs, sent).unwrap();
     assert_eq!(titles(&tabs), ["pin", "one", "three", "two"]);
     assert!(tabs.move_tab_before(Ulid::new(), None).is_none());
 }
@@ -925,10 +938,12 @@ fn move_active_steps_over_the_visible_tabs_of_its_pin_group() {
     assert!(tabs.activate(b.id));
     assert!(tabs.move_active(1, hidden).is_none(), "last of the visible");
     // [pin, a, d, b]: b left of the hidden d lands before a, the visible neighbour.
-    assert!(tabs.move_active(-1, hidden).is_some());
+    let sent = tabs.move_active(-1, hidden);
+    assert!(moved(&mut tabs, sent).is_some());
     assert_eq!(titles(&tabs), ["pin", "b", "a", "d"]);
     // And right again: past a, before whatever follows it (the hidden d).
-    assert!(tabs.move_active(1, hidden).is_some());
+    let sent = tabs.move_active(1, hidden);
+    assert!(moved(&mut tabs, sent).is_some());
     assert_eq!(titles(&tabs), ["pin", "a", "b", "d"]);
     assert!(tabs.move_active(1, hidden).is_none(), "d is not a place");
 }

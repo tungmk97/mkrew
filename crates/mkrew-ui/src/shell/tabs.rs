@@ -1,5 +1,7 @@
 //! Tabs and panes: switch, split, rename, pin, color, close, kill.
 
+use serde::de::IgnoredAny;
+
 use crate::*;
 
 impl Shell {
@@ -325,16 +327,10 @@ impl Shell {
             .find_map(|tabs| tabs.tab(tab_id))
             .and_then(|tab| rename_params(tab, draft));
         if let Some(params) = params {
-            // Shown at once, without waiting for the `tab.updated` echo.
-            let shown = |shell: &mut Self, tab: TerminalTab| {
-                if let Some(tabs) = shell.tabs.get_mut(&tab.project_id) {
-                    tabs.apply(&Event::TabUpdated(tab));
-                }
-            };
             self.send_edit(
+                vec![Edit::TabTitle(params.tab_id, params.title.clone())],
                 Request::TabRename(params),
                 "Cannot rename the tab",
-                shown,
                 window,
                 cx,
             );
@@ -355,23 +351,18 @@ impl Shell {
         }
         let params = session.and_then(|session| lifecycle::session_rename_params(session, draft));
         if let Some(params) = params {
-            // Shown at once (header, sidebar, Inbox), without waiting for the echo.
-            let shown = |shell: &mut Self, session: Session| {
-                // Title only: the reply may predate state events already applied.
-                shell.sidebar.set_title(session.id, session.title);
-            };
             self.send_edit(
+                vec![Edit::SessionTitle(session_id, params.title.clone())],
                 Request::SessionRename(params),
                 "Cannot rename the pane",
-                shown,
                 window,
                 cx,
             );
         }
     }
 
-    /// "Pin" / "Unpin" of a session (sidebar row or pane menu): `session.pin`. The
-    /// `session.updated` event that follows moves the row.
+    /// "Pin" / "Unpin" of a session (sidebar row or pane menu): `session.pin`; the row moves at
+    /// once.
     pub(crate) fn pin_session(
         &mut self,
         session_id: Ulid,
@@ -382,9 +373,9 @@ impl Shell {
         self.pane_menu = None;
         let params = SessionPinParams { session_id, pinned };
         self.send_edit(
+            vec![Edit::SessionPinned(session_id, pinned)],
             Request::SessionPin(params),
             "Cannot pin the pane",
-            |_: &mut Self, _: serde_json::Value| {},
             window,
             cx,
         );
@@ -432,8 +423,7 @@ impl Shell {
         }
     }
 
-    /// "Pin" / "Unpin" of a tab (tab menu): `tab.pin`. The `tab.updated` event that follows
-    /// moves the tab.
+    /// "Pin" / "Unpin" of a tab (tab menu): `tab.pin`; the tab moves at once.
     pub(crate) fn pin_tab(
         &mut self,
         tab_id: Ulid,
@@ -448,9 +438,9 @@ impl Shell {
         }
         let params = TabPinParams { tab_id, pinned };
         self.send_edit(
+            vec![Edit::TabPinned(tab_id, pinned)],
             Request::TabPin(params),
             "Cannot pin the tab",
-            |_: &mut Self, _: serde_json::Value| {},
             window,
             cx,
         );
@@ -469,14 +459,10 @@ impl Shell {
             .find(|s| s.id == session_id)
             .and_then(|session| lifecycle::session_color_params(session, color));
         if let Some(params) = params {
-            // Shown at once (header, chip), without waiting for the echo.
-            let shown = |shell: &mut Self, session: Session| {
-                shell.sidebar.set_color(session.id, session.color);
-            };
             self.send_edit(
+                vec![Edit::SessionColor(session_id, params.color.clone())],
                 Request::SessionSetColor(params),
                 "Cannot change the pane color",
-                shown,
                 window,
                 cx,
             );
@@ -503,34 +489,69 @@ impl Shell {
         self.finish_menu(window.last_input_was_keyboard(), window, cx);
     }
 
-    /// Sends a `tab.rename` / `session.rename` / `session.set_color` / `session.pin` /
-    /// `tab.pin`; `shown` applies the reply, a failure toasts after `failure`.
-    pub(crate) fn send_edit<T: serde::de::DeserializeOwned + Send + 'static>(
+    /// Shows `edits` at once and sends `request`, which saves them; a refusal puts the daemon's
+    /// values back and toasts after `failure` (SPEC §14).
+    pub(crate) fn send_edit(
         &mut self,
+        edits: Vec<Edit>,
         request: Request,
         failure: &'static str,
-        shown: impl FnOnce(&mut Self, T) + 'static,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = self.connected_or_toast(cx) else {
             return;
         };
-        let edited = connection.call::<T>(request);
+        let mut sent = Vec::with_capacity(edits.len());
+        for edit in edits {
+            // Not listed any more: nothing to show, the daemon decides.
+            if let Some(before) = self.swap_edit(edit.clone()) {
+                sent.push((self.edits.begin(before, edit.clone()), edit));
+            }
+        }
+        cx.notify();
+        let answer = connection.call::<IgnoredAny>(request);
         cx.spawn_in(window, async move |this, cx| {
-            let edited = edited.await;
+            let answer = answer.await;
             let _ = this.update(cx, |shell, cx| {
-                match edited {
-                    Ok(edited) => shown(shell, edited),
-                    Err(error) => {
-                        tracing::warn!("{failure}: {error:#}");
-                        shell.toast_error(format!("{failure}: {error:#}"), cx);
+                for (token, edit) in &sent {
+                    if let Some(back) = shell.edits.answered(*token, edit, answer.is_ok()) {
+                        shell.swap_edit(back);
                     }
+                }
+                if let Err(error) = answer {
+                    tracing::warn!("{failure}: {error:#}");
+                    shell.toast_error(format!("{failure}: {error:#}"), cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Writes `edit` into the model that holds its field; returns the value it replaced.
+    fn swap_edit(&mut self, edit: Edit) -> Option<Edit> {
+        match edit {
+            Edit::TabTitle(..) | Edit::TabPinned(..) | Edit::TabPosition(..) => {
+                (self.tabs.values_mut()).find_map(|tabs| tabs.swap(edit.clone()))
+            }
+            Edit::TaskPlace(..) => self.board.swap(edit),
+            Edit::CommentStatus(..) => (self.docs.values_mut())
+                .map(|docs| &mut docs.comments)
+                .chain(self.git.values_mut().map(|view| &mut view.comments))
+                .find_map(|comments| comments.swap(edit.clone())),
+            Edit::ScheduleEnabled(..) => {
+                (self.schedules.values_mut()).find_map(|view| view.swap(edit.clone()))
+            }
+            _ => self.sidebar.swap(edit),
+        }
+    }
+
+    /// Shows the unanswered edits over values the daemon just sent (events, a fresh list).
+    pub(crate) fn reapply_edits(&mut self) {
+        let mut edits = std::mem::take(&mut self.edits);
+        edits.reapply(|edit| self.swap_edit(edit));
+        self.edits = edits;
     }
 
     /// Keys typed while renaming edit the draft; Enter commits, Esc cancels.

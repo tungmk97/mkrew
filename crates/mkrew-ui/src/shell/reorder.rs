@@ -195,7 +195,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(tabs) = self.tabs.get_mut(&project_id) else {
+        let Some(tabs) = self.tabs.get(&project_id) else {
             return;
         };
         let tab_id = (tabs.tabs().iter())
@@ -208,16 +208,17 @@ impl Shell {
         self.send_tab_move(params, window, cx);
     }
 
-    fn send_tab_move(
+    /// `tab.move`, shown at once.
+    pub(crate) fn send_tab_move(
         &mut self,
         params: mkrew_protocol::TabMoveParams,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.send_edit(
+            vec![Edit::TabPosition(params.tab_id, params.position)],
             Request::TabMove(params),
             "Cannot move the tab",
-            |_: &mut Self, _: serde_json::Value| {},
             window,
             cx,
         );
@@ -236,7 +237,7 @@ impl Shell {
         };
         // Past the tabs the strip does not show (those in a detached window).
         let detached = &self.detached;
-        let params = (self.tabs.get_mut(&project_id)).and_then(|tabs| {
+        let params = (self.tabs.get(&project_id)).and_then(|tabs| {
             tabs.move_active(by, |tab_id| {
                 detached.is_detached(&DockTab::Terminal {
                     project: project_id,
@@ -267,7 +268,6 @@ impl Shell {
             let moved = (self.sidebar.projects().iter())
                 .any(|p| p.id == project_id && p.position != position);
             if moved {
-                self.sidebar.set_project_position(project_id, position);
                 let params = workspace_menu::set_position(project_id, position);
                 self.update_project(params, "Cannot move the workspace", window, cx);
             }

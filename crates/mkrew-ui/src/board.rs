@@ -4,12 +4,14 @@
 //! time. Pure and tested headlessly; `main.rs` renders it.
 
 use std::collections::HashSet;
+use std::mem::replace;
 
 use mkrew_core::task::{self, Placement};
 use mkrew_protocol::{Event, Project, Session, SessionState, Task, TaskMoveParams, TaskStatus};
 use ulid::Ulid;
 
 use crate::fanout::{self, ChildLine};
+use crate::optimistic::Edit;
 use crate::status;
 use crate::worktree_target;
 
@@ -390,6 +392,19 @@ impl Board {
             }
             _ => false,
         }
+    }
+
+    /// Moves a card and returns the place it had; `None` = no such card.
+    pub fn swap(&mut self, edit: Edit) -> Option<Edit> {
+        let Edit::TaskPlace(id, status, position) = edit else {
+            return None;
+        };
+        let task = self.tasks.iter_mut().find(|task| task.id == id)?;
+        Some(Edit::TaskPlace(
+            id,
+            replace(&mut task.status, status),
+            replace(&mut task.position, position),
+        ))
     }
 
     /// Every workspace's tasks.

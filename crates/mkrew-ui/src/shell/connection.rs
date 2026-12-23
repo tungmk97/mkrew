@@ -545,6 +545,7 @@ impl Shell {
             no_view: shell::hosts::HostView::default(),
             git_summaries: HashMap::new(),
             schedules: HashMap::new(),
+            edits: Edits::default(),
             git_summary_busy: HashSet::new(),
             git_summary_again: HashSet::new(),
             menu_host: first,
@@ -925,6 +926,7 @@ impl Shell {
             .collect();
         self.git_summaries.clear();
         self.schedules.clear();
+        self.edits.clear();
         self.limits.clear();
         self.close_popups(window, cx);
     }
@@ -973,6 +975,7 @@ impl Shell {
                 match tasks {
                     Ok(tasks) => {
                         shell.board.load(tasks);
+                        shell.reapply_edits();
                         shell.drop_gone_targets(window, cx);
                         shell.board_error = None;
                     }
@@ -995,6 +998,7 @@ impl Shell {
                 match listed {
                     Ok((projects, sessions)) => {
                         shell.sidebar.load(projects, sessions);
+                        shell.reapply_edits();
                         let listed: HashSet<Ulid> = (shell.sidebar.projects().iter())
                             .map(|project| project.id)
                             .collect();
@@ -1524,6 +1528,7 @@ impl Shell {
                 fed.push(pane);
             }
         }
+        self.reapply_edits();
         if layout_changed {
             self.sync_panes(window, cx);
             cx.notify();

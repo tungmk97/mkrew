@@ -875,8 +875,7 @@ impl Shell {
         .detach();
     }
 
-    /// Makes `agent` the default agent of `project_id`; the sidebar picks the change up from
-    /// `project.updated`.
+    /// Makes `agent` the default agent of `project_id`.
     pub(crate) fn set_default_agent(
         &mut self,
         project_id: Ulid,
@@ -888,8 +887,7 @@ impl Shell {
         self.update_project(params, "Cannot change the default agent", window, cx);
     }
 
-    /// Makes `shell` the default shell of `project_id` (ADR 0032); the sidebar picks the change
-    /// up from `project.updated`.
+    /// Makes `shell` the default shell of `project_id` (ADR 0032).
     pub(crate) fn set_default_shell(
         &mut self,
         project_id: Ulid,
@@ -914,7 +912,7 @@ impl Shell {
     }
 
     /// "Pin" / "Unpin" in the workspace menu: `project.update` with `pinned`; the
-    /// `project.updated` event re-sorts the sidebar.
+    /// sidebar re-sorts at once.
     pub(crate) fn pin_workspace(
         &mut self,
         project_id: Ulid,
@@ -926,7 +924,8 @@ impl Shell {
         self.update_project(params, "Cannot pin the workspace", window, cx);
     }
 
-    /// Closes the workspace menu and sends `project.update`; a failure toasts after `failure`.
+    /// Closes the workspace menu and sends `project.update`, shown at once; a failure is undone
+    /// and toasts after `failure`.
     pub(crate) fn update_project(
         &mut self,
         params: ProjectUpdateParams,
@@ -935,23 +934,13 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.workspace_menu = None;
-        cx.notify();
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let project_id = params.project_id;
-        let updated = connection.call::<Project>(Request::ProjectUpdate(params));
-        cx.spawn_in(window, async move |this, cx| {
-            let updated = updated.await;
-            let _ = this.update(cx, |shell, cx| {
-                if let Err(error) = updated {
-                    tracing::warn!(%project_id, "project.update failed: {error:#}");
-                    shell.toast_error(format!("{failure}: {error:#}"), cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.send_edit(
+            Edit::of_project(&params),
+            Request::ProjectUpdate(params),
+            failure,
+            window,
+            cx,
+        );
     }
 
     /// "Add workspace": "Open a folder…", or a repository URL, where the clone goes

@@ -253,6 +253,7 @@ impl Shell {
                 tabs.apply(&event);
             }
         }
+        self.reapply_edits();
         if let Some(session) = self.reveal
             && self.project_of(session) == Some(project_id)
         {

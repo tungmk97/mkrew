@@ -69,6 +69,7 @@ impl Shell {
                 if let Some(comments) = shell.comments_mut(project_id, context) {
                     comments.listed(&file_path, listed);
                 }
+                shell.reapply_edits();
                 cx.notify();
             });
         })
@@ -234,7 +235,7 @@ impl Shell {
             .comments_mut(project_id, context)
             .and_then(|comments| comments.status_target());
         if let Some((root, resolve)) = target {
-            self.set_comment_status(project_id, context, root, resolve, window, cx);
+            self.set_comment_status(root, resolve, window, cx);
         }
     }
 
@@ -359,47 +360,30 @@ impl Shell {
         .detach();
     }
 
-    /// Resolve (or Reopen) the thread of `root`; the answer updates it like `comment.updated`.
+    /// Resolve (or Reopen) the thread of `root`, shown at once.
     pub(crate) fn set_comment_status(
         &mut self,
-        project_id: Ulid,
-        context: CommentContext,
         root: CommentId,
         resolve: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
         let params = CommentRef { comment_id: root };
-        let request = if resolve {
-            Request::CommentResolve(params)
+        let (status, request, failure) = if resolve {
+            (
+                CommentStatus::Resolved,
+                Request::CommentResolve(params),
+                "Cannot resolve the comment",
+            )
         } else {
-            Request::CommentReopen(params)
+            (
+                CommentStatus::Open,
+                Request::CommentReopen(params),
+                "Cannot reopen the comment",
+            )
         };
-        let changed = connection.call::<DocComment>(request);
-        cx.spawn_in(window, async move |this, cx| {
-            let changed = changed.await;
-            let _ = this.update(cx, |shell, cx| {
-                let Some(comments) = shell.comments_mut(project_id, context) else {
-                    return;
-                };
-                match changed {
-                    Ok(comment) => {
-                        comments.error = None;
-                        comments.apply_event(project_id, &comment);
-                    }
-                    Err(error) => {
-                        tracing::warn!(%project_id, %root, "comment status change failed: {error:#}");
-                        let what = if resolve { "resolve" } else { "reopen" };
-                        comments.error = Some(format!("Cannot {what}: {error:#}"));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let edits = vec![Edit::CommentStatus(root, status)];
+        self.send_edit(edits, request, failure, window, cx);
     }
 
     /// "Comment" (Ctrl+Alt+M): enabled once lines are selected.
@@ -557,7 +541,6 @@ impl Shell {
                 comments::List::Loaded(list) => list,
             };
         let threads = comments::threads(list);
-        let margin = margin.children(comments.error.clone().map(|error| error_note(error, theme)));
         if threads.is_empty() && new_draft.is_none() {
             let keys = self.keymap.label(Command::AddComment);
             let hint = match comments.selection {
@@ -675,7 +658,7 @@ impl Shell {
                     false,
                 )
                 .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.set_comment_status(project_id, context, root_id, !resolved, window, cx);
+                    shell.set_comment_status(root_id, !resolved, window, cx);
                 })),
             );
         div()

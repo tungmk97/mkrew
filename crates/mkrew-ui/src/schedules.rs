@@ -3,6 +3,8 @@
 use mkrew_protocol::{RunStatus, Schedule, ScheduleAction, ScheduleRun};
 use ulid::Ulid;
 
+use crate::optimistic::Edit;
+
 pub struct SchedulesView {
     pub project_id: Ulid,
     /// `None` = loading.
@@ -39,6 +41,16 @@ impl SchedulesView {
         self.runs = None;
         self.expanded = (self.expanded != Some(id)).then_some(id);
         self.expanded.is_some()
+    }
+
+    /// Turns a listed schedule on or off and returns what it was; `None` = not listed here.
+    pub fn swap(&mut self, edit: Edit) -> Option<Edit> {
+        let (Edit::ScheduleEnabled(id, enabled), Some(Ok(list))) = (edit, &mut self.list) else {
+            return None;
+        };
+        let schedule = list.iter_mut().find(|schedule| schedule.id == id)?;
+        let held = std::mem::replace(&mut schedule.enabled, enabled);
+        Some(Edit::ScheduleEnabled(id, held))
     }
 }
 

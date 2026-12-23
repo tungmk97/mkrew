@@ -77,6 +77,7 @@ pub mod markdown;
 pub mod media;
 pub mod menu;
 pub mod mk_install;
+pub mod optimistic;
 pub mod palette;
 pub mod pane_text;
 pub mod peek;

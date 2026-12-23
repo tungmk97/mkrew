@@ -285,14 +285,13 @@ impl Shell {
             if !moved {
                 continue;
             }
-            self.sidebar.set_position(session_id, position);
             self.send_edit(
+                vec![Edit::SessionPosition(session_id, position)],
                 Request::SessionMove(SessionMoveParams {
                     session_id,
                     position,
                 }),
                 "Cannot move the session",
-                |_: &mut Self, _: serde_json::Value| {},
                 window,
                 cx,
             );
