@@ -397,6 +397,12 @@ impl Shell {
         };
         let session_id = peek.session_id;
         peek.begin_send(draft);
+        let send_id = peek.send_id;
+        let text = if draft {
+            params.text.clone()
+        } else {
+            String::new()
+        };
         cx.notify();
         let sent = connection.request(Request::SessionSend(params));
         cx.spawn_in(window, async move |this, cx| {
@@ -413,10 +419,10 @@ impl Shell {
                 let Some(peek) = shell
                     .peek
                     .as_mut()
-                    .filter(|peek| peek.session_id == session_id)
+                    .filter(|peek| (peek.session_id, peek.send_id) == (session_id, send_id))
                 else {
                     if let Err(error) = result {
-                        shell.toast_error(format!("Cannot send: {error}"), cx);
+                        shell.send_failed_elsewhere(session_id, &text, &error, cx);
                     }
                     return;
                 };

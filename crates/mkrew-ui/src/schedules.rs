@@ -107,8 +107,10 @@ pub fn subtitle(s: &Schedule, now: i64) -> String {
         ScheduleAction::Command => "command",
         ScheduleAction::Agent => s.agent_profile.as_deref().unwrap_or("default agent"),
     };
+    // A switched-off schedule keeps its time until the list is read again.
     let next = s
         .next_run_at
+        .filter(|_| s.enabled)
         .map_or_else(|| "off".to_string(), |at| until(at, now));
     format!(
         "{} · {who} · {next}",
@@ -186,6 +188,12 @@ mod tests {
             ..s.clone()
         };
         assert_eq!(subtitle(&off, 0), "Weekdays 09:00 · default agent · off");
+        // Switched, before the list is read again.
+        let switched_off = Schedule {
+            enabled: false,
+            ..s.clone()
+        };
+        assert_eq!(subtitle(&switched_off, 0), "Weekdays 09:00 · omp · off");
         let cmd = Schedule {
             action: ScheduleAction::Command,
             ..s

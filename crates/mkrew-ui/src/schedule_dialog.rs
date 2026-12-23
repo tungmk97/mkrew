@@ -91,13 +91,13 @@ pub struct ScheduleDialog {
     /// The time and agent as the edited schedule had them: an unchanged one is not sent.
     opened: Option<(Option<When>, Option<String>)>,
     /// The time [`Self::refresh`] last saw, and its next runs.
-    preview: Option<(Result<When, String>, NextRuns)>,
+    preview: Option<Preview>,
     /// Why [`Self::refresh`] found the form unsavable.
     problem: Option<String>,
 }
 
-/// The next runs of a time (Unix ms), or why it has none.
-type NextRuns = Result<Vec<i64>, String>;
+/// The form's time and its next runs, each or why there is none.
+type Preview = (Result<When, String>, Result<Vec<i64>, String>);
 
 impl ScheduleDialog {
     pub fn new<Tz: TimeZone>(project_id: Ulid, now: i64, tz: &Tz) -> Self {
@@ -290,7 +290,7 @@ impl ScheduleDialog {
     }
 
     /// The next runs, or why there are none, as of the last [`Self::refresh`].
-    pub fn preview(&self) -> Option<&NextRuns> {
+    pub fn preview(&self) -> Option<&Result<Vec<i64>, String>> {
         self.preview.as_ref().map(|(_, runs)| runs)
     }
 
@@ -310,8 +310,10 @@ impl ScheduleDialog {
         } else {
             self.target
         };
-        // `Ulid::default()` is the nil id, not a new one.
-        #[allow(clippy::unwrap_or_default)]
+        #[expect(
+            clippy::unwrap_or_default,
+            reason = "the default is the nil id, not a new one"
+        )]
         let id = self.editing.unwrap_or_else(Ulid::new);
         let mut s = Schedule {
             id,

@@ -315,11 +315,39 @@ impl Shell {
                 if let Err(error) = &result {
                     tracing::warn!(%session, "session.send failed: {error}");
                 }
+                if let Err(error) = &result
+                    && shell.composers.shown(session).is_none()
+                {
+                    shell.toast_error(
+                        format!("Cannot send: {error}. The text is in the pane's composer."),
+                        cx,
+                    );
+                }
                 shell.composers.sent(session, result);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// A send failed after its field was closed: a toast says so, and a typed `text` waits in the
+    /// pane's composer.
+    pub(crate) fn send_failed_elsewhere(
+        &mut self,
+        session: Ulid,
+        text: &str,
+        error: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if text.is_empty() {
+            self.toast_error(format!("Cannot send: {error}"), cx);
+            return;
+        }
+        self.composers.give_back(session, text, error);
+        self.toast_error(
+            format!("Cannot send: {error}. The text is in the pane's composer."),
+            cx,
+        );
     }
 
     /// The prompt variables known for `project_id` (§20B.3): its name, `task` (a task title)

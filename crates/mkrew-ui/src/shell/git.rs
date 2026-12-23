@@ -845,7 +845,7 @@ impl Shell {
             return;
         };
         if self.git_view(project_id).staging() {
-            self.toast_info("Still staging. Commit again in a moment.", cx);
+            self.toast_info("Still reading the staged files. Try again in a moment.", cx);
             return;
         }
         let view = self.git_view(project_id);
@@ -910,6 +910,10 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        if self.git_view(project_id).staging() {
+            self.toast_info("Still reading the staged files. Try again in a moment.", cx);
+            return;
+        }
         let view = self.git_view(project_id);
         let generation_id = Ulid::new();
         if !view.commit.begin_generate(generation_id) {

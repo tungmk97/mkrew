@@ -54,6 +54,8 @@ pub struct Peek {
     pub busy: bool,
     /// The reply it sends (empty for `y` / `n`): back in the field if it fails.
     sending: String,
+    /// The send in flight: a field opened again meanwhile does not take its answer.
+    pub send_id: Ulid,
     pub error: Option<String>,
     /// The keyboard is in the popover (opened with the shortcut, or clicked).
     pub focused: bool,
@@ -71,6 +73,7 @@ impl Peek {
             text: Input::default(),
             busy: false,
             sending: String::new(),
+            send_id: Ulid::nil(),
             error: None,
             focused,
             hovered: false,
@@ -169,6 +172,7 @@ impl Peek {
     /// A `session.send` goes out; a sent `draft` empties the field at once.
     pub fn begin_send(&mut self, draft: bool) {
         self.busy = true;
+        self.send_id = Ulid::new();
         self.error = None;
         if draft {
             self.sending = self.text.as_str().to_owned();

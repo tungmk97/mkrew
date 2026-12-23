@@ -1133,9 +1133,11 @@ fn a_failed_stage_drops_the_line_and_reads_the_truth() {
     view.begin_stage(new);
     let (next, requests) = view.staged(Err("index.lock exists".into()));
     assert_eq!(next, None);
-    assert!(requests.status && !view.staging());
+    assert!(requests.status);
+    assert!(view.staging(), "the list is wrong until it is read again");
     view.begin_status();
     view.status_loaded(Ok(working()));
+    assert!(!view.staging());
     assert_eq!(
         listed(&view),
         [vec!["a.rs"], vec!["a.rs", "b.rs"], vec!["new.txt"]]
@@ -1170,6 +1172,42 @@ fn unstaging_splits_new_files_from_changed_ones() {
         listed(&view),
         [vec![], vec!["a.rs", "b.rs"], vec!["new.txt"]]
     );
+}
+
+/// The diff shown right after a file moved is still its old group's: discarding on it could
+/// drop changes nobody saw.
+#[test]
+fn a_moved_file_cannot_be_discarded_before_its_diff_is_read_again() {
+    let mut view = loaded();
+    let staged = target(Group::Staged, "a.rs");
+    view.select(staged.clone());
+    view.begin_diff();
+    view.diff_loaded(&staged, Ok(laid_out(vec![hunk(1, 1, 1, 1)])));
+    let change = view.file_change(&staged).unwrap();
+    view.begin_stage(change);
+    let unstaged = target(Group::Unstaged, "a.rs");
+    assert_eq!(view.selected, Some(unstaged.clone()));
+    let discard = view.discard(&unstaged).unwrap();
+    assert!(!view.discard_ready(&discard), "the staged diff is shown");
+    view.staged(Ok(()));
+    assert!(!view.discard_ready(&discard));
+    view.begin_diff();
+    view.diff_loaded(&unstaged, Ok(laid_out(vec![hunk(1, 1, 1, 1)])));
+    assert!(view.discard_ready(&discard));
+}
+
+#[test]
+fn git_changed_waits_for_the_stages_in_line() {
+    let mut view = loaded();
+    let b = view.file_change(&target(Group::Unstaged, "b.rs")).unwrap();
+    view.begin_stage(b);
+    let changed = Event::GitChanged(GitChangedEvent {
+        project_id: view.project_id,
+        worktree_task_id: None,
+    });
+    assert_eq!(view.apply(&changed), Requests::default());
+    assert!(view.staged(Ok(())).1.status, "read once at the end");
+    assert!(view.apply(&changed).status);
 }
 
 #[test]

@@ -270,6 +270,14 @@ impl Composers {
         self.queues.get(&session).map_or(&[], Vec::as_slice)
     }
 
+    /// `text`, sent from a field that is gone since (a peek, a card), failed: it waits in
+    /// `session`'s draft, which stays hidden or shown as it was.
+    pub fn give_back(&mut self, session: Ulid, text: &str, error: &str) {
+        let draft = self.drafts.entry(session).or_default();
+        draft.prompt.text.input_mut().put_back(text, "\n");
+        draft.error = Some(format!("Cannot send: {error}"));
+    }
+
     /// The send finished; a failure puts its text back, before what was typed since.
     pub fn sent(&mut self, session: Ulid, result: Result<(), String>) {
         let Some(draft) = self.drafts.get_mut(&session) else {
@@ -689,6 +697,18 @@ mod tests {
         let draft = composers.shown(session).unwrap();
         assert_eq!(draft.prompt.text.text(), "first\nsecond");
         assert!(draft.error.is_some() && draft.sending.is_empty());
+    }
+
+    #[test]
+    fn a_text_from_a_closed_field_waits_in_the_draft() {
+        let session = Ulid::new();
+        let mut composers = Composers::default();
+        composers.give_back(session, "reply", "session exited");
+        assert!(composers.shown(session).is_none(), "it does not pop up");
+        composers.open(session);
+        let draft = composers.shown(session).unwrap();
+        assert_eq!(draft.prompt.text.text(), "reply");
+        assert!(draft.error.is_some());
     }
 
     #[test]

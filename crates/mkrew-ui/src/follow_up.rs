@@ -30,6 +30,8 @@ pub struct FollowUp {
     pub busy: bool,
     /// What it sends: back in the field if it fails.
     sending: String,
+    /// The send in flight: a field opened again meanwhile does not take its answer.
+    pub send_id: Ulid,
     pub error: Option<String>,
 }
 
@@ -41,6 +43,7 @@ impl FollowUp {
             text: TextBox::default(),
             busy: false,
             sending: String::new(),
+            send_id: Ulid::nil(),
             error: None,
         }
     }
@@ -84,6 +87,7 @@ impl FollowUp {
             return None;
         }
         self.busy = true;
+        self.send_id = Ulid::new();
         self.error = None;
         self.sending = self.text.text().to_owned();
         self.text.clear();

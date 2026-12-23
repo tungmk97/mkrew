@@ -772,6 +772,10 @@ pub struct GitView {
     /// their new group already.
     staging: Option<StageRequest>,
     stage_queue: VecDeque<StageRequest>,
+    /// A stage / unstage failed and no status was read since: the listed groups may be wrong.
+    stage_unread: bool,
+    /// The file (and group) the shown diff was read for: a stage moves the selection first.
+    diff_of: Option<Target>,
     /// The `git.status` in flight was asked for before the last stage / unstage landed.
     status_outrun: bool,
     /// A status was ever asked for (the view loads when first shown).
@@ -822,6 +826,8 @@ impl GitView {
             commented: None,
             staging: None,
             stage_queue: VecDeque::new(),
+            stage_unread: false,
+            diff_of: None,
             status_outrun: false,
             started: false,
             loading: None,
@@ -917,6 +923,7 @@ impl GitView {
             }
         };
         self.status = Status::Loaded(Box::new(status));
+        self.stage_unread = false;
         let unanswered: Vec<StageRequest> = (self.staging.iter())
             .chain(&self.stage_queue)
             .cloned()
@@ -1484,6 +1491,7 @@ impl GitView {
                         self.reveal_hunk = Some(hunk);
                         self.pending_hunk = None;
                     }
+                    self.diff_of = Some(target.clone());
                     Diff::Shown(Rc::new(shown))
                 }
                 Err(error) => Diff::Failed(error),
@@ -1721,6 +1729,10 @@ impl GitView {
         {
             return Requests::default();
         }
+        // Each stage in line changes the repository; everything is read after the last one.
+        if self.staging.is_some() {
+            return Requests::default();
+        }
         self.refresh()
     }
 
@@ -1807,9 +1819,7 @@ impl GitView {
         if self.file(selected)?.kind != ChangeKind::Modified {
             return None;
         }
-        let Diff::Shown(shown) = &self.diff else {
-            return None;
-        };
+        let shown = self.shown_diff(selected)?;
         let hunk = shown.diff.hunks.get(hunk)?.clone();
         Some(StageRequest {
             stage,
@@ -1861,9 +1871,10 @@ impl GitView {
         Some(change)
     }
 
-    /// Whether a stage / unstage is in flight or waiting: a commit now could miss its files.
+    /// Whether a stage / unstage is in flight or waiting, or failed with the list not read
+    /// again yet: a commit now could miss files listed as staged.
     pub fn staging(&self) -> bool {
-        self.staging.is_some()
+        self.staging.is_some() || self.stage_unread
     }
 
     /// The stage / unstage in flight answered. Returns the next one to send, else what to read:
@@ -1874,6 +1885,7 @@ impl GitView {
             Err(error) => {
                 self.staging = None;
                 self.stage_queue.clear();
+                self.stage_unread = true;
                 self.stage_error = Some(error);
             }
         }
@@ -2083,9 +2095,7 @@ impl GitView {
         if !self.hunks_discardable() {
             return None;
         }
-        let Diff::Shown(shown) = &self.diff else {
-            return None;
-        };
+        let shown = self.shown_diff(self.selected.as_ref()?)?;
         let target = shown.diff.hunks.get(hunk)?.clone();
         Some(Discard {
             hunk: Some((hunk, target)),
@@ -2104,18 +2114,24 @@ impl GitView {
     }
 
     /// The shown diff of `target`, if it is the selected file and its diff is loaded (what a
-    /// discard of it loses).
+    /// discard of it loses). After a stage the diff shown is still the old group's: none then.
     pub fn shown_diff(&self, target: &Target) -> Option<Rc<Shown>> {
         match &self.diff {
-            Diff::Shown(shown) if self.selected.as_ref() == Some(target) => Some(Rc::clone(shown)),
+            Diff::Shown(shown)
+                if self.selected.as_ref() == Some(target)
+                    && self.diff_of.as_ref() == Some(target) =>
+            {
+                Some(Rc::clone(shown))
+            }
             _ => None,
         }
     }
 
-    /// `dialog`'s confirm may go ahead: its file still has these changes, their diff is shown
+    /// `dialog`'s confirm may go ahead: no stage is running, its file still has these changes, their diff is shown
     /// and, for a hunk, still has it at its place (the diff reloads while the dialog is open).
     pub fn discard_ready(&self, dialog: &Discard) -> bool {
-        self.file(&dialog.target).is_some()
+        !self.staging()
+            && self.file(&dialog.target).is_some()
             && self
                 .shown_diff(&dialog.target)
                 .is_some_and(|shown| dialog.hunk_is_current(&shown))

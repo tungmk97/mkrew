@@ -244,6 +244,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !moves.is_empty() {
+            self.card_error = None;
+        }
         for params in moves {
             let edit = Edit::TaskPlace(params.task_id, params.status, params.position);
             self.send_edit(vec![edit], Request::TaskMove(params), what, window, cx);
@@ -654,7 +657,8 @@ impl Shell {
         let Some(params) = draft.begin_send() else {
             return;
         };
-        let (task_id, session_id) = (draft.task_id, draft.session_id);
+        let (session_id, send_id) = (draft.session_id, draft.send_id);
+        let text = params.text.clone();
         cx.notify();
         let sent = connection.request(Request::SessionSend(params));
         cx.spawn_in(window, async move |this, cx| {
@@ -671,10 +675,10 @@ impl Shell {
                 let Some(draft) = shell
                     .follow_up
                     .as_mut()
-                    .filter(|d| (d.task_id, d.session_id) == (task_id, session_id))
+                    .filter(|draft| draft.send_id == send_id)
                 else {
                     if let Err(error) = result {
-                        shell.toast_error(format!("Cannot send: {error}"), cx);
+                        shell.send_failed_elsewhere(session_id, &text, &error, cx);
                     }
                     return;
                 };
