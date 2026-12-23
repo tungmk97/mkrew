@@ -10,8 +10,8 @@ use mkrew_ui::settings_dialog::{Effect, Focus, Tab};
 /// written).
 const PAGE_ERROR: &str = "machines";
 
-/// One left edge for the page: the text of a machine row sits `space::S` in (the row's padding),
-/// so every other block gets the same inset.
+/// The blocks around the machine cards sit `space::S` in, like the titles of the other Settings
+/// pages.
 fn inset(block: impl IntoElement) -> gpui::AnyElement {
     div().px(px(space::S)).child(block).into_any_element()
 }
@@ -338,8 +338,12 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(space::M))
-            .p(px(space::S))
-            .rounded(px(radius::MEDIUM))
+            .px(px(space::L))
+            .py(px(space::M))
+            .rounded(px(radius::LARGE))
+            .bg(rgb(theme.surface))
+            .border(px(theme::BORDER_WIDTH))
+            .border_color(gpui::rgba(theme.layer[1]))
             .child(
                 div()
                     .flex_1()
@@ -350,6 +354,7 @@ impl Shell {
                     .child(
                         div()
                             .text_size(font_size::BODY)
+                            .font_weight(FontWeight(weight::MEDIUM))
                             .text_color(rgb(theme.text))
                             .child(machine.name.clone()),
                     )

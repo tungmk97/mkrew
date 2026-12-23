@@ -169,12 +169,18 @@ impl Shell {
         let glyph = |mark: Mark| {
             div()
                 .flex_none()
-                .text_color(rgb(match mark {
-                    Mark::On | Mark::Done => theme.accent,
-                    Mark::Down => theme.status_exited,
-                    Mark::Off | Mark::Wait => theme.text_muted,
-                }))
-                .child(mark.glyph())
+                .w(theme::rems_px(theme::STATUS_MARK_WIDTH))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(match mark {
+                    Mark::On => status_dot(theme.accent, false).into_any_element(),
+                    Mark::Off | Mark::Wait => status_dot(theme.text_muted, true).into_any_element(),
+                    Mark::Done => icon_svg(Icon::Check, theme::ICON_SIZE_SMALL, theme.accent)
+                        .into_any_element(),
+                    Mark::Down => icon_svg(Icon::X, theme::ICON_SIZE_SMALL, theme.status_exited)
+                        .into_any_element(),
+                })
         };
         let line = |text: String| {
             div()

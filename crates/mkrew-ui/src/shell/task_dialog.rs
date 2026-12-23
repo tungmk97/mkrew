@@ -310,19 +310,25 @@ impl Shell {
                             .id(SharedString::from(format!("task-agent-{agent}")))
                             .px(px(space::S))
                             .py(px(space::XS))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::CHIP))
                             .border(px(theme::BORDER_WIDTH))
                             .text_size(font_size::BODY)
-                            .when(choice.selected, |el| {
-                                el.border_color(rgb(theme.accent))
-                                    .text_color(rgb(theme.text))
-                                    .font_weight(FontWeight(weight::MEDIUM))
-                                    .child(format!("✓ {}", choice.label))
-                            })
-                            .when(!choice.selected, |el| {
-                                el.border_color(rgb(theme.border))
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(choice.label)
+                            .map(|el| {
+                                if choice.selected {
+                                    el.bg(rgb(theme.accent_bg))
+                                        .border_color(rgb(theme.accent))
+                                        .text_color(rgb(theme.text))
+                                        .font_weight(FontWeight(weight::MEDIUM))
+                                        .child(icon_text(
+                                            Icon::Check,
+                                            choice.label,
+                                            theme.accent_text,
+                                        ))
+                                } else {
+                                    el.border_color(gpui::rgba(theme.layer[1]))
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(choice.label)
+                                }
                             })
                             .pressable_unless(choice.selected, Look::Chip, theme)
                             .on_press(
