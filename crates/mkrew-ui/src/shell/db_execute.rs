@@ -52,6 +52,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .size(theme::rems_px(theme::ICON_SIZE))
+                .rounded(px(radius::SMALL))
                 .pressable(Look::Icon, true, theme)
                 .tooltip(tooltip(theme, "Close tab", ""))
                 .child(icon_svg(Icon::X, theme::ICON_SIZE_SMALL, theme.text_subtle))

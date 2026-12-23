@@ -185,6 +185,7 @@ impl Shell {
             .flex_none()
             .h(theme::rems_px(theme::DB_ROW_HEIGHT))
             .w_full()
+            .bg(rgb(theme.well))
             .border_b(px(theme::BORDER_WIDTH))
             .border_color(rgb(theme.divider))
             .child(div().flex_none().w(px(theme::DB_GUTTER_WIDTH)))
@@ -361,6 +362,7 @@ impl Shell {
             .items_center()
             .justify_end()
             .pr(px(theme::DB_CELL_PAD))
+            .bg(rgb(theme.well))
             .border_b(px(theme::BORDER_WIDTH))
             .border_color(rgb(theme.divider))
             .font_family(theme.terminal_font_family.clone())
@@ -465,17 +467,15 @@ impl Shell {
             .when(cell.pending.is_some(), |el| el.bg(rgb(theme.accent_bg)))
             .when(conflict, |el| el.bg(rgb(theme.danger_bg)))
             .when(cell.pending.is_some(), |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_size(font_size::META)
-                        .text_color(rgb(if conflict {
-                            theme.danger_text
-                        } else {
-                            theme.accent
-                        }))
-                        .child("✎"),
-                )
+                el.child(icon_svg(
+                    Icon::Pencil,
+                    theme::TAB_ICON_SIZE,
+                    if conflict {
+                        theme.danger_text
+                    } else {
+                        theme.accent
+                    },
+                ))
             })
             .child(content)
             .when(cell.selected, |el| {
