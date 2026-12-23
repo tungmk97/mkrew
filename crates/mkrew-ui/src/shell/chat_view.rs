@@ -187,6 +187,14 @@ impl Shell {
             .is_some_and(|info| self.chat_on(info))
     }
 
+    /// `session` has a pane in some tab, in Chat mode (on screen or not).
+    fn has_chat_pane(&self, session: Ulid) -> bool {
+        self.tabs
+            .values()
+            .any(|tabs| tabs.tab_of(session).is_some())
+            && self.chat_session(session)
+    }
+
     /// The panes on screen in Chat mode, with their agents' native ids.
     pub(crate) fn chat_panes(&self) -> Vec<(Ulid, Option<String>)> {
         let visible = self.visible_sessions();
