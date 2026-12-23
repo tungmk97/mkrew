@@ -91,10 +91,13 @@ pub struct ScheduleDialog {
     /// The time and agent as the edited schedule had them: an unchanged one is not sent.
     opened: Option<(Option<When>, Option<String>)>,
     /// The time [`Self::refresh`] last saw, and its next runs.
-    preview: Option<(Result<When, String>, Result<Vec<i64>, String>)>,
+    preview: Option<Preview>,
     /// Why [`Self::refresh`] found the form unsavable.
     problem: Option<String>,
 }
+
+/// The form's time and its next runs, each or why there is none.
+type Preview = (Result<When, String>, Result<Vec<i64>, String>);
 
 impl ScheduleDialog {
     pub fn new<Tz: TimeZone>(project_id: Ulid, now: i64, tz: &Tz) -> Self {
@@ -307,8 +310,13 @@ impl ScheduleDialog {
         } else {
             self.target
         };
+        #[expect(
+            clippy::unwrap_or_default,
+            reason = "the default is the nil id, not a new one"
+        )]
+        let id = self.editing.unwrap_or_else(Ulid::new);
         let mut s = Schedule {
-            id: self.editing.unwrap_or_else(Ulid::new),
+            id,
             project_id: self.project_id,
             name: self.name.trim().to_owned(),
             // A disabled one-time schedule: `check` applies every rule but the time's.
