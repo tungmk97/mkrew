@@ -113,6 +113,7 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         | Event::SessionEdited(_)
         | Event::DocChanged(_)
         | Event::GitChanged(_) => true,
+        Event::ScheduleChanged(_) => false,
     }
 }
 

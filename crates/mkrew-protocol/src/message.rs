@@ -27,6 +27,10 @@ use crate::files::{
     GitDiscardParams, GitLogParams, GitRemoteParams, GitSetBaseParams, GitSetViewedParams,
     GitShowParams, GitStageParams, GitStatusParams, ProjectRef, WatchReleaseParams,
 };
+use crate::schedule::{
+    ScheduleChangedEvent, ScheduleCreateParams, ScheduleListParams, ScheduleRef,
+    ScheduleRunsParams, ScheduleUpdateParams,
+};
 
 /// One JSON frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -313,6 +317,24 @@ pub enum Request {
     /// Closes the pane's engine (`forget`: and deletes its saved state); returns `null`.
     #[serde(rename = "db.close")]
     DbClose(DbCloseParams),
+    /// Returns `Schedule[]` (SPEC §7, ADR 0127).
+    #[serde(rename = "schedule.list")]
+    ScheduleList(ScheduleListParams),
+    /// Returns the `Schedule`.
+    #[serde(rename = "schedule.create")]
+    ScheduleCreate(ScheduleCreateParams),
+    /// Returns the `Schedule`.
+    #[serde(rename = "schedule.update")]
+    ScheduleUpdate(ScheduleUpdateParams),
+    /// Returns nothing (`null`); deletes the runs too.
+    #[serde(rename = "schedule.delete")]
+    ScheduleDelete(ScheduleRef),
+    /// Returns the `ScheduleRun`.
+    #[serde(rename = "schedule.run_now")]
+    ScheduleRunNow(ScheduleRef),
+    /// Returns `ScheduleRun[]`, newest first.
+    #[serde(rename = "schedule.runs")]
+    ScheduleRuns(ScheduleRunsParams),
     /// Returns [`FsWritten`] (ADR 0028).
     #[serde(rename = "fs.write")]
     FsWrite(FsWriteParams),
@@ -525,6 +547,9 @@ pub enum Event {
     /// first change, 5 s while an agent session of the project is working; SPEC §12B).
     #[serde(rename = "git.changed")]
     GitChanged(GitChangedEvent),
+    /// A workspace's schedules or runs changed (ADR 0127).
+    #[serde(rename = "schedule.changed")]
+    ScheduleChanged(ScheduleChangedEvent),
     /// The answer to the `ai.generate` with this `generation_id`.
     #[serde(rename = "ai.generated")]
     AiGenerated(AiGeneratedEvent),
@@ -1024,7 +1049,7 @@ fn default_rows() -> u16 {
 
 /// Deserializes a field that is present (possibly `null`) as `Some`; with
 /// `#[serde(default)]` a missing field stays `None`.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

@@ -519,6 +519,18 @@ impl Daemon {
             Request::DbPane(params) => (self.db_pane(params), After::Continue),
             Request::DbPaneSave(params) => (self.db_pane_save(params), After::Continue),
             Request::DbClose(params) => (self.db_close(params), After::Continue),
+            Request::ScheduleList(_)
+            | Request::ScheduleCreate(_)
+            | Request::ScheduleUpdate(_)
+            | Request::ScheduleDelete(_)
+            | Request::ScheduleRunNow(_)
+            | Request::ScheduleRuns(_) => (
+                Outcome::error(
+                    ErrorCode::InvalidRequest,
+                    "schedules arrive in the next commit",
+                ),
+                After::Continue,
+            ),
             Request::FsWrite(params) => (self.fs_write(params).await, After::Continue),
             Request::FsCreate(params) => (self.fs_create(params).await, After::Continue),
             Request::FsNewNote(params) => (self.fs_new_note(params).await, After::Continue),
