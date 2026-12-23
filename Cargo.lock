@@ -4652,6 +4652,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "chrono",
+ "cpal",
  "dunce",
  "futures-util",
  "grep-matcher",

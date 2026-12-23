@@ -1,0 +1,271 @@
+//! Audio of a meeting: devices, 16 kHz mono, and one clock for both sources.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+
+use mkrew_protocol::MeetingSource;
+
+pub const BLOCK_MS: i64 = 100;
+pub const RATE: u32 = 16_000;
+const BLOCK: usize = 1_600;
+/// A source this far behind the clock (200 ms) is quiet, not late.
+const SLACK: u64 = 3_200;
+/// `fake`: a tone instead of real devices (e2e tests).
+const ENV_AUDIO: &str = "MKREW_MEETING_AUDIO";
+
+/// 100 ms of 16 kHz mono.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    /// From the start of the meeting.
+    pub at_ms: i64,
+    pub samples: Vec<i16>,
+}
+
+impl Block {
+    pub fn bytes(&self) -> Vec<u8> {
+        self.samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+}
+
+/// An open device.
+pub trait Audio: Send {
+    /// The 16 kHz mono samples since the last call; an error means the device is gone.
+    fn take(&mut self) -> Result<Vec<f32>, String>;
+}
+
+pub trait Devices: Send + Sync {
+    fn available(&self) -> bool;
+    /// Output and input names.
+    fn list(&self) -> Result<(Vec<String>, Vec<String>), String>;
+    /// `""` is the system default. Blocks: call it off the async threads.
+    fn open(&self, source: MeetingSource, name: &str) -> Result<Box<dyn Audio>, String>;
+}
+
+pub fn open_devices() -> Arc<dyn Devices> {
+    if std::env::var_os(ENV_AUDIO).is_some_and(|v| v == "fake") {
+        tracing::warn!("meetings use a fake audio device ({ENV_AUDIO})");
+        return Arc::new(FakeDevices::default());
+    }
+    #[cfg(windows)]
+    return Arc::new(super::windows::WindowsDevices);
+    #[cfg(not(windows))]
+    Arc::new(NoDevices)
+}
+
+#[cfg(not(windows))]
+struct NoDevices;
+
+#[cfg(not(windows))]
+impl Devices for NoDevices {
+    fn available(&self) -> bool {
+        false
+    }
+    fn list(&self) -> Result<(Vec<String>, Vec<String>), String> {
+        Ok(Default::default())
+    }
+    fn open(&self, _: MeetingSource, _: &str) -> Result<Box<dyn Audio>, String> {
+        Err("Meetings work on Windows only.".into())
+    }
+}
+
+/// Averages the input samples that fall into each 16 kHz sample.
+pub struct Resampler {
+    rate: u32,
+    position: u32,
+    sum: f32,
+    count: f32,
+}
+
+impl Resampler {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            position: 0,
+            sum: 0.0,
+            count: 0.0,
+        }
+    }
+
+    pub fn push(&mut self, sample: f32, out: &mut Vec<f32>) {
+        self.sum += sample;
+        self.count += 1.0;
+        self.position += RATE;
+        if self.position >= self.rate {
+            self.position -= self.rate;
+            out.push(self.sum / self.count);
+            self.sum = 0.0;
+            self.count = 0.0;
+        }
+    }
+}
+
+/// Cuts one source into blocks on the meeting's clock. It outlives the device: while there is
+/// none, or it plays nothing, the blocks are silence.
+pub struct Track {
+    started: Instant,
+    produced: u64,
+    pending: Vec<i16>,
+    next_ms: i64,
+}
+
+impl Track {
+    pub fn new(started: Instant) -> Self {
+        Self {
+            started,
+            produced: 0,
+            pending: Vec::new(),
+            next_ms: 0,
+        }
+    }
+
+    pub fn blocks(&mut self, now: Instant, fresh: &[f32]) -> Vec<Block> {
+        let elapsed = now.saturating_duration_since(self.started).as_millis() as u64;
+        let clock = elapsed * u64::from(RATE) / 1_000;
+        let behind = clock.saturating_sub(self.produced + fresh.len() as u64);
+        let silence = if behind > SLACK { behind } else { 0 };
+        self.produced += silence + fresh.len() as u64;
+        self.pending
+            .extend(std::iter::repeat_n(0i16, silence as usize));
+        self.pending.extend(
+            fresh
+                .iter()
+                .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16),
+        );
+        let whole = self.pending.len() / BLOCK * BLOCK;
+        let rest = self.pending.split_off(whole);
+        let full = std::mem::replace(&mut self.pending, rest);
+        full.chunks(BLOCK)
+            .map(|samples| {
+                let at_ms = self.next_ms;
+                self.next_ms += BLOCK_MS;
+                Block {
+                    at_ms,
+                    samples: samples.to_vec(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Loudness, 0..=1.
+pub fn rms(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum: f32 = samples
+        .iter()
+        .map(|s| (f32::from(*s) / 32_768.0).powi(2))
+        .sum();
+    (sum / samples.len() as f32).sqrt()
+}
+
+/// A steady quiet signal by the clock. `unplug` breaks every open device once.
+#[derive(Clone, Default)]
+pub struct FakeDevices {
+    unplugged: Arc<AtomicU32>,
+}
+
+impl FakeDevices {
+    #[cfg(test)]
+    pub fn unplug(&self) {
+        self.unplugged.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct FakeAudio {
+    started: Instant,
+    given: u64,
+    unplugged: Arc<AtomicU32>,
+    opened_at: u32,
+}
+
+impl Audio for FakeAudio {
+    fn take(&mut self) -> Result<Vec<f32>, String> {
+        if self.unplugged.load(Ordering::Relaxed) != self.opened_at {
+            return Err("the fake device was unplugged".into());
+        }
+        let due = self.started.elapsed().as_millis() as u64 * u64::from(RATE) / 1_000;
+        let fresh = due - self.given;
+        self.given = due;
+        Ok(vec![0.1; fresh as usize])
+    }
+}
+
+impl Devices for FakeDevices {
+    fn available(&self) -> bool {
+        true
+    }
+    fn list(&self) -> Result<(Vec<String>, Vec<String>), String> {
+        Ok((
+            vec!["Fake headphones".into()],
+            vec!["Fake microphone".into()],
+        ))
+    }
+    fn open(&self, _: MeetingSource, _: &str) -> Result<Box<dyn Audio>, String> {
+        Ok(Box::new(FakeAudio {
+            started: Instant::now(),
+            given: 0,
+            unplugged: Arc::clone(&self.unplugged),
+            opened_at: self.unplugged.load(Ordering::Relaxed),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn every_rate_becomes_16_khz() {
+        for rate in [16_000, 44_100, 48_000] {
+            let mut resampler = Resampler::new(rate);
+            let mut out = Vec::new();
+            for _ in 0..rate {
+                resampler.push(0.5, &mut out);
+            }
+            assert_eq!(out.len(), 16_000, "{rate}");
+            assert!(out.iter().all(|s| (s - 0.5).abs() < 1e-4), "{rate}");
+        }
+    }
+
+    #[test]
+    fn a_quiet_device_becomes_silence_on_the_clock() {
+        let start = Instant::now();
+        let mut track = Track::new(start);
+        let quiet = track.blocks(start + Duration::from_secs(1), &[]);
+        assert_eq!(quiet.len(), 10);
+        assert!(quiet.iter().all(|b| b.samples.iter().all(|s| *s == 0)));
+        // Speech that starts after the quiet second keeps its time.
+        let speech = track.blocks(start + Duration::from_millis(1_100), &[0.5; 1_600]);
+        assert_eq!((speech[0].at_ms, speech[0].samples[0] > 0), (1_000, true));
+    }
+
+    #[test]
+    fn small_delays_do_not_cut_speech() {
+        let start = Instant::now();
+        let mut track = Track::new(start);
+        // 150 ms late: ordinary jitter, so nothing is inserted.
+        assert!(
+            track
+                .blocks(start + Duration::from_millis(150), &[])
+                .is_empty()
+        );
+        let blocks = track.blocks(start + Duration::from_millis(160), &[0.5; 1_600]);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].samples.iter().all(|s| *s > 0));
+    }
+
+    #[test]
+    fn the_fake_device_delivers_by_the_clock() {
+        let devices = FakeDevices::default();
+        let mut audio = devices.open(MeetingSource::Me, "").unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let samples = audio.take().unwrap();
+        assert!(samples.len() >= 800, "{}", samples.len());
+        devices.unplug();
+        assert!(audio.take().is_err());
+    }
+}

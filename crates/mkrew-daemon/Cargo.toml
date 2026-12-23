@@ -72,6 +72,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ulid = "1"
 
 [target.'cfg(windows)'.dependencies]
+# Meetings (ADR 0129): the output device's loopback and the microphone. Same version as mkrew-ui.
+cpal = "0.18.2"
 # SDDL string for the named pipe's security descriptor (`interprocess` takes a `U16CStr`).
 widestring = "1"
 # WinRT toasts whose click opens a `mkrew://` link (ADR 0079); same 0.62 and features

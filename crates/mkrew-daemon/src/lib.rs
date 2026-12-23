@@ -19,6 +19,9 @@ pub mod ipc;
 mod launch;
 mod limits;
 pub mod lock;
+// Used by the meeting service, which is not wired yet.
+#[allow(dead_code)]
+mod meeting;
 mod notify;
 mod omp_recap;
 mod plan;
