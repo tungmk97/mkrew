@@ -2799,11 +2799,6 @@ pub fn next_mode(mode: ThemeMode) -> ThemeMode {
     }
 }
 
-/// Marks a pinned workspace or tab (SPEC §10). Plain text like the other glyphs:
-/// on Windows GPUI draws it as a color emoji through DirectWrite's font fallback (Segoe UI
-/// Emoji), so it ignores `text_color`.
-pub const PIN_GLYPH: &str = "📌";
-
 /// A design size in px at the default 13 px body, as rems: it grows with `[ui] font_size`
 /// (ADR 0024) instead of clipping text.
 pub fn rems_px(px: f32) -> Rems {
@@ -2881,6 +2876,8 @@ pub const TAB_MIN_WIDTH: f32 = 120.0;
 pub const READING_WIDTH: f32 = 960.0;
 pub const EMPTY_STATE_MAX_WIDTH: f32 = 320.0;
 pub const EMPTY_STATE_TILE: f32 = 44.0;
+/// The icon in an empty state's tile.
+pub const EMPTY_STATE_ICON: f32 = 20.0;
 
 /// WCAG contrast ratio of two `0xRRGGBB` colors (1–21).
 pub fn contrast(a: u32, b: u32) -> f32 {

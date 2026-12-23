@@ -900,7 +900,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   While a filter or chip is on, only workspaces with a match show, open.
   Each workspace is a card (ADR 0062): `card` fill, faint border, radius 8, 8 px between cards,
   a 3 px stripe of the workspace color on its left edge (none without a color). Its header row:
-  chevron, colored letter avatar, bold name (card-title size), 📌, then its status: a
+  chevron, colored letter avatar, bold name (card-title size), a pin icon, then its status: a
   `● 1 working` pill (a still dot) while an agent works, else muted `2 idle`, plus amber `? N`
   while N need input; the ⋯ menu on hover (or right-click). Its sessions sit indented in the
   card, agents first without a label (TERMINAL is labeled beside agents or RUN): agent glyph
@@ -945,7 +945,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   pinned workspace leads the sidebar, a pinned session leads its workspace's list and a pinned tab
   sits at the left of the tab area; each group keeps its usual order (workspaces by dragged order, then age;
   sessions newest first, tabs by position), and unpinning puts the item back in it. A pinned item
-  shows 📌 next to its name (after it in the sidebar, before it on a tab). Pins are stored (§5), so they survive a restart; a resumed session
+  shows a pin icon next to its name (after it in the sidebar, before it on a tab). Pins are stored (§5), so they survive a restart; a resumed session
   keeps its pin (ADR 0017).
 - **Reorder:** drag a workspace card in the full sidebar to move it among the pinned or the
   unpinned workspaces (`project.update` `position`, the group numbered `1..=n`; ADR 0069), with
@@ -960,7 +960,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   - **Tab area:** the pinned tabs, a 1 px rule, the other tabs (terminal tabs, file tabs and the Diff tab alike), and the `+` row (below).
     The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a chip shrinks to `TAB_MIN_WIDTH` before the area scrolls, `TAB_TITLE_MAX_WIDTH` is its maximum; the `+` row stays visible after the scrolled tabs.
     Only the drag space moves the window, so a click on a tab never does.
-    A tab shows a status icon, pane icons (see Terminals below), 📌 when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
+    A tab shows a status icon, pane icons (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
   - **`+` row** (ADR 0108): the button is a `+`.
     On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [▾]`.
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
@@ -1028,7 +1028,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Each tab chip starts with a status icon only when the user should notice (§11): an hourglass in `status-working` while an agent works, a bell in `status-needs-input` when a pane needs input (needs input wins); none for idle, done, exited and starting.
   Then come the pane icons, all 14 px: `square-terminal` in `text-muted` for a shell, `play` in `text-muted` for a run pane, an agent's brand logo (claude, codex, copilot, omp) in its brand color (`brand-claude`, `brand-codex`, `brand-copilot`, `brand-omp`; each 3:1 on `chrome` and `tab-active`, a `theme::problems()` rule), and an agent without a logo its glyph in `text-muted`.
   The active tab shows one icon per pane in pane order, at most three, then `+N`; an inactive tab shows only its focused pane's icon; a tab without panes shows none.
-  Next come 📌 when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
+  Next come a pin icon when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
   activates the tab first.
   The chip's tooltip says the status in words.
   A file or diff pane adds its file-type icon or the diff icon (in `text-muted`) to the pane icons, and the tab's title follows the focused pane (§11).
@@ -1376,7 +1376,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   selected or not, show just the session/task title on one line (the chip names the agent);
   terminal rows keep `powershell · title`. Agent terminal
   titles drop omp's leading `π` logo (ADR 0031).
-- Pinned workspaces, sessions and tabs lead their lists and show 📌 next to the name (§10 Pin);
+- Pinned workspaces, sessions and tabs lead their lists and show a pin icon next to the name (§10 Pin);
   the order does not change a pane's status.
 - Hovering a status shows its source (hook/screen) and when it last changed.
 

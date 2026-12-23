@@ -795,19 +795,7 @@ impl Shell {
                 "Refuse every write on this connection",
                 "Space",
             ))
-            .child(
-                div()
-                    .size(px(space::M))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::SMALL))
-                    .border(px(theme::BORDER_WIDTH))
-                    .border_color(rgb(theme.control_border))
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.accent))
-                    .child(if checked { "✓" } else { "" }),
-            )
+            .child(check_box(checked, theme))
             .child("Read-only")
             .on_press(
                 true,

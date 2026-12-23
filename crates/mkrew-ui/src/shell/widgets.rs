@@ -35,12 +35,12 @@ pub(crate) fn message(
     empty_state(theme, None, title, sentence, detail)
 }
 
-/// A calm empty state (ADR 0027): an optional glyph in a circle (`VIEW_TITLE` size, the 20 px of
-/// the spec), an optional title, one muted sentence and an optional smaller detail, centered in
+/// A calm empty state (ADR 0027): an optional icon in a circle (`EMPTY_STATE_ICON`), an
+/// optional title, one muted sentence and an optional smaller detail, centered in
 /// a narrow column. An action under it adds `.mt(px(space::XS))` itself.
 pub(crate) fn empty_state(
     theme: &Theme,
-    glyph: Option<&'static str>,
+    glyph: Option<Icon>,
     title: Option<&'static str>,
     sentence: SharedString,
     detail: Option<SharedString>,
@@ -64,9 +64,7 @@ pub(crate) fn empty_state(
                     .bg(gpui::rgba(theme.layer[0]))
                     .border(px(theme::BORDER_WIDTH))
                     .border_color(gpui::rgba(theme.layer[1]))
-                    .text_size(font_size::VIEW_TITLE)
-                    .text_color(rgb(theme.text_subtle))
-                    .child(glyph),
+                    .child(icon_svg(glyph, theme::EMPTY_STATE_ICON, theme.text_subtle)),
             )
         })
         .children(title.map(|title| {
@@ -621,6 +619,47 @@ pub(crate) fn icon_button_in(
         true,
         theme,
     )
+}
+
+/// An [`icon_button`] for something that stays on (a view, a pane mode): the `accent_bg` fill
+/// and an `accent_text` icon while `on`, like the right panel's tabs.
+pub(crate) fn toggle_icon_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: Icon,
+    on: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let color = if on {
+        theme.accent_text
+    } else {
+        theme.text_muted
+    };
+    icon_button_in(id, glyph, color, theme).when(on, |el| el.bg(rgb(theme.accent_bg)))
+}
+
+/// A check box: a `layer[3]` ring; checked, an accent fill with a check. Only the box: the row
+/// around it takes the press.
+pub(crate) fn check_box(checked: bool, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(theme::rems_px(theme::ICON_SIZE_SMALL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::SMALL))
+        .border(px(theme::BORDER_WIDTH))
+        .border_color(if checked {
+            rgb(theme.accent)
+        } else {
+            gpui::rgba(theme.layer[3])
+        })
+        .when(checked, |el| {
+            el.bg(rgb(theme.accent)).child(icon_svg(
+                Icon::Check,
+                theme::CHECK_MARK_SIZE,
+                theme.on_accent,
+            ))
+        })
 }
 
 /// A 26 px icon button with a 14 px icon in `text_subtle` (a dialog's close).
@@ -1752,11 +1791,10 @@ pub(crate) fn color_swatch(
 }
 
 /// The pin before the name of a pinned workspace or tab.
-pub(crate) fn pin_mark() -> gpui::Div {
+pub(crate) fn pin_mark(theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
-        .text_size(font_size::META)
-        .child(theme::PIN_GLYPH)
+        .child(icon_svg(Icon::Pin, theme::PIN_ICON_SIZE, theme.text_muted))
 }
 
 /// A thin progress bar: `fraction` (0–1) of the track in the accent color.

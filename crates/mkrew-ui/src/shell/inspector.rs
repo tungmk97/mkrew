@@ -807,27 +807,7 @@ pub(crate) fn plan_row(row: &plan::Row, theme: &Theme) -> gpui::Div {
         (false, true) => theme.accent_text,
         (false, false) => theme.text_dim,
     };
-    let check = div()
-        .flex_none()
-        .mt(px(space::XS / 2.0))
-        .size(px(theme::ICON_SIZE_SMALL))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius::SMALL))
-        .border(px(theme::BORDER_WIDTH))
-        .border_color(if row.done {
-            rgb(theme.accent)
-        } else {
-            gpui::rgba(theme.layer[3])
-        })
-        .when(row.done, |el| {
-            el.bg(rgb(theme.accent)).child(icon_svg(
-                Icon::Check,
-                theme::CHECK_MARK_SIZE,
-                theme.on_accent,
-            ))
-        });
+    let check = check_box(row.done, theme).mt(px(space::XS / 2.0));
     div()
         .flex()
         .items_start()

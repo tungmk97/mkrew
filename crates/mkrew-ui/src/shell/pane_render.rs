@@ -171,10 +171,10 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let on = target == shown;
-        icon_button_in(
+        toggle_icon_button(
             SharedString::from(format!("view-{}", target.title())),
             glyph,
-            if on { theme.accent } else { theme.text_muted },
+            on,
             theme,
         )
         .tooltip(tooltip(
@@ -319,7 +319,7 @@ impl Shell {
             // The tooltip states the status in words and the time: color is never the only
             // signal.
             .tooltip(tooltip(theme, &tip, ""))
-            .when(tab.pinned, |el| el.child(pin_mark()))
+            .when(tab.pinned, |el| el.child(pin_mark(theme)))
             .children(prefix.map(|name| {
                 div()
                     .max_w(theme::rems_px(theme::TITLE_CHIP_MAX_WIDTH))
@@ -507,7 +507,7 @@ impl Shell {
         let Some(tab) = tab.filter(|tab| tab.layout().is_some()) else {
             return empty_state(
                 theme,
-                Some(">_"),
+                Some(Icon::SquareTerminal),
                 Some("No panes in this tab"),
                 if self.sidebar_drawn() && host.space().is_some() {
                     "Start an agent or a shell, or pick a session from the sidebar.".into()
@@ -1021,10 +1021,10 @@ impl Shell {
         };
         if let Some((chat, tip)) = switch {
             toggles.push(
-                icon_button_in(
+                toggle_icon_button(
                     SharedString::from(format!("pane-chat-{session}")),
                     Icon::MessageSquare,
-                    if chat { theme.accent } else { theme.text_muted },
+                    chat,
                     theme,
                 )
                 .tooltip(tooltip(theme, tip, self.keymap.label(Command::ToggleChat)))
@@ -1040,14 +1040,10 @@ impl Shell {
         if self.tsp_pane_view(info) == mkrew_ui::tsp::PaneView::Terminal {
             let reading = self.reading_on(info);
             toggles.push(
-                icon_button_in(
+                toggle_icon_button(
                     SharedString::from(format!("pane-reading-{session}")),
                     Icon::AlignCenter,
-                    if reading {
-                        theme.accent
-                    } else {
-                        theme.text_muted
-                    },
+                    reading,
                     theme,
                 )
                 .tooltip(tooltip(
@@ -1068,14 +1064,10 @@ impl Shell {
         if self.features.share {
             let following = self.follow.is_on(session);
             toggles.push(
-                icon_button_in(
+                toggle_icon_button(
                     SharedString::from(format!("pane-share-{session}")),
                     Icon::Share2,
-                    if following {
-                        theme.accent
-                    } else {
-                        theme.text_muted
-                    },
+                    following,
                     theme,
                 )
                 .tooltip(tooltip(

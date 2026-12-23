@@ -1198,7 +1198,7 @@ pub(crate) fn workspace_row(
             .text_color(rgb(theme.text))
             .child(row.name),
     )
-    .when(row.pinned, |el| el.child(pin_mark()))
+    .when(row.pinned, |el| el.child(pin_mark(theme)))
     .children(status)
     .when(row.asking > 0, |el| {
         el.child(

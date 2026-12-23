@@ -702,7 +702,7 @@ impl Shell {
         });
         empty_state(
             theme,
-            Some("✓"),
+            Some(Icon::Check),
             Some("Working tree clean"),
             format!("No uncommitted changes in {repo}.").into(),
             None,

@@ -374,19 +374,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .size(px(space::M))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::SMALL))
-                    .border(px(theme::BORDER_WIDTH))
-                    .border_color(rgb(theme.control_border))
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.accent))
-                    .child(if dialog.worktree { "✓" } else { "" }),
-            )
+            .child(check_box(dialog.worktree, theme))
             .child(div().flex_1().child("Run in a worktree"));
         let save_label = match (dialog.busy, editing) {
             (true, _) => "Saving…",

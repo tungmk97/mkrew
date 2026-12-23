@@ -239,10 +239,14 @@ impl Shell {
             }
             Files::Loaded(files) if files.is_empty() => {
                 let keys = self.keymap.label(Command::ShowTerminals);
-                return empty(
-                    "No Markdown files to review yet.",
+                return empty_state(
+                    theme,
+                    Some(Icon::FileText),
+                    None,
+                    "No Markdown files to review yet.".into(),
                     Some("Plans and docs written by agents show up here.".into()),
                 )
+                .flex_1()
                 .child(
                     button("docs-terminals", "Show terminals", theme, true)
                         .tooltip(tooltip(theme, "Show terminals", keys.clone()))
