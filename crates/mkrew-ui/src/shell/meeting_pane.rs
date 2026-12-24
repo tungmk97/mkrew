@@ -318,7 +318,8 @@ impl Shell {
                     }),
                 )
         };
-        // A workspace without meetings has nothing to search: the one action stands alone.
+        // A workspace without meetings has nothing to search. Keywords matter before the
+        // first one already.
         if (ui.list.as_ref()).is_some_and(|l| l.is_empty_workspace(ui.search.as_str())) {
             return page.child(
                 empty_state(
@@ -332,7 +333,11 @@ impl Shell {
                 .child(
                     div()
                         .mt(px(space::XS))
-                        .child(new_meeting(Some("↵".into()), cx)),
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S))
+                        .child(new_meeting(Some("↵".into()), cx))
+                        .child(self.keywords_button(id, ui.project, false, theme, cx)),
                 ),
             );
         }
@@ -369,10 +374,16 @@ impl Shell {
             }
         }));
         let search = search_box(field, None, focused, theme).flex_1().min_w_0();
-        let page = page.child(column.header(
-            LIST_HEADER,
-            div().child(search).child(new_meeting(None, cx)),
-        ));
+        let compact = width < theme::MEETING_COMPACT_WIDTH;
+        let page = page.child(
+            column.header(
+                LIST_HEADER,
+                div()
+                    .child(search)
+                    .child(self.keywords_button(id, ui.project, compact, theme, cx))
+                    .child(new_meeting(None, cx)),
+            ),
+        );
         let Some(listed) = &ui.list else {
             return page.child(filling(theme, "Loading…"));
         };
@@ -1519,6 +1530,7 @@ impl Shell {
                     }),
                 )
         });
+        let compact = width < theme::MEETING_COMPACT_WIDTH;
         let top = column.header(
             MEETING_HEADER,
             // Room for a wrapped title field and its ring; one line keeps the height.
@@ -1528,6 +1540,8 @@ impl Shell {
                 // The room of the live dot: the title keeps its left edge.
                 .child(status_dot(theme.status_exited, false).invisible())
                 .child(title)
+                .children(self.add_keyword_button(id, ui, compact, theme, cx))
+                .child(self.keywords_button(id, ui.project, compact, theme, cx))
                 .children(delete),
         );
         div()
@@ -1634,6 +1648,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let layout = LiveHeader::for_width(width);
+        let compact = width < theme::MEETING_COMPACT_WIDTH;
         let ready = open.notes.is_ready() && !open.gone;
         // The daemon's title until the meeting was read.
         let name = if open.meeting.title.is_empty() {
@@ -1697,12 +1712,13 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(space::S))
-            .child(
+            // Without room for the word, the tooltip says it.
+            .children((!compact).then(|| {
                 div()
                     .text_size(font_size::META)
                     .text_color(rgb(theme.text_muted))
-                    .child("Translate"),
-            )
+                    .child("Translate")
+            }))
             .child(
                 toggle("meeting-live-translate", translate, true, theme)
                     .tab_index(0)
@@ -1763,16 +1779,21 @@ impl Shell {
             .child(div().flex_1());
         let meters = [meter(MeetingSource::Client), meter(MeetingSource::Me)];
         let header = div().flex().flex_col();
+        let add = self.add_keyword_button(id, ui, compact, theme, cx);
+        let keywords = self.keywords_button(id, ui.project, compact, theme, cx);
+        // In a narrow pane the title keeps its room: Keywords goes down with the meters.
         let header = if layout.two_rows {
-            header.child(top.child(end)).child(
+            header.child(top.children(add).child(end)).child(
                 second_row()
+                    .gap(px(space::M))
                     .children(meters)
                     .child(div().flex_1())
-                    .child(switch),
+                    .child(switch)
+                    .child(keywords),
             )
         } else {
             header.child(
-                top.child(
+                top.children(add).child(
                     div()
                         .flex_none()
                         .flex()
@@ -1780,6 +1801,7 @@ impl Shell {
                         .gap(px(space::M))
                         .children(meters)
                         .child(switch)
+                        .child(keywords)
                         .child(end),
                 ),
             )

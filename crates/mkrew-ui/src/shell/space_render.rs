@@ -285,6 +285,12 @@ impl Shell {
                             .map(|dialog| self.render_schedule_dialog(dialog, window, &theme, cx)),
                     )
                     .children(
+                        self.keywords
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .map(|open| self.render_keywords_dialog(open, window, &theme, cx)),
+                    )
+                    .children(
                         self.broadcast
                             .as_ref()
                             .filter(|_| dialogs)

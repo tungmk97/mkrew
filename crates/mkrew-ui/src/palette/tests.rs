@@ -131,6 +131,7 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     context.meetings = true;
     assert!(commands(&context).contains(&Command::MeetingOpen));
     assert!(commands(&context).contains(&Command::MeetingToggle));
+    assert!(commands(&context).contains(&Command::MeetingKeywords));
     assert!(
         !commands(&context).contains(&Command::MeetingStamp),
         "no notes can be typed in"
@@ -140,6 +141,8 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     context.meeting_notes = false;
     context.meetings = false;
     assert!(!commands(&context).contains(&Command::MeetingOpen));
+    assert!(!commands(&context).contains(&Command::MeetingKeywords));
+    assert_eq!(title(Command::MeetingKeywords), "Meeting: Keywords");
     assert_eq!(title(Command::MeetingOpen), "Meeting: Open");
     assert_eq!(title(Command::MeetingToggle), "Meeting: Start / end");
 }

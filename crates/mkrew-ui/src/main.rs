@@ -859,6 +859,10 @@ struct Shell {
     meeting_setup: Option<Ulid>,
     /// The device menu of a Meeting pane (the form's, or of a lost device), open.
     meeting_menu: Option<(Ulid, mkrew_protocol::MeetingSource)>,
+    /// The Keywords dialog (`shell/meeting_keywords.rs`).
+    keywords: Option<Box<shell::meeting_keywords::Keywords>>,
+    /// How many keywords each workspace has, for the headers of its Meeting panes.
+    keyword_counts: HashMap<Ulid, usize>,
     /// `meeting.stop` is out: End waits.
     meeting_ending: bool,
     /// The workspace whose live meeting is shown once its tabs load (a click on the chip).

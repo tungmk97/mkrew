@@ -942,7 +942,9 @@ fn a_failed_read_is_tried_again_after_two_seconds_and_not_more_often() {
 fn a_narrow_live_header_takes_two_rows() {
     let at = LiveHeader::for_width;
     assert!(at(480.0).two_rows);
-    assert!(!at(800.0).two_rows);
+    // Keywords takes room beside the title: one row needs more than it did.
+    assert!(at(800.0).two_rows);
+    assert!(!at(900.0).two_rows);
 }
 
 #[test]

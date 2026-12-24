@@ -461,6 +461,8 @@ impl Shell {
             held_notes: Default::default(),
             meetings: HashMap::new(),
             meeting_setup: None,
+            keywords: None,
+            keyword_counts: HashMap::new(),
             meeting_ending: false,
             meeting_reveal: None,
             meeting_menu: None,
@@ -914,6 +916,7 @@ impl Shell {
         self.renaming = None;
         self.run_setup = None;
         self.restart_db_panes();
+        self.reset_keywords();
         self.restart_meetings();
         self.meeting_reveal = None;
         self.meeting_ending = false;

@@ -107,7 +107,13 @@ pub const MEETING_NOTES_DELAY: Duration = Duration::from_millis(500);
 pub const MEETING_TRANSCRIPT_WIDTH: f32 = 1120.0;
 /// The live header puts its meters, with their words, and its switch beside the title from this
 /// pane width on.
-pub const MEETING_ONE_ROW_MIN: f32 = 720.0;
+pub const MEETING_ONE_ROW_MIN: f32 = 860.0;
+/// The Keywords dialog: two columns of terms. Its height stays while rows come and go.
+pub const KEYWORDS_DIALOG_WIDTH: f32 = 640.0;
+pub const KEYWORDS_DIALOG_HEIGHT: f32 = 600.0;
+/// Below this pane width the headers' Keywords buttons are icons and the translate switch
+/// stands without its word: the words would push the header out of the pane.
+pub const MEETING_COMPACT_WIDTH: f32 = 480.0;
 /// Rows laid out beyond the live transcript's view: more than any view is high.
 pub const MEETING_LIST_OVERDRAW: f32 = 2_400.0;
 /// The device menus of the New meeting form: device names are long.

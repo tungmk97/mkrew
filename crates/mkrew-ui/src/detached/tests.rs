@@ -235,6 +235,7 @@ fn detached_commands_are_an_explicit_list() {
         Command::MeetingOpen,
         Command::MeetingToggle,
         Command::MeetingStamp,
+        Command::MeetingKeywords,
         Command::Layout(Preset::Grid),
         Command::EqualizePanes,
         Command::Focus(Direction::Left),

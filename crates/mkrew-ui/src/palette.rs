@@ -672,6 +672,7 @@ pub fn title(command: Command) -> String {
         Command::MeetingOpen => "Meeting: Open".into(),
         Command::MeetingToggle => "Meeting: Start / end".into(),
         Command::MeetingStamp => "Meeting: Insert the time in the notes".into(),
+        Command::MeetingKeywords => "Meeting: Keywords".into(),
         Command::Layout(preset) => format!("Panes: Layout {}", preset.label()),
         Command::EqualizePanes => "Panes: Equalize pane sizes".into(),
         Command::Focus(d) => format!("Panes: Move focus {}", direction(d)),
@@ -839,7 +840,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::DbRefresh
         | Command::DbShowBrowse
         | Command::DbShowExecute => context.db_pane,
-        Command::MeetingOpen | Command::MeetingToggle => context.meetings,
+        Command::MeetingOpen | Command::MeetingToggle | Command::MeetingKeywords => {
+            context.meetings
+        }
         Command::MeetingStamp => context.meeting_notes,
         Command::RenameTab
         | Command::CloseTab

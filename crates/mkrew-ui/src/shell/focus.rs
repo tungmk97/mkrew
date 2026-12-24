@@ -29,6 +29,7 @@ impl Shell {
             || self.run_setup.is_some()
             || self.db_dialog.is_some()
             || self.schedule_dialog.is_some()
+            || self.keywords.is_some()
             || self.settings_dialog.is_some()
             || self.open_ask.is_some()
             || self.split_picker.is_some()

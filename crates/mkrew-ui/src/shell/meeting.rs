@@ -270,6 +270,16 @@ impl Shell {
                     self.stamp_meeting_notes(id, window, cx);
                 }
             }
+            Command::MeetingKeywords => {
+                let pane = self.focused_meeting(window);
+                let project = (pane.and_then(|id| self.meetings.get(&id)))
+                    .map(|ui| ui.project)
+                    .or_else(|| self.tab_scope(window).map(|(project, _)| project))
+                    .or_else(|| self.workspace_in(window));
+                if let Some(project) = project {
+                    self.open_meeting_keywords(project, pane, None, window, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -400,6 +410,7 @@ impl Shell {
                 ui.project = project;
                 if std::mem::take(&mut ui.restart) {
                     self.read_meeting_page(id, window, cx);
+                    self.read_keyword_count(project, cx);
                 }
                 continue;
             }
@@ -439,6 +450,8 @@ impl Shell {
                 },
             );
             self.read_meeting_page(id, window, cx);
+            // Read again for each new pane: another client may have changed them.
+            self.read_keyword_count(project, cx);
         }
         self.sync_meeting_probes(window, cx);
     }

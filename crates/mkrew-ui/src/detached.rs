@@ -349,6 +349,7 @@ pub fn handles(command: Command) -> bool {
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp
+            | Command::MeetingKeywords
             | Command::Layout(_)
             | Command::EqualizePanes
             | Command::Focus(_)

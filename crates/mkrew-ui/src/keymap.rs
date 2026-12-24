@@ -104,6 +104,8 @@ pub enum Command {
     MeetingToggle,
     /// Type the meeting time into the notes.
     MeetingStamp,
+    /// The keywords of the workspace's meetings.
+    MeetingKeywords,
     /// Lay the active tab out as a preset (SPEC §10), starting the panes it lacks.
     Layout(Preset),
     /// Give every pane of the active tab an equal share.
@@ -487,6 +489,7 @@ impl Command {
             Command::MeetingOpen,
             Command::MeetingToggle,
             Command::MeetingStamp,
+            Command::MeetingKeywords,
         ]);
         all.extend(CardKey::ALL.map(Command::Card));
         all
@@ -530,6 +533,7 @@ impl Command {
             Command::MeetingOpen => "meeting_open".into(),
             Command::MeetingToggle => "meeting_toggle".into(),
             Command::MeetingStamp => "meeting_stamp".into(),
+            Command::MeetingKeywords => "meeting_keywords".into(),
             Command::Layout(preset) => format!("layout_{}", preset.name()),
             Command::EqualizePanes => "equalize_panes".into(),
             Command::Focus(Direction::Left) => "focus_left".into(),
@@ -792,6 +796,7 @@ impl Command {
             | Command::DbShowExecute
             | Command::MeetingOpen
             | Command::MeetingToggle
+            | Command::MeetingKeywords
             | Command::TogglePanelSide
             | Command::SplitWindows
             | Command::CombineWindows => String::new(),
