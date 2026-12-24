@@ -346,6 +346,9 @@ pub fn handles(command: Command) -> bool {
             | Command::DbRefresh
             | Command::DbShowBrowse
             | Command::DbShowExecute
+            | Command::MeetingOpen
+            | Command::MeetingToggle
+            | Command::MeetingStamp
             | Command::Layout(_)
             | Command::EqualizePanes
             | Command::Focus(_)

@@ -85,7 +85,7 @@ use mkrew_ui::jira_board::{JiraView, Load, Source};
 use mkrew_ui::keymap::{
     self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DB_CONTEXT,
     DOCS_CONTEXT, EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError,
-    MEDIA_CONTEXT, MENU_CONTEXT, Os, Run,
+    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, Run,
 };
 use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;
@@ -119,8 +119,8 @@ use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
     FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label, diff_label,
-    double_click_renames, file_label, newest_unplaced, on_screen, rename_params, session_label,
-    tab_icons, web_label, web_place,
+    double_click_renames, file_label, meeting_label, newest_unplaced, on_screen, rename_params,
+    session_label, tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -846,6 +846,10 @@ struct Shell {
     dbs: HashMap<Ulid, shell::db::DbPaneUi>,
     /// `db.pane_save` requests sent at quit whose answers `on_app_quit` waits for (`flush_db_saves`).
     db_flushes: Vec<gpui::Task<()>>,
+    /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
+    meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
+    /// A new Meeting pane that opens on the New meeting form.
+    meeting_setup: Option<Ulid>,
     /// Every saved connection of every workspace, as `db.list` last said (`set_db_connections`,
     /// called by `refresh_db_connections`); `None` until the first answer. The picker, the
     /// palette and the pane's tab title read it.

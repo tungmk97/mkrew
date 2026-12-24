@@ -98,6 +98,12 @@ pub enum Command {
     DbRefresh,
     DbShowBrowse,
     DbShowExecute,
+    /// Open a Meeting pane (ADR 0132).
+    MeetingOpen,
+    /// Start a meeting, or end the live one.
+    MeetingToggle,
+    /// Type the meeting time into the notes.
+    MeetingStamp,
     /// Lay the active tab out as a preset (SPEC §10), starting the panes it lacks.
     Layout(Preset),
     /// Give every pane of the active tab an equal share.
@@ -311,6 +317,8 @@ pub const BROWSER_CONTEXT: &str = "Browser";
 
 /// Key context of a database pane (ADR 0123): its commands act only while it has the keyboard.
 pub const DB_CONTEXT: &str = "Database";
+/// Key context of a focused Meeting pane.
+pub const MEETING_CONTEXT: &str = "Meeting";
 
 /// Key context of the file tree in the right panel while it has the keyboard.
 pub const FILE_TREE_CONTEXT: &str = "FileTree";
@@ -476,6 +484,9 @@ impl Command {
             Command::DbRefresh,
             Command::DbShowBrowse,
             Command::DbShowExecute,
+            Command::MeetingOpen,
+            Command::MeetingToggle,
+            Command::MeetingStamp,
         ]);
         all.extend(CardKey::ALL.map(Command::Card));
         all
@@ -516,6 +527,9 @@ impl Command {
             Command::DbRefresh => "db_refresh".into(),
             Command::DbShowBrowse => "db_show_browse".into(),
             Command::DbShowExecute => "db_show_execute".into(),
+            Command::MeetingOpen => "meeting_open".into(),
+            Command::MeetingToggle => "meeting_toggle".into(),
+            Command::MeetingStamp => "meeting_stamp".into(),
             Command::Layout(preset) => format!("layout_{}", preset.name()),
             Command::EqualizePanes => "equalize_panes".into(),
             Command::Focus(Direction::Left) => "focus_left".into(),
@@ -659,6 +673,7 @@ impl Command {
             Command::DbExecute => "cmd-enter",
             Command::DbExecuteLine => "cmd-alt-enter",
             Command::DbFilter => "cmd-f",
+            Command::MeetingStamp => "cmd-;",
             Command::Layout(preset) => match preset {
                 Preset::Columns2 => "cmd-alt-1",
                 Preset::Rows2 => "cmd-alt-2",
@@ -763,6 +778,7 @@ impl Command {
             Command::DbExecute => "ctrl-enter".into(),
             Command::DbExecuteLine => "ctrl-alt-enter".into(),
             Command::DbFilter => "ctrl-f".into(),
+            Command::MeetingStamp => "ctrl-;".into(),
             // Palette only: an empty default binds nothing.
             Command::BrowserBack
             | Command::BrowserForward
@@ -774,6 +790,8 @@ impl Command {
             | Command::DbRefresh
             | Command::DbShowBrowse
             | Command::DbShowExecute
+            | Command::MeetingOpen
+            | Command::MeetingToggle
             | Command::TogglePanelSide
             | Command::SplitWindows
             | Command::CombineWindows => String::new(),
@@ -939,6 +957,7 @@ impl Command {
             | Command::DbRefresh
             | Command::DbShowBrowse
             | Command::DbShowExecute => Some(DB_CONTEXT),
+            Command::MeetingStamp => Some(MEETING_CONTEXT),
             Command::GitToggleMode
             | Command::GitToggleHistory
             | Command::GitNextHunk
@@ -965,7 +984,8 @@ impl Command {
         // so its Ctrl+S / Ctrl+F / Ctrl+Enter may repeat the editor's and the Board's keys.
         // Two database commands still share it.
         if let (Some(a), Some(b)) = (self.context(), other.context())
-            && (a == DB_CONTEXT) != (b == DB_CONTEXT)
+            && ((a == DB_CONTEXT) != (b == DB_CONTEXT)
+                || (a == MEETING_CONTEXT) != (b == MEETING_CONTEXT))
         {
             return false;
         }
@@ -2069,6 +2089,7 @@ mod tests {
                                 | BROWSER_CONTEXT
                                 | MEDIA_CONTEXT
                                 | DB_CONTEXT
+                                | MEETING_CONTEXT
                         )
                     ),
                 "{command:?}"

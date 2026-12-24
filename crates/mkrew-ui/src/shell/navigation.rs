@@ -362,6 +362,7 @@ impl Shell {
             web_pane: self.focused_web(window).is_some(),
             browser: mkrew_ui::browser::available().is_ok(),
             db_pane: self.focused_db(window).is_some(),
+            meetings: self.meetings_available(),
             terminal: terminal.is_some(),
             discard,
             git: self.git_shown(self.space_host(window)),

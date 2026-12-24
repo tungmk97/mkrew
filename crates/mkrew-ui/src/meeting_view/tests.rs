@@ -464,3 +464,34 @@ fn a_start_needs_a_title_a_key_and_no_other_meeting() {
         Some("Give the meeting a title.".into())
     );
 }
+
+#[test]
+fn a_list_line_says_when_how_long_and_how_it_ended() {
+    use chrono::{TimeZone, Utc};
+    let started = Utc.with_ymd_and_hms(2026, 12, 23, 14, 5, 0).unwrap();
+    let started = started.timestamp_millis();
+    let mut meeting = Meeting {
+        id: Ulid::nil(),
+        project_id: Ulid::nil(),
+        title: "Review".into(),
+        started_at: started,
+        ended_at: Some(started + 2_530_000),
+        state: MeetingState::Ended,
+    };
+    let line = |meeting: &Meeting, now| summary_line(meeting, now, &Utc);
+    assert_eq!(line(&meeting, started), "Wed 23 Dec, 14:05 · 42:10");
+    let next_year = Utc.with_ymd_and_hms(2027, 1, 4, 9, 0, 0).unwrap();
+    assert_eq!(
+        line(&meeting, next_year.timestamp_millis()),
+        "23 Dec 2026, 14:05 · 42:10"
+    );
+    meeting.state = MeetingState::Interrupted;
+    assert_eq!(
+        line(&meeting, started),
+        "Wed 23 Dec, 14:05 · 42:10 · Interrupted"
+    );
+    meeting.ended_at = None;
+    assert_eq!(line(&meeting, started), "Wed 23 Dec, 14:05 · Interrupted");
+    meeting.state = MeetingState::Live;
+    assert_eq!(line(&meeting, started + 60_000), "Wed 23 Dec, 14:05 · Live");
+}

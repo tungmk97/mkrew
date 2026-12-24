@@ -61,6 +61,8 @@ pub enum PaneKey {
     Web(Ulid),
     /// A database pane (ADR 0123), by its leaf's own id: two panes may show one connection.
     Db(Ulid),
+    /// A Meeting pane, by its leaf's own id (ADR 0132).
+    Meeting(Ulid),
 }
 
 impl PaneKey {
@@ -68,7 +70,11 @@ impl PaneKey {
     pub fn session(&self) -> Option<Ulid> {
         match self {
             PaneKey::Session(id) => Some(*id),
-            PaneKey::File(_) | PaneKey::Diff | PaneKey::Web(_) | PaneKey::Db(_) => None,
+            PaneKey::File(_)
+            | PaneKey::Diff
+            | PaneKey::Web(_)
+            | PaneKey::Db(_)
+            | PaneKey::Meeting(_) => None,
         }
     }
 }
@@ -111,6 +117,34 @@ pub enum Leaf {
     /// A database pane (ADR 0123): `db` is the connection it shows, `id` names the pane
     /// (its saved state is keyed by it).
     Db { db: Ulid, id: Ulid },
+    /// A Meeting pane (ADR 0132): the meeting it shows, empty for the list. The key is always
+    /// written: without it a broken leaf of another kind would read as this one.
+    Meeting {
+        #[serde(with = "shown_meeting")]
+        meeting: Option<Ulid>,
+        id: Ulid,
+    },
+}
+
+/// `""` for none.
+mod shown_meeting {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use ulid::Ulid;
+
+    pub fn serialize<S: Serializer>(id: &Option<Ulid>, s: S) -> Result<S::Ok, S::Error> {
+        match id {
+            Some(id) => s.collect_str(id),
+            None => s.serialize_str(""),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Ulid>, D::Error> {
+        let text = String::deserialize(d)?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        Ulid::from_string(&text).map(Some).map_err(D::Error::custom)
+    }
 }
 
 impl Leaf {
@@ -156,6 +190,14 @@ impl Leaf {
         }
     }
 
+    /// A new Meeting pane on `meeting` (`None`: the list).
+    pub fn meeting(meeting: Option<Ulid>) -> Leaf {
+        Leaf::Meeting {
+            meeting,
+            id: Ulid::new(),
+        }
+    }
+
     pub fn key(&self) -> PaneKey {
         match self {
             Leaf::Session { session, .. } => PaneKey::Session(*session),
@@ -163,6 +205,7 @@ impl Leaf {
             Leaf::Diff { .. } => PaneKey::Diff,
             Leaf::Web { id, .. } => PaneKey::Web(*id),
             Leaf::Db { id, .. } => PaneKey::Db(*id),
+            Leaf::Meeting { id, .. } => PaneKey::Meeting(*id),
         }
     }
 
@@ -176,6 +219,7 @@ impl Leaf {
             (Leaf::Diff { .. }, PaneKey::Diff) => true,
             (Leaf::Web { id, .. }, PaneKey::Web(key)) => id == key,
             (Leaf::Db { id, .. }, PaneKey::Db(key)) => id == key,
+            (Leaf::Meeting { id, .. }, PaneKey::Meeting(key)) => id == key,
             _ => false,
         }
     }
@@ -529,7 +573,11 @@ impl Node {
     pub fn chat_of(&self, session: Ulid) -> Option<bool> {
         match self.leaf_of(&PaneKey::Session(session))? {
             Leaf::Session { chat, .. } => *chat,
-            Leaf::File { .. } | Leaf::Diff { .. } | Leaf::Web { .. } | Leaf::Db { .. } => None,
+            Leaf::File { .. }
+            | Leaf::Diff { .. }
+            | Leaf::Web { .. }
+            | Leaf::Db { .. }
+            | Leaf::Meeting { .. } => None,
         }
     }
 
@@ -537,7 +585,11 @@ impl Node {
     pub fn tsp_of(&self, session: Ulid) -> Option<bool> {
         match self.leaf_of(&PaneKey::Session(session))? {
             Leaf::Session { tsp, .. } => *tsp,
-            Leaf::File { .. } | Leaf::Diff { .. } | Leaf::Web { .. } | Leaf::Db { .. } => None,
+            Leaf::File { .. }
+            | Leaf::Diff { .. }
+            | Leaf::Web { .. }
+            | Leaf::Db { .. }
+            | Leaf::Meeting { .. } => None,
         }
     }
 
@@ -1487,6 +1539,28 @@ mod tests {
             Node::from_json(&twice),
             Err(LayoutError::Duplicate(PaneKey::Web(_)))
         ));
+    }
+
+    #[test]
+    fn a_meeting_leaf_round_trips_with_and_without_a_meeting() {
+        let meeting = Ulid::new();
+        for shown in [None, Some(meeting)] {
+            let leaf = Leaf::meeting(shown);
+            let json = serde_json::to_value(&leaf).unwrap();
+            assert_eq!(
+                json["meeting"],
+                shown.map(|id| id.to_string()).unwrap_or_default()
+            );
+            let back: Leaf = serde_json::from_value(json).unwrap();
+            assert_eq!(back, leaf);
+            assert!(back.has_key(&back.key()));
+            assert!(matches!(back.key(), PaneKey::Meeting(_)));
+        }
+        // Without the key it is no Meeting leaf, so broken Web and Database leaves stay broken.
+        let id = Ulid::new().to_string();
+        assert!(serde_json::from_value::<Leaf>(json!({"id": id})).is_err());
+        assert!(serde_json::from_value::<Leaf>(json!({"db": 5, "id": id})).is_err());
+        assert!(serde_json::from_value::<Leaf>(json!({"meeting": "x", "id": id})).is_err());
     }
 
     #[test]

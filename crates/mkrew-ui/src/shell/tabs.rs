@@ -949,6 +949,7 @@ impl Shell {
             }
             Some(PaneKey::Web(id)) => self.close_web_pane(id, window, cx),
             Some(PaneKey::Db(id)) => self.close_db_pane(id, window, cx),
+            Some(PaneKey::Meeting(id)) => self.close_meeting_pane(id, window, cx),
             None => {}
         }
     }

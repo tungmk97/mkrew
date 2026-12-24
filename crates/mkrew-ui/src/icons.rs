@@ -54,6 +54,7 @@ icons! {
         ChevronDown => "chevron-down",
         ChevronLeft => "chevron-left",
         ChevronRight => "chevron-right",
+        Captions => "captions",
         Circle => "circle",
         Clock => "clock",
         CornerDownLeft => "corner-down-left",

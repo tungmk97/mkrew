@@ -130,6 +130,15 @@ impl Shell {
             )
             .row(),
         );
+        if self.meetings_available() {
+            rows.push(
+                MenuItem::new(
+                    "Meeting",
+                    act(|shell, window, cx| shell.new_meeting_pane(None, None, window, cx)),
+                )
+                .row(),
+            );
+        }
         rows.push(
             MenuItem::new(
                 "Empty tab",

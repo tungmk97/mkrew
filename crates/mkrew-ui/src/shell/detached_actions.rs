@@ -455,6 +455,9 @@ impl Shell {
             | Command::DbRefresh
             | Command::DbShowBrowse
             | Command::DbShowExecute => self.db_command(command, window, cx),
+            Command::MeetingOpen | Command::MeetingToggle | Command::MeetingStamp => {
+                self.meeting_command(command, window, cx);
+            }
             Command::Layout(preset) => self.apply_layout(preset, window, cx),
             Command::EqualizePanes | Command::Resize(_) => {
                 let write = match command {

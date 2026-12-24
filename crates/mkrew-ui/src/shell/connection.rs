@@ -452,6 +452,8 @@ impl Shell {
             page_events,
             dbs: HashMap::new(),
             db_flushes: Vec::new(),
+            meetings: HashMap::new(),
+            meeting_setup: None,
             db_connections: None,
             db_cell_menu: None,
             db_menu: None,
@@ -885,6 +887,7 @@ impl Shell {
         self.renaming = None;
         self.run_setup = None;
         self.restart_db_panes();
+        self.restart_meetings();
         self.db_picker = None;
         self.db_dialog = None;
         self.db_dialog_then = None;

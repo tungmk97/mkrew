@@ -49,6 +49,7 @@ impl Shell {
                                 .map(|b| b.page.label())
                         })
                         .or_else(|| db_label(tab).map(|id| self.db_title(id)))
+                        .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
                         .or_else(|| session_label(tab, self.sidebar.sessions()));
                     let item = DraggedItem {
                         list: ReorderList::Tabs(project_id, tab.pinned),
@@ -220,6 +221,7 @@ impl Shell {
                     .map(|b| b.page.label())
             })
             .or_else(|| db_label(tab).map(|id| self.db_title(id)))
+            .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
             .or_else(|| session_label(tab, self.sidebar.sessions()));
         // A double-click renames that pane while the tab keeps its default name, else the tab.
         let rename_pane = double_click_renames(tab, self.sidebar.sessions());
@@ -259,6 +261,9 @@ impl Shell {
                 icon_svg(Icon::FileDiff, theme::TAB_ICON_SIZE, color).into_any_element()
             }
             PaneIcon::Web => icon_svg(Icon::Globe, theme::TAB_ICON_SIZE, color).into_any_element(),
+            PaneIcon::Meeting => {
+                icon_svg(Icon::Captions, theme::TAB_ICON_SIZE, color).into_any_element()
+            }
             PaneIcon::Db => {
                 icon_svg(Icon::Database, theme::TAB_ICON_SIZE, color).into_any_element()
             }
@@ -691,6 +696,7 @@ impl Shell {
                 self.render_web_pane(project_id, *id, is_focused, theme, window, cx)
             }
             PaneKey::Db(id) => self.render_db_pane(project_id, *id, is_focused, theme, window, cx),
+            PaneKey::Meeting(id) => self.render_meeting_pane(*id, theme, window, cx),
         };
         // Reading width caps the terminal grid (and the Chat list); a surface lays out its own
         // columns (`page_column`), so the cap would only narrow its scroll area.
@@ -726,6 +732,9 @@ impl Shell {
             })
             .when(matches!(key, PaneKey::Db(_)), |el| {
                 el.key_context(DB_CONTEXT)
+            })
+            .when(matches!(key, PaneKey::Meeting(_)), |el| {
+                el.key_context(MEETING_CONTEXT)
             })
             .when_some(key_web_focus, |el, focus| el.track_focus(focus));
         let frame = self.pane_drop_target(frame, project_id, &key, cx);

@@ -94,6 +94,9 @@ pub const TOAST_MAX_LINES: usize = 4;
 
 /// A Meeting pane shows the notes beside the transcript from this width on.
 pub const MEETING_WIDE_MIN: f32 = 900.0;
+/// Widest a transcript of two columns is drawn; wider panes center it. One column reads at
+/// `CHAT_COLUMN_WIDTH`, as the meeting list does.
+pub const MEETING_TRANSCRIPT_WIDTH: f32 = 1120.0;
 
 /// Status refresh period: one step of the loading dots and the elapsed/idle time update
 /// (SPEC §11, §14).

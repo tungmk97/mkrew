@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::{Datelike, TimeZone};
+
 use mkrew_protocol::{
     AudioDevices, LiveMeeting, Meeting, MeetingLevel, MeetingSource, MeetingState, MeetingStatus,
     MeetingUpdate, PendingText, Segment, SegmentKind,
@@ -412,6 +414,36 @@ pub fn length_ms(meeting: &Meeting, now: i64) -> i64 {
         _ => meeting.ended_at.unwrap_or(meeting.started_at),
     };
     end - meeting.started_at
+}
+
+/// The second line of a meeting: when it started, then its length or how it stands. The year
+/// is said only when it is not this one.
+pub fn summary_line<Z: TimeZone>(meeting: &Meeting, now: i64, zone: &Z) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    let at = |ms| zone.timestamp_millis_opt(ms).single();
+    let mut parts = Vec::with_capacity(3);
+    if let Some(start) = at(meeting.started_at) {
+        let this_year = at(now).is_some_and(|now| now.year() == start.year());
+        let format = if this_year {
+            "%a %-d %b, %H:%M"
+        } else {
+            "%-d %b %Y, %H:%M"
+        };
+        parts.push(start.format(format).to_string());
+    }
+    match meeting.state {
+        MeetingState::Live => parts.push("Live".into()),
+        MeetingState::Ended => parts.push(clock_label(length_ms(meeting, now))),
+        MeetingState::Interrupted => {
+            if meeting.ended_at.is_some() {
+                parts.push(clock_label(length_ms(meeting, now)));
+            }
+            parts.push("Interrupted".into());
+        }
+    }
+    parts.join(" · ")
 }
 
 /// Below this width the notes become a tab beside the transcript.

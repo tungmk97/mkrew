@@ -1337,6 +1337,30 @@ fn a_tab_whose_focused_pane_is_a_browser_is_named_by_it() {
 }
 
 #[test]
+fn a_tab_whose_focused_pane_is_a_meeting_is_named_by_it() {
+    let project = Ulid::new();
+    let (a, pane) = (Ulid::new(), Ulid::new());
+    let tree = json!({"split": "vertical", "ratio": 0.5, "children": [
+        {"session": a.to_string()},
+        {"meeting": "", "id": pane.to_string()},
+    ]});
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![wire(project, "Terminal", 1.0, tree.clone())]);
+    // A session has the focus.
+    assert_eq!(meeting_label(tabs.active().unwrap()), None);
+    assert!(tabs.focus(&PaneKey::Meeting(pane)));
+    let tab = tabs.active().unwrap();
+    assert_eq!(meeting_label(tab), Some(pane));
+    assert_eq!(tab_icons(tab, &[]).pane, Some(PaneIcon::Meeting));
+    assert_eq!(web_label(tab), None, "a meeting pane is not a browser");
+    // A name the user gave wins.
+    let mut named = Tabs::new(project);
+    named.load(vec![wire(project, "Review", 1.0, tree)]);
+    assert!(named.focus(&PaneKey::Meeting(pane)));
+    assert_eq!(meeting_label(named.active().unwrap()), None);
+}
+
+#[test]
 fn a_tab_whose_focused_pane_is_a_database_is_named_by_it() {
     let project = Ulid::new();
     let (a, db) = (Ulid::new(), Ulid::new());

@@ -151,6 +151,7 @@ impl Shell {
                 .to_owned()
                 .into(),
             PaneKey::Db(id) => self.db_title(*id).to_owned().into(),
+            PaneKey::Meeting(id) => self.meeting_title(*id).to_owned().into(),
         }
     }
 
@@ -502,6 +503,10 @@ impl Shell {
             Leaf::Diff { .. } => self.open_diff(project_id, place, window, cx),
             Leaf::Web { web, id } => {
                 self.place_leaf(project_id, Leaf::Web { web, id }, place, window, cx);
+            }
+            Leaf::Meeting { meeting, id } => {
+                let leaf = Leaf::Meeting { meeting, id };
+                self.place_leaf(project_id, leaf, place, window, cx);
             }
             Leaf::Db { db, id } => {
                 self.place_leaf(project_id, Leaf::Db { db, id }, place, window, cx);

@@ -15,6 +15,7 @@ fn context(view: View) -> Context {
         tabs: 2,
         web_pane: false,
         db_pane: false,
+        meetings: false,
         browser: true,
         file_pane: false,
         media_pane: false,
@@ -121,6 +122,18 @@ fn split_browser_is_listed_only_where_pages_show() {
     assert!(commands(&context).contains(&Command::SplitBrowser));
     context.browser = false;
     assert!(!commands(&context).contains(&Command::SplitBrowser));
+}
+
+#[test]
+fn meeting_commands_are_offered_only_where_meetings_work() {
+    let mut context = context(View::Terminals);
+    context.meetings = true;
+    assert!(commands(&context).contains(&Command::MeetingOpen));
+    assert!(commands(&context).contains(&Command::MeetingToggle));
+    context.meetings = false;
+    assert!(!commands(&context).contains(&Command::MeetingOpen));
+    assert_eq!(title(Command::MeetingOpen), "Meeting: Open");
+    assert_eq!(title(Command::MeetingToggle), "Meeting: Start / end");
 }
 
 #[test]

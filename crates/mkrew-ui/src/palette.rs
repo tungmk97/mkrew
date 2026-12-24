@@ -56,6 +56,8 @@ pub struct Context {
     pub browser: bool,
     /// A database pane is focused: its commands act on it.
     pub db_pane: bool,
+    /// Meetings can run in this window (Windows, this computer).
+    pub meetings: bool,
     /// A terminal pane had the keyboard (copy, paste, find… act on it).
     pub terminal: bool,
     /// The Git list's selected file can be discarded (unstaged or untracked).
@@ -665,6 +667,9 @@ pub fn title(command: Command) -> String {
         Command::DbRefresh => "Database: Refresh".into(),
         Command::DbShowBrowse => "Database: Show Browse".into(),
         Command::DbShowExecute => "Database: Show Execute".into(),
+        Command::MeetingOpen => "Meeting: Open".into(),
+        Command::MeetingToggle => "Meeting: Start / end".into(),
+        Command::MeetingStamp => "Meeting: Insert the time in the notes".into(),
         Command::Layout(preset) => format!("Panes: Layout {}", preset.label()),
         Command::EqualizePanes => "Panes: Equalize pane sizes".into(),
         Command::Focus(d) => format!("Panes: Move focus {}", direction(d)),
@@ -832,6 +837,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::DbRefresh
         | Command::DbShowBrowse
         | Command::DbShowExecute => context.db_pane,
+        Command::MeetingOpen | Command::MeetingToggle | Command::MeetingStamp => context.meetings,
         Command::RenameTab
         | Command::CloseTab
         | Command::Focus(_)
