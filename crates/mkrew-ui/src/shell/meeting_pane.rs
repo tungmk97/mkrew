@@ -5,9 +5,12 @@ use std::ops::Range;
 
 use gpui::{ClipboardItem, ElementId, KeyDownEvent, relative};
 use mkrew_protocol::{Meeting, MeetingSource, MeetingState};
+use mkrew_ui::db_connect::{mask, unmask_at};
 use mkrew_ui::dialog_focus::{self, Nav};
 use mkrew_ui::field::caret_text;
-use mkrew_ui::meeting_view::{self, Focus, ListEnter, Page};
+use mkrew_ui::meeting_view::{self, Focus, ListEnter, Page, Setup, Work};
+use mkrew_ui::task_dialog::DialogKey;
+use mkrew_ui::voice;
 
 use super::meeting::{MeetingUi, OpenMeeting};
 use crate::*;
@@ -28,6 +31,39 @@ fn head_line(name: String, time: Option<String>, me: bool, theme: &Theme) -> gpu
                 .child(name),
         )
         .children(time.map(|time| div().text_color(rgb(theme.text_subtle)).child(time)))
+}
+
+/// The label of a field of the form.
+fn caption(text: &'static str, theme: &Theme) -> gpui::Div {
+    div()
+        .text_size(font_size::META)
+        .font_weight(FontWeight(weight::MEDIUM))
+        .text_color(rgb(theme.text_dim))
+        .child(text)
+}
+
+/// A quiet sentence under a field.
+fn hint(text: &'static str, theme: &Theme) -> gpui::Div {
+    div()
+        .text_size(font_size::META)
+        .text_color(rgb(theme.text_subtle))
+        .child(text)
+}
+
+/// One field of the form: caption, control, hint.
+fn labelled(
+    name: &'static str,
+    control: impl IntoElement,
+    note: Option<&'static str>,
+    theme: &Theme,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::XS))
+        .child(caption(name, theme))
+        .child(control)
+        .children(note.map(|note| hint(note, theme)))
 }
 
 /// The two columns of a row; without `right` the one column, at a readable width.
@@ -156,7 +192,7 @@ impl Shell {
         };
         let body = match ui.page {
             Page::List => self.meeting_list(id, ui, width, theme, window, cx),
-            Page::Setup => self.meeting_setup_page(id, width, theme, cx),
+            Page::Setup => self.meeting_setup_page(id, ui, width, theme, window, cx),
             Page::Meeting(_) => self.meeting_page(id, ui, width, theme, window, cx),
         };
         div()
@@ -422,26 +458,555 @@ impl Shell {
             )
     }
 
-    /// The New meeting form. Its fields come with the live meeting.
+    /// The New meeting form: one calm column, in the order Tab walks it.
     fn meeting_setup_page(
         &self,
         id: Ulid,
+        ui: &MeetingUi,
         width: f32,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        let column = Column::new(theme::CHAT_COLUMN_WIDTH, width);
-        div().flex_1().flex().flex_col().child(
+        let column = Column::new(theme::DIALOG_WIDTH, width);
+        let page = div().flex_1().min_h_0().flex().flex_col().child(
             column.header(
                 LIST_HEADER,
                 div().child(self.meeting_back_button(id, theme, cx)).child(
                     div()
-                        .font_weight(FontWeight(weight::MEDIUM))
+                        .text_size(font_size::CARD_TITLE)
+                        .font_weight(FontWeight(weight::SEMIBOLD))
                         .text_color(rgb(theme.text))
                         .child("New meeting"),
                 ),
             ),
+        );
+        let Some(setup) = &ui.setup else {
+            return page;
+        };
+        // The pane itself having the keyboard stands for the title: a new pane gets it there.
+        let on_root = ui.focus.is_focused(window);
+        let title_focused = on_root || ui.title_focus.is_focused(window);
+        // A field without the keyboard shows no selection.
+        let title = if title_focused {
+            setup.title.clone()
+        } else {
+            Input::from(setup.title.as_str())
+        };
+        let title = caret_field(
+            "meeting-setup-title",
+            &title,
+            "What is the meeting about?",
+            title_focused,
+            theme,
+            cx,
+            move |shell, caret| {
+                if let Some(setup) = shell.meeting_setup_mut(id) {
+                    setup.title.click(caret.at, caret.extend, caret.clicks);
+                }
+            },
         )
+        .track_focus(&ui.title_focus)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .when(title_focused, |el| {
+            let focus = if on_root { &ui.focus } else { &ui.title_focus };
+            el.child(self.typing(focus, Self::meeting_key_down, cx))
+        });
+        let translate = setup.choices.translate;
+        let ring = rgb(theme.focus_ring);
+        let translate_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::M))
+            .child(
+                div()
+                    .text_size(font_size::BODY)
+                    .text_color(rgb(theme.text))
+                    .child("Translate to Vietnamese"),
+            )
+            .child(
+                toggle("meeting-translate", translate, true, theme)
+                    .tab_index(0)
+                    .focus_visible(move |style| style.border_color(ring))
+                    .on_press(
+                        true,
+                        cx.listener(move |shell, _, _, cx| {
+                            if let Some(setup) = shell.meeting_setup_mut(id) {
+                                setup.choices.translate = !translate;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            );
+        let replace =
+            (!setup.key_open && matches!(&setup.devices, Some(Ok(d)) if d.has_key)).then(|| {
+                div().flex().child(
+                    quiet_button("meeting-key-replace", "Replace API key", theme)
+                        // The words, not the box, stand on the text edge.
+                        .ml(px(-space::M))
+                        .focus_stop(theme)
+                        .on_press(
+                            true,
+                            cx.listener(move |shell, _, window, cx| {
+                                if let Some(ui) = shell.meetings.get_mut(&id)
+                                    && let Some(setup) = &mut ui.setup
+                                {
+                                    setup.key_open = true;
+                                    window.focus(&ui.key_focus, cx);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                )
+            });
+        let devices_failed = matches!(&setup.devices, Some(Err(_)));
+        let device_error = match &setup.devices {
+            Some(Err(error)) => Some(error.clone()),
+            _ => setup.probe_error.clone(),
+        };
+        let device_error = device_error.map(|error| {
+            let retry = secondary_button("meeting-devices-retry", "Try again", theme)
+                .focusable_bordered(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.load_meeting_devices(id, window, cx);
+                        shell.keep_probe(id, window, cx);
+                        // The button may go with the error.
+                        shell.focus_meeting_title_field(id, window, cx);
+                    }),
+                );
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .child(error_note(error, theme).flex_1().min_w_0())
+                .when(devices_failed, |el| el.child(retry))
+        });
+        let form = div()
+            .flex()
+            .flex_col()
+            .gap(px(space::L))
+            .py(px(space::L))
+            .child(labelled("Title", title, None, theme))
+            .child(labelled(
+                "Client sound",
+                self.meeting_device_row(id, setup, MeetingSource::Client, theme, cx),
+                Some("Everything this device plays is transcribed, also music and notifications. The sound goes to Soniox."),
+                theme,
+            ))
+            .child(labelled(
+                "Microphone",
+                self.meeting_device_row(id, setup, MeetingSource::Me, theme, cx),
+                Some("Use headphones: with loudspeakers the microphone hears the client too."),
+                theme,
+            ))
+            .children(device_error)
+            .child(translate_row)
+            .children(replace)
+            .children(
+                setup
+                    .key_open
+                    .then(|| self.meeting_key_block(id, ui, setup, theme, window, cx)),
+            )
+            .children(setup.error.clone().map(|error| error_note(error, theme)))
+            .child(self.meeting_start_row(id, setup, theme, cx));
+        page.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    div()
+                        .id("meeting-setup-body")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&ui.setup_scroll)
+                        .child(column.wrap(form)),
+                )
+                .child(scrollbar::bar(
+                    scrollbar::Source::Handle(ui.setup_scroll.clone()),
+                    Rc::clone(&ui.setup_drag),
+                    theme,
+                )),
+        )
+    }
+
+    fn meeting_setup_mut(&mut self, id: Ulid) -> Option<&mut Setup> {
+        self.meetings.get_mut(&id)?.setup.as_mut()
+    }
+
+    fn focus_meeting_title_field(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.meetings.get(&id) {
+            window.focus(&ui.title_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// A device's dropdown and, at the row's end, its meter.
+    fn meeting_device_row(
+        &self,
+        id: Ulid,
+        setup: &Setup,
+        source: MeetingSource,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let (trigger_id, panel_id) = match source {
+            MeetingSource::Client => ("meeting-device-client", "meeting-device-client-menu"),
+            MeetingSource::Me => ("meeting-device-me", "meeting-device-me-menu"),
+        };
+        let open = self.meeting_menu == Some((id, source));
+        let ready = setup.names(source).is_some();
+        let label = if setup.devices.is_none() {
+            "Checking…".into()
+        } else {
+            setup.device_label(source)
+        };
+        let trigger = dropdown_trigger(trigger_id, label, open, ready, theme)
+            .h(theme::rems_px(theme::INPUT_HEIGHT))
+            .when(ready, |el| el.tab_index(0))
+            .focus_visible({
+                let accent = rgb(theme.accent);
+                move |style| style.border_color(accent)
+            })
+            .on_press(
+                ready,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.open_meeting_menu(id, source, window, cx);
+                }),
+            );
+        // Only a probe of this form moves it: a live meeting's levels are not these devices'.
+        let heard = ready
+            && setup.connected(source)
+            && setup.probe_error.is_none()
+            && self.live.live().is_none();
+        let levels = self.live.levels();
+        let rms = match source {
+            MeetingSource::Client => levels.client,
+            MeetingSource::Me => levels.me,
+        };
+        let level = if heard { voice::meter(rms) } else { 0.0 };
+        let color = if level > 0.0 {
+            theme.accent
+        } else {
+            theme.text_disabled
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::M))
+            .child(div().flex_1().min_w_0().child(trigger).when(open, |el| {
+                let state = MenuState {
+                    width: theme::MEETING_MENU_WIDTH,
+                    ..self.menu_state()
+                };
+                el.child(render_menu(
+                    state,
+                    panel_id,
+                    self.meeting_menu_rows(id, source),
+                    None,
+                    Place::Dropdown,
+                    theme,
+                    cx,
+                ))
+            }))
+            .child(voice_meter(&voice::bars(level, None), rgb(color)).flex_none())
+    }
+
+    fn open_meeting_menu(
+        &mut self,
+        id: Ulid,
+        source: MeetingSource,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.begin_menu(window, cx);
+        self.meeting_menu = Some((id, source));
+        self.finish_menu(window.last_input_was_keyboard(), window, cx);
+        // A device plugged in since the form opened.
+        self.load_meeting_devices(id, window, cx);
+    }
+
+    /// `Windows default`, then the devices; a chosen one that is gone stays, checked and off.
+    pub(crate) fn meeting_menu_rows(&self, id: Ulid, source: MeetingSource) -> Rows {
+        let setup = self.meetings.get(&id).and_then(|ui| ui.setup.as_ref());
+        let Some((setup, names)) = setup.and_then(|s| Some((s, s.names(source)?))) else {
+            return vec![MenuRow::Note("Checking the audio devices…".into())];
+        };
+        let chosen = setup.chosen(source);
+        let item = |label: &str, name: &str| {
+            let picked = name.to_owned();
+            MenuItem::new(
+                label.to_owned(),
+                act(move |shell, window, cx| {
+                    shell.pick_meeting_device(id, source, picked.clone(), window, cx);
+                }),
+            )
+            .checked(chosen == name)
+        };
+        let mut rows = vec![item("Windows default", "").row(), MenuRow::Separator];
+        rows.extend(names.iter().map(|name| item(name, name).row()));
+        if !setup.connected(source) {
+            let mut gone = item(&setup.device_label(source), chosen);
+            gone.enabled = false;
+            rows.push(gone.row());
+        }
+        rows
+    }
+
+    /// There is no key, or the user wants another one.
+    fn meeting_key_block(
+        &self,
+        id: Ulid,
+        ui: &MeetingUi,
+        setup: &Setup,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let focused = ui.key_focus.is_focused(window);
+        let masked = mask(&setup.key);
+        let masked = if focused {
+            masked
+        } else {
+            Input::from(masked.as_str())
+        };
+        let field = caret_field(
+            "meeting-key",
+            &masked,
+            "Paste the key",
+            focused,
+            theme,
+            cx,
+            move |shell, caret| {
+                if let Some(setup) = shell.meeting_setup_mut(id) {
+                    let at = unmask_at(setup.key.as_str(), caret.at);
+                    setup.key.click(at, caret.extend, caret.clicks);
+                }
+            },
+        )
+        .track_focus(&ui.key_focus)
+        .flex_1()
+        .min_w_0()
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .when(focused, |el| {
+            el.child(self.typing(&ui.key_focus, Self::meeting_key_down, cx))
+        });
+        let typed = !setup.key.as_str().trim().is_empty();
+        let idle = setup.busy.is_none();
+        let has_key = matches!(&setup.devices, Some(Ok(d)) if d.has_key);
+        let save_label = if setup.busy == Some(Work::SaveKey) {
+            "Saving…"
+        } else {
+            "Save"
+        };
+        let save = if idle && typed {
+            secondary_button("meeting-key-save", save_label, theme)
+                .focusable_bordered(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.save_meeting_key(id, false, window, cx);
+                        // The button is off while the key is saved.
+                        shell.focus_meeting_key_field(id, window, cx);
+                    }),
+                )
+        } else {
+            disabled_button("meeting-key-save", save_label, theme, false)
+        };
+        let test_label = if setup.busy == Some(Work::TestKey) {
+            "Testing…"
+        } else {
+            "Test"
+        };
+        let test = if idle && (typed || has_key) {
+            secondary_button("meeting-key-test", test_label, theme)
+                .focusable_bordered(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.test_meeting_key(id, window, cx);
+                        shell.focus_meeting_key_field(id, window, cx);
+                    }),
+                )
+        } else {
+            disabled_button("meeting-key-test", test_label, theme, false)
+        };
+        let good = |words: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .text_size(font_size::META)
+                .text_color(rgb(theme.success_text))
+                .child(icon_svg(
+                    Icon::Check,
+                    theme::ICON_SIZE_SMALL,
+                    theme.success_text,
+                ))
+                .child(words)
+                .into_any_element()
+        };
+        let result = match &setup.tested {
+            Some(Ok(())) => Some(good("The key works.")),
+            Some(Err(error)) => Some(error_note(error.clone(), theme).into_any_element()),
+            None => setup.key_saved.then(|| good("Key saved.")),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S))
+            .p(px(space::M))
+            .rounded(px(radius::CARD))
+            .bg(rgb(theme.surface_raised))
+            .border(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.divider))
+            .child(caption("Soniox API key", theme))
+            .child(hint(
+                "Soniox turns the sound into text. The key stays in this computer's Windows Credential Manager.",
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S))
+                    .child(field)
+                    .child(save)
+                    .child(test),
+            )
+            .children(result)
+    }
+
+    fn focus_meeting_key_field(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.meetings.get(&id) {
+            window.focus(&ui.key_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Start, and beside it why it does not work.
+    fn meeting_start_row(
+        &self,
+        id: Ulid,
+        setup: &Setup,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let live = self.live.live();
+        let reason = setup.refusal(live.map(|live| live.meeting.title.as_str()));
+        let open_live = live.map(|live| {
+            let meeting = live.meeting.id;
+            secondary_button("meeting-open-live", "Open it", theme)
+                .focusable_bordered(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.open_meeting(id, meeting, window, cx);
+                    }),
+                )
+        });
+        let label = if setup.busy == Some(Work::Start) {
+            "Starting…"
+        } else {
+            "Start"
+        };
+        let start = if reason.is_none() && setup.busy.is_none() {
+            primary_button("meeting-start", label, Some("↵".into()), theme)
+                .focus_stop_filled(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.start_meeting(id, window, cx);
+                        // The button is off while the meeting starts.
+                        shell.focus_meeting_title_field(id, window, cx);
+                    }),
+                )
+        } else {
+            disabled_button("meeting-start", label, theme, true)
+                .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
+                .justify_center()
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(space::M))
+            .pt(px(space::L))
+            .border_t(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.divider))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.text_muted))
+                    .children(reason),
+            )
+            .children(open_live)
+            .child(start)
+    }
+
+    /// Keys of the form: Esc leaves, Enter starts (saves in the key field), the rest types.
+    fn meeting_setup_key(
+        &mut self,
+        id: Ulid,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(ui) = self.meetings.get_mut(&id) else {
+            return false;
+        };
+        let keystroke = &event.keystroke;
+        let in_key = ui.key_focus.is_focused(window);
+        match keystroke.key.as_str() {
+            "escape" => self.show_meeting_list(id, window, cx),
+            "enter" if !keystroke.modifiers.modified() => {
+                // The Enter that opened the form, held, must not start.
+                if !event.is_held {
+                    if in_key {
+                        self.save_meeting_key(id, false, window, cx);
+                    } else {
+                        self.start_meeting(id, window, cx);
+                    }
+                }
+            }
+            _ => {
+                let (Some(edit), Some(setup)) = (field_edit(keystroke, cx), &mut ui.setup) else {
+                    return false;
+                };
+                if in_key {
+                    // The key never goes to the clipboard.
+                    if !matches!(edit, FieldEdit::Key(DialogKey::Copy | DialogKey::Cut)) {
+                        let before = setup.key.as_str().len();
+                        edit.apply(&mut setup.key, cx);
+                        if setup.key.as_str().len() != before {
+                            setup.tested = None;
+                            setup.key_saved = false;
+                        }
+                    }
+                } else {
+                    edit.apply(&mut setup.title, cx);
+                    setup.error = None;
+                }
+            }
+        }
+        true
     }
 
     fn meeting_page(
@@ -645,7 +1210,9 @@ impl Shell {
         });
         column.header(
             MEETING_HEADER,
+            // Room for a wrapped title field and its ring; one line keeps the height.
             div()
+                .py(px(space::S))
                 .child(self.meeting_back_button(id, theme, cx))
                 .child(title)
                 .children(delete),
@@ -905,7 +1472,10 @@ impl Shell {
         };
         let keystroke = &event.keystroke;
         // A button of the pane has the keyboard: Enter and Space click it, not the page.
-        let on_control = !ui.focus.is_focused(window);
+        let on_field = ui.focus.is_focused(window)
+            || (ui.page == Page::Setup
+                && (ui.title_focus.is_focused(window) || ui.key_focus.is_focused(window)));
+        let on_control = !on_field;
         match dialog_focus::nav(keystroke, on_control, true) {
             Nav::Move(forward) => {
                 self.meeting_tab(id, forward, window, cx);
@@ -918,13 +1488,7 @@ impl Shell {
         }
         let used = match ui.page {
             Page::List => self.meeting_list_key(id, keystroke, window, cx),
-            Page::Setup => {
-                let back = keystroke.key == "escape";
-                if back {
-                    self.show_meeting_list(id, window, cx);
-                }
-                back
-            }
+            Page::Setup => self.meeting_setup_key(id, event, window, cx),
             Page::Meeting(_) => self.meeting_page_key(id, keystroke, window, cx),
         };
         if used {
@@ -955,6 +1519,10 @@ impl Shell {
             return;
         }
         ui.field = Focus::None;
+        // The pane stands for the title of the form: Tab goes on from there.
+        if on_root && ui.page == Page::Setup {
+            window.focus(&ui.title_focus, cx);
+        }
         if forward {
             window.focus_next(cx);
         } else {
@@ -992,6 +1560,8 @@ impl Shell {
                     (Some(at), _) => (at + 1).min(count - 1),
                 };
                 ui.cursor = Some(next);
+                // A button that had the keyboard gives it back: Enter opens the row.
+                window.focus(&ui.focus, cx);
                 ui.list_scroll
                     .scroll_to_item(next, gpui::ScrollStrategy::Nearest);
                 true

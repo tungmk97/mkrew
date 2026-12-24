@@ -32,6 +32,29 @@ pub struct Settings {
     pub jira: JiraSettings,
     /// `[notes]`: where New note saves its file (Tern panes spec 2026-11-23 section 7.2).
     pub notes: NotesSettings,
+    /// `[meeting]`: the New meeting form's last choices (ADR 0132).
+    pub meeting: MeetingSettings,
+}
+
+/// `[meeting]` (ADR 0132): the last choices of the New meeting form. The API key is in the OS
+/// keyring, never here.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeetingSettings {
+    /// Device names; empty = the Windows default.
+    pub output_device: String,
+    pub input_device: String,
+    pub translate: bool,
+}
+
+impl Default for MeetingSettings {
+    fn default() -> Self {
+        Self {
+            output_device: String::new(),
+            input_device: String::new(),
+            translate: true,
+        }
+    }
 }
 
 /// `[features]` (ADR 0046): modules that are off unless switched on.
@@ -687,6 +710,24 @@ pub fn write_jira_layout(path: &Path, layout: JiraLayout) -> Result<(), Settings
     write_value(path, "jira", "layout", &format!("\"{}\"", layout.name()))
 }
 
+/// Saves `[meeting]`; see [`write_value`].
+pub fn write_meeting(path: &Path, meeting: &MeetingSettings) -> Result<(), SettingsError> {
+    let text = |value: &str| toml::Value::from(value).to_string();
+    write_value(
+        path,
+        "meeting",
+        "output_device",
+        &text(&meeting.output_device),
+    )?;
+    write_value(
+        path,
+        "meeting",
+        "input_device",
+        &text(&meeting.input_device),
+    )?;
+    write_value(path, "meeting", "translate", &meeting.translate.to_string())
+}
+
 /// A font size in px, 8–32 (checked when parsed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "u16", into = "u16")]
@@ -824,7 +865,14 @@ pub fn template() -> &'static str {
      # email = \"\"\n\
      # api_token_env = \"JIRA_API_TOKEN\"\n\
      # mine = false\n\
-     # layout = \"list\"\n"
+     # layout = \"list\"\n\
+     \n\
+     # The New meeting form's last choices; the form writes them. A device is its Windows name,\n\
+     # empty is the Windows default. The speech service key is kept in the OS keyring, not here.\n\
+     [meeting]\n\
+     # output_device = \"\"\n\
+     # input_device = \"\"\n\
+     # translate = true\n"
 }
 
 /// A settings file that could not be loaded. Displays as `file[:line:column]: message`.
@@ -1085,6 +1133,7 @@ push = true
                 },
                 jira: JiraSettings::default(),
                 notes: NotesSettings::default(),
+                meeting: MeetingSettings::default(),
             }
         );
     }
@@ -1181,6 +1230,25 @@ push = true
         assert!(parse_err("[voice]\nmax_seconds = 601\n").contains("1–600"));
         let ok = parse(Path::new("settings.toml"), "[voice]\nmax_seconds = 600\n").unwrap();
         assert_eq!(ok.voice.max_seconds, 600);
+    }
+
+    #[test]
+    fn meeting_choices_are_written_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[ui]\nfont_size = 14\n").unwrap();
+        let wanted = MeetingSettings {
+            output_device: "Headphones \"WF\"".into(),
+            input_device: String::new(),
+            translate: false,
+        };
+        write_meeting(&path, &wanted).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let settings = parse(&path, &text).unwrap();
+        assert_eq!(settings.meeting, wanted);
+        assert!(text.contains("font_size = 14"));
+        assert!(parse(&path, "").unwrap().meeting.translate, "on by default");
+        assert!(parse_err("[meeting]\napi_key = \"x\"\n").contains("api_key"));
     }
 
     #[test]

@@ -850,6 +850,10 @@ struct Shell {
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
     /// A new Meeting pane that opens on the New meeting form.
     meeting_setup: Option<Ulid>,
+    /// The device menu of a New meeting form, open.
+    meeting_menu: Option<(Ulid, mkrew_protocol::MeetingSource)>,
+    /// What the daemon says about the one live meeting.
+    live: mkrew_ui::meeting_view::LiveState,
     /// Every saved connection of every workspace, as `db.list` last said (`set_db_connections`,
     /// called by `refresh_db_connections`); `None` until the first answer. The picker, the
     /// palette and the pane's tab title read it.

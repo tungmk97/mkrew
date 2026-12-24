@@ -97,6 +97,11 @@ pub const MEETING_WIDE_MIN: f32 = 900.0;
 /// Widest a transcript of two columns is drawn; wider panes center it. One column reads at
 /// `CHAT_COLUMN_WIDTH`, as the meeting list does.
 pub const MEETING_TRANSCRIPT_WIDTH: f32 = 1120.0;
+/// The device menus of the New meeting form: device names are long.
+pub const MEETING_MENU_WIDTH: f32 = 480.0;
+/// The setup form asks for levels again this long after the last answer (the daemon's probe
+/// ends by itself after 10 s).
+pub const MEETING_PROBE_RENEW: Duration = Duration::from_secs(5);
 
 /// Status refresh period: one step of the loading dots and the elapsed/idle time update
 /// (SPEC §11, §14).

@@ -454,6 +454,8 @@ impl Shell {
             db_flushes: Vec::new(),
             meetings: HashMap::new(),
             meeting_setup: None,
+            meeting_menu: None,
+            live: Default::default(),
             db_connections: None,
             db_cell_menu: None,
             db_menu: None,
@@ -1508,6 +1510,9 @@ impl Shell {
                     {
                         self.load_git_summary(changed.project_id, cx);
                     }
+                }
+                if event.is_meeting() {
+                    self.meeting_event(event, window, cx);
                 }
                 if let Event::ScheduleChanged(changed) = event {
                     self.schedules_event(changed.project_id, window, cx);

@@ -85,6 +85,7 @@ pub(crate) fn empty_state(
         .children(detail.map(|detail| {
             div()
                 .max_w(px(theme::READABLE_WIDTH))
+                .text_center()
                 .text_size(font_size::META)
                 .text_color(rgb(theme.text_subtle))
                 .child(detail)

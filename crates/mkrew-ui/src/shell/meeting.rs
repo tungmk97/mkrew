@@ -2,12 +2,14 @@
 //! (`meeting.list`, `meeting.get`), and what opening, renaming, deleting and closing do.
 
 use gpui::PromptLevel;
+use mkrew_core::settings::MeetingSettings;
 use mkrew_protocol::{
-    ErrorCode, Meeting, MeetingDetail, MeetingInfoParams, MeetingListParams, MeetingRef,
-    MeetingState,
+    AudioDevices, ErrorCode, Meeting, MeetingDetail, MeetingInfoParams, MeetingListParams,
+    MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingSource, MeetingStartParams,
+    MeetingState, MeetingStatus, Secret,
 };
 use mkrew_ui::db_view::{self, Failure};
-use mkrew_ui::meeting_view::{self, Focus, Listed, Notes, Page, Setup, Transcript};
+use mkrew_ui::meeting_view::{self, Choices, Focus, Listed, Notes, Page, Setup, Transcript, Work};
 use mkrew_ui::tsp::RowChange;
 
 use crate::*;
@@ -29,8 +31,16 @@ pub(crate) struct MeetingUi {
     /// The list row the keyboard is on.
     pub(crate) cursor: Option<usize>,
     pub(crate) list_scroll: UniformListScrollHandle,
-    #[expect(dead_code, reason = "the New meeting form draws it")]
     pub(crate) setup: Option<Setup>,
+    /// The form's text fields are Tab stops of their own, between its buttons.
+    pub(crate) title_focus: FocusHandle,
+    pub(crate) key_focus: FocusHandle,
+    /// Bumped when the form is left: a late answer for it does nothing.
+    setup_serial: u64,
+    /// Ends the older probe loop.
+    probe_serial: u64,
+    pub(crate) setup_scroll: ScrollHandle,
+    pub(crate) setup_drag: scrollbar::Drag,
     pub(crate) open: Option<OpenMeeting>,
     /// The daemon connection was replaced: `sync_meetings` reads the page again.
     restart: bool,
@@ -244,6 +254,7 @@ impl Shell {
             .collect();
         for id in gone {
             self.send_meeting_notes(id, cx);
+            self.leave_meeting_setup(id, cx);
             self.meetings.remove(&id);
         }
         for (id, (project, shown)) in leaves {
@@ -276,6 +287,12 @@ impl Shell {
                     cursor: None,
                     list_scroll: UniformListScrollHandle::new(),
                     setup: None,
+                    title_focus: cx.focus_handle().tab_stop(true),
+                    key_focus: cx.focus_handle().tab_stop(true),
+                    setup_serial: 0,
+                    probe_serial: 0,
+                    setup_scroll: ScrollHandle::new(),
+                    setup_drag: scrollbar::Drag::default(),
                     open,
                     restart: false,
                 },
@@ -290,6 +307,11 @@ impl Shell {
             ui.restart = true;
             // Answers of the dead connection are stale.
             ui.search_serial += 1;
+            ui.setup_serial += 1;
+            ui.probe_serial += 1;
+            if let Some(setup) = &mut ui.setup {
+                setup.busy = None;
+            }
         }
     }
 
@@ -305,7 +327,13 @@ impl Shell {
                 }
                 self.load_meeting(id, meeting, window, cx);
             }
-            Page::Setup => {}
+            Page::Setup if ui.setup.is_none() => self.open_meeting_setup(id, window, cx),
+            // A new connection: the form stays, what the daemon told it is asked again.
+            Page::Setup => {
+                self.refresh_meeting_status(window, cx);
+                self.load_meeting_devices(id, window, cx);
+                self.keep_probe(id, window, cx);
+            }
         }
     }
 
@@ -449,6 +477,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.send_meeting_notes(pane, cx);
+        self.leave_meeting_setup(pane, cx);
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
         };
@@ -475,6 +504,7 @@ impl Shell {
     ) {
         self.end_meeting_title(pane, true, window, cx);
         self.send_meeting_notes(pane, cx);
+        self.leave_meeting_setup(pane, cx);
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
         };
@@ -496,14 +526,19 @@ impl Shell {
     ) {
         self.end_meeting_title(pane, true, window, cx);
         self.send_meeting_notes(pane, cx);
+        self.leave_meeting_setup(pane, cx);
+        let focused = self.focused_meeting(window) == Some(pane);
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
         };
         ui.page = Page::Setup;
         ui.field = Focus::None;
         ui.open = None;
+        if focused {
+            window.focus(&ui.title_focus, cx);
+        }
         self.save_meeting_leaf(pane, None, window, cx);
-        self.keep_meeting_keyboard(pane, window, cx);
+        self.open_meeting_setup(pane, window, cx);
         cx.notify();
     }
 
@@ -752,6 +787,7 @@ impl Shell {
     ) {
         self.end_meeting_title(id, true, window, cx);
         self.send_meeting_notes(id, cx);
+        self.leave_meeting_setup(id, cx);
         self.meetings.remove(&id);
         // A window without meetings has leaves without state.
         let key = PaneKey::Meeting(id);
@@ -761,6 +797,390 @@ impl Shell {
         if let Some(project) = project {
             self.remove_leaf(project, key, window, cx);
         }
+    }
+}
+
+/// The New meeting form: its devices and meters, the key, and Start.
+impl Shell {
+    /// A fresh form with the saved choices; asks for the devices and the live meeting.
+    fn open_meeting_setup(&mut self, pane: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // A file that does not parse is listed by the palette already.
+        let saved = mkrew_core::settings::load(&self.settings_file)
+            .map(|settings| settings.meeting)
+            .unwrap_or_default();
+        let Some(ui) = self.meetings.get_mut(&pane) else {
+            return;
+        };
+        let choices = Choices {
+            output: saved.output_device,
+            input: saved.input_device,
+            translate: saved.translate,
+        };
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        let mut setup = Setup::new(now, &choices);
+        setup.title.select_all();
+        ui.setup = Some(setup);
+        ui.setup_scroll = ScrollHandle::new();
+        self.refresh_meeting_status(window, cx);
+        self.load_meeting_devices(pane, window, cx);
+    }
+
+    /// Drops the form, with a typed key, and ends its meters.
+    fn leave_meeting_setup(&mut self, pane: Ulid, cx: &mut Context<'_, Self>) {
+        let left = (self.meetings.get_mut(&pane)).is_some_and(|ui| {
+            ui.setup_serial += 1;
+            ui.setup.take().is_some()
+        });
+        if left {
+            self.stop_meeting_probe(pane, cx);
+        }
+    }
+
+    /// The form of `pane` and its serial, for a request that answers later.
+    fn meeting_form(&mut self, pane: Ulid) -> Option<(&mut Setup, u64)> {
+        let ui = self.meetings.get_mut(&pane)?;
+        Some((ui.setup.as_mut()?, ui.setup_serial))
+    }
+
+    /// Sends `request` for the form of `pane`; `done` runs only if that form is still there.
+    fn meeting_form_call<T: serde::de::DeserializeOwned + 'static>(
+        &mut self,
+        pane: Ulid,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<'_, Self>) + 'static,
+    ) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let Some((_, serial)) = self.meeting_form(pane) else {
+            return;
+        };
+        let call = connection.request(request);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = db_view::reply_of::<T>(call.await).map_err(|failure| failure.message);
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if (shell.meeting_form(pane)).is_some_and(|(_, now)| now == serial) {
+                    done(shell, result, window, cx);
+                    shell.notify_meeting_panes(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the device names and whether there is a key; the meters start, or move to the
+    /// devices that are there now.
+    pub(crate) fn load_meeting_devices(
+        &mut self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.meeting_form_call::<AudioDevices>(
+            pane,
+            Request::MeetingDevices,
+            window,
+            cx,
+            move |shell, result, window, cx| {
+                let Some((setup, _)) = shell.meeting_form(pane) else {
+                    return;
+                };
+                let owned = |(a, b): (&str, &str)| (a.to_owned(), b.to_owned());
+                let before = setup
+                    .names(MeetingSource::Me)
+                    .map(|_| owned(setup.probed()));
+                setup.answered(result);
+                let after = setup
+                    .names(MeetingSource::Me)
+                    .map(|_| owned(setup.probed()));
+                if after.is_some() && before != after {
+                    shell.keep_probe(pane, window, cx);
+                }
+            },
+        );
+    }
+
+    /// Meters for the form: asks the daemon to probe the chosen devices, and again a while
+    /// after each answer, until the form is left or a newer call replaces this one.
+    // ponytail: two forms in two panes share the daemon's one probe; the newer choice wins.
+    pub(crate) fn keep_probe(
+        &mut self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.meetings.get_mut(&pane) else {
+            return;
+        };
+        ui.probe_serial += 1;
+        let serial = ui.probe_serial;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let turn = Shell::answer(&this, cx, |shell, window, _| {
+                    let ui = (shell.meetings.get(&pane)).filter(|ui| ui.probe_serial == serial)?;
+                    let (output, input) = ui.setup.as_ref()?.probed();
+                    let connection = shell.connection.as_ref()?;
+                    // The daemon probes nothing while a meeting is live, and a hidden window
+                    // needs no meters.
+                    let due = shell.live.live().is_none() && window.is_visible();
+                    Some(due.then(|| {
+                        let params = MeetingProbeParams {
+                            output: output.to_owned(),
+                            input: input.to_owned(),
+                            on: true,
+                        };
+                        (connection.clone(), params)
+                    }))
+                });
+                let Some(Some(probe)) = turn else {
+                    return;
+                };
+                if let Some((connection, params)) = probe {
+                    let call = connection.request(Request::MeetingProbe(params));
+                    let error = db_view::reply_of::<()>(call.await)
+                        .err()
+                        .map(|failure| failure.message);
+                    let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                        let ui =
+                            (shell.meetings.get_mut(&pane)).filter(|u| u.probe_serial == serial);
+                        if let Some(setup) = ui.and_then(|ui| ui.setup.as_mut())
+                            && setup.probe_error != error
+                        {
+                            setup.probe_error = error;
+                            shell.notify_meeting_panes(cx);
+                        }
+                    });
+                }
+                cx.background_executor()
+                    .timer(theme::MEETING_PROBE_RENEW)
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn stop_meeting_probe(&mut self, pane: Ulid, cx: &mut Context<'_, Self>) {
+        if let Some(ui) = self.meetings.get_mut(&pane) {
+            ui.probe_serial += 1;
+        }
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let call = connection.call::<()>(Request::MeetingProbe(MeetingProbeParams {
+            on: false,
+            ..Default::default()
+        }));
+        cx.spawn(async move |_, _| {
+            // Best effort: the daemon's probe ends by itself too.
+            let _ = call.await;
+        })
+        .detach();
+    }
+
+    /// The device `name` (empty = the Windows default) for `source`.
+    pub(crate) fn pick_meeting_device(
+        &mut self,
+        pane: Ulid,
+        source: MeetingSource,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((setup, _)) = self.meeting_form(pane) else {
+            return;
+        };
+        match source {
+            MeetingSource::Client => setup.choices.output = name,
+            MeetingSource::Me => setup.choices.input = name,
+        }
+        setup.error = None;
+        setup.probe_error = None;
+        self.keep_probe(pane, window, cx);
+        cx.notify();
+    }
+
+    /// Stores the typed key; `then_test` tries it at once.
+    pub(crate) fn save_meeting_key(
+        &mut self,
+        pane: Ulid,
+        then_test: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((setup, _)) = self.meeting_form(pane) else {
+            return;
+        };
+        let key = setup.key.as_str().trim().to_owned();
+        if key.is_empty() || setup.busy.is_some() {
+            return;
+        }
+        setup.busy = Some(Work::SaveKey);
+        setup.tested = None;
+        setup.key_saved = false;
+        let request = Request::MeetingSetKey(MeetingSetKeyParams { key: Secret(key) });
+        self.meeting_form_call::<()>(
+            pane,
+            request,
+            window,
+            cx,
+            move |shell, result, window, cx| {
+                let Some((setup, _)) = shell.meeting_form(pane) else {
+                    return;
+                };
+                setup.busy = None;
+                match result {
+                    Ok(()) => {
+                        // A new field: no undo brings the key back.
+                        setup.key = Input::default();
+                        setup.key_saved = true;
+                        shell.load_meeting_devices(pane, window, cx);
+                        if then_test {
+                            shell.test_meeting_key(pane, window, cx);
+                        }
+                    }
+                    Err(error) => setup.tested = Some(Err(error)),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Tries the stored key; a typed one is saved first, so that it is the one tried.
+    pub(crate) fn test_meeting_key(
+        &mut self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((setup, _)) = self.meeting_form(pane) else {
+            return;
+        };
+        if !setup.key.as_str().trim().is_empty() {
+            return self.save_meeting_key(pane, true, window, cx);
+        }
+        if setup.busy.is_some() {
+            return;
+        }
+        setup.busy = Some(Work::TestKey);
+        setup.tested = None;
+        self.meeting_form_call::<()>(
+            pane,
+            Request::MeetingTestKey,
+            window,
+            cx,
+            move |shell, result, _, _| {
+                if let Some((setup, _)) = shell.meeting_form(pane) {
+                    setup.busy = None;
+                    setup.tested = Some(result);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Start, or nothing while the reason beside the button stands.
+    pub(crate) fn start_meeting(
+        &mut self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let live = self.live.live().map(|live| live.meeting.title.clone());
+        let Some(project_id) = self.meetings.get(&pane).map(|ui| ui.project) else {
+            return;
+        };
+        let Some((setup, _)) = self.meeting_form(pane) else {
+            return;
+        };
+        if setup.busy.is_some() || setup.refusal(live.as_deref()).is_some() {
+            return;
+        }
+        if self.connection.is_none() {
+            self.connected_or_toast(cx);
+            return;
+        }
+        let Some((setup, _)) = self.meeting_form(pane) else {
+            return;
+        };
+        setup.busy = Some(Work::Start);
+        setup.error = None;
+        let choices = setup.choices.clone();
+        let params = MeetingStartParams {
+            project_id,
+            title: setup.title.as_str().trim().to_owned(),
+            output: choices.output.clone(),
+            input: choices.input.clone(),
+            translate: choices.translate,
+        };
+        let saved = MeetingSettings {
+            output_device: choices.output,
+            input_device: choices.input,
+            translate: choices.translate,
+        };
+        if let Err(error) = mkrew_core::settings::write_meeting(&self.settings_file, &saved) {
+            self.settings_write_failed("the meeting's devices", error, cx);
+        }
+        self.stop_meeting_probe(pane, cx);
+        self.meeting_form_call::<Meeting>(
+            pane,
+            Request::MeetingStart(params),
+            window,
+            cx,
+            move |shell, result, window, cx| match result {
+                Ok(meeting) => shell.open_meeting(pane, meeting.id, window, cx),
+                Err(error) => {
+                    if let Some((setup, _)) = shell.meeting_form(pane) {
+                        setup.busy = None;
+                        setup.error = Some(error);
+                        shell.keep_probe(pane, window, cx);
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_meeting_status(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let call = connection.request(Request::MeetingStatus);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(status) = db_view::reply_of::<MeetingStatus>(call.await) {
+                let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                    shell.set_meeting_status(status, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `meeting.*` events. A level repaints the Meeting panes only.
+    pub(crate) fn meeting_event(
+        &mut self,
+        event: &Event,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            Event::MeetingLevel(level) => {
+                self.live.level(*level, Instant::now());
+                self.notify_meeting_panes(cx);
+            }
+            Event::MeetingStatus(status) => self.set_meeting_status(status.clone(), cx),
+            _ => {}
+        }
+    }
+
+    fn set_meeting_status(&mut self, status: MeetingStatus, cx: &mut Context<'_, Self>) {
+        self.live.status(status, Instant::now());
+        cx.notify();
     }
 }
 

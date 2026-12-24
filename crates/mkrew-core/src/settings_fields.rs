@@ -313,6 +313,12 @@ pub const SETTINGS: &[Setting] = &[
     hidden("ui", "sidebar_width"),
     hidden("ui", "sidebar"),
     hidden("ui", "right_panel"),
+    hidden("meeting", "output_device"),
+    hidden("meeting", "input_device"),
+    Setting {
+        kind: Kind::Bool,
+        ..hidden("meeting", "translate")
+    },
     row(
         Notifications,
         "Alerts",

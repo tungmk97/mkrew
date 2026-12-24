@@ -587,3 +587,49 @@ fn a_mark_is_drawn_once_for_one_kind_and_second() {
     // The source does not show in the line.
     assert_eq!(repeats, [false, true, true, false, false, false]);
 }
+
+fn devices(has_key: bool, outputs: &[&str]) -> Result<AudioDevices, String> {
+    Ok(AudioDevices {
+        available: true,
+        outputs: outputs.iter().map(ToString::to_string).collect(),
+        inputs: vec!["Mic".into()],
+        has_key,
+    })
+}
+
+#[test]
+fn a_saved_device_that_is_gone_stays_chosen_but_refuses_start() {
+    let choices = Choices {
+        output: "Headset".into(),
+        input: "Mic".into(),
+        translate: true,
+    };
+    let mut setup = Setup::new("Weekly".into(), &choices);
+    assert_eq!(setup.probed(), ("", ""), "nothing is known yet");
+    setup.answered(devices(true, &["Speakers"]));
+    assert_eq!(setup.choices.output, "Headset");
+    assert_eq!(
+        setup.device_label(MeetingSource::Client),
+        "Headset (not connected)"
+    );
+    assert_eq!(setup.device_label(MeetingSource::Me), "Mic");
+    assert_eq!(setup.probed(), ("", "Mic"), "the other meter still works");
+    assert_eq!(
+        setup.refusal(None),
+        Some("\"Headset\" is not connected. Choose another device.".into())
+    );
+    setup.choices.output.clear();
+    assert_eq!(setup.device_label(MeetingSource::Client), "Windows default");
+    assert_eq!(setup.refusal(None), None);
+}
+
+#[test]
+fn the_key_block_opens_without_a_key_and_stays_open() {
+    let mut setup = Setup::new("Weekly".into(), &Default::default());
+    setup.answered(devices(true, &[]));
+    assert!(!setup.key_open);
+    setup.answered(devices(false, &[]));
+    assert!(setup.key_open);
+    setup.answered(devices(true, &[]));
+    assert!(setup.key_open, "Test is still there after a save");
+}

@@ -171,6 +171,7 @@ impl Shell {
         self.card_menu = None;
         self.git_menu = None;
         self.db_menu = None;
+        self.meeting_menu = None;
         self.schedule_menu = None;
         self.schedule_repeat_menu = false;
         self.db_cell_menu = None;
@@ -543,7 +544,10 @@ impl Shell {
         if let Some(PaneKey::Meeting(id)) = self.focused_key(window)
             && let Some(ui) = self.meetings.get(&id)
         {
-            window.focus(&ui.focus, cx);
+            // A click on one of the pane's own fields keeps the keyboard there.
+            if !ui.focus.contains_focused(window, cx) {
+                window.focus(&ui.focus, cx);
+            }
             return;
         }
         // The Git keyboard: the panel's list, or the diff pane itself while the panel's Git

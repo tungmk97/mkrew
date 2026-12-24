@@ -251,8 +251,6 @@ pub enum Focus {
     #[default]
     None,
     Search,
-    SetupTitle,
-    Key,
     Title,
     Notes,
 }
@@ -275,6 +273,14 @@ impl Default for Choices {
     }
 }
 
+/// What the form waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    Start,
+    SaveKey,
+    TestKey,
+}
+
 /// The New meeting form.
 pub struct Setup {
     pub title: Input,
@@ -282,10 +288,16 @@ pub struct Setup {
     pub key: Input,
     /// `meeting.devices`; `None` while it is out.
     pub devices: Option<Result<AudioDevices, String>>,
-    /// The answer of `meeting.test_key`.
+    /// The key block is shown: there was no key, or the user wants another one. It stays.
+    pub key_open: bool,
+    /// A key was saved and nothing was tested since.
+    pub key_saved: bool,
+    /// The answer of `meeting.test_key`, or why the key was not saved.
     pub tested: Option<Result<(), String>>,
-    /// A start, a key save or a key test is out.
-    pub busy: bool,
+    pub busy: Option<Work>,
+    /// Why the meters do not move.
+    pub probe_error: Option<String>,
+    /// Why the last start failed.
     pub error: Option<String>,
 }
 
@@ -296,10 +308,66 @@ impl Setup {
             choices: choices.clone(),
             key: Input::default(),
             devices: None,
+            key_open: false,
+            key_saved: false,
             tested: None,
-            busy: false,
+            busy: None,
+            probe_error: None,
             error: None,
         }
+    }
+
+    pub fn answered(&mut self, devices: Result<AudioDevices, String>) {
+        self.key_open |= devices.as_ref().is_ok_and(|d| !d.has_key);
+        self.devices = Some(devices);
+    }
+
+    /// The chosen name of `source`; empty = the Windows default.
+    pub fn chosen(&self, source: MeetingSource) -> &str {
+        match source {
+            MeetingSource::Client => &self.choices.output,
+            MeetingSource::Me => &self.choices.input,
+        }
+    }
+
+    /// The names the daemon has for `source`; `None` until it said.
+    pub fn names(&self, source: MeetingSource) -> Option<&[String]> {
+        let devices = self.devices.as_ref()?.as_ref().ok()?;
+        Some(match source {
+            MeetingSource::Client => &devices.outputs,
+            MeetingSource::Me => &devices.inputs,
+        })
+    }
+
+    /// Whether the chosen device of `source` is there.
+    pub fn connected(&self, source: MeetingSource) -> bool {
+        let chosen = self.chosen(source);
+        (self.names(source))
+            .is_some_and(|names| chosen.is_empty() || names.iter().any(|n| n == chosen))
+    }
+
+    pub fn device_label(&self, source: MeetingSource) -> String {
+        let chosen = self.chosen(source);
+        if chosen.is_empty() {
+            "Windows default".into()
+        } else if self.names(source).is_some() && !self.connected(source) {
+            format!("{chosen} (not connected)")
+        } else {
+            chosen.into()
+        }
+    }
+
+    /// What to probe (output, input): the default stands in for a device that is not there, so
+    /// that the other meter still works.
+    pub fn probed(&self) -> (&str, &str) {
+        let name = |source| {
+            if self.connected(source) {
+                self.chosen(source)
+            } else {
+                ""
+            }
+        };
+        (name(MeetingSource::Client), name(MeetingSource::Me))
     }
 
     /// Why Start does not work now; `live` is the title of the live meeting.
@@ -311,12 +379,19 @@ impl Setup {
             return Some("Give the meeting a title.".into());
         }
         match &self.devices {
-            None => Some("Checking the audio devices…".into()),
-            Some(Err(error)) => Some(error.clone()),
-            Some(Ok(d)) if !d.available => Some("Meetings work on Windows only.".into()),
-            Some(Ok(d)) if !d.has_key => Some("Add the Soniox API key first.".into()),
-            Some(Ok(_)) => None,
+            None => return Some("Checking the audio devices…".into()),
+            Some(Err(error)) => return Some(error.clone()),
+            Some(Ok(d)) if !d.available => return Some("Meetings work on Windows only.".into()),
+            Some(Ok(d)) if !d.has_key => return Some("Add the Soniox API key first.".into()),
+            Some(Ok(_)) => {}
         }
+        [MeetingSource::Client, MeetingSource::Me]
+            .into_iter()
+            .find(|source| !self.connected(*source))
+            .map(|source| {
+                let chosen = self.chosen(source);
+                format!("\"{chosen}\" is not connected. Choose another device.")
+            })
     }
 }
 
