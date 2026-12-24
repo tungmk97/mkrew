@@ -1,12 +1,14 @@
 //! Drawing the Meeting pane (ADR 0132): the list of a workspace, one meeting's transcript, and
 //! the pane's keys.
 
+use std::ops::Range;
+
 use gpui::{ClipboardItem, ElementId, KeyDownEvent, relative};
 use mkrew_protocol::{Meeting, MeetingSource, MeetingState};
+use mkrew_ui::dialog_focus::{self, Nav};
 use mkrew_ui::field::caret_text;
-use mkrew_ui::meeting_view::{self, Focus, Page};
+use mkrew_ui::meeting_view::{self, Focus, ListEnter, Page};
 
-use super::chat_view::page_column;
 use super::meeting::{MeetingUi, OpenMeeting};
 use crate::*;
 
@@ -28,41 +30,72 @@ fn head_line(name: String, time: Option<String>, me: bool, theme: &Theme) -> gpu
         .children(time.map(|time| div().text_color(rgb(theme.text_subtle)).child(time)))
 }
 
-/// The two columns of a row; without `two` the one column.
+/// The two columns of a row; without `right` the one column, at a readable width.
 fn columns(left: gpui::AnyElement, right: Option<gpui::AnyElement>) -> gpui::Div {
+    let one = right.is_none();
     div()
         .flex()
         .items_start()
         .gap(px(space::XL))
-        .child(div().flex_1().min_w_0().child(left))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(one, |el| {
+                    el.max_w(px(
+                        theme::CHAT_COLUMN_WIDTH - 2.0 * theme::CHAT_COLUMN_PADDING
+                    ))
+                })
+                .child(left),
+        )
         .children(right.map(|right| div().flex_1().min_w_0().child(right)))
 }
 
-fn column_width(two: bool) -> f32 {
-    if two {
-        theme::MEETING_TRANSCRIPT_WIDTH
-    } else {
-        theme::CHAT_COLUMN_WIDTH
+/// The pane's centered column: every header, row and message of a page has the same edges.
+#[derive(Clone, Copy)]
+struct Column {
+    max: f32,
+    pad: f32,
+}
+
+impl Column {
+    /// `width` is the pane's: a narrow one spends less on its sides, as the Database pane does.
+    fn new(max: f32, width: f32) -> Self {
+        let pad = if meeting_view::is_narrow(width) {
+            space::L
+        } else {
+            theme::CHAT_COLUMN_PADDING
+        };
+        Self { max, pad }
+    }
+
+    fn wrap(self, el: impl IntoElement) -> gpui::Div {
+        div().w_full().flex().justify_center().child(
+            div()
+                .w_full()
+                .max_w(px(self.max))
+                .px(px(self.pad))
+                .child(el),
+        )
+    }
+
+    /// A header of at least `height` (the Database pane's where there is one line); a title
+    /// being edited may wrap and make it taller.
+    fn header(self, height: f32, content: gpui::Div) -> gpui::Div {
+        self.wrap(
+            content
+                .min_h(theme::rems_px(height))
+                .flex()
+                .items_center()
+                .gap(px(space::S)),
+        )
+        .flex_none()
     }
 }
 
-/// A row of the pane's centered column; its inner edges are the same everywhere.
-fn centered(max: f32, el: impl IntoElement) -> gpui::Div {
-    page_column(el, Some(max), false)
-}
-
-/// One height for every header of the pane, the Database pane's.
-fn header(max: f32, content: gpui::Div) -> gpui::Div {
-    centered(
-        max,
-        content
-            .h(theme::rems_px(theme::CONTROL_HEIGHT + 2.0 * space::S))
-            .flex()
-            .items_center()
-            .gap(px(space::S)),
-    )
-    .flex_none()
-}
+const LIST_HEADER: f32 = theme::CONTROL_HEIGHT + 2.0 * space::S;
+/// Two lines: the title and when.
+const MEETING_HEADER: f32 = theme::CONTROL_HEIGHT + 2.0 * space::M;
 
 /// Whether the list has rows under its view that it does not follow to.
 fn more_below(rows: &gpui::ListState) -> bool {
@@ -75,11 +108,38 @@ fn filling(theme: &Theme, sentence: impl Into<SharedString>) -> gpui::Div {
     message(theme, None, sentence.into(), None).flex_1()
 }
 
+/// A view that could not be read: what failed, why, and `retry`.
+fn failed(
+    theme: &Theme,
+    title: &'static str,
+    error: &str,
+    retry: gpui::Stateful<gpui::Div>,
+) -> gpui::Div {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(space::M))
+        .p(px(space::XL))
+        .child(
+            div()
+                .text_size(font_size::EMPTY_TITLE)
+                .font_weight(FontWeight(weight::SEMIBOLD))
+                .text_color(rgb(theme.text))
+                .child(title),
+        )
+        .child(error_note(error.to_owned(), theme).max_w(px(theme::READABLE_WIDTH)))
+        .child(div().mt(px(space::XS)).child(retry))
+}
+
 impl Shell {
     /// The Meeting pane, drawn inside `pane_frame`.
     pub(crate) fn render_meeting_pane(
         &self,
         id: Ulid,
+        width: f32,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -88,16 +148,16 @@ impl Shell {
             let sentence = if self.meetings_available() {
                 "Opening…"
             } else {
-                "Meetings work on this computer's own window, on Windows."
+                "Meetings work only on Windows, in this computer's own window."
             };
             return message(theme, None, sentence.into(), None)
                 .size_full()
                 .into_any_element();
         };
         let body = match ui.page {
-            Page::List => self.meeting_list(id, ui, theme, window, cx),
-            Page::Setup => self.meeting_setup_page(id, theme, cx),
-            Page::Meeting(_) => self.meeting_page(id, ui, theme, window, cx),
+            Page::List => self.meeting_list(id, ui, width, theme, window, cx),
+            Page::Setup => self.meeting_setup_page(id, width, theme, cx),
+            Page::Meeting(_) => self.meeting_page(id, ui, width, theme, window, cx),
         };
         div()
             .size_full()
@@ -116,26 +176,31 @@ impl Shell {
         &self,
         id: Ulid,
         ui: &MeetingUi,
+        width: f32,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let page = div().flex_1().min_h_0().flex().flex_col();
-        let searching = !ui.search.as_str().trim().is_empty();
+        let column = Column::new(theme::CHAT_COLUMN_WIDTH, width);
         let new_meeting = |key: Option<String>, cx: &mut Context<'_, Self>| {
-            primary_button("meeting-new", "New meeting", key, theme).on_press(
-                true,
-                cx.listener(move |shell, _, window, cx| shell.show_meeting_setup(id, window, cx)),
-            )
+            primary_button("meeting-new", "New meeting", key, theme)
+                .focus_stop_filled(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.show_meeting_setup(id, window, cx);
+                    }),
+                )
         };
         // A workspace without meetings has nothing to search: the one action stands alone.
-        if !searching && matches!(&ui.list, Some(Ok(list)) if list.is_empty()) {
+        if (ui.list.as_ref()).is_some_and(|l| l.is_empty_workspace(ui.search.as_str())) {
             return page.child(
                 empty_state(
                     theme,
                     Some(Icon::Captions),
                     Some("No meetings yet"),
-                    "Transcribe a call and read it in Vietnamese while it runs.".into(),
+                    "Transcribe a call and read it in Vietnamese.".into(),
                     None,
                 )
                 .flex_1()
@@ -179,48 +244,89 @@ impl Shell {
             }
         }));
         let search = search_box(field, None, focused, theme).flex_1().min_w_0();
-        let head = header(
-            theme::CHAT_COLUMN_WIDTH,
+        let page = page.child(column.header(
+            LIST_HEADER,
             div().child(search).child(new_meeting(None, cx)),
-        );
-        let page = page.child(head);
-        match &ui.list {
-            None => page.child(filling(theme, "Loading…")),
-            Some(Err(error)) => page.child(filling(theme, error.clone()).child(
-                secondary_button("meeting-list-retry", "Try again", theme).on_press(
+        ));
+        let Some(listed) = &ui.list else {
+            return page.child(filling(theme, "Loading…"));
+        };
+        if let Err(error) = &listed.result {
+            let retry = secondary_button("meeting-list-retry", "Try again", theme)
+                .focusable_bordered(theme)
+                .on_press(
                     true,
                     cx.listener(move |shell, _, window, cx| {
                         shell.load_meeting_list(id, window, cx);
+                        shell.keep_meeting_keyboard(id, window, cx);
                     }),
-                ),
-            )),
-            Some(Ok(list)) if list.is_empty() => page.child(filling(theme, "No meeting matches.")),
-            Some(Ok(list)) => {
-                let now = status::now_ms();
-                let rows: Vec<_> = (list.iter().enumerate())
-                    .map(|(ix, meeting)| {
-                        let picked = ui.cursor == Some(ix);
-                        centered(
-                            theme::CHAT_COLUMN_WIDTH,
-                            self.meeting_list_row(id, ix, meeting, picked, now, theme, cx),
-                        )
-                        .flex_none()
-                    })
-                    .collect();
-                page.child(
-                    div()
-                        .id("meeting-list")
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::XS))
-                        .pb(px(space::L))
-                        .overflow_y_scroll()
-                        .track_scroll(&ui.list_scroll)
-                        .children(rows),
-                )
+                );
+            return page.child(failed(theme, "Cannot load the meetings", error, retry));
+        }
+        let count = listed.meetings().len();
+        if count == 0 {
+            // The empty answer to no query, while a search is typed: that one is on its way.
+            if listed.query.is_empty() {
+                return page.child(filling(theme, "Searching…"));
             }
+            let sentence = format!("No meeting matches “{}”.", listed.query);
+            return page.child(
+                filling(theme, sentence).child(
+                    secondary_button("meeting-search-clear", "Clear search (Esc)", theme)
+                        .focusable_bordered(theme)
+                        .on_press(
+                            true,
+                            cx.listener(move |shell, _, window, cx| {
+                                shell.clear_meeting_search(id, window, cx);
+                            }),
+                        ),
+                ),
+            );
+        }
+        page.child(
+            gpui::uniform_list(
+                "meeting-list",
+                count,
+                cx.processor(move |shell, range: Range<usize>, _, cx| {
+                    let theme = cx.theme().clone();
+                    shell.meeting_list_rows(id, range, column, &theme, cx)
+                }),
+            )
+            .track_scroll(&ui.list_scroll)
+            .flex_1()
+            .min_h_0()
+            .pb(px(space::L)),
+        )
+    }
+
+    fn meeting_list_rows(
+        &self,
+        pane: Ulid,
+        range: Range<usize>,
+        column: Column,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<gpui::Div> {
+        let Some(ui) = self.meetings.get(&pane) else {
+            return Vec::new();
+        };
+        let now = status::now_ms();
+        let meetings = ui.list.as_ref().map_or(&[][..], |l| l.meetings());
+        (range.clone().zip(meetings.get(range).unwrap_or_default()))
+            .map(|(ix, meeting)| {
+                let picked = ui.cursor == Some(ix);
+                let row = self.meeting_list_row(pane, ix, meeting, picked, now, theme, cx);
+                column.wrap(row).pb(px(space::XS))
+            })
+            .collect()
+    }
+
+    fn clear_meeting_search(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(ui) = self.meetings.get_mut(&id) {
+            ui.search.clear();
+            self.meeting_search_edited(id, window, cx);
+            self.keep_meeting_keyboard(id, window, cx);
+            cx.notify();
         }
     }
 
@@ -306,6 +412,9 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
         icon_button("meeting-back", Icon::ArrowLeft, theme)
+            .focus_stop(theme)
+            // The arrow, not its box, stands on the text edge below.
+            .ml(px(-space::S))
             .tooltip(tooltip(theme, "Back to meetings", "Esc"))
             .on_press(
                 true,
@@ -314,22 +423,32 @@ impl Shell {
     }
 
     /// The New meeting form. Its fields come with the live meeting.
-    fn meeting_setup_page(&self, id: Ulid, theme: &Theme, cx: &mut Context<'_, Self>) -> gpui::Div {
-        div().flex_1().flex().flex_col().child(header(
-            theme::CHAT_COLUMN_WIDTH,
-            div().child(self.meeting_back_button(id, theme, cx)).child(
-                div()
-                    .font_weight(FontWeight(weight::MEDIUM))
-                    .text_color(rgb(theme.text))
-                    .child("New meeting"),
+    fn meeting_setup_page(
+        &self,
+        id: Ulid,
+        width: f32,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let column = Column::new(theme::CHAT_COLUMN_WIDTH, width);
+        div().flex_1().flex().flex_col().child(
+            column.header(
+                LIST_HEADER,
+                div().child(self.meeting_back_button(id, theme, cx)).child(
+                    div()
+                        .font_weight(FontWeight(weight::MEDIUM))
+                        .text_color(rgb(theme.text))
+                        .child("New meeting"),
+                ),
             ),
-        ))
+        )
     }
 
     fn meeting_page(
         &self,
         id: Ulid,
         ui: &MeetingUi,
+        width: f32,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -342,46 +461,54 @@ impl Shell {
         // ponytail: a live meeting shows the columns once a translation came; its `translate`
         // switch decides from the start when the live page reads it.
         let two = open.transcript.has_translation();
-        let max = column_width(two);
-        let page = page.child(self.meeting_header(id, ui, open, max, theme, window, cx));
+        // One width for every meeting, so that nothing moves when its translation arrives.
+        let column = Column::new(theme::MEETING_TRANSCRIPT_WIDTH, width);
+        let page = page.child(self.meeting_header(id, ui, open, column, theme, window, cx));
         if open.gone {
-            return page.child(filling(theme, "This meeting was deleted.").child(
-                secondary_button("meeting-gone-back", "Back to meetings", theme).on_press(
-                    true,
-                    cx.listener(move |shell, _, window, cx| {
-                        shell.show_meeting_list(id, window, cx);
-                    }),
+            return page.child(
+                filling(theme, "This meeting was deleted.").child(
+                    secondary_button("meeting-gone-back", "Back to meetings", theme)
+                        .focusable_bordered(theme)
+                        .on_press(
+                            true,
+                            cx.listener(move |shell, _, window, cx| {
+                                shell.show_meeting_list(id, window, cx);
+                            }),
+                        ),
                 ),
-            ));
+            );
         }
         let retry = |cx: &mut Context<'_, Self>| {
             let meeting = open.meeting.id;
-            secondary_button("meeting-retry", "Try again", theme).on_press(
-                true,
-                cx.listener(move |shell, _, window, cx| {
-                    shell.load_meeting(id, meeting, window, cx);
-                }),
-            )
+            secondary_button("meeting-retry", "Try again", theme)
+                .focusable_bordered(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.load_meeting(id, meeting, window, cx);
+                        shell.keep_meeting_keyboard(id, window, cx);
+                    }),
+                )
         };
         if !ready {
             return page.child(match &open.error {
-                Some(error) => filling(theme, error.clone()).child(retry(cx)),
+                Some(error) => failed(theme, "Cannot load this meeting", error, retry(cx)),
                 None => filling(theme, "Loading…"),
             });
         }
         // A later read failed: the rows stay.
         let page = page.children(open.error.as_ref().map(|error| {
-            centered(
-                max,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S))
-                    .pb(px(space::S))
-                    .child(error_note(error.clone(), theme).flex_1().min_w_0())
-                    .child(retry(cx)),
-            )
-            .flex_none()
+            column
+                .wrap(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S))
+                        .pb(px(space::S))
+                        .child(error_note(error.clone(), theme).flex_1().min_w_0())
+                        .child(retry(cx)),
+                )
+                .flex_none()
         }));
         if open.transcript.rows().is_empty() && open.transcript.pending().is_empty() {
             let sentence = if open.meeting.state == MeetingState::Live {
@@ -391,23 +518,23 @@ impl Shell {
             };
             return page.child(filling(theme, sentence));
         }
-        let heads = centered(
-            max,
-            columns(
-                div().child(COLUMNS[0]).into_any_element(),
-                two.then(|| div().child(COLUMNS[1]).into_any_element()),
+        let heads = column
+            .wrap(
+                columns(
+                    div().child(COLUMNS[0]).into_any_element(),
+                    two.then(|| div().child(COLUMNS[1]).into_any_element()),
+                )
+                .pb(px(space::S))
+                .border_b(px(theme::BORDER_WIDTH))
+                .border_color(rgb(theme.divider))
+                .text_size(font_size::OVERLINE)
+                .font_weight(FontWeight(weight::SEMIBOLD))
+                .text_color(rgb(theme.text_subtle)),
             )
-            .pb(px(space::S))
-            .border_b(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.divider))
-            .text_size(font_size::OVERLINE)
-            .font_weight(FontWeight(weight::SEMIBOLD))
-            .text_color(rgb(theme.text_subtle)),
-        )
-        .flex_none()
-        .pt(px(space::S));
+            .flex_none()
+            .pt(px(space::S));
         page.when(two, |el| el.child(heads))
-            .child(self.meeting_transcript(id, open, two, theme, cx))
+            .child(self.meeting_transcript(id, open, two, column, theme, cx))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -416,7 +543,7 @@ impl Shell {
         id: Ulid,
         ui: &MeetingUi,
         open: &OpenMeeting,
-        max: f32,
+        column: Column,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -441,8 +568,12 @@ impl Shell {
             )
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
+            // A long title wraps while edited: the caret never leaves the field.
+            .flex()
+            .flex_col()
+            .justify_center()
+            .text_size(font_size::CARD_TITLE)
+            .font_weight(FontWeight(weight::SEMIBOLD))
             .when(focused, |el| {
                 el.child(self.typing(&ui.focus, Self::meeting_key_down, cx))
             })
@@ -451,39 +582,45 @@ impl Shell {
             }))
             .into_any_element()
         } else {
-            let meta = ready.then(|| {
+            // A meeting that came from the list says when at once.
+            let meta = (open.meeting.started_at != 0).then(|| {
                 meeting_view::summary_line(&open.meeting, status::now_ms(), &chrono::Local)
             });
             let name = SharedString::from(open.meeting.title.clone());
+            let title = div()
+                .id("meeting-title")
+                .max_w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .rounded(px(radius::SMALL))
+                .border(px(theme::BORDER_WIDTH))
+                .border_color(gpui::transparent_black())
+                .text_size(font_size::CARD_TITLE)
+                .font_weight(FontWeight(weight::SEMIBOLD))
+                .text_color(rgb(theme.text));
+            // Not ready, it is a plain title: a disabled look would fade it on every open.
+            let title = if ready {
+                title
+                    .focusable_bordered(theme)
+                    .pressable(Look::Text, true, theme)
+                    .tooltip(tooltip(theme, &format!("Rename \"{name}\""), ""))
+                    .on_press(
+                        true,
+                        cx.listener(move |shell, _, window, cx| {
+                            shell.edit_meeting_title(id, window, cx);
+                        }),
+                    )
+            } else {
+                title
+            };
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .items_start()
-                .child(
-                    div()
-                        .id("meeting-title")
-                        .max_w_full()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .rounded(px(radius::SMALL))
-                        .text_size(font_size::CARD_TITLE)
-                        .font_weight(FontWeight(weight::SEMIBOLD))
-                        .text_color(rgb(theme.text))
-                        .pressable(Look::Text, ready, theme)
-                        .when(ready, |el| {
-                            el.tooltip(tooltip(theme, &format!("Rename \"{name}\""), ""))
-                        })
-                        .child(name)
-                        .on_press(
-                            ready,
-                            cx.listener(move |shell, _, window, cx| {
-                                shell.edit_meeting_title(id, window, cx);
-                            }),
-                        ),
-                )
+                .child(title.child(name))
                 .children(meta.map(|meta| {
                     div()
                         .flex()
@@ -496,15 +633,18 @@ impl Shell {
         };
         let delete = (ready && !live).then(|| {
             let (meeting, name) = (open.meeting.id, open.meeting.title.clone());
-            danger_button("meeting-delete", "Delete", theme).on_press(
-                true,
-                cx.listener(move |shell, _, window, cx| {
-                    shell.delete_meeting(id, meeting, &name, window, cx);
-                }),
-            )
+            icon_button("meeting-delete", Icon::Trash2, theme)
+                .focus_stop(theme)
+                .tooltip(tooltip(theme, "Delete this meeting", ""))
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.delete_meeting(id, meeting, &name, window, cx);
+                    }),
+                )
         });
-        header(
-            max,
+        column.header(
+            MEETING_HEADER,
             div()
                 .child(self.meeting_back_button(id, theme, cx))
                 .child(title)
@@ -517,6 +657,7 @@ impl Shell {
         id: Ulid,
         open: &OpenMeeting,
         two: bool,
+        column: Column,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
@@ -544,18 +685,19 @@ impl Shell {
                 let button = scroll_end_button("meeting-scroll-end", theme)
                     .tooltip(tooltip(theme, "Scroll to the end", "End"))
                     .on_press(true, follow);
-                at.child(centered(
-                    column_width(two),
-                    div().flex().justify_end().child(
-                        // A fill of its own: it lies over the words.
-                        div()
-                            .rounded(px(radius::MEDIUM))
-                            .border(px(theme::BORDER_WIDTH))
-                            .border_color(gpui::rgba(theme.layer[1]))
-                            .bg(rgb(theme.surface_raised))
-                            .child(button),
+                at.child(
+                    column.wrap(
+                        div().flex().justify_end().child(
+                            // A fill of its own: it lies over the words.
+                            div()
+                                .rounded(px(radius::MEDIUM))
+                                .border(px(theme::BORDER_WIDTH))
+                                .border_color(gpui::rgba(theme.layer[1]))
+                                .bg(rgb(theme.surface_raised))
+                                .child(button),
+                        ),
                     ),
-                ))
+                )
             }
         });
         div()
@@ -566,7 +708,7 @@ impl Shell {
                 gpui::list(rows.clone(), move |ix, _, cx| {
                     shell
                         .update(cx, |shell, cx| {
-                            shell.meeting_row(id, ix, two, &row_theme, cx)
+                            shell.meeting_row(id, ix, two, column, &row_theme, cx)
                         })
                         .unwrap_or_else(|_| div().into_any_element())
                 })
@@ -598,28 +740,31 @@ impl Shell {
         pane: Ulid,
         ix: usize,
         two: bool,
+        column: Column,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let Some(open) = self.meetings.get(&pane).and_then(|ui| ui.open.as_ref()) else {
             return div().into_any_element();
         };
-        let max = column_width(two);
         let rows = open.transcript.rows();
         let Some(s) = rows.get(ix) else {
-            return self.meeting_tail(open, two, theme);
+            return self.meeting_tail(open, two, column, theme);
         };
         let time = meeting_view::clock_label(s.start_ms);
         if let Some(mark) = meeting_view::mark_text(s.kind) {
-            return centered(
-                max,
-                meta_line(theme, format!("{mark} · {time}").into())
-                    .flex()
-                    .justify_center()
-                    .py(px(space::M))
-                    .text_color(rgb(theme.text_subtle)),
-            )
-            .into_any_element();
+            if meeting_view::repeats_mark(rows, ix) {
+                return div().into_any_element();
+            }
+            return column
+                .wrap(
+                    meta_line(theme, format!("{mark} · {time}").into())
+                        .flex()
+                        .justify_center()
+                        .py(px(space::M))
+                        .text_color(rgb(theme.text_subtle)),
+                )
+                .into_any_element();
         }
         let me = s.source == MeetingSource::Me;
         let head = meeting_view::shows_head(rows, ix)
@@ -631,27 +776,33 @@ impl Shell {
             Some(text) => self.meeting_text(open, pane, s.seq, true, text, theme, cx),
             None => div().into_any_element(),
         });
-        let top = if head.is_some() { space::L } else { space::XS };
-        centered(
-            max,
-            div()
-                .pt(px(top))
-                .flex()
-                .flex_col()
-                .gap(px(space::XS))
-                .children(head)
-                .child(
-                    columns(left, right)
-                        .text_size(font_size::BODY)
-                        .line_height(relative(theme::doc::CHAT_LINE_HEIGHT))
-                        .text_color(rgb(color)),
-                ),
-        )
-        .into_any_element()
+        let top = if head.is_some() { space::L } else { space::S };
+        column
+            .wrap(
+                div()
+                    .pt(px(top))
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::XS))
+                    .children(head)
+                    .child(
+                        columns(left, right)
+                            .text_size(font_size::BODY)
+                            .line_height(relative(theme::doc::CHAT_LINE_HEIGHT))
+                            .text_color(rgb(color)),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// The words that are not final, where their rows will be, and the space under the last row.
-    fn meeting_tail(&self, open: &OpenMeeting, two: bool, theme: &Theme) -> gpui::AnyElement {
+    fn meeting_tail(
+        &self,
+        open: &OpenMeeting,
+        two: bool,
+        column: Column,
+        theme: &Theme,
+    ) -> gpui::AnyElement {
         let (rows, pending) = (open.transcript.rows(), open.transcript.pending());
         let texts = pending.iter().enumerate().map(|(ix, text)| {
             let head = meeting_view::pending_shows_head(rows, pending, ix).then(|| {
@@ -662,7 +813,7 @@ impl Shell {
                     theme,
                 )
             });
-            let top = if head.is_some() { space::L } else { space::XS };
+            let top = if head.is_some() { space::L } else { space::S };
             div()
                 .pt(px(top))
                 .flex()
@@ -679,7 +830,9 @@ impl Shell {
                     .text_color(rgb(theme.text_subtle)),
                 )
         });
-        centered(column_width(two), div().pb(px(space::XL)).children(texts)).into_any_element()
+        column
+            .wrap(div().pb(px(space::XL)).children(texts))
+            .into_any_element()
     }
 
     /// One cell of a row, with its text selection; no caret.
@@ -751,6 +904,18 @@ impl Shell {
             return;
         };
         let keystroke = &event.keystroke;
+        // A button of the pane has the keyboard: Enter and Space click it, not the page.
+        let on_control = !ui.focus.is_focused(window);
+        match dialog_focus::nav(keystroke, on_control, true) {
+            Nav::Move(forward) => {
+                self.meeting_tab(id, forward, window, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            Nav::Absorb => return cx.stop_propagation(),
+            Nav::Pass => {}
+        }
         let used = match ui.page {
             Page::List => self.meeting_list_key(id, keystroke, window, cx),
             Page::Setup => {
@@ -768,6 +933,41 @@ impl Shell {
         }
     }
 
+    /// Tab and Shift+Tab inside the pane, in the order the eye reads: the list's search field
+    /// (no focus handle of its own), then the buttons. Past either end the pane has the keyboard.
+    fn meeting_tab(
+        &mut self,
+        id: Ulid,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.end_meeting_title(id, true, window, cx);
+        let Some(ui) = self.meetings.get_mut(&id) else {
+            return;
+        };
+        let typed = ui.search.as_str();
+        let searchable = ui.page == Page::List
+            && !(ui.list.as_ref()).is_some_and(|l| l.is_empty_workspace(typed));
+        let on_root = ui.focus.is_focused(window);
+        if searchable && forward && on_root && ui.field != Focus::Search {
+            ui.field = Focus::Search;
+            return;
+        }
+        ui.field = Focus::None;
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if !ui.focus.contains_focused(window, cx) {
+            window.focus(&ui.focus, cx);
+            if searchable && !forward && !on_root {
+                ui.field = Focus::Search;
+            }
+        }
+    }
+
     fn meeting_list_key(
         &mut self,
         id: Ulid,
@@ -778,10 +978,9 @@ impl Shell {
         let Some(ui) = self.meetings.get_mut(&id) else {
             return false;
         };
-        let count = match &ui.list {
-            Some(Ok(list)) => list.len(),
-            _ => 0,
-        };
+        let count = ui.list.as_ref().map_or(0, |l| l.meetings().len());
+        let box_shown =
+            !(ui.list.as_ref()).is_some_and(|l| l.is_empty_workspace(ui.search.as_str()));
         let plain = !keystroke.modifiers.modified();
         let find = keystroke.key == "f" && keystroke.modifiers.secondary();
         let searching = ui.field == Focus::Search;
@@ -793,26 +992,24 @@ impl Shell {
                     (Some(at), _) => (at + 1).min(count - 1),
                 };
                 ui.cursor = Some(next);
-                ui.list_scroll.scroll_to_item(next);
+                ui.list_scroll
+                    .scroll_to_item(next, gpui::ScrollStrategy::Nearest);
                 true
             }
             "enter" => {
-                let meeting = (ui.list.as_ref())
-                    .and_then(|list| list.as_ref().ok())
-                    .and_then(|list| list.get(ui.cursor.unwrap_or(0)))
-                    .map(|meeting| meeting.id);
-                let none_yet = count == 0 && ui.search.as_str().is_empty() && ui.list.is_some();
-                if let Some(meeting) = meeting {
-                    self.open_meeting(id, meeting, window, cx);
-                } else if none_yet {
-                    self.show_meeting_setup(id, window, cx);
+                let typed = ui.search.as_str();
+                match meeting_view::list_enter(ui.list.as_ref(), typed, ui.cursor) {
+                    ListEnter::Open(meeting) => self.open_meeting(id, meeting, window, cx),
+                    ListEnter::Search => self.load_meeting_list(id, window, cx),
+                    ListEnter::NewMeeting => self.show_meeting_setup(id, window, cx),
+                    ListEnter::Nothing => {}
                 }
                 true
             }
             "delete" if !searching => {
                 let meeting = (ui.cursor)
-                    .zip(ui.list.as_ref().and_then(|list| list.as_ref().ok()))
-                    .and_then(|(at, list)| list.get(at))
+                    .zip(ui.list.as_ref())
+                    .and_then(|(at, list)| list.meetings().get(at))
                     .filter(|meeting| meeting.state != MeetingState::Live)
                     .map(|meeting| (meeting.id, meeting.title.clone()));
                 if let Some((meeting, title)) = meeting {
@@ -824,16 +1021,15 @@ impl Shell {
                 if ui.search.as_str().is_empty() {
                     std::mem::replace(&mut ui.field, Focus::None) != Focus::None
                 } else {
-                    ui.search.clear();
-                    self.meeting_search_edited(id, window, cx);
+                    self.clear_meeting_search(id, window, cx);
                     true
                 }
             }
-            "/" if plain && !searching => {
+            "/" if plain && !searching && box_shown => {
                 self.focus_meeting_search(id, window, cx);
                 true
             }
-            _ if find => {
+            _ if find && box_shown => {
                 ui.search.select_all();
                 self.focus_meeting_search(id, window, cx);
                 true

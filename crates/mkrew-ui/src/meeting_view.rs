@@ -11,6 +11,7 @@ use mkrew_protocol::{
 };
 use ulid::Ulid;
 
+use crate::chat::format_elapsed;
 use crate::text_box::{Input, TextBox};
 use crate::tsp::RowChange;
 
@@ -79,11 +80,14 @@ impl Transcript {
         true
     }
 
-    /// Load `serial` got no answer: stop collecting rows for it.
-    pub fn load_failed(&mut self, serial: u32) {
-        if serial == self.load {
+    /// Load `serial` got no answer: stop collecting rows for it. `false` when a newer load is
+    /// out or done: this failure says nothing then.
+    pub fn load_failed(&mut self, serial: u32) -> bool {
+        let newest = serial == self.load;
+        if newest {
             self.since_load = None;
         }
+        newest
     }
 
     pub fn apply(&mut self, update: MeetingUpdate) -> Applied {
@@ -386,9 +390,20 @@ pub fn label(source: MeetingSource, speaker: Option<&str>) -> String {
 pub fn mark_text(kind: SegmentKind) -> Option<&'static str> {
     match kind {
         SegmentKind::Speech => None,
-        SegmentKind::Gap => Some("Not transcribed"),
+        SegmentKind::Gap => Some("Some speech was not transcribed"),
         SegmentKind::SpeakersReset => Some("Speaker numbers start again"),
     }
+}
+
+/// Whether row `ix` is a mark that looks like the row above it, so it is not drawn again.
+pub fn repeats_mark(rows: &[Segment], ix: usize) -> bool {
+    let Some(above) = ix.checked_sub(1).map(|at| &rows[at]) else {
+        return false;
+    };
+    let row = &rows[ix];
+    row.kind != SegmentKind::Speech
+        && above.kind == row.kind
+        && above.start_ms / 1_000 == row.start_ms / 1_000
 }
 
 /// `12:20`, or `1:01:01` from one hour on.
@@ -416,14 +431,18 @@ pub fn length_ms(meeting: &Meeting, now: i64) -> i64 {
     end - meeting.started_at
 }
 
-/// The second line of a meeting: when it started, then its length or how it stands. The year
-/// is said only when it is not this one.
+/// The second line of a meeting: when it started, then its length or how it stands. A live one
+/// says so first, beside its dot. The year is said only when it is not this one.
 pub fn summary_line<Z: TimeZone>(meeting: &Meeting, now: i64, zone: &Z) -> String
 where
     Z::Offset: std::fmt::Display,
 {
     let at = |ms| zone.timestamp_millis_opt(ms).single();
+    let length = || format_elapsed(u64::try_from(length_ms(meeting, now)).unwrap_or(0));
     let mut parts = Vec::with_capacity(3);
+    if meeting.state == MeetingState::Live {
+        parts.push("Live".into());
+    }
     if let Some(start) = at(meeting.started_at) {
         let this_year = at(now).is_some_and(|now| now.year() == start.year());
         let format = if this_year {
@@ -434,16 +453,80 @@ where
         parts.push(start.format(format).to_string());
     }
     match meeting.state {
-        MeetingState::Live => parts.push("Live".into()),
-        MeetingState::Ended => parts.push(clock_label(length_ms(meeting, now))),
+        MeetingState::Live => {}
+        MeetingState::Ended => parts.push(length()),
         MeetingState::Interrupted => {
             if meeting.ended_at.is_some() {
-                parts.push(clock_label(length_ms(meeting, now)));
+                parts.push(length());
             }
             parts.push("Interrupted".into());
         }
     }
     parts.join(" · ")
+}
+
+/// The answer of `meeting.list` and the query it answers: the rows on screen may be those of an
+/// older search while the typed one is out.
+pub struct Listed {
+    /// Trimmed, as sent.
+    pub query: String,
+    pub result: Result<Vec<Meeting>, String>,
+}
+
+impl Listed {
+    pub fn meetings(&self) -> &[Meeting] {
+        self.result.as_deref().unwrap_or_default()
+    }
+
+    pub fn answers(&self, typed: &str) -> bool {
+        self.query == typed.trim()
+    }
+
+    /// The workspace has no meeting: only the answer to no query can say so.
+    pub fn is_empty_workspace(&self, typed: &str) -> bool {
+        self.query.is_empty()
+            && self.answers(typed)
+            && self.result.as_ref().is_ok_and(Vec::is_empty)
+    }
+}
+
+/// The highlighted row once `new` replaces `previous`: a new search highlights its first row, so
+/// that Enter has a target one can see.
+pub fn list_cursor(
+    previous: Option<&Listed>,
+    new: &Listed,
+    cursor: Option<usize>,
+) -> Option<usize> {
+    let count = new.meetings().len();
+    let searched = !new.query.is_empty() && previous.is_none_or(|old| old.query != new.query);
+    if searched {
+        (count > 0).then_some(0)
+    } else {
+        cursor.filter(|at| *at < count)
+    }
+}
+
+/// What Enter does on the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListEnter {
+    Open(Ulid),
+    /// The rows are not those of the typed query (or could not be read): read them now.
+    Search,
+    NewMeeting,
+    Nothing,
+}
+
+pub fn list_enter(listed: Option<&Listed>, typed: &str, cursor: Option<usize>) -> ListEnter {
+    let Some(listed) = listed.filter(|listed| listed.answers(typed) && listed.result.is_ok())
+    else {
+        return ListEnter::Search;
+    };
+    if listed.is_empty_workspace(typed) {
+        return ListEnter::NewMeeting;
+    }
+    cursor
+        .and_then(|at| listed.meetings().get(at))
+        .map_or(ListEnter::Nothing, |meeting| ListEnter::Open(meeting.id))
 }
 
 /// Below this width the notes become a tab beside the transcript.

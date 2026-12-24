@@ -479,19 +479,111 @@ fn a_list_line_says_when_how_long_and_how_it_ended() {
         state: MeetingState::Ended,
     };
     let line = |meeting: &Meeting, now| summary_line(meeting, now, &Utc);
-    assert_eq!(line(&meeting, started), "Wed 23 Dec, 14:05 · 42:10");
+    assert_eq!(line(&meeting, started), "Wed 23 Dec, 14:05 · 42m 10s");
     let next_year = Utc.with_ymd_and_hms(2027, 1, 4, 9, 0, 0).unwrap();
     assert_eq!(
         line(&meeting, next_year.timestamp_millis()),
-        "23 Dec 2026, 14:05 · 42:10"
+        "23 Dec 2026, 14:05 · 42m 10s"
     );
     meeting.state = MeetingState::Interrupted;
     assert_eq!(
         line(&meeting, started),
-        "Wed 23 Dec, 14:05 · 42:10 · Interrupted"
+        "Wed 23 Dec, 14:05 · 42m 10s · Interrupted"
     );
     meeting.ended_at = None;
     assert_eq!(line(&meeting, started), "Wed 23 Dec, 14:05 · Interrupted");
     meeting.state = MeetingState::Live;
-    assert_eq!(line(&meeting, started + 60_000), "Wed 23 Dec, 14:05 · Live");
+    assert_eq!(line(&meeting, started + 60_000), "Live · Wed 23 Dec, 14:05");
+}
+
+fn listed(query: &str, ids: &[u128]) -> Listed {
+    Listed {
+        query: query.into(),
+        result: Ok((ids.iter())
+            .map(|id| Meeting {
+                id: Ulid(*id),
+                project_id: Ulid::nil(),
+                title: "Review".into(),
+                started_at: 0,
+                ended_at: None,
+                state: MeetingState::Ended,
+            })
+            .collect()),
+    }
+}
+
+#[test]
+fn enter_opens_only_the_highlighted_row_of_the_list_that_answers_the_typed_query() {
+    let all = listed("", &[1, 2]);
+    assert_eq!(
+        list_enter(Some(&all), "", Some(1)),
+        ListEnter::Open(Ulid(2))
+    );
+    assert_eq!(list_enter(Some(&all), "", None), ListEnter::Nothing);
+    // Typed, not answered yet: the rows are of another query.
+    assert_eq!(list_enter(Some(&all), "kick", Some(0)), ListEnter::Search);
+    assert_eq!(list_enter(None, "", None), ListEnter::Search);
+    let found = listed("kick", &[2]);
+    assert_eq!(
+        list_enter(Some(&found), "kick ", Some(0)),
+        ListEnter::Open(Ulid(2))
+    );
+    assert_eq!(
+        list_enter(Some(&listed("", &[])), "", None),
+        ListEnter::NewMeeting
+    );
+    assert_eq!(
+        list_enter(Some(&listed("q", &[])), "q", None),
+        ListEnter::Nothing
+    );
+}
+
+#[test]
+fn a_workspace_is_empty_only_by_the_answer_to_no_query() {
+    assert!(listed("", &[]).is_empty_workspace(""));
+    // The search was just cleared: the empty answer is that of the search.
+    assert!(!listed("qqq", &[]).is_empty_workspace(""));
+    assert!(!listed("", &[]).is_empty_workspace("q"));
+    assert!(!listed("", &[1]).is_empty_workspace(""));
+}
+
+#[test]
+fn the_answer_to_a_new_search_highlights_its_first_row() {
+    let all = listed("", &[1, 2, 3]);
+    let found = listed("kick", &[2, 3]);
+    assert_eq!(list_cursor(None, &all, None), None);
+    assert_eq!(list_cursor(Some(&all), &found, Some(2)), Some(0));
+    // The same query read again keeps the row, if it is still there.
+    assert_eq!(list_cursor(Some(&found), &found, Some(1)), Some(1));
+    assert_eq!(list_cursor(Some(&all), &listed("", &[1]), Some(2)), None);
+    assert_eq!(list_cursor(Some(&all), &listed("q", &[]), Some(1)), None);
+}
+
+#[test]
+fn a_failed_older_load_is_not_the_newest() {
+    let mut t = Transcript::default();
+    let first = t.start_load();
+    let second = t.start_load();
+    assert!(!t.load_failed(first));
+    assert!(t.load_failed(second));
+}
+
+#[test]
+fn a_mark_is_drawn_once_for_one_kind_and_second() {
+    let gap = |seq, source, start_ms| Segment {
+        kind: SegmentKind::Gap,
+        source,
+        ..segment(seq, start_ms, "")
+    };
+    let rows = [
+        gap(1, MeetingSource::Client, 0),
+        gap(2, MeetingSource::Client, 400),
+        gap(3, MeetingSource::Me, 500),
+        gap(4, MeetingSource::Me, 5_000),
+        segment(5, 5_100, "a"),
+        segment(6, 5_200, "b"),
+    ];
+    let repeats: Vec<bool> = (0..rows.len()).map(|ix| repeats_mark(&rows, ix)).collect();
+    // The source does not show in the line.
+    assert_eq!(repeats, [false, true, true, false, false, false]);
 }

@@ -837,7 +837,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::DbRefresh
         | Command::DbShowBrowse
         | Command::DbShowExecute => context.db_pane,
-        Command::MeetingOpen | Command::MeetingToggle | Command::MeetingStamp => context.meetings,
+        Command::MeetingOpen | Command::MeetingToggle => context.meetings,
+        // Until the notes column exists there is nothing to type the time into.
+        Command::MeetingStamp => false,
         Command::RenameTab
         | Command::CloseTab
         | Command::Focus(_)

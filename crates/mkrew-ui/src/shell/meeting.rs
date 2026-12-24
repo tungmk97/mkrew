@@ -7,7 +7,7 @@ use mkrew_protocol::{
     MeetingState,
 };
 use mkrew_ui::db_view::{self, Failure};
-use mkrew_ui::meeting_view::{Focus, Notes, Page, Setup, Transcript};
+use mkrew_ui::meeting_view::{self, Focus, Listed, Notes, Page, Setup, Transcript};
 use mkrew_ui::tsp::RowChange;
 
 use crate::*;
@@ -24,11 +24,11 @@ pub(crate) struct MeetingUi {
     pub(crate) search: Input,
     /// Bumped by every search and list read; a timer or answer of an older one does nothing.
     pub(crate) search_serial: u64,
-    /// `meeting.list`; `None` until the first answer.
-    pub(crate) list: Option<Result<Vec<Meeting>, String>>,
+    /// The last answer of `meeting.list`; `None` until the first one.
+    pub(crate) list: Option<Listed>,
     /// The list row the keyboard is on.
     pub(crate) cursor: Option<usize>,
-    pub(crate) list_scroll: ScrollHandle,
+    pub(crate) list_scroll: UniformListScrollHandle,
     #[expect(dead_code, reason = "the New meeting form draws it")]
     pub(crate) setup: Option<Setup>,
     pub(crate) open: Option<OpenMeeting>,
@@ -274,7 +274,7 @@ impl Shell {
                     search_serial: 0,
                     list: None,
                     cursor: None,
-                    list_scroll: ScrollHandle::new(),
+                    list_scroll: UniformListScrollHandle::new(),
                     setup: None,
                     open,
                     restart: false,
@@ -324,19 +324,22 @@ impl Shell {
         };
         ui.search_serial += 1;
         let serial = ui.search_serial;
-        let query = ui.search.as_str().trim();
+        let query = ui.search.as_str().trim().to_owned();
         let call = connection.call::<Vec<Meeting>>(Request::MeetingList(MeetingListParams {
             project_id: ui.project,
-            query: (!query.is_empty()).then(|| query.to_owned()),
+            query: (!query.is_empty()).then(|| query.clone()),
         }));
         cx.spawn_in(window, async move |this, cx| {
-            let listed = call.await.map_err(|error| format!("{error:#}"));
+            let result = call.await.map_err(|error| format!("{error:#}"));
             let _ = Shell::answer(&this, cx, |shell, _, cx| {
                 if let Some(ui) =
                     (shell.meetings.get_mut(&id)).filter(|ui| ui.search_serial == serial)
                 {
-                    let count = listed.as_ref().map_or(0, Vec::len);
-                    ui.cursor = ui.cursor.filter(|at| *at < count);
+                    let listed = Listed { query, result };
+                    ui.cursor = meeting_view::list_cursor(ui.list.as_ref(), &listed, ui.cursor);
+                    if ui.cursor == Some(0) {
+                        ui.list_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+                    }
                     ui.list = Some(listed);
                     shell.notify_meeting_panes(cx);
                 }
@@ -356,7 +359,6 @@ impl Shell {
             return;
         };
         ui.search_serial += 1;
-        ui.cursor = None;
         let serial = ui.search_serial;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(theme::DB_FILTER_DELAY).await;
@@ -399,6 +401,7 @@ impl Shell {
                         if !open.transcript.loaded(serial, detail.segments) {
                             return;
                         }
+                        open.error = None;
                         open.meeting = detail.meeting;
                         open.notes.loaded(detail.notes);
                         open.reset_rows();
@@ -408,7 +411,9 @@ impl Shell {
                         }
                     }
                     Err(Failure { code, message }) => {
-                        open.transcript.load_failed(serial);
+                        if !open.transcript.load_failed(serial) {
+                            return;
+                        }
                         if code == Some(ErrorCode::NotFound) {
                             open.gone = true;
                         } else {
@@ -447,9 +452,8 @@ impl Shell {
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
         };
-        let listed = (ui.list.as_ref())
-            .and_then(|list| list.as_ref().ok())
-            .and_then(|list| list.iter().find(|m| m.id == meeting));
+        let listed =
+            (ui.list.as_ref()).and_then(|list| list.meetings().iter().find(|m| m.id == meeting));
         let known = listed
             .cloned()
             .unwrap_or_else(|| unread(meeting, ui.project));
@@ -458,6 +462,7 @@ impl Shell {
         ui.open = Some(OpenMeeting::new(known));
         self.save_meeting_leaf(pane, Some(meeting), window, cx);
         self.load_meeting(pane, meeting, window, cx);
+        self.keep_meeting_keyboard(pane, window, cx);
         cx.notify();
     }
 
@@ -478,6 +483,7 @@ impl Shell {
         ui.open = None;
         self.save_meeting_leaf(pane, None, window, cx);
         self.load_meeting_list(pane, window, cx);
+        self.keep_meeting_keyboard(pane, window, cx);
         cx.notify();
     }
 
@@ -488,6 +494,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.end_meeting_title(pane, true, window, cx);
         self.send_meeting_notes(pane, cx);
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
@@ -496,7 +503,22 @@ impl Shell {
         ui.field = Focus::None;
         ui.open = None;
         self.save_meeting_leaf(pane, None, window, cx);
+        self.keep_meeting_keyboard(pane, window, cx);
         cx.notify();
+    }
+
+    /// The button that had the keyboard may be gone with its page: the pane takes it back.
+    pub(crate) fn keep_meeting_keyboard(
+        &self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.focused_meeting(window) == Some(pane)
+            && let Some(ui) = self.meetings.get(&pane)
+        {
+            window.focus(&ui.focus, cx);
+        }
     }
 
     fn save_meeting_leaf(
@@ -593,7 +615,9 @@ impl Shell {
             if let Some(open) = ui.open.as_mut().filter(|open| open.meeting.id == meeting) {
                 title.clone_into(&mut open.meeting.title);
             }
-            if let Some(Ok(list)) = &mut ui.list
+            if let Some(Listed {
+                result: Ok(list), ..
+            }) = &mut ui.list
                 && let Some(listed) = list.iter_mut().find(|m| m.id == meeting)
             {
                 title.clone_into(&mut listed.title);
@@ -619,7 +643,7 @@ impl Shell {
         let answer = window.prompt(
             PromptLevel::Critical,
             &format!("Delete the meeting \"{title}\"?"),
-            Some("Its transcript and notes go with it. Daily backups keep them until they rotate out."),
+            Some("Its transcript and notes go with it. Daily backups keep a copy for a while."),
             &task_dialog::DELETE_ANSWERS,
             cx,
         );
@@ -631,13 +655,20 @@ impl Shell {
             let Some(Some(connection)) = connection else {
                 return;
             };
-            let removed = connection
-                .call::<()>(Request::MeetingRemove(MeetingRef { id: meeting }))
-                .await;
+            let removed = db_view::reply_of::<()>(
+                connection
+                    .request(Request::MeetingRemove(MeetingRef { id: meeting }))
+                    .await,
+            );
             let _ = Shell::answer(&this, cx, |shell, window, cx| match removed {
-                Ok(()) => shell.meeting_removed(pane, meeting, window, cx),
-                Err(error) => {
-                    shell.toast_error(format!("Cannot delete the meeting: {error:#}"), cx);
+                // Someone else removed it first.
+                Ok(())
+                | Err(Failure {
+                    code: Some(ErrorCode::NotFound),
+                    ..
+                }) => shell.meeting_removed(pane, meeting, window, cx),
+                Err(Failure { message, .. }) => {
+                    shell.toast_error(format!("Cannot delete the meeting: {message}"), cx);
                 }
             });
         })
@@ -654,7 +685,10 @@ impl Shell {
         let mut lists = Vec::new();
         let mut back = false;
         for (id, ui) in &mut self.meetings {
-            if let Some(Ok(list)) = &mut ui.list {
+            if let Some(Listed {
+                result: Ok(list), ..
+            }) = &mut ui.list
+            {
                 list.retain(|m| m.id != meeting);
                 ui.cursor = ui.cursor.filter(|at| *at < list.len());
             }

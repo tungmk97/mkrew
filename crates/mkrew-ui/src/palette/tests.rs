@@ -130,6 +130,8 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     context.meetings = true;
     assert!(commands(&context).contains(&Command::MeetingOpen));
     assert!(commands(&context).contains(&Command::MeetingToggle));
+    // No notes can be typed yet.
+    assert!(!commands(&context).contains(&Command::MeetingStamp));
     context.meetings = false;
     assert!(!commands(&context).contains(&Command::MeetingOpen));
     assert_eq!(title(Command::MeetingOpen), "Meeting: Open");

@@ -77,6 +77,7 @@ pub(crate) fn empty_state(
         .child(
             div()
                 .max_w(px(theme::EMPTY_STATE_MAX_WIDTH))
+                .text_center()
                 .text_size(font_size::BODY)
                 .text_color(rgb(theme.text_subtle))
                 .child(sentence),
@@ -2137,7 +2138,8 @@ impl Render for Tooltip {
             .py(px(space::XS))
             .text_size(font_size::META)
             .text_color(rgb(theme.text))
-            .child(self.text.clone())
+            // `min_w_0`: a long text wraps inside the box instead of running past it.
+            .child(div().min_w_0().child(self.text.clone()))
             .when(!self.keys.is_empty(), |el| {
                 el.child(kbd(self.keys.to_string(), theme, false))
             })

@@ -1043,6 +1043,7 @@ impl Shell {
                             shell.doc_views.retain(|(id, _), _| known(id));
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
+                            shell.meetings.retain(|_, ui| known(&ui.project));
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);

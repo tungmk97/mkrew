@@ -147,11 +147,19 @@ pub fn empty_field(placeholder: impl IntoElement, focused: bool, theme: &Theme) 
         .w(px(theme::BORDER_WIDTH))
         .h(font_size::BODY)
         .bg(rgb(theme.text));
+    // `min_w_0`: in a narrow field the placeholder ends with the field's ellipsis.
     div()
+        .min_w_0()
         .flex()
         .items_center()
         .when(focused, |row| row.child(caret))
-        .child(div().text_color(rgb(theme.subtle)).child(placeholder))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(rgb(theme.subtle))
+                .child(placeholder),
+        )
         .into_any_element()
 }
 
