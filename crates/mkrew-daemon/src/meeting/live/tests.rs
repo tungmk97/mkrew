@@ -574,6 +574,18 @@ impl Stepped {
         rows
     }
 
+    /// The unfinished words on screen.
+    fn unfinished(&self) -> Vec<String> {
+        let log = self.log.0.lock().unwrap();
+        let last = log.1.iter().rev().find_map(|e| match e {
+            Event::MeetingUpdate(u) => Some(u),
+            _ => None,
+        });
+        last.map_or_else(Vec::new, |u| {
+            u.pending.iter().map(|p| p.text.clone()).collect()
+        })
+    }
+
     /// The first stream is lost with more audio than the backlog holds, and another one opens.
     fn overflow(&mut self, sample: i16) {
         self.hear(100, 0.5);
@@ -743,6 +755,50 @@ async fn late_text_of_a_replaced_stream_keeps_its_own_rows() {
             (SegmentKind::Speech, "Two"),
         ]
     );
+}
+
+#[tokio::test]
+async fn switching_translation_keeps_the_unfinished_words() {
+    const HEL: &str = r#"{"tokens":[{"text":"Hel","speaker":"1"}]}"#;
+    let off = || MeetingSetParams {
+        translate: Some(false),
+        ..Default::default()
+    };
+    let switched = || {
+        let mut meeting = stepped();
+        meeting.hear(100, 0.5);
+        meeting.live.output(1, Output::Open);
+        meeting.reply(1, HEL);
+        meeting.live.set(off());
+        assert_eq!(meeting.unfinished(), ["Hel"]);
+        meeting.hear(200, 0.5);
+        // The new stream has no words yet.
+        meeting.reply(2, r#"{"tokens":[]}"#);
+        assert_eq!(meeting.unfinished(), ["Hel"]);
+        meeting
+    };
+
+    // The old stream follows its words until they are final.
+    let mut meeting = switched();
+    meeting.reply(1, r#"{"tokens":[{"text":"Hello","speaker":"1"}]}"#);
+    assert_eq!(meeting.unfinished(), ["Hello"]);
+    meeting.reply(
+        1,
+        r#"{"tokens":[{"text":"Hello","is_final":true,"start_ms":0,"end_ms":90,"speaker":"1"}]}"#,
+    );
+    assert!(meeting.unfinished().is_empty());
+
+    // The new stream speaks: the old words go, and the old stream does not bring them back.
+    let mut meeting = switched();
+    meeting.reply(2, r#"{"tokens":[{"text":"Two","speaker":"1"}]}"#);
+    assert_eq!(meeting.unfinished(), ["Two"]);
+    meeting.reply(1, HEL);
+    assert_eq!(meeting.unfinished(), ["Two"]);
+
+    // The old stream ends without them.
+    let mut meeting = switched();
+    meeting.live.output(1, Output::Finished);
+    assert!(meeting.unfinished().is_empty());
 }
 
 #[tokio::test]

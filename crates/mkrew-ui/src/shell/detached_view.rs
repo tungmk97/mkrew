@@ -47,6 +47,13 @@ impl DetachedWindow {
                 });
             }),
         ];
+        let mut subscriptions = subscriptions;
+        // As a Space window's, for the Meeting panes of this one.
+        subscriptions.extend(shell.update(cx, |_, cx| {
+            [cx.on_focus_lost(window, |shell, window, cx| {
+                shell.restore_meeting_keyboard(window, cx);
+            })]
+        }));
         let close = weak.clone();
         window.on_window_should_close(cx, move |window, cx| {
             close

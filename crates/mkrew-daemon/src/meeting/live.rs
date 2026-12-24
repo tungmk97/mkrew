@@ -385,8 +385,12 @@ impl<S: Sink> Live<S> {
 
     /// Replaces a source's stream while it works.
     fn switch(&mut self, source: MeetingSource, now: Instant) {
-        self.lane(source).switch(now);
-        self.clear_pending(source);
+        let lane = self.lane(source);
+        // Its unfinished words stay until they are final, or the new stream has words.
+        if !lane.pending.is_empty() {
+            lane.held = lane.held.or(lane.stream.as_ref().map(|(id, ..)| *id));
+        }
+        lane.switch(now);
     }
 
     fn set(&mut self, params: MeetingSetParams) {
@@ -531,6 +535,7 @@ impl<S: Sink> Live<S> {
             }
             Output::Finished => {
                 self.feeds.remove(&id);
+                self.drop_held(source, id);
             }
             // The stream has logged why; the reason can be the provider's own text.
             Output::Lost { audio, .. } => {
@@ -543,11 +548,14 @@ impl<S: Sink> Live<S> {
                     lane.retry_at = Instant::now() + lane.retry_wait;
                     lane.retry_wait = (lane.retry_wait * 2).min(RETRY_MAX);
                     self.clear_pending(source);
-                } else if audio.iter().any(has_sound)
-                    && let (Some(first), Some(last)) = (audio.first(), audio.last())
-                {
-                    // No other stream will get this audio.
-                    self.mark_once(source, first.at_ms, last.at_ms + BLOCK_MS);
+                } else {
+                    self.drop_held(source, id);
+                    if audio.iter().any(has_sound)
+                        && let (Some(first), Some(last)) = (audio.first(), audio.last())
+                    {
+                        // No other stream will get this audio.
+                        self.mark_once(source, first.at_ms, last.at_ms + BLOCK_MS);
+                    }
                 }
             }
             Output::Failed(reason) => {
@@ -571,6 +579,7 @@ impl<S: Sink> Live<S> {
                     }
                     self.clear_pending(source);
                 } else {
+                    self.drop_held(source, id);
                     self.mark_unfinished(&feed);
                 }
             }
@@ -628,8 +637,16 @@ impl<S: Sink> Live<S> {
         for segment in &changed {
             lane.known_ms = lane.known_ms.max(segment.end_ms);
         }
+        let shows = if current {
+            lane.held.is_none() || !pending.is_empty() || !changed.is_empty()
+        } else {
+            lane.held == Some(id)
+        };
+        if shows && current {
+            lane.held = None;
+        }
         let mut pending_changed = false;
-        if current {
+        if shows {
             pending_changed = lane.pending != pending;
             lane.pending = pending;
         }
@@ -641,9 +658,17 @@ impl<S: Sink> Live<S> {
     /// Takes a source's unfinished text off the screen: its stream will not update it.
     fn clear_pending(&mut self, source: MeetingSource) {
         let lane = self.lane(source);
+        lane.held = None;
         if !lane.pending.is_empty() {
             lane.pending.clear();
             self.publish(Vec::new());
+        }
+    }
+
+    /// A replaced stream ended: words it did not finish leave the screen.
+    fn drop_held(&mut self, source: MeetingSource, id: u32) {
+        if self.lane(source).held == Some(id) {
+            self.clear_pending(source);
         }
     }
 

@@ -181,6 +181,8 @@ impl Segmenter {
             last_end = token.end_ms.map_or(start_ms, |ms| self.at(ms));
             let splits = !translated && splits(&token.text, ended, chars);
             let joins = !splits && (runs.last()).is_some_and(|run| run.speaker == token.speaker);
+            // Over the length limit, words after a sentence end keep their row while a
+            // translation is out; if it comes before they are final, they move to a new one.
             let row = row.filter(|_| !splits);
             if splits || (!joins && row.is_none()) {
                 chars = 0;

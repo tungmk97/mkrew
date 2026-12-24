@@ -185,10 +185,39 @@ const LIST_HEADER: f32 = theme::CONTROL_HEIGHT + 2.0 * space::S;
 /// Two lines: the title and when.
 const MEETING_HEADER: f32 = theme::CONTROL_HEIGHT + 2.0 * space::M;
 
+/// The second row of a narrow meeting header, as high whatever it holds.
+fn second_row() -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::L))
+        .h(theme::rems_px(theme::CONTROL_HEIGHT))
+        .mb(px(space::S))
+}
+
 /// Whether the list has rows under its view that it does not follow to.
 fn more_below(rows: &gpui::ListState) -> bool {
     !rows.is_following_tail()
         && rows.max_offset_for_scrollbar().y + rows.scroll_px_offset_for_scrollbar().y > px(1.)
+}
+
+/// The lines over the list are `height` high: its first row keeps that much room above itself,
+/// so that they never cover words for good. `true` when that changed.
+fn make_room(rows: &gpui::ListState, room: &Cell<gpui::Pixels>, height: gpui::Pixels) -> bool {
+    let before = room.replace(height);
+    if before == height {
+        return false;
+    }
+    let top = rows.logical_scroll_top();
+    rows.remeasure_items(0..1);
+    // Scrolled into the first row: the words stay where they are.
+    if !rows.is_following_tail() && top.item_ix == 0 && top.offset_in_item > px(0.) {
+        rows.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: (top.offset_in_item + height - before).max(px(0.)),
+        });
+    }
+    true
 }
 
 /// A centered message that fills what the header leaves.
@@ -346,7 +375,6 @@ impl Shell {
                     true,
                     cx.listener(move |shell, _, window, cx| {
                         shell.load_meeting_list(id, window, cx);
-                        shell.keep_meeting_keyboard(id, window, cx);
                     }),
                 );
             return page.child(failed(theme, "Cannot load the meetings", error, retry));
@@ -413,7 +441,6 @@ impl Shell {
         if let Some(ui) = self.meetings.get_mut(&id) {
             ui.search.clear();
             self.meeting_search_edited(id, window, cx);
-            self.keep_meeting_keyboard(id, window, cx);
             cx.notify();
         }
     }
@@ -493,15 +520,20 @@ impl Shell {
             )
     }
 
-    /// Back to the live meeting a key form was opened from; `false` for another form.
-    fn leave_for_live(
-        &mut self,
-        id: Ulid,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
+    /// Whether leaving the form is taken care of: a key being saved keeps it (its failure is
+    /// said there), and one opened from a live meeting goes back to that meeting.
+    fn leave_form(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         let live = self.live.live().map(|live| live.meeting.id);
-        let back = (self.meetings.get(&id)).and_then(|ui| ui.setup.as_ref()?.returns_to(live));
+        let Some(setup) = (self.meetings.get(&id))
+            .filter(|ui| ui.page == Page::Setup)
+            .and_then(|ui| ui.setup.as_ref())
+        else {
+            return false;
+        };
+        if setup.busy == Some(Work::SaveKey) {
+            return true;
+        }
+        let back = setup.returns_to(live);
         if let Some(meeting) = back {
             self.open_meeting(id, meeting, window, cx);
         }
@@ -522,7 +554,7 @@ impl Shell {
             .on_press(
                 true,
                 cx.listener(move |shell, _, window, cx| {
-                    if !shell.leave_for_live(pane, window, cx) {
+                    if !shell.leave_form(pane, window, cx) {
                         shell.show_meeting_list(pane, window, cx);
                     }
                 }),
@@ -1165,8 +1197,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        // Opened from a live meeting, every way back leads to it.
-        if event.keystroke.key == "escape" && self.leave_for_live(id, window, cx) {
+        if event.keystroke.key == "escape" && self.leave_form(id, window, cx) {
             return true;
         }
         let Some(ui) = self.meetings.get_mut(&id) else {
@@ -1174,10 +1205,8 @@ impl Shell {
         };
         let keystroke = &event.keystroke;
         let in_key = ui.key_focus.is_focused(window);
-        // Also while a first key is saved: Esc must not leave the form under it.
         let closable = (ui.setup.as_ref()).is_some_and(|setup| {
-            let has_key = matches!(&setup.devices, Some(Ok(d)) if d.has_key);
-            setup.key_open && (has_key || setup.busy == Some(Work::SaveKey))
+            setup.key_open && matches!(&setup.devices, Some(Ok(d)) if d.has_key)
         });
         match keystroke.key.as_str() {
             // One step back: the key block first, then the form.
@@ -1245,7 +1274,7 @@ impl Shell {
             Some(live) => {
                 page.child(self.live_header(id, ui, open, live, column, width, theme, window, cx))
             }
-            None => page.child(self.meeting_header(id, ui, open, column, theme, window, cx)),
+            None => page.child(self.meeting_header(id, ui, open, column, width, theme, window, cx)),
         };
         if open.gone {
             return page.child(
@@ -1274,7 +1303,6 @@ impl Shell {
                             open.error = None;
                         }
                         shell.load_meeting(id, meeting, window, cx);
-                        shell.keep_meeting_keyboard(id, window, cx);
                     }),
                 )
         };
@@ -1284,24 +1312,8 @@ impl Shell {
                 None => filling(theme, "Loading…"),
             });
         }
-        // A later read failed: the rows stay.
-        let page = page.children(open.error.as_ref().map(|error| {
-            column
-                .wrap(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S))
-                        .pb(px(space::S))
-                        .child(error_note(error.clone(), theme).flex_1().min_w_0())
-                        .child(retry(cx)),
-                )
-                .flex_none()
-        }));
         let silent = open.transcript.rows().is_empty() && open.transcript.pending().is_empty();
-        if silent && live.is_none() {
-            return page.child(filling(theme, "No words were transcribed."));
-        }
+        let wordless = silent && live.is_none();
         let heads = column
             .wrap(
                 columns(
@@ -1318,18 +1330,42 @@ impl Shell {
             .flex_none()
             .pt(px(space::S));
         // The column names stand before the first word: nothing moves when it comes.
-        let page = page.when(two, |el| el.child(heads));
+        let page = page.when(two && !wordless, |el| el.child(heads));
         let body = if silent {
-            div().flex_1().min_h_0().flex().flex_col().child(filling(
-                theme,
-                "Listening. Words show up here as people speak.",
-            ))
+            let said = if wordless {
+                "No words were transcribed."
+            } else {
+                "Listening. Words show up here as people speak."
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(filling(theme, said))
         } else {
             self.meeting_transcript(id, open, two, column, theme, window, cx)
         };
-        // Over the words, under the column names: nothing moves when a problem comes or goes.
-        let problems = live.map(|live| self.live_problems(id, live, column, width, theme, cx));
-        let problems = problems.filter(|lines| !lines.is_empty()).map(|lines| {
+        // Over the words, under the column names: nothing moves when a line comes or goes.
+        let mut lines = live.map_or_else(Vec::new, |live| {
+            self.live_problems(id, live, column, width, theme, cx)
+        });
+        // A later read failed: the rows stay.
+        if let Some(error) = &open.error {
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .pb(px(space::S))
+                .child(error_note(error.clone(), theme).flex_1().min_w_0())
+                .child(retry(cx));
+            lines.insert(0, column.wrap(row).flex_none());
+        }
+        if lines.is_empty() {
+            make_room(&open.rows, &open.room, px(0.));
+        }
+        let over = (!lines.is_empty()).then(|| {
+            let (rows, room) = (open.rows.clone(), Rc::clone(&open.room));
             div()
                 .absolute()
                 .top_0()
@@ -1339,6 +1375,21 @@ impl Shell {
                 .bg(rgb(theme.surface))
                 .occlude()
                 .children(lines)
+                // Their height is known once laid out.
+                .child(
+                    canvas(
+                        move |bounds, window, _| {
+                            if make_room(&rows, &room, bounds.size.height) {
+                                window.request_animation_frame();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
         });
         page.child(
             div()
@@ -1348,7 +1399,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(body)
-                .children(problems),
+                .children(over),
         )
     }
 
@@ -1359,20 +1410,36 @@ impl Shell {
         ui: &MeetingUi,
         open: &OpenMeeting,
         column: Column,
+        width: f32,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let ready = open.notes.is_ready() && !open.gone;
         let live = open.meeting.state == MeetingState::Live;
+        // A narrow live header has a second row: this one says when there, so that the
+        // column names stay when the meeting ends.
+        let two_rows = LiveHeader::for_width(width).two_rows;
+        // A meeting that came from the list says when at once.
+        let meta = (open.meeting.started_at != 0)
+            .then(|| meeting_view::summary_line(&open.meeting, status::now_ms(), &chrono::Local));
+        let when = meta.map(|meta| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .children(live.then(|| status_dot(theme.status_exited, false)))
+                .child(meta_line(theme, meta.into()))
+        });
+        let (under_title, second) = if two_rows {
+            (None, Some(second_row().children(when)))
+        } else {
+            (when, None)
+        };
         let title = if let Some(input) = &open.title {
             self.meeting_title_field(id, ui, input, theme, window, cx)
                 .into_any_element()
         } else {
-            // A meeting that came from the list says when at once.
-            let meta = (open.meeting.started_at != 0).then(|| {
-                meeting_view::summary_line(&open.meeting, status::now_ms(), &chrono::Local)
-            });
             let name = SharedString::from(open.meeting.title.clone());
             let title = self.meeting_title_line(id, name, ready, theme, cx);
             div()
@@ -1382,14 +1449,7 @@ impl Shell {
                 .flex_col()
                 .items_start()
                 .child(title)
-                .children(meta.map(|meta| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S))
-                        .children(live.then(|| status_dot(theme.status_exited, false)))
-                        .child(meta_line(theme, meta.into()))
-                }))
+                .children(under_title)
                 .into_any_element()
         };
         let delete = (ready && !live).then(|| {
@@ -1404,7 +1464,7 @@ impl Shell {
                     }),
                 )
         });
-        column.header(
+        let top = column.header(
             MEETING_HEADER,
             // Room for a wrapped title field and its ring; one line keeps the height.
             div()
@@ -1414,7 +1474,13 @@ impl Shell {
                 .child(status_dot(theme.status_exited, false).invisible())
                 .child(title)
                 .children(delete),
-        )
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(top)
+            .children(second.map(|row| column.wrap(row)))
     }
 
     /// The title while it is edited.
@@ -1644,11 +1710,7 @@ impl Shell {
         let header = div().flex().flex_col();
         let header = if layout.two_rows {
             header.child(top.child(end)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::L))
-                    .pb(px(space::S))
+                second_row()
                     .children(meters)
                     .child(div().flex_1())
                     .child(switch),
@@ -1727,10 +1789,8 @@ impl Shell {
                                 .focusable_bordered(theme)
                                 .on_press(
                                     true,
-                                    cx.listener(move |shell, _, window, cx| {
+                                    cx.listener(|shell, _, _, cx| {
                                         shell.set_live_meeting(MeetingSetParams::default(), cx);
-                                        // The button goes with the problem.
-                                        shell.keep_meeting_keyboard(id, window, cx);
                                     }),
                                 )
                                 .into_any_element(),
@@ -1822,13 +1882,12 @@ impl Shell {
         }
         let shell = cx.entity().downgrade();
         let row_theme = theme.clone();
+        let room = Rc::clone(&open.room);
         let rows = open.rows.clone();
         let below = more_below(&rows);
         let measured = rows.clone();
         let jump = below.then(|| {
-            let follow = cx.listener(move |shell: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                // The button goes away.
-                shell.keep_meeting_keyboard(id, window, cx);
+            let follow = cx.listener(move |shell: &mut Self, _: &gpui::ClickEvent, _, cx| {
                 let open = (shell.meetings.get(&id)).and_then(|ui| ui.open.as_ref());
                 if let Some(open) = open {
                     open.rows.set_follow_mode(gpui::FollowMode::Tail);
@@ -1846,6 +1905,7 @@ impl Shell {
             } else {
                 // Where the transcript panes have it: at the column's end.
                 let button = scroll_end_button("meeting-scroll-end", theme)
+                    .focus_stop(theme)
                     .tooltip(tooltip(theme, "Scroll to the end", "End"))
                     .on_press(true, follow);
                 at.child(
@@ -1869,11 +1929,16 @@ impl Shell {
             .relative()
             .child(
                 gpui::list(rows.clone(), move |ix, _, cx| {
-                    shell
+                    let row = shell
                         .update(cx, |shell, cx| {
                             shell.meeting_row(id, ix, two, column, &row_theme, cx)
                         })
-                        .unwrap_or_else(|_| div().into_any_element())
+                        .unwrap_or_else(|_| div().into_any_element());
+                    if ix == 0 && room.get() > px(0.) {
+                        div().pt(room.get()).child(row).into_any_element()
+                    } else {
+                        row
+                    }
                 })
                 .size_full(),
             )

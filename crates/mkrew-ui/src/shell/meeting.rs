@@ -2,6 +2,7 @@
 //! (`meeting.list`, `meeting.get`), and what opening, renaming, deleting and closing do.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::PromptLevel;
 use mkrew_core::settings::MeetingSettings;
@@ -12,8 +13,8 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_view::{self, Failure};
 use mkrew_ui::meeting_view::{
-    self, Choices, Focus, Listed, LiveState, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup,
-    Transcript, Work,
+    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup, Transcript,
+    Work,
 };
 use mkrew_ui::tsp::RowChange;
 
@@ -68,6 +69,8 @@ pub(crate) struct OpenMeeting {
     /// One item per row, and one for the text that is not final.
     pub(crate) rows: gpui::ListState,
     /// What the rows' heights were measured with: the columns, the font and its size.
+    /// The height of the lines over the list; its first row keeps that much above itself.
+    pub(crate) room: Rc<Cell<gpui::Pixels>>,
     pub(crate) drawn: Cell<Option<(bool, SharedString, gpui::Pixels)>>,
     pub(crate) rows_drag: scrollbar::Drag,
     pub(crate) title: Option<Input>,
@@ -94,6 +97,7 @@ impl OpenMeeting {
             notes_serial: 0,
             notes_scroll: ScrollHandle::new(),
             rows: new_rows(false),
+            room: Rc::default(),
             drawn: Cell::new(None),
             rows_drag: scrollbar::Drag::default(),
             title: None,
@@ -695,15 +699,34 @@ impl Shell {
         cx.notify();
     }
 
-    /// The button that had the keyboard may be gone with its page: the pane takes it back.
+    /// The control of a Meeting pane that had the keyboard is gone (End, a problem's button, a
+    /// page): its pane takes it back. Nothing else moves the keyboard after a change nobody at
+    /// this window asked for: a field, the palette and a prompt keep it.
+    pub(crate) fn restore_meeting_keyboard(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if window.has_active_prompt() {
+            return;
+        }
+        let Some(target) = window.focus_lost_restore_target(cx) else {
+            return;
+        };
+        let pane = (self.meetings.values())
+            .find(|ui| ui.focus == target || ui.focus.contains(&target, window));
+        if let Some(ui) = pane {
+            window.focus(&ui.focus, cx);
+        }
+    }
+
+    /// What has the keyboard inside the pane may stay on screen after the user turned it to
+    /// another page (the back arrow), or go with End: the pane takes it.
     pub(crate) fn keep_meeting_keyboard(
         &self,
         pane: Ulid,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.focused_meeting(window) == Some(pane)
+        if !window.has_active_prompt()
             && let Some(ui) = self.meetings.get(&pane)
+            && ui.focus.contains_focused(window, cx)
         {
             window.focus(&ui.focus, cx);
         }
@@ -1423,19 +1446,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let before = self.live.live().map(|live| live.meeting.id);
-        // A control of the live header or of a problem line may go with this status.
-        let states = |live: &LiveState| {
-            live.live()
-                .map(|live| (live.sources.iter()).map(|s| s.state).collect::<Vec<_>>())
-        };
-        let shown = states(&self.live);
         let ended = self.live.status(status, Instant::now());
-        if shown != states(&self.live)
-            && let Some(pane) = self.focused_meeting(window)
-            && (self.meetings.get(&pane)).is_some_and(|ui| matches!(ui.page, Page::Meeting(_)))
-        {
-            self.keep_meeting_keyboard(pane, window, cx);
-        }
         if let Some(ended) = ended {
             let mut panes = Vec::new();
             for (pane, ui) in &mut self.meetings {
@@ -1546,12 +1557,11 @@ impl Shell {
         let panes: Vec<Ulid> = self.meetings.keys().copied().collect();
         for pane in panes {
             self.send_meeting_notes(pane, cx);
-        }
-        self.meeting_ending = true;
-        // End goes off and then away: the pane keeps the keyboard.
-        if let Some(pane) = self.focused_meeting(window) {
+            // End goes off and then away. The prompt has just given it the keyboard again, so
+            // the frame on screen is the prompt's and no lost focus is reported for it.
             self.keep_meeting_keyboard(pane, window, cx);
         }
+        self.meeting_ending = true;
         let call = connection.request(Request::MeetingStop);
         cx.spawn_in(window, async move |this, cx| {
             let stopped = db_view::reply_of::<Meeting>(call.await);

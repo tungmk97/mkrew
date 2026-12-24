@@ -107,6 +107,8 @@ pub(super) struct Lane {
     /// not overlap.
     pub(super) marked: Vec<(i64, i64)>,
     pub(super) pending: Vec<PendingText>,
+    /// The replaced stream whose unfinished words are still on screen.
+    pub(super) held: Option<u32>,
     pub(super) level: f32,
 }
 
@@ -139,6 +141,7 @@ impl Lane {
             lost_ms: None,
             marked: Vec::new(),
             pending: Vec::new(),
+            held: None,
             level: 0.0,
         }
     }
