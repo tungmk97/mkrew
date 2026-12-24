@@ -242,8 +242,8 @@ fn said(seq: u32, start_ms: i64, speaker: &str) -> Segment {
     }
 }
 
-fn heads(rows: &[Segment]) -> Vec<bool> {
-    (0..rows.len()).map(|ix| shows_head(rows, ix)).collect()
+fn heads(t: &Transcript) -> Vec<bool> {
+    (0..t.rows().len()).map(|ix| t.row_head(ix)).collect()
 }
 
 #[test]
@@ -252,68 +252,96 @@ fn a_name_line_shows_for_a_new_speaker_after_a_mark_and_in_a_new_minute() {
     me.source = MeetingSource::Me;
     let mut mark = said(4, 4_000, "1");
     mark.kind = SegmentKind::Gap;
-    let rows = [
+    let t = read(vec![
         said(0, 0, "1"),
         said(1, 1_000, "2"),
         me,
         said(3, 3_000, "1"),
         mark,
         said(5, 5_000, "1"),
-    ];
-    assert_eq!(heads(&rows)[..4], [true; 4]);
-    assert!(shows_head(&rows, 5), "after a mark");
+    ]);
+    assert_eq!(heads(&t)[..4], [true; 4]);
+    assert!(t.row_head(5), "after a mark");
 
     // By the clock minute of the row above, not by the time that passed.
-    let rows: Vec<Segment> = [0, 40_000, 59_999, 60_000, 119_999, 120_000, 150_000]
-        .into_iter()
-        .zip(0..)
-        .map(|(at, seq)| said(seq, at, "1"))
-        .collect();
-    assert_eq!(heads(&rows), [true, false, false, true, false, true, false]);
+    let t = read(
+        [0, 40_000, 59_999, 60_000, 119_999, 120_000, 150_000]
+            .into_iter()
+            .zip(0..)
+            .map(|(at, seq)| said(seq, at, "1"))
+            .collect(),
+    );
+    assert_eq!(heads(&t), [true, false, false, true, false, true, false]);
 }
 
 #[test]
 fn an_insert_between_two_rows_of_one_speaker_splits_them() {
     let mut t = read(vec![said(0, 0, "1"), said(1, 2_000, "1")]);
-    assert_eq!(heads(t.rows()), [true, false]);
+    assert_eq!(heads(&t), [true, false]);
     t.apply(update(1, vec![said(2, 1_000, "2")]));
-    assert_eq!(heads(t.rows()), [true, true, true]);
+    assert_eq!(heads(&t), [true, true, true]);
+}
+
+fn open(source: MeetingSource, start_ms: i64, row: Option<u32>) -> PendingText {
+    PendingText {
+        source,
+        speaker: Some("1".into()),
+        text: "…".into(),
+        start_ms,
+        row,
+    }
+}
+
+fn pending(rev: u64, segments: Vec<Segment>, pending: Vec<PendingText>) -> MeetingUpdate {
+    MeetingUpdate {
+        pending,
+        ..update(rev, segments)
+    }
+}
+
+fn starts(t: &Transcript, slot: usize) -> Vec<i64> {
+    t.before(slot).map(|p| p.start_ms).collect()
 }
 
 #[test]
-fn unfinished_text_gets_a_name_line_by_the_same_rule() {
-    let text = |source, speaker: &str| PendingText {
-        source,
-        speaker: Some(speaker.into()),
-        text: "…".into(),
-        start_ms: 0,
-        row: None,
-    };
-    let one = [text(MeetingSource::Client, "1")];
-    assert!(pending_shows_head(&[], &one, 0), "nothing before it");
-    let mut rows = vec![said(0, 0, "1")];
-    assert!(!pending_shows_head(&rows, &one, 0));
-    assert!(pending_shows_head(
-        &rows,
-        &[text(MeetingSource::Client, "2")],
-        0
+fn unfinished_text_stands_where_its_row_will_be() {
+    let (client, me) = (MeetingSource::Client, MeetingSource::Me);
+    let mut t = read(vec![said(0, 1_000, "1"), said(1, 5_000, "1")]);
+    // Said before the second row, and one that runs on: both in the order they started.
+    t.apply(pending(
+        1,
+        Vec::new(),
+        vec![open(client, 7_000, None), open(me, 3_000, None)],
     ));
-    let both = [one[0].clone(), text(MeetingSource::Me, "1")];
-    assert!(pending_shows_head(&rows, &both, 1), "another source");
-    rows.push(said(1, 59_600, "1"));
-    // The last row ends in the next minute: what follows it starts there or later.
-    assert!(pending_shows_head(&rows, &one, 0));
-    let two = [one[0].clone(), one[0].clone()];
-    assert!(
-        !pending_shows_head(&rows, &two, 1),
-        "under the text before it"
+    assert_eq!(starts(&t, 1), [3_000]);
+    assert_eq!(starts(&t, 2), [7_000]);
+    // The row under another one's words names its speaker again.
+    assert!(t.pending_head(1, 0) && t.row_head(1));
+    // The same speaker in the same minute needs no name, a new minute does.
+    assert!(!t.pending_head(2, 0));
+    t.apply(pending(2, Vec::new(), vec![open(client, 60_000, None)]));
+    assert!(t.pending_head(2, 0));
+    // Words that continue a row stand in it, not on their own.
+    t.apply(pending(3, Vec::new(), vec![open(client, 5_500, Some(0))]));
+    assert_eq!(t.continuing(0).map(|p| p.start_ms), Some(5_500));
+    assert!(starts(&t, 1).is_empty() && starts(&t, 2).is_empty());
+    assert!(!t.row_head(1));
+    // A row that is not there: on its own.
+    t.apply(pending(4, Vec::new(), vec![open(client, 9_000, Some(7))]));
+    assert_eq!(starts(&t, 2), [9_000]);
+}
+
+#[test]
+fn the_rows_that_held_or_hold_unfinished_words_are_measured_again() {
+    let client = MeetingSource::Client;
+    let mut t = read(vec![said(0, 1_000, "1"), said(1, 5_000, "1")]);
+    let applied = t.apply(pending(1, Vec::new(), vec![open(client, 1_500, Some(0))]));
+    assert_eq!(applied.changes, [RowChange::Remeasure(0)]);
+    let applied = t.apply(pending(2, Vec::new(), vec![open(client, 3_000, None)]));
+    assert_eq!(
+        applied.changes,
+        [RowChange::Remeasure(0), RowChange::Remeasure(1)]
     );
-    rows.truncate(1);
-    rows.push(Segment {
-        kind: SegmentKind::SpeakersReset,
-        ..said(1, 1_000, "1")
-    });
-    assert!(pending_shows_head(&rows, &one, 0), "after a mark");
 }
 
 #[test]
@@ -833,7 +861,7 @@ fn a_live_meter_rests_without_its_source_and_says_no_sound_only_before_the_first
         now,
     );
     assert_eq!(
-        live.meter(MeetingSource::Client, now),
+        live.meter(MeetingSource::Client),
         (0.0, Some("No sound yet"))
     );
     live.level(
@@ -843,14 +871,14 @@ fn a_live_meter_rests_without_its_source_and_says_no_sound_only_before_the_first
         },
         now,
     );
-    let (level, word) = live.meter(MeetingSource::Client, now);
+    let (level, word) = live.meter(MeetingSource::Client);
     assert!(level > 0.0);
-    assert_eq!(word, Some("Hearing sound"));
-    assert_eq!(live.meter(MeetingSource::Me, now), (0.0, None));
+    assert_eq!(word, None, "the bars say it");
+    assert_eq!(live.meter(MeetingSource::Me), (0.0, None));
     // A pause in the talk: no word comes and goes, and an old level is none.
     let later = now + Duration::from_secs(3);
     assert!(live.drop_stale(later));
-    assert_eq!(live.meter(MeetingSource::Client, later), (0.0, None));
+    assert_eq!(live.meter(MeetingSource::Client), (0.0, None));
 }
 
 #[test]
@@ -882,7 +910,7 @@ fn a_problem_says_what_happened_and_what_can_be_done() {
     assert_eq!(
         said(me, SourceState::Failed, Some("Out of credit."), false),
         Some((
-            "Me: Out of credit.".into(),
+            "Me: Transcription stopped. Out of credit.".into(),
             Fix::Retry { change_key: false }
         ))
     );
@@ -894,7 +922,7 @@ fn a_problem_says_what_happened_and_what_can_be_done() {
             false
         ),
         Some((
-            "Client: Soniox refused the API key.".into(),
+            "Client: Transcription stopped. Soniox refused the API key.".into(),
             Fix::Retry { change_key: true }
         ))
     );
@@ -916,11 +944,10 @@ fn a_failed_read_is_tried_again_after_two_seconds_and_not_more_often() {
 }
 
 #[test]
-fn a_narrow_live_header_takes_two_rows_and_a_wide_one_names_the_sound() {
+fn a_narrow_live_header_takes_two_rows() {
     let at = LiveHeader::for_width;
-    assert!(at(480.0).two_rows && !at(480.0).words);
-    assert!(!at(800.0).two_rows && !at(800.0).words);
-    assert!(!at(1300.0).two_rows && at(1300.0).words);
+    assert!(at(480.0).two_rows);
+    assert!(!at(800.0).two_rows);
 }
 
 #[test]
@@ -949,5 +976,19 @@ fn what_both_sources_say_is_said_once() {
             "Client: Sound device lost. Looking for it…",
             "Me: Transcription stopped."
         ]
+    );
+}
+
+#[test]
+fn a_form_opened_from_a_live_meeting_leads_back_to_it() {
+    let id = Ulid::nil();
+    let mut setup = Setup::new("x".into(), &Choices::default());
+    assert_eq!(setup.returns_to(Some(id)), None);
+    setup.from_live = Some(id);
+    assert_eq!(setup.returns_to(Some(id)), Some(id));
+    assert_eq!(setup.returns_to(None), None, "it ended meanwhile");
+    assert_eq!(
+        setup.refusal(Some("Weekly")).as_deref(),
+        Some("The live meeting uses the new key as soon as you save it.")
     );
 }

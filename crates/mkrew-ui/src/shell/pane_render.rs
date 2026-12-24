@@ -772,15 +772,19 @@ impl Shell {
                     )
                 })
             }))
-            .when(several && !is_focused, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgb(theme.terminal_bg))
-                        .opacity(theme.unfocused_pane_dim),
-                )
-            })
+            // The live meeting is read while another pane has the keyboard: it is not dimmed.
+            .when(
+                several && !is_focused && !self.shows_live_meeting(&key),
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgb(theme.terminal_bg))
+                            .opacity(theme.unfocused_pane_dim),
+                    )
+                },
+            )
             .children(self.pane_drop_overlay(&key, theme, cx))
             .when_some(stripe, |el, stripe| {
                 el.child(

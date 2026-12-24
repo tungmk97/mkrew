@@ -1,6 +1,8 @@
 //! Meeting panes (ADR 0132): the Shell's state per Meeting leaf, the daemon calls that fill it
 //! (`meeting.list`, `meeting.get`), and what opening, renaming, deleting and closing do.
 
+use std::cell::Cell;
+
 use gpui::PromptLevel;
 use mkrew_core::settings::MeetingSettings;
 use mkrew_protocol::{
@@ -10,8 +12,8 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_view::{self, Failure};
 use mkrew_ui::meeting_view::{
-    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup, Transcript,
-    Work,
+    self, Choices, Focus, Listed, LiveState, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup,
+    Transcript, Work,
 };
 use mkrew_ui::tsp::RowChange;
 
@@ -65,6 +67,8 @@ pub(crate) struct OpenMeeting {
     pub(crate) notes_scroll: ScrollHandle,
     /// One item per row, and one for the text that is not final.
     pub(crate) rows: gpui::ListState,
+    /// What the rows' heights were measured with: the columns, the font and its size.
+    pub(crate) drawn: Cell<Option<(bool, SharedString, gpui::Pixels)>>,
     pub(crate) rows_drag: scrollbar::Drag,
     pub(crate) title: Option<Input>,
     #[expect(dead_code, reason = "a narrow pane's notes tab")]
@@ -90,6 +94,7 @@ impl OpenMeeting {
             notes_serial: 0,
             notes_scroll: ScrollHandle::new(),
             rows: new_rows(false),
+            drawn: Cell::new(None),
             rows_drag: scrollbar::Drag::default(),
             title: None,
             notes_tab: false,
@@ -130,12 +135,14 @@ impl OpenMeeting {
 }
 
 fn new_rows(follow: bool) -> gpui::ListState {
-    // Every row is measured: with rows of unknown height the list takes itself to be at the
-    // end while a reader is above it (and follows again under them), and a page of scrolling
-    // jumps too far. Only rows without a height are laid out for it.
-    // ponytail: a new width lays out every row once; a height per row if hours of talk show it.
-    let rows = gpui::ListState::new(1, gpui::ListAlignment::Top, px(theme::TSP_LIST_OVERDRAW))
-        .measure_all();
+    // Rows that were never drawn count as no height, and gpui lays out only the overdraw beyond
+    // the view. With more overdraw than a view is high, a page of scrolling stays among rows
+    // that have their height.
+    let rows = gpui::ListState::new(
+        1,
+        gpui::ListAlignment::Top,
+        px(theme::MEETING_LIST_OVERDRAW),
+    );
     if follow {
         rows.set_follow_mode(gpui::FollowMode::Tail);
     }
@@ -146,6 +153,16 @@ impl Shell {
     /// Meetings need this computer's sound: Windows, and not a remote machine's window.
     pub(crate) fn meetings_available(&self) -> bool {
         cfg!(windows) && !self.target.is_machine()
+    }
+
+    /// Whether pane `key` draws the transcript of the live meeting.
+    pub(crate) fn shows_live_meeting(&self, key: &PaneKey) -> bool {
+        let PaneKey::Meeting(id) = key else {
+            return false;
+        };
+        (self.meetings.get(id))
+            .and_then(|ui| ui.open.as_ref())
+            .is_some_and(|open| self.live.is_live(open.meeting.id))
     }
 
     /// The Meeting pane that has the focus of `window`.
@@ -1218,6 +1235,15 @@ impl Shell {
                         shell.load_meeting_devices(pane, window, cx);
                         if then_test {
                             shell.test_meeting_key(pane, window, cx);
+                        } else {
+                            // The live meeting has the key now.
+                            let live = shell.live.live().map(|live| live.meeting.id);
+                            let back = shell
+                                .meeting_form(pane)
+                                .and_then(|(setup, _)| setup.returns_to(live));
+                            if let Some(meeting) = back {
+                                shell.open_meeting(pane, meeting, window, cx);
+                            }
                         }
                     }
                     Err(error) => setup.tested = Some(Err(error)),
@@ -1397,7 +1423,19 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let before = self.live.live().map(|live| live.meeting.id);
+        // A control of the live header or of a problem line may go with this status.
+        let states = |live: &LiveState| {
+            live.live()
+                .map(|live| (live.sources.iter()).map(|s| s.state).collect::<Vec<_>>())
+        };
+        let shown = states(&self.live);
         let ended = self.live.status(status, Instant::now());
+        if shown != states(&self.live)
+            && let Some(pane) = self.focused_meeting(window)
+            && (self.meetings.get(&pane)).is_some_and(|ui| matches!(ui.page, Page::Meeting(_)))
+        {
+            self.keep_meeting_keyboard(pane, window, cx);
+        }
         if let Some(ended) = ended {
             let mut panes = Vec::new();
             for (pane, ui) in &mut self.meetings {
@@ -1479,9 +1517,9 @@ impl Shell {
             return;
         }
         let answer = window.prompt(
-            PromptLevel::Warning,
+            PromptLevel::Critical,
             "End the meeting?",
-            Some("It cannot be resumed."),
+            Some("It cannot be resumed. The transcript is kept."),
             &["End meeting", "Cancel"],
             cx,
         );
@@ -1510,12 +1548,20 @@ impl Shell {
             self.send_meeting_notes(pane, cx);
         }
         self.meeting_ending = true;
+        // End goes off and then away: the pane keeps the keyboard.
+        if let Some(pane) = self.focused_meeting(window) {
+            self.keep_meeting_keyboard(pane, window, cx);
+        }
         let call = connection.request(Request::MeetingStop);
         cx.spawn_in(window, async move |this, cx| {
             let stopped = db_view::reply_of::<Meeting>(call.await);
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 shell.meeting_ending = false;
-                if let Err(Failure { message, .. }) = stopped {
+                // Someone else ended it first: that is what was asked. The daemon's status
+                // comes before its refusal.
+                if let Err(Failure { message, .. }) = stopped
+                    && (shell.live.is_live(meeting) || !message.contains("No meeting is live"))
+                {
                     shell.toast_error(format!("Cannot end the meeting: {message}"), cx);
                 }
                 // An error does not say whether the meeting ended.
@@ -1579,10 +1625,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let live = self.live.live().map(|live| live.meeting.id);
         self.show_meeting_setup(pane, window, cx);
         if let Some(ui) = self.meetings.get_mut(&pane)
             && let Some(setup) = &mut ui.setup
         {
+            setup.from_live = live;
             setup.key_open = true;
             window.focus(&ui.key_focus, cx);
             cx.notify();

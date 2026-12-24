@@ -2008,6 +2008,11 @@ pub(crate) fn orbit_mark(now: i64, color: u32) -> gpui::Div {
         )
 }
 
+/// Digits of one width (Geist's `tnum`): a running time does not move as it counts.
+pub(crate) fn tabular_digits() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 /// A round status dot: filled in `color`, or `hollow` (a ring: idle, stopped). Always still: a
 /// looping animation renders the whole window for as long as it is on screen (ADR 0086).
 pub(crate) fn status_dot(color: u32, hollow: bool) -> gpui::Div {

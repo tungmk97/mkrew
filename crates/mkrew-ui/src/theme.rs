@@ -97,12 +97,11 @@ pub const MEETING_WIDE_MIN: f32 = 900.0;
 /// Widest a transcript of two columns is drawn; wider panes center it. One column reads at
 /// `CHAT_COLUMN_WIDTH`, as the meeting list does.
 pub const MEETING_TRANSCRIPT_WIDTH: f32 = 1120.0;
-/// The live header puts its meters and switch beside the title from this pane width on, and
-/// words beside the meters from the next.
+/// The live header puts its meters, with their words, and its switch beside the title from this
+/// pane width on.
 pub const MEETING_ONE_ROW_MIN: f32 = 720.0;
-pub const MEETING_METER_WORDS_MIN: f32 = 1000.0;
-/// The room of a word beside a live meter ("Hearing sound"), at the default 13 px body.
-pub const MEETING_METER_WORD_WIDTH: f32 = 84.0;
+/// Rows laid out beyond the live transcript's view: more than any view is high.
+pub const MEETING_LIST_OVERDRAW: f32 = 2_400.0;
 /// The device menus of the New meeting form: device names are long.
 pub const MEETING_MENU_WIDTH: f32 = 480.0;
 /// The setup form asks for levels again this long after the last answer (the daemon's probe

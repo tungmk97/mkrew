@@ -53,6 +53,57 @@ impl Transcript {
         &self.pending
     }
 
+    /// Where unfinished text on its own stands: before the first row that started later. A
+    /// final row of the same start gets a higher `seq`, so it lands there too.
+    fn slot(&self, text: &PendingText) -> usize {
+        let before = self.rows.iter().rposition(|s| s.start_ms <= text.start_ms);
+        before.map_or(0, |at| at + 1)
+    }
+
+    /// The row `text` continues, when it is there.
+    fn row_of(&self, text: &PendingText) -> Option<usize> {
+        let seq = text.row?;
+        self.rows.iter().rposition(|s| s.seq == seq)
+    }
+
+    /// The unfinished words that follow the text of row `seq`.
+    pub fn continuing(&self, seq: u32) -> Option<&PendingText> {
+        self.pending.iter().find(|p| p.row == Some(seq))
+    }
+
+    /// The unfinished texts drawn on their own above row `slot`, by start; `slot` is one past
+    /// the last row for those under all rows.
+    pub fn before(&self, slot: usize) -> impl Iterator<Item = &PendingText> {
+        let mut texts: Vec<&PendingText> = (self.pending.iter())
+            .filter(|p| self.row_of(p).is_none() && self.slot(p) == slot)
+            .collect();
+        texts.sort_by_key(|p| p.start_ms);
+        texts.into_iter()
+    }
+
+    /// Whether row `ix` shows the speaker and time line.
+    pub fn row_head(&self, ix: usize) -> bool {
+        let above = (self.before(ix).last().map(Said::from))
+            .or_else(|| Some(Said::from(&self.rows[ix.checked_sub(1)?])));
+        shows_head(above, Said::from(&self.rows[ix]))
+    }
+
+    /// [`Self::row_head`] for the `n`th text of [`Self::before`]`(slot)`.
+    pub fn pending_head(&self, slot: usize, n: usize) -> bool {
+        let mut texts = self.before(slot);
+        let above = match n.checked_sub(1) {
+            Some(n) => texts.nth(n).map(Said::from),
+            None => slot.checked_sub(1).map(|at| Said::from(&self.rows[at])),
+        };
+        let text = self.before(slot).nth(n);
+        text.is_some_and(|text| shows_head(above, Said::from(text)))
+    }
+
+    /// The items of the list that draw unfinished words.
+    fn pending_items(&self) -> impl Iterator<Item = usize> {
+        (self.pending.iter()).map(|p| self.row_of(p).unwrap_or_else(|| self.slot(p)))
+    }
+
     pub fn has_translation(&self) -> bool {
         self.rows.iter().any(|s| s.translation.is_some())
     }
@@ -99,7 +150,7 @@ impl Transcript {
         // Quiet only while a load that started after the gap is out.
         let gap = (self.missing).is_some_and(|at| at == self.load || self.since_load.is_none());
         self.rev = Some(update.rev);
-        self.pending = update.pending;
+        let before = std::mem::replace(&mut self.pending, update.pending);
         if let Some(waiting) = &mut self.since_load {
             // Rows from before a gap may be older than what the next answer holds.
             if jumped {
@@ -108,6 +159,7 @@ impl Transcript {
             waiting.extend(update.segments.iter().cloned());
         }
         let mut changes = Vec::with_capacity(update.segments.len());
+        let new_rows = !update.segments.is_empty();
         for segment in update.segments {
             let change = self.put(segment);
             let next = match &change {
@@ -119,6 +171,16 @@ impl Transcript {
             if next < self.rows.len() {
                 changes.push(RowChange::Remeasure(next));
             }
+        }
+        if new_rows || before != self.pending {
+            // Where the words were and where they are now, both by the rows as they are.
+            let now = std::mem::replace(&mut self.pending, before);
+            let mut items: Vec<usize> = self.pending_items().collect();
+            self.pending = now;
+            items.extend(self.pending_items());
+            items.sort_unstable();
+            items.dedup();
+            changes.extend(items.into_iter().map(RowChange::Remeasure));
         }
         Applied { changes, gap }
     }
@@ -154,33 +216,46 @@ fn minute(ms: i64) -> i64 {
     ms / 60_000
 }
 
-/// Whether row `ix` shows the speaker and time line: the time shown is to the minute, so a
-/// speaker who goes on gets a new one when the minute changes. Depends on the row above only.
-pub fn shows_head(rows: &[Segment], ix: usize) -> bool {
-    let Some(above) = ix.checked_sub(1).map(|at| &rows[at]) else {
-        return true;
-    };
-    let row = &rows[ix];
-    above.kind != SegmentKind::Speech
-        || above.source != row.source
-        || above.speaker != row.speaker
-        || minute(above.start_ms) != minute(row.start_ms)
+/// What a name line depends on: a row, or unfinished text.
+#[derive(Debug, Clone, Copy)]
+pub struct Said<'a> {
+    speech: bool,
+    source: MeetingSource,
+    speaker: Option<&'a str>,
+    start_ms: i64,
 }
 
-/// [`shows_head`] for the unfinished text `pending[ix]`, drawn after `rows`.
-pub fn pending_shows_head(rows: &[Segment], pending: &[PendingText], ix: usize) -> bool {
-    let text = &pending[ix];
-    if let Some(before) = ix.checked_sub(1).map(|at| &pending[at]) {
-        return before.source != text.source || before.speaker != text.speaker;
+impl<'a> From<&'a Segment> for Said<'a> {
+    fn from(s: &'a Segment) -> Self {
+        Said {
+            speech: s.kind == SegmentKind::Speech,
+            source: s.source,
+            speaker: s.speaker.as_deref(),
+            start_ms: s.start_ms,
+        }
     }
-    let Some(last) = rows.last() else {
-        return true;
-    };
-    // Unfinished text has no time; it starts where the last row ends, or later.
-    last.kind != SegmentKind::Speech
-        || last.source != text.source
-        || last.speaker != text.speaker
-        || minute(last.start_ms) != minute(last.end_ms)
+}
+
+impl<'a> From<&'a PendingText> for Said<'a> {
+    fn from(p: &'a PendingText) -> Self {
+        Said {
+            speech: true,
+            source: p.source,
+            speaker: p.speaker.as_deref(),
+            start_ms: p.start_ms,
+        }
+    }
+}
+
+/// Whether `this`, under `above`, shows the speaker and time line: the time shown is to the
+/// minute, so a speaker who goes on gets a new one when the minute changes.
+fn shows_head(above: Option<Said<'_>>, this: Said<'_>) -> bool {
+    above.is_none_or(|above| {
+        !above.speech
+            || above.source != this.source
+            || above.speaker != this.speaker
+            || minute(above.start_ms) != minute(this.start_ms)
+    })
 }
 
 /// A probe's sound counts this long, so that the word beside a meter does not flicker; a level
@@ -296,9 +371,9 @@ impl LiveState {
     }
 
     /// The meter of `source` in the live header: its level and the word beside it. A source
-    /// without a device or with sending stopped rests. "No sound yet" is said only until the
-    /// first sound, so that a pause in the talk makes no word come and go.
-    pub fn meter(&self, source: MeetingSource, now: Instant) -> (f32, Option<&'static str>) {
+    /// without a device or with sending stopped rests. The bars say that there is sound; only
+    /// "No sound yet" is said, until the first one.
+    pub fn meter(&self, source: MeetingSource) -> (f32, Option<&'static str>) {
         let paused = (self.live.iter().flat_map(|live| &live.sources)).any(|s| {
             s.source == source && matches!(s.state, SourceState::DeviceLost | SourceState::Failed)
         });
@@ -310,11 +385,7 @@ impl LiveState {
             MeetingSource::Client => (levels.client, self.ever[0]),
             MeetingSource::Me => (levels.me, self.ever[1]),
         };
-        let word = if self.sounding(source, now) {
-            Some("Hearing sound")
-        } else {
-            (!ever).then_some("No sound yet")
-        };
+        let word = (!ever).then_some("No sound yet");
         (voice::meter(rms), word)
     }
 
@@ -362,10 +433,14 @@ pub fn problem(status: &SourceStatus, named: bool) -> Option<Problem> {
             if named { Fix::PickDevice } else { Fix::Wait },
         ),
         SourceState::Failed => {
-            let said = status.error.as_deref().unwrap_or("Transcription stopped.");
+            let error = status.error.as_deref().unwrap_or_default();
             // ponytail: the daemon sends words, not a kind; every refusal of a key names it.
-            let change_key = said.to_ascii_lowercase().contains("api key");
-            (said, Fix::Retry { change_key })
+            let change_key = error.to_ascii_lowercase().contains("api key");
+            let said = format!("{who}: Transcription stopped. {error}");
+            return Some(Problem {
+                text: said.trim_end().to_owned(),
+                fix: Fix::Retry { change_key },
+            });
         }
     };
     Some(Problem {
@@ -399,17 +474,14 @@ pub fn problems(
 /// How the live header lays itself out in a pane this wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveHeader {
-    /// The meters and the switch get a row of their own.
+    /// The meters and the switch get a row of their own; no room for words beside the meters.
     pub two_rows: bool,
-    /// Room for words beside the meters.
-    pub words: bool,
 }
 
 impl LiveHeader {
     pub fn for_width(pane_width: f32) -> Self {
         Self {
             two_rows: pane_width < crate::theme::MEETING_ONE_ROW_MIN,
-            words: pane_width >= crate::theme::MEETING_METER_WORDS_MIN,
         }
     }
 }
@@ -509,6 +581,8 @@ pub struct Setup {
     pub probe_error: Option<String>,
     /// Why the last start failed.
     pub error: Option<String>,
+    /// The live meeting whose refused key this form replaces: it goes back there.
+    pub from_live: Option<Ulid>,
 }
 
 impl Setup {
@@ -524,6 +598,7 @@ impl Setup {
             busy: None,
             probe_error: None,
             error: None,
+            from_live: None,
         }
     }
 
@@ -536,6 +611,11 @@ impl Setup {
         self.key_open |= devices.as_ref().is_ok_and(|d| !d.has_key);
         self.devices = Some(devices);
         read && before != owned(self.probed())
+    }
+
+    /// The meeting to go back to: the one the form was opened from, while it is `live`.
+    pub fn returns_to(&self, live: Option<Ulid>) -> Option<Ulid> {
+        self.from_live.filter(|from| live == Some(*from))
     }
 
     /// Whether "Replace API key" is drawn: beside Start, where no reason has to stand.
@@ -631,6 +711,9 @@ impl Setup {
     /// Why Start does not work now; `live` is the title of the live meeting.
     pub fn refusal(&self, live: Option<&str>) -> Option<String> {
         if let Some(live) = live {
+            if self.from_live.is_some() {
+                return Some("The live meeting uses the new key as soon as you save it.".into());
+            }
             return Some(format!("\"{live}\" is live. End it first."));
         }
         if self.title.as_str().trim().is_empty() {

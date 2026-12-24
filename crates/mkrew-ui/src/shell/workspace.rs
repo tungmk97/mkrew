@@ -276,6 +276,10 @@ impl Shell {
     /// (the next listing loads it again): only an answer may decide which saved tabs are gone.
     pub(crate) fn tabs_load_failed(&mut self, project_id: Ulid) {
         self.loading_tabs.remove(&project_id);
+        // A click on the meeting chip does not wait for a later load.
+        if self.meeting_reveal == Some(project_id) {
+            self.meeting_reveal = None;
+        }
         self.early_tab_events.retain(
             |event| !matches!(event, Event::TabUpdated(tab) if tab.project_id == project_id),
         );

@@ -543,6 +543,7 @@ impl Shell {
                 .rounded(px(radius::PILL))
                 .bg(rgb(theme.well))
                 .text_size(font_size::META)
+                .font_features(tabular_digits())
                 .text_color(rgb(theme.text))
                 .pressable_on(Look::Chip, theme.well, theme)
                 .tooltip(tooltip(
