@@ -649,7 +649,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `db.pane` | `pane` | the saved `DbPaneState` (the default when none) |
 | `db.pane_save` | `pane`, `connection`, `state` | `null` |
 | `db.close` | `pane`, `forget?` | `null` - closes the pane's engine; `forget` also deletes its saved state |
-| `meeting.list` | `project_id`, `query?` | `Meeting[]`, newest first; `query` is looked for in the title, notes, transcript and translation, ignoring case (ADR 0132) |
+| `meeting.list` | `project_id`, `query?` | `Meeting[]`, newest first; `query` is looked for in the title, notes, transcript and translation, ignoring case; runs beside the read loop (ADR 0132) |
 | `meeting.get` | `id` | `MeetingDetail {meeting, notes, segments}`; for the live meeting it holds every row that an event has shown, and it is `invalid_state` when those rows cannot be saved |
 | `meeting.status` | - | `MeetingStatus {live?}` |
 | `meeting.devices` | - | `{available, outputs, inputs, has_key}`; `available` is false outside Windows; runs beside the read loop |
@@ -1826,7 +1826,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
 | Meeting | Open / Start or end / Keywords (§20O) | command palette only ("Meeting: …") |
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
-| Meeting pane, list | Move / open (Enter with no row: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
+| Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
 | Terminal | Copy / paste | Ctrl+Shift+C (or Ctrl+C while text is selected) / Ctrl+V or Ctrl+Shift+V |
 | Terminal / Editor / Docs | Find in scrollback / in the opened file / filter the Docs list | Ctrl+Shift+F |
@@ -2103,7 +2103,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - Docs preview (ADR 0021, 0117, 0119): body 15 px, line height 1.65, headings 32/22/17/15/15/15 px with no rule (h2 `space::XXL` above, h3 `space::XL`, h4 `space::L`), code 13 px at 1.6, block gap 16, a centered column of at most 720 px (ADR 0083); paragraph and list text `text_muted` in dark themes and `text` in light, bold `text`, headings and bullets `accent`. A drawn Mermaid diagram shows "Expand" at
   its bottom-right on hover: a dialog of 90% of the window shows it as wide as fits, up to 2x
   its natural size (a tall one scrolls); Esc or Close closes it.
-- Meeting pane (ADR 0132): the tokens above. The notes are a third column from `MEETING_WIDE_MIN` (900) pane width, `MEETING_NOTES_MIN_WIDTH` to `MEETING_NOTES_MAX_WIDTH` (300 to 440) wide, else a `Transcript | Notes` tab; a two-column transcript is at most `MEETING_TRANSCRIPT_WIDTH` (1120) wide and centered; the live header is one row from `MEETING_ONE_ROW_MIN` (860); below `MEETING_COMPACT_WIDTH` (480) Keywords and the list's New meeting are icons and the translate switch has no word. The Keywords dialog is `KEYWORDS_DIALOG_WIDTH` by `KEYWORDS_DIALOG_HEIGHT` (640 by 600), the device menu `MEETING_MENU_WIDTH` (480). Waits: notes are saved `MEETING_NOTES_DELAY` (500 ms) after typing stops, a close waits `MEETING_CLOSE_WAIT` (2 s) for unsaved notes or keywords, a form renews its probe every `MEETING_PROBE_RENEW` (5 s). `MEETING_LIST_OVERDRAW` (2400) rows' height is laid out beyond the view.
+- Meeting pane (ADR 0132): the tokens above. The notes are a third column from `MEETING_WIDE_MIN` (900) pane width, `MEETING_NOTES_MIN_WIDTH` to `MEETING_NOTES_MAX_WIDTH` (300 to 440) wide, else a `Transcript | Notes` tab; a two-column transcript is at most `MEETING_TRANSCRIPT_WIDTH` (1120) wide and centered; the live header is one row from `MEETING_ONE_ROW_MIN` (860); below `MEETING_COMPACT_WIDTH` (480) Keywords and the list's New meeting are icons, and below `MEETING_SWITCH_WORD_MIN` (400) the translate switch has no word; search matches are marked with `terminal_match_bg`. The Keywords dialog is `KEYWORDS_DIALOG_WIDTH` by `KEYWORDS_DIALOG_HEIGHT` (640 by 600), the device menu `MEETING_MENU_WIDTH` (480). Waits: notes are saved `MEETING_NOTES_DELAY` (500 ms) after typing stops, a close waits `MEETING_CLOSE_WAIT` (2 s) for unsaved notes or keywords, a form renews its probe every `MEETING_PROBE_RENEW` (5 s), and an end without an answer is stuck after `MEETING_END_WAIT` (14 s). `MEETING_LIST_OVERDRAW` (2400 px) of rows is laid out beyond the view.
 - Database pane (ADR 0123): colors, spacing and radius from the tokens above; a grid row is `DB_ROW_HEIGHT` (26 px), the row-number gutter `DB_GUTTER_WIDTH`, a cell pads `DB_CELL_PAD`, a column is `DB_COLUMN_MIN_CHARS` to `DB_COLUMN_MAX_CHARS` characters wide; the table picker is `DB_PICKER_WIDTH`, "Filter in any column" `DB_SEARCH_WIDTH`, "Go to row" `DB_GOTO_WIDTH`, the pane's password field `DB_PASSWORD_WIDTH`, the dialog's port field `DB_PORT_WIDTH`, the SQL editor at least `DB_EDITOR_MIN_HEIGHT` and the log strip at most `DB_LOG_MAX_HEIGHT` tall; a filter waits `DB_FILTER_DELAY` (200 ms) and the pane state saves after `DB_SAVE_DELAY` (1 s).
   Every grid cell, text and number, is drawn in the mono font at body size; cells are a selection surface with no hover color (mkrew-ui-design rule 11).
   The dark `syntax_keyword` is `0xB69CF8` (SQL keywords, and the Files editor).
@@ -3437,6 +3437,8 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
    One meeting is live at a time, and a start or a stop refuses every other start, stop and change until it is done.
    Ending waits at most 12 s for the last text.
    Closing the UI does not end a meeting.
+   `project.archive` of the live meeting's workspace is refused ("End the meeting first."), and no meeting starts for a removed workspace.
+   A new version installed by hand while a meeting goes on cuts it as a daemon stop does; its saved text stays.
    A daemon stop or crash leaves it `interrupted`, ending at its last saved row; recording never starts again by itself.
 5. **Keywords.**
    They belong to the workspace: a description and terms, each with an optional Vietnamese term; at most 8,000 characters as sent.
@@ -3450,29 +3452,39 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
    A Meeting pane is offered on Windows, outside machine windows: the `+` row, its `▾` menu and the palette.
    It shows one of three pages; the tab's title is the meeting's title, else "Meeting".
    - **List:** the workspace's meetings, newest first (the live one says "Live"), with a search over title, transcript, translation and notes, Keywords and New meeting.
+     With no search and no row picked, Enter opens the New meeting form.
+     A meeting opened from a search shows its first matching row, with the matches of text and translation marked until Esc.
      Delete shows on hover and focus of an ended meeting and asks first.
    - **New meeting:** title ("Meeting 15:34", selected), client sound and microphone with a loudness meter each, the translate switch and Start; the reason stands beside a disabled Start.
-     The API key block shows while there is no key, or after "Replace API key".
+     The API key block shows while there is no key, or after "Replace API key"; "Get a key" opens https://console.soniox.com, and without a key the caret starts in the key field.
+     A saved key is tested at once, and Start is refused while the last test found the key refused (a network failure does not count).
    - **A meeting:** English left and Vietnamese right, one row per segment; the Vietnamese column is hidden while translation is off and no row has a translation.
      A name and time line shows when the speaker changes, after a mark and at a new minute; "Me" rows are muted; unfinished words are subtle, where the final row will be.
      Live: a header with the running time, both meters, the translate switch, Keywords and End, and one line for each problem of a source with its action.
      End asks first.
+     While Mkrew has no daemon, the time is faded and End and the translate switch are off.
+     "Change key" on a refused key shows the key field alone ("Change API key") with "Back to the meeting".
      The page follows new text; scrolling up stops that and shows "Back to live".
      Finished: the date and length, title editing by a click, Delete.
-   Notes are one plain text field per meeting beside the transcript, saved after typing stops, when the pane closes or shows something else, and on End; `Ctrl+;` writes the meeting time (`[12:20] `).
+   Notes are one plain text field per meeting beside the transcript, saved after typing stops, when the pane closes or shows something else, and on End; `Ctrl+;` writes the time of a live meeting (`[12:20] `).
+   After a reconnect the notes that were being typed get the keyboard back before any other pane; keys of a detached window meanwhile are dropped.
    Text that the daemon has not confirmed outlives the pane and is sent again after a reconnect.
-   A click or double click in a transcript cell selects text there; while English words are selected, the header's Keywords button is "Add keyword".
+   A click or double click in a transcript cell selects text there; while English words are selected, the header's Keywords button is "Add keyword" and takes them widened to whole words.
 9. **Keywords dialog.**
    Opens from the pane's headers and the palette: the description and a table of English and Vietnamese terms; pasted lines `term = meaning` add rows; Alt+Delete removes a row.
    During a live meeting of the workspace, "Save and apply now" (Ctrl+Enter) also gives the meeting the new keywords.
 10. **Leaving Mkrew.**
-    Quit (tray, palette), closing the last window when that ends the app, and an update ask in one order: an unsaved prompt draft, unsaved keywords, unsaved files, notes that did not reach the daemon, and last the live meeting.
-    Cancel at any question stops the whole way out and takes back the earlier choices to leave without notes or to keep recording; files already saved or dropped stay so.
-    Live meeting: "Keep recording" (the default; Mkrew closes, the daemon goes on, and the title bar shows the meeting at the next start), "End meeting" or Cancel.
-    "End meeting" shows "Ending the meeting…" with "Stay open" and closes Mkrew only once `meeting.status` says that nothing is live; a failed end keeps Mkrew open and says why.
+    Quit (tray, palette) and closing the last window when that ends the app ask in one order: an unsaved prompt draft, unsaved keywords, unsaved files, notes that did not reach the daemon, and last the live meeting.
+    An update asks the first four.
+    Cancel at any question stops the whole way out and takes back the earlier choices to leave without notes or to keep transcribing; files already saved or dropped stay so.
+    Live meeting: "Keep transcribing" (the default; Mkrew closes, the daemon goes on, and the title bar shows the meeting at the next start), "End meeting" or Cancel.
+    "End meeting" shows "Ending the meeting…" with "Stay open" and closes Mkrew only once the meeting is saved; a failed end keeps Mkrew open and says why.
     "Stay open" keeps Mkrew; the meeting still ends.
+    Without an answer to `meeting.stop` for 14 s the dialog asks "Keep waiting" (the default) or "Close anyway", a later Quit asks the same, and the header's End can be pressed again.
     Hiding the window to the tray asks nothing.
-    An update is refused while a meeting is live ("End the meeting before the update"), checked again before the installer starts.
+    An update is refused while a meeting is live ("End the meeting before the update."), checked again before the installer starts.
+    Removing a workspace with a live meeting is refused.
+    While the daemon is away, the title bar chip says "Not connected"; a meeting that comes back `interrupted` is said in a toast.
     A Windows log-off or shutdown cannot ask; it ends the daemon too, so the next start marks the meeting `interrupted`.
 11. **Not done.**
    Summaries and questions about a meeting, names for speakers, a floating window, audio recording, macOS and Linux, echo cancellation.

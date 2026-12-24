@@ -38,7 +38,7 @@ The automated tests use a fake audio device and a fake provider; nothing ran aga
 Real use (brief of the pane):
 
 - [ ] **Telex:** type Vietnamese in the notes, the title, the search and the keywords, across fields, with Unikey or the Windows Telex input.
-- [ ] **Quit during a meeting:** Quit from the tray and from the palette, then ✕ with `close_to_tray` off: each asks; try Keep recording, End meeting and Cancel; after Keep recording the next start shows the meeting in the title bar.
+- [ ] **Quit during a meeting:** Quit from the tray and from the palette, then ✕ with `close_to_tray` off: each asks; try Keep transcribing, End meeting and Cancel; after Keep transcribing the next start shows the meeting in the title bar.
 - [ ] **Reading back:** in a live meeting scroll up with Page Up and with the wheel, resize the window, wait 5 minutes: the row on top stays, and "Back to live" returns.
 
 Not seen on a screen (each is covered by code or model tests only, or by nothing):

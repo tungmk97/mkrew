@@ -47,10 +47,14 @@ The pane (plan `docs/superpowers/plans/2026-12-24-meetings-ui.md`):
 - One transcript cell at a time can hold a selection; "Add keyword" then takes the place of Keywords.
 - Notes that the daemon has not confirmed are held by the shell, not by the pane, and a close asks before it loses them.
 - End asks first: a meeting cannot be resumed.
-- On the way out of Mkrew the live meeting is asked about last, after every question that can still cancel: Keep recording (the default), End meeting or Cancel.
+- On the way out of Mkrew the live meeting is asked about last, after every question that can still cancel: Keep transcribing (the default), End meeting or Cancel.
+  A stop without an answer becomes a question after 14 s, so that Mkrew can always be closed.
   Mkrew closes after End meeting only when the daemon says nothing is live.
 - An update waits for the end of the meeting, because it restarts the daemon.
 - A log-off cannot ask.
+- A workspace with a live meeting cannot be removed, by the UI or by the daemon.
+- Notes typed over a reconnect get their pane's focus back before any other pane does.
+- Mkrew stores no sound, so the app's text never says "recording".
 
 ## Measured latency
 

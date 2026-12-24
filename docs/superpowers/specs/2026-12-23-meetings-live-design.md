@@ -412,3 +412,4 @@ Where these differ from the text above, they are what the code does.
 - **End asks first** ("End the meeting?"), in the header and in "Meeting: Start / end": a meeting cannot be resumed.
 - **Names are grouped:** the speaker and time line shows when the speaker changes, after a mark, and at a new minute (section 9.3 showed one per row).
 - **New meeting title:** "Meeting 15:34", without the date; the list shows the date under it.
+- **After the final review:** a saved key is tested at once; a search result opens at its first matching row with the matches marked; "Change key" from a live meeting shows the key alone; a workspace with a live meeting cannot be removed; a `meeting.stop` without an answer can be left after 14 s; the app says "transcribing", never "recording".
