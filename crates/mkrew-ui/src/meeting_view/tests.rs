@@ -1348,3 +1348,22 @@ fn both_languages_stay_readable_beside_the_notes() {
     assert_eq!(wide, theme::MEETING_NOTES_MAX_WIDTH);
     assert_eq!(notes_width(1_200.0), Some(400.0), "a third");
 }
+
+#[test]
+fn two_windows_keep_their_own_notes_over_a_new_connection() {
+    let (a, b) = (Ulid::from_parts(1, 1), Ulid::from_parts(2, 2));
+    let mut held = HeldNotes::default();
+    held.hold("main", a);
+    held.hold("detached", b);
+    assert_eq!(held.takes_key("main", None), Some(a));
+    assert_eq!(held.takes_key("detached", None), Some(b));
+    assert_eq!(held.takes_key("third", None), None, "keys go nowhere else");
+    assert_eq!(held.takes_key("main", Some(a)), None, "the pane is back");
+
+    // The tabs with the detached window's pane arrive first.
+    assert_eq!(held.restore(|pane| pane == b), ["detached"]);
+    held.release("detached");
+    assert_eq!(held.pane("detached"), None);
+    assert_eq!(held.pane("main"), Some(a), "still waits for its tabs");
+    assert_eq!(held.restore(|_| true), ["main"]);
+}

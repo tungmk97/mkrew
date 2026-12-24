@@ -895,9 +895,10 @@ impl Shell {
     fn reset_connection_state(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Asked before the tabs go: without them no pane has the focus.
         let focused = self.focused_meeting(window);
-        let held = self.hold_meeting_notes(window, cx);
+        self.hold_meeting_notes(window, cx);
+        let held = self.held_notes.borrow().pane(self.host_of(window));
         // Notes that were left for another field do not get the keyboard back with the pane.
-        if held.is_none_or(|(_, pane)| Some(pane) != focused)
+        if held != focused
             && let Some(ui) = focused.and_then(|id| self.meetings.get_mut(&id))
             && ui.field == mkrew_ui::meeting_view::Focus::Notes
         {

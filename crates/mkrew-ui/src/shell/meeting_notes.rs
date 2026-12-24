@@ -54,55 +54,44 @@ impl Shell {
         (ui.field == Focus::Notes && here && self.meeting_notes_typable(pane)).then_some(pane)
     }
 
-    /// Before the tabs of a new connection replace these: remembers the notes being typed, in
-    /// whichever window, so that their pane gets the keyboard back before anything else.
-    pub(crate) fn hold_meeting_notes(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<(HostId, Ulid)> {
-        let mut held = (self.notes_typed_in(window)).map(|pane| (self.host_of(window), pane));
-        let others: Vec<HostId> = self.hosts.keys().copied().collect();
-        for host in others {
-            if held.is_some() {
-                break;
-            }
+    /// Before the tabs of a new connection replace these: remembers, for every window, the
+    /// notes being typed there, so that their pane gets the keyboard back before anything else.
+    /// What an earlier call held stays until its window has a pane again.
+    pub(crate) fn hold_meeting_notes(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        let mut typed = Vec::new();
+        if let Some(pane) = self.notes_typed_in(window) {
+            typed.push((self.host_of(window), pane));
+        }
+        for &host in self.hosts.keys() {
             let Some(handle) = self.handle_of(host) else {
                 continue;
             };
-            if handle != window.window_handle() {
-                held = handle
-                    .update(cx, |_, window, _| {
-                        window
-                            .is_window_active()
-                            .then(|| self.notes_typed_in(window))
-                    })
-                    .ok()
-                    .flatten()
-                    .flatten()
-                    .map(|pane| (host, pane));
+            if handle != window.window_handle()
+                && let Ok(Some(pane)) =
+                    handle.update(cx, |_, window, _| self.notes_typed_in(window))
+            {
+                typed.push((host, pane));
             }
         }
-        // Without tabs, what an earlier call held still waits for them.
-        if held.is_some() || !self.tabs.is_empty() {
-            self.held_notes.set(held);
+        let held = self.held_notes.get_mut();
+        for (host, pane) in typed {
+            held.hold(host, pane);
         }
-        held
     }
 
-    /// The tabs of `project` are here again: the held notes' pane is the focused one of its tab
+    /// The tabs of `project` are here again: each held pane is the focused one of its tab
     /// before anything can take the keyboard.
     pub(crate) fn restore_held_notes(&mut self, project: Ulid, cx: &mut Context<'_, Self>) {
-        let Some((host, pane)) = self.held_notes.get() else {
+        let (tabs, detached) = (&mut self.tabs, &self.detached);
+        let Some(tabs) = tabs.get_mut(&project) else {
             return;
         };
-        let detached = &self.detached;
-        let restored = self.tabs.get_mut(&project).is_some_and(|tabs| {
+        let restored = self.held_notes.borrow().restore(|pane| {
             tabs.restore_focus(&PaneKey::Meeting(pane), |tab_id| {
                 detached.is_detached(&DockTab::Terminal { project, tab_id })
             })
         });
-        if restored {
+        for host in restored {
             self.in_window(host, cx, |shell, window, cx| shell.focus_pane(window, cx));
         }
     }
@@ -421,11 +410,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let used = self.held_notes.get().is_some_and(|(host, pane)| {
-            host == self.host_of(window)
-                && self.focused_meeting(window) != Some(pane)
-                && self.meeting_notes_key(pane, event, cx)
-        });
+        let (host, focused) = (self.host_of(window), self.focused_meeting(window));
+        let pane = self.held_notes.borrow().takes_key(host, focused);
+        let used = pane.is_some_and(|pane| self.meeting_notes_key(pane, event, cx));
         if used {
             cx.stop_propagation();
         }

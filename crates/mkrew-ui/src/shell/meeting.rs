@@ -621,6 +621,11 @@ impl Shell {
                         let found = (open.find.as_deref()).filter(|_| first).and_then(|find| {
                             meeting_view::first_match(open.transcript.rows(), find)
                         });
+                        // Only the title or the notes matched: nothing is marked, so
+                        // there is no step for Esc to go back.
+                        if first && found.is_none() {
+                            open.find = None;
+                        }
                         if let Some(row) = found {
                             open.rows.scroll_to(gpui::ListOffset {
                                 item_ix: row,
@@ -1325,8 +1330,14 @@ impl Shell {
                         // A new field: no undo brings the key back.
                         setup.key = Input::default();
                         setup.key_saved = true;
-                        setup.refused = None;
+                        // The new key replaces the refused one for every open form.
                         shell.meeting_key_refused = None;
+                        for ui in shell.meetings.values_mut() {
+                            if let Some(setup) = &mut ui.setup {
+                                setup.refused = None;
+                            }
+                        }
+                        shell.notify_meeting_panes(cx);
                         shell.load_meeting_devices(pane, window, cx);
                         if then_test {
                             shell.test_meeting_key(pane, window, cx);

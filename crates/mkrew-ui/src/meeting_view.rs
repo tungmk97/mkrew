@@ -25,6 +25,47 @@ mod tests;
 /// Levels come 5 times per second; this long without one, the meeting may have ended unseen.
 const SILENT: Duration = Duration::from_secs(2);
 
+/// The notes being typed when a new connection replaced the tabs: one pane per window. Each
+/// window gets its own pane back, and takes the keys of the gap for it alone.
+#[derive(Debug)]
+pub struct HeldNotes<H>(Vec<(H, Ulid)>);
+
+impl<H> Default for HeldNotes<H> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<H: Copy + PartialEq> HeldNotes<H> {
+    /// The notes of `pane` are being typed in `window`.
+    pub fn hold(&mut self, window: H, pane: Ulid) {
+        self.release(window);
+        self.0.push((window, pane));
+    }
+
+    pub fn pane(&self, window: H) -> Option<Ulid> {
+        let held = self.0.iter().find(|(held, _)| *held == window);
+        held.map(|(_, pane)| *pane)
+    }
+
+    /// Where a key of `window` goes while `focused` is the meeting pane it has on screen:
+    /// `None` when nothing is held there, or the held pane is back and takes its own keys.
+    pub fn takes_key(&self, window: H, focused: Option<Ulid>) -> Option<Ulid> {
+        self.pane(window).filter(|pane| focused != Some(*pane))
+    }
+
+    /// The windows whose pane `focus` found in the tabs that just arrived.
+    pub fn restore(&self, mut focus: impl FnMut(Ulid) -> bool) -> Vec<H> {
+        let found = self.0.iter().filter(|(_, pane)| focus(*pane));
+        found.map(|(window, _)| *window).collect()
+    }
+
+    /// A pane of `window` is back on the screen.
+    pub fn release(&mut self, window: H) {
+        self.0.retain(|(held, _)| *held != window);
+    }
+}
+
 /// What an update did to the rows, in the order to tell the list.
 #[derive(Debug, Default, PartialEq)]
 pub struct Applied {

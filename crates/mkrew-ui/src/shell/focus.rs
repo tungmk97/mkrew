@@ -525,10 +525,8 @@ impl Shell {
             return;
         }
         // A pane is back on the screen: the notes held over a new connection are done.
-        if (self.held_notes.get()).is_some_and(|(host, _)| host == self.host_of(window))
-            && self.focused_key(window).is_some()
-        {
-            self.held_notes.set(None);
+        if self.focused_key(window).is_some() {
+            self.held_notes.borrow_mut().release(self.host_of(window));
         }
         // The panes' connection is dead: the keyboard stays with the window until it is back.
         // But not out of the meeting notes: they are kept until the daemon is there again, and

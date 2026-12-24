@@ -160,8 +160,8 @@ impl Shell {
                 }
             }))
             .children(
-                (self.held_notes.get().is_some())
-                    .then(|| self.typing(&self.focus_handle, Self::held_notes_typed, cx)),
+                (self.held_notes.borrow().pane(self.host_of(window)))
+                    .map(|_| self.typing(&self.focus_handle, Self::held_notes_typed, cx)),
             )
             .child(tear_off_catcher(cx))
             .child(self.render_title_bar(host, now, &theme, window, cx))
