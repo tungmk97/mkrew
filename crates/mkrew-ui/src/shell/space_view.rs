@@ -93,7 +93,6 @@ impl SpaceWindow {
             close
                 .update(cx, |shell, cx| {
                     shell.flush_db_saves(cx);
-                    shell.flush_meeting_notes(cx);
                     shell.space_should_close(key, window, cx)
                 })
                 .unwrap_or(true)

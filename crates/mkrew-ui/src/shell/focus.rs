@@ -523,6 +523,10 @@ impl Shell {
             window.focus(&self.dialog_focus, cx);
             return;
         }
+        // A pane is back on the screen: the notes held over a new connection are done.
+        if self.focused_key(window).is_some() {
+            self.held_notes.set(None);
+        }
         // The panes' connection is dead: the keyboard stays with the window until it is back.
         // But not out of the meeting notes: they are kept until the daemon is there again, and
         // the call goes on while the user types.

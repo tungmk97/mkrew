@@ -74,6 +74,11 @@ impl<K> Default for Composing<K> {
 }
 
 impl<K: PartialEq + Clone> Composing<K> {
+    /// Nothing is composing any more, in any field.
+    pub fn forget(&self) {
+        self.marked.clear();
+    }
+
     /// The composing text of `field`: empty when it was typed into another one.
     pub fn marked_for(&self, field: &K) -> &Marked {
         let mut owner = self.field.borrow_mut();
@@ -379,6 +384,17 @@ mod tests {
         assert_eq!(moved.len(), 3);
         let next = keys(composing.marked_for(&2), None, "việt", false);
         assert_eq!(next.iter().filter(|k| k.key == "backspace").count(), 3);
+    }
+
+    /// A meeting pane's title and notes share one focus handle: the pane forgets what is
+    /// composing when the field or the caret moves, so nothing typed before is erased.
+    #[test]
+    fn forgotten_composing_text_is_never_erased_in_the_same_focus() {
+        let composing = Composing::<u8>::default();
+        keys(composing.marked_for(&1), None, "họp", true);
+        composing.forget();
+        let next = keys(composing.marked_for(&1), None, "họpa", true);
+        assert!(next.iter().all(|k| k.key != "backspace"), "{next:?}");
     }
 
     #[test]

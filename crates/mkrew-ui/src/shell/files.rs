@@ -829,17 +829,14 @@ impl Shell {
             self.leave_prompt_draft(then, window, cx);
             return true;
         }
-        // Meeting notes the daemon cannot take now.
-        let then = match self.ask_unsaved_notes(then, window, cx) {
-            Ok(asking) => return asking,
-            Err(then) => then,
-        };
         let unsaved = (self.documents.iter()).find_map(|(project_id, docs)| {
             let files = docs.unsaved_files();
             (!files.is_empty()).then_some((*project_id, files))
         });
         let Some((project_id, files)) = unsaved else {
-            return false;
+            // Meeting notes the daemon has not confirmed; asked last, so that "close without
+            // saving" is for this close.
+            return self.ask_unsaved_notes(then, window, cx);
         };
         // A confirmation is open (Alt+F4 reaches here): answer it first; asking now would
         // replace it.

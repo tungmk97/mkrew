@@ -29,6 +29,8 @@ pub(crate) struct MeetingUi {
     /// gets it.
     pub(crate) focus: FocusHandle,
     pub(crate) field: Focus,
+    /// The field the pane was last drawn with: see [`Shell::render_meeting_pane`].
+    pub(crate) typed_in: Cell<Focus>,
     pub(crate) search: Input,
     /// Bumped by every search and list read; a timer or answer of an older one does nothing.
     pub(crate) search_serial: u64,
@@ -68,8 +70,8 @@ pub(crate) struct OpenMeeting {
     pub(crate) notes_drag: scrollbar::Drag,
     /// A key wrote or moved the caret: the next frame scrolls it into sight.
     pub(crate) notes_reveal: Rc<Cell<bool>>,
-    /// The notes were last drawn as a column beside the transcript, not as a tab.
-    pub(crate) wide: Cell<bool>,
+    /// The pane's width when it was last drawn.
+    pub(crate) drawn_width: Cell<f32>,
     /// One item per row, and one for the text that is not final.
     pub(crate) rows: gpui::ListState,
     /// The height of the lines over the list; its first row keeps that much above itself.
@@ -102,7 +104,7 @@ impl OpenMeeting {
             notes_scroll: ScrollHandle::new(),
             notes_drag: scrollbar::Drag::default(),
             notes_reveal: Rc::default(),
-            wide: Cell::new(false),
+            drawn_width: Cell::new(0.0),
             rows: new_rows(false),
             room: Rc::default(),
             drawn: Cell::new(None),
@@ -417,6 +419,7 @@ impl Shell {
                     page,
                     focus: cx.focus_handle(),
                     field: Focus::None,
+                    typed_in: Cell::default(),
                     search: Input::default(),
                     search_serial: 0,
                     list: None,
@@ -537,6 +540,22 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// `Try again` of a meeting that could not be read: said again if it fails again.
+    pub(crate) fn retry_meeting(
+        &mut self,
+        id: Ulid,
+        meeting: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let open = (self.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
+        if let Some(open) = open {
+            open.error = None;
+            cx.notify();
+        }
+        self.load_meeting(id, meeting, window, cx);
     }
 
     /// Reads a meeting into the pane; also after a gap in its updates.
@@ -1516,6 +1535,11 @@ impl Shell {
         if self.meeting_ending {
             return;
         }
+        // The prompt hands the keyboard back to what has it now, which may be gone by then
+        // (the End button): remembered by pane.
+        let held = (self.meetings.iter())
+            .find(|(_, ui)| ui.focus.contains_focused(window, cx))
+            .map(|(pane, _)| *pane);
         let answer = window.prompt(
             PromptLevel::Critical,
             "End the meeting?",
@@ -1529,24 +1553,18 @@ impl Shell {
                 if end {
                     shell.end_meeting(meeting, window, cx);
                 }
-                // The prompt gave the keyboard back to the End button, which is gone if the
-                // meeting ended meanwhile.
-                if !shell.live.is_live(meeting) {
-                    shell.keep_keyboard_of(meeting, window, cx);
+                // End goes off and then away; it is away already if the meeting ended while
+                // the question stood. Its pane takes the keyboard, unless it shows a form by
+                // now: a key typed there would land in its title.
+                if (end || !shell.live.is_live(meeting))
+                    && let Some(ui) = held.and_then(|pane| shell.meetings.get(&pane))
+                    && ui.page == Page::Meeting(meeting)
+                {
+                    window.focus(&ui.focus, cx);
                 }
             });
         })
         .detach();
-    }
-
-    /// The panes that show `meeting` take back the keyboard of their buttons. Not the others:
-    /// a key typed into a form there would land as text in its title.
-    fn keep_keyboard_of(&self, meeting: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
-        for (pane, ui) in &self.meetings {
-            if ui.page == Page::Meeting(meeting) {
-                self.keep_meeting_keyboard(*pane, window, cx);
-            }
-        }
     }
 
     /// Sends due notes, then stops; the daemon takes up to 12 s to get the last words.
@@ -1562,9 +1580,6 @@ impl Shell {
         for pane in panes {
             self.save_meeting_notes(pane, cx);
         }
-        // End goes off and then away. The prompt has just given it the keyboard again, so
-        // the frame on screen is the prompt's and no lost focus is reported for it.
-        self.keep_keyboard_of(meeting, window, cx);
         self.meeting_ending = true;
         let call = connection.request(Request::MeetingStop);
         cx.spawn_in(window, async move |this, cx| {

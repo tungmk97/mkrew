@@ -848,6 +848,11 @@ struct Shell {
     db_flushes: Vec<gpui::Task<()>>,
     /// Meeting notes the daemon has not confirmed; their saves join `db_flushes` at quit.
     meeting_outbox: mkrew_ui::meeting_view::Outbox,
+    /// A close is waiting for the daemon to take the notes.
+    notes_closing: bool,
+    /// The Meeting pane whose notes had the keyboard when a new connection took the panes off
+    /// the screen: its keys still reach them until it is back.
+    held_notes: std::cell::Cell<Option<Ulid>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
     /// A new Meeting pane that opens on the New meeting form.

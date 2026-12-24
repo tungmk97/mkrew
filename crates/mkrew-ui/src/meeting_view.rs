@@ -752,6 +752,8 @@ pub struct Notes {
     pub field: TextBox,
     /// `None` until the meeting was read: a save before would erase the stored notes.
     saved: Option<String>,
+    /// The left button went down on the notes and is still down.
+    pressed: bool,
 }
 
 impl Notes {
@@ -783,6 +785,22 @@ impl Notes {
         }
     }
 
+    pub fn press(&mut self) {
+        self.pressed = true;
+    }
+
+    pub fn release(&mut self) {
+        self.pressed = false;
+    }
+
+    /// The pointer on the text at byte `at`. It `extend`s the selection only for a press that
+    /// began here: a drag out of the transcript passes over the notes and leaves them alone.
+    pub fn click(&mut self, at: usize, extend: bool, clicks: usize) {
+        if self.pressed || !extend {
+            self.field.click(at, extend, clicks);
+        }
+    }
+
     /// Typed and not yet handed to the [`Outbox`].
     fn is_dirty(&self) -> bool {
         (self.saved.as_deref()).is_some_and(|saved| saved != self.field.text())
@@ -797,6 +815,16 @@ impl Notes {
         *saved = self.field.text().to_owned();
         Some(saved.clone())
     }
+}
+
+/// What closing Mkrew does about the notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closing {
+    Go,
+    /// Send what waits and wait for the answers.
+    Wait,
+    /// Ask the user; the reason the notes would be lost.
+    Ask(String),
 }
 
 /// Notes the daemon has not confirmed, by meeting. It outlives the panes: closing one, or
@@ -834,9 +862,31 @@ impl Outbox {
         self.waiting.insert(meeting, waiting);
     }
 
-    /// What to send for `meeting`, with the serial its answer must name.
-    pub fn next(&self, meeting: Ulid) -> Option<(u64, &str)> {
-        let waiting = self.waiting.get(&meeting)?;
+    /// Takes what `writer` typed since its last send; the other panes of the meeting show it.
+    /// `false` when there was nothing.
+    pub fn hand_over(
+        &mut self,
+        meeting: Ulid,
+        writer: &mut Notes,
+        others: Vec<&mut Notes>,
+    ) -> bool {
+        let Some(text) = writer.take_due() else {
+            return false;
+        };
+        for notes in others {
+            notes.follow(&text);
+        }
+        self.put(meeting, text);
+        true
+    }
+
+    /// What to send for `meeting`, with the serial its answer must name: the answers to
+    /// earlier sends no longer count, and an earlier failure is tried again.
+    pub fn send(&mut self, meeting: Ulid) -> Option<(u64, &str)> {
+        let waiting = self.waiting.get_mut(&meeting)?;
+        self.serial += 1;
+        waiting.serial = self.serial;
+        waiting.error = None;
         Some((waiting.serial, &waiting.text))
     }
 
@@ -864,6 +914,38 @@ impl Outbox {
         }
     }
 
+    /// The notes a close would lose.
+    fn held(&self) -> impl Iterator<Item = &Waiting> {
+        self.waiting.values().filter(|w| !w.let_go)
+    }
+
+    /// What a close does first. An old failure is no reason to ask: what waits is sent again,
+    /// and only the answer counts.
+    pub fn closing(&self, connected: bool) -> Closing {
+        match self.held().next() {
+            None => Closing::Go,
+            Some(_) if connected => Closing::Wait,
+            Some(_) => Closing::Ask(OFFLINE.into()),
+        }
+    }
+
+    /// Every send a close waits for has its answer.
+    pub fn settled(&self) -> bool {
+        self.held().all(|w| w.error.is_some())
+    }
+
+    /// What a close does once [`Self::settled`], or once it waited long enough: no answer
+    /// counts as not saved.
+    pub fn waited(&self, connected: bool) -> Closing {
+        match self.closing(connected) {
+            Closing::Wait => {
+                let error = self.held().find_map(|w| w.error.clone());
+                Closing::Ask(error.unwrap_or_else(|| "The daemon has not answered.".into()))
+            }
+            closing => closing,
+        }
+    }
+
     /// The meeting is deleted: its notes went with it.
     pub fn forget(&mut self, meeting: Ulid) {
         self.waiting.remove(&meeting);
@@ -878,20 +960,17 @@ impl Outbox {
         self.waiting.keys().copied().collect()
     }
 
-    /// Why closing Mkrew now would lose notes; `None` when what waits is on its way.
-    pub fn blocked(&self, connected: bool) -> Option<String> {
-        let mut waiting = self.waiting.values().filter(|w| !w.let_go);
-        if connected {
-            waiting.find_map(|w| w.error.clone())
-        } else {
-            waiting.next().map(|_| OFFLINE.into())
-        }
-    }
-
-    /// The user chose to close: not asked again for these texts.
+    /// The user chose to close without them; [`Self::hold`] takes that back.
     pub fn let_go(&mut self) {
         for waiting in self.waiting.values_mut() {
             waiting.let_go = true;
+        }
+    }
+
+    /// Mkrew is still open: the next close asks again.
+    pub fn hold(&mut self) {
+        for waiting in self.waiting.values_mut() {
+            waiting.let_go = false;
         }
     }
 
@@ -933,6 +1012,25 @@ pub fn notes_word(
         None if notes.field.text().is_empty() => return None,
         None => NotesWord::Saved,
     })
+}
+
+/// Where the times stand in notes: `[m:ss]` or `[h:mm:ss]`, as `Ctrl+;` types them.
+pub fn stamp_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let is_time = |inside: &str| {
+        let mut parts = inside.split(':');
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        let first = parts.next().is_some_and(digits);
+        let rest: Vec<&str> = parts.collect();
+        first && (1..=2).contains(&rest.len()) && rest.iter().all(|p| p.len() == 2 && digits(p))
+    };
+    (text.match_indices('['))
+        .filter_map(|(start, _)| {
+            // The longest time is short: do not search the rest of the notes for its end.
+            let inside = text[start + 1..].bytes().take(12).position(|b| b == b']')?;
+            let end = start + 1 + inside;
+            is_time(&text[start + 1..end]).then_some(start..end + 1)
+        })
+        .collect()
 }
 
 /// The width of the notes column beside the transcript in a pane this wide: a third, within

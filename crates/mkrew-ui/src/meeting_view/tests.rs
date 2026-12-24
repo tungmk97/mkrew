@@ -988,10 +988,10 @@ fn a_form_opened_from_a_live_meeting_leads_back_to_it() {
     );
 }
 
-/// A meeting's notes after `typed` was typed and handed over, with the serial of the send.
+/// A meeting's notes after `typed` was typed and sent, with the serial of the send.
 fn sent(outbox: &mut Outbox, meeting: Ulid, typed: &str) -> u64 {
     outbox.put(meeting, typed.into());
-    outbox.next(meeting).unwrap().0
+    outbox.send(meeting).unwrap().0
 }
 
 #[test]
@@ -1004,7 +1004,7 @@ fn notes_wait_until_the_daemon_has_the_newest_text() {
     assert!(!outbox.answered(meeting, first, Ok(())));
     assert_eq!(outbox.text(meeting), Some("ab"));
     assert!(!outbox.answered(meeting, first, Err("late".into())));
-    assert_eq!(outbox.blocked(true), None);
+    assert!(!outbox.settled(), "still out");
     outbox.answered(meeting, second, Ok(()));
     assert_eq!(outbox.text(meeting), None);
     assert!(outbox.meetings().is_empty());
@@ -1025,7 +1025,6 @@ fn a_failed_save_is_kept_and_told_once_an_outage() {
         "once"
     );
     assert_eq!(outbox.text(one), Some("a"), "kept");
-    assert_eq!(outbox.blocked(true), Some("disk full".into()));
     // A save that works ends the outage.
     let serial = sent(&mut outbox, two, "bb");
     outbox.answered(two, serial, Ok(()));
@@ -1037,17 +1036,73 @@ fn a_failed_save_is_kept_and_told_once_an_outage() {
 }
 
 #[test]
-fn closing_is_questioned_only_for_notes_that_cannot_be_saved() {
+fn closing_with_nothing_waiting_does_not_wait() {
+    let outbox = Outbox::default();
+    assert_eq!(outbox.closing(true), Closing::Go);
+    assert_eq!(outbox.closing(false), Closing::Go);
+}
+
+#[test]
+fn a_failing_daemon_is_asked_again_and_then_the_user() {
     let meeting = Ulid::from_parts(1, 1);
     let mut outbox = Outbox::default();
-    assert_eq!(outbox.blocked(false), None, "nothing waits");
-    outbox.put(meeting, "a".into());
-    assert_eq!(outbox.blocked(true), None, "on its way");
-    assert!(outbox.blocked(false).unwrap().contains("not connected"));
-    outbox.let_go();
-    assert_eq!(outbox.blocked(false), None, "the user chose to close");
+    let serial = sent(&mut outbox, meeting, "a");
+    outbox.answered(meeting, serial, Err("disk full".into()));
+    // One more letter just before the quit: the old failure is not forgotten by sending.
     outbox.put(meeting, "ab".into());
-    assert!(outbox.blocked(false).is_some(), "typed again: asked again");
+    assert_eq!(outbox.closing(true), Closing::Wait);
+    let serial = outbox.send(meeting).unwrap().0;
+    assert!(!outbox.settled());
+    outbox.answered(meeting, serial, Err("disk full".into()));
+    assert!(outbox.settled());
+    assert_eq!(outbox.waited(true), Closing::Ask("disk full".into()));
+}
+
+#[test]
+fn a_recovered_daemon_closes_without_a_question() {
+    let meeting = Ulid::from_parts(1, 1);
+    let mut outbox = Outbox::default();
+    let serial = sent(&mut outbox, meeting, "a");
+    outbox.answered(meeting, serial, Err("disk full".into()));
+    assert_eq!(
+        outbox.closing(true),
+        Closing::Wait,
+        "not asked on an old answer"
+    );
+    let serial = outbox.send(meeting).unwrap().0;
+    outbox.answered(meeting, serial, Ok(()));
+    assert!(outbox.settled());
+    assert_eq!(outbox.waited(true), Closing::Go);
+}
+
+#[test]
+fn no_answer_counts_as_not_saved() {
+    let meeting = Ulid::from_parts(1, 1);
+    let mut outbox = Outbox::default();
+    sent(&mut outbox, meeting, "a");
+    assert_eq!(outbox.closing(true), Closing::Wait);
+    let Closing::Ask(reason) = outbox.waited(true) else {
+        panic!("a silent daemon");
+    };
+    assert!(reason.contains("not answered"), "{reason}");
+    let Closing::Ask(reason) = outbox.closing(false) else {
+        panic!("no daemon: nothing to wait for");
+    };
+    assert!(reason.contains("not connected"), "{reason}");
+}
+
+#[test]
+fn close_without_saving_lasts_only_for_that_close() {
+    let meeting = Ulid::from_parts(1, 1);
+    let mut outbox = Outbox::default();
+    outbox.put(meeting, "ab".into());
+    outbox.let_go();
+    assert_eq!(outbox.closing(false), Closing::Go);
+    outbox.hold();
+    assert!(
+        matches!(outbox.closing(false), Closing::Ask(_)),
+        "not closed after all"
+    );
     assert_eq!(outbox.unsaved_text(), "ab");
     outbox.forget(meeting);
     assert!(outbox.meetings().is_empty(), "a deleted meeting");
@@ -1070,8 +1125,8 @@ fn saved_is_said_only_after_the_answer() {
         notes_word(&notes, &outbox, meeting, false),
         Some(NotesWord::NotSaved(_))
     ));
-    outbox.put(meeting, notes.take_due().unwrap());
-    let (serial, text) = outbox.next(meeting).unwrap();
+    assert!(outbox.hand_over(meeting, &mut notes, Vec::new()));
+    let (serial, text) = outbox.send(meeting).unwrap();
     assert_eq!(text, "a");
     assert_eq!(
         notes_word(&notes, &outbox, meeting, true),
@@ -1082,14 +1137,62 @@ fn saved_is_said_only_after_the_answer() {
         notes_word(&notes, &outbox, meeting, true),
         Some(NotesWord::NotSaved("disk full".into()))
     );
-    // Sent again: saving, until the daemon says so.
-    outbox.put(meeting, "a".into());
-    let serial = outbox.next(meeting).unwrap().0;
+    // Try again: saving, until the daemon says so.
+    let serial = outbox.send(meeting).unwrap().0;
+    assert_eq!(
+        notes_word(&notes, &outbox, meeting, true),
+        Some(NotesWord::Saving)
+    );
     outbox.answered(meeting, serial, Ok(()));
     assert_eq!(
         notes_word(&notes, &outbox, meeting, true),
         Some(NotesWord::Saved)
     );
+}
+
+/// The stamp in pane B within half a second of typing in pane A: A's words are handed over
+/// first, so that B writes after them and cannot replace them.
+#[test]
+fn what_waits_in_one_pane_reaches_the_other_before_it_writes() {
+    let meeting = Ulid::from_parts(1, 1);
+    let mut outbox = Outbox::default();
+    let (mut a, mut b) = (Notes::default(), Notes::default());
+    a.loaded("x".into());
+    b.loaded("x".into());
+    a.field.click(1, false, 1);
+    a.field.insert(" typed in a");
+    assert!(outbox.hand_over(meeting, &mut a, vec![&mut b]));
+    assert_eq!(b.field.text(), "x typed in a");
+    assert!(
+        !outbox.hand_over(meeting, &mut b, vec![&mut a]),
+        "nothing of its own"
+    );
+}
+
+#[test]
+fn a_drag_selects_only_when_it_began_in_the_notes() {
+    let mut notes = Notes::default();
+    notes.loaded("one two".into());
+    notes.click(1, false, 1);
+    // A press in the transcript, dragged over the notes.
+    notes.click(5, true, 1);
+    assert_eq!(notes.field.input().selection(), None);
+    // A press here, dragged out and back.
+    notes.press();
+    notes.click(1, false, 1);
+    notes.click(3, true, 1);
+    notes.click(5, true, 1);
+    assert_eq!(notes.field.input().selection(), Some(1..5));
+    notes.release();
+    notes.click(7, true, 1);
+    assert_eq!(notes.field.input().selection(), Some(1..5));
+}
+
+#[test]
+fn the_times_in_the_notes_are_found() {
+    let text = "[0:37] a [1:02:03] b\n[12:5] [x:00] [99] [30:00]";
+    let found: Vec<&str> = stamp_ranges(text).into_iter().map(|r| &text[r]).collect();
+    assert_eq!(found, ["[0:37]", "[1:02:03]", "[30:00]"]);
 }
 
 #[test]

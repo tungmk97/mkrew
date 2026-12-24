@@ -276,6 +276,11 @@ impl Shell {
             Page::Setup => self.meeting_setup_page(id, ui, width, theme, window, cx),
             Page::Meeting(_) => self.meeting_page(id, ui, width, theme, window, cx),
         };
+        // The title and the notes share the pane's focus: what the input method was composing
+        // in one must not be erased from the other.
+        if ui.typed_in.replace(ui.field) != ui.field {
+            self.ime_marked.forget();
+        }
         div()
             .size_full()
             .flex()
@@ -339,6 +344,9 @@ impl Shell {
             move |shell, caret| {
                 if let Some(ui) = shell.meetings.get_mut(&id) {
                     ui.search.click(caret.at, caret.extend, caret.clicks);
+                    if !caret.extend {
+                        shell.ime_marked.forget();
+                    }
                 }
             },
         )
@@ -606,6 +614,9 @@ impl Shell {
             move |shell, caret| {
                 if let Some(setup) = shell.meeting_setup_mut(id) {
                     setup.title.click(caret.at, caret.extend, caret.clicks);
+                }
+                if !caret.extend {
+                    shell.ime_marked.forget();
                 }
             },
         )
@@ -948,6 +959,9 @@ impl Shell {
                     let at = unmask_at(setup.key.as_str(), caret.at);
                     setup.key.click(at, caret.extend, caret.clicks);
                 }
+                if !caret.extend {
+                    shell.ime_marked.forget();
+                }
             },
         )
         .track_focus(&ui.key_focus)
@@ -1268,7 +1282,10 @@ impl Shell {
             return div();
         };
         let side = meeting_view::notes_width(width).filter(|_| !open.gone);
-        open.wide.set(side.is_some());
+        // A layout change must not leave the caret below the fold.
+        if open.drawn_width.replace(width) != width && ui.field == Focus::Notes {
+            open.notes_reveal.set(true);
+        }
         let rest = width - side.unwrap_or(0.0);
         let main = self.meeting_main(id, ui, side.is_none(), rest, theme, window, cx);
         match side {
@@ -1332,13 +1349,7 @@ impl Shell {
                 .on_press(
                     true,
                     cx.listener(move |shell, _, window, cx| {
-                        // Said again if it fails again.
-                        let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
-                        if let Some(open) = open {
-                            open.error = None;
-                            cx.notify();
-                        }
-                        shell.load_meeting(id, meeting, window, cx);
+                        shell.retry_meeting(id, meeting, window, cx);
                     }),
                 )
         };
@@ -1353,7 +1364,7 @@ impl Shell {
             let lines = live.map_or_else(Vec::new, |live| {
                 self.live_problems(id, live, column, width, theme, cx)
             });
-            let sheet = self.meeting_notes_sheet(id, ui, open, column.pad, theme, window, cx);
+            let sheet = self.meeting_notes_sheet(id, ui, open, column.pad, true, theme, window, cx);
             return page.children(lines).child(sheet);
         }
         if !ready {
@@ -1555,6 +1566,9 @@ impl Shell {
                 let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
                 if let Some(input) = open.and_then(|open| open.title.as_mut()) {
                     input.click(caret.at, caret.extend, caret.clicks);
+                }
+                if !caret.extend {
+                    shell.ime_marked.forget();
                 }
             },
         )
@@ -1980,9 +1994,14 @@ impl Shell {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |shell, _, _, cx| {
-                    if let Some(ui) = shell.meetings.get_mut(&id)
-                        && ui.field == Focus::Notes
-                    {
+                    let Some(ui) = shell.meetings.get_mut(&id) else {
+                        return;
+                    };
+                    // The side used last is the tab a narrow pane shows.
+                    if let Some(open) = &mut ui.open {
+                        open.notes_tab = false;
+                    }
+                    if ui.field == Focus::Notes {
                         ui.field = Focus::None;
                         cx.notify();
                     }
@@ -2238,11 +2257,15 @@ impl Shell {
         // The notes have no focus handle of their own: they are the last stop, on the root.
         let notes = matches!(ui.page, Page::Meeting(_))
             && (ui.open.as_ref()).is_some_and(|open| {
-                open.notes.is_ready() && !open.gone && (open.wide.get() || open.notes_tab)
+                let wide = meeting_view::notes_width(open.drawn_width.get()).is_some();
+                open.notes.is_ready() && !open.gone && (wide || open.notes_tab)
             });
         let was = std::mem::replace(&mut ui.field, Focus::None);
         if notes && !forward && on_root && was != Focus::Notes {
             ui.field = Focus::Notes;
+            if let Some(open) = &mut ui.open {
+                open.notes_tab = true;
+            }
             return;
         }
         // The pane stands for the title of the form: Tab goes on from there.
@@ -2261,6 +2284,9 @@ impl Shell {
             }
             if notes && forward && !on_root {
                 ui.field = Focus::Notes;
+                if let Some(open) = &mut ui.open {
+                    open.notes_tab = true;
+                }
             }
         }
     }
@@ -2377,6 +2403,27 @@ impl Shell {
             return true;
         }
         let line = px(theme::CHAT_SCROLL_STEP);
+        // With the notes tab open the transcript is not on screen: the keys move the notes.
+        if open.notes_tab && meeting_view::notes_width(open.drawn_width.get()).is_none() {
+            let sheet = &open.notes_scroll;
+            let page = sheet.bounds().size.height;
+            let end = sheet.max_offset().y;
+            let by = match keystroke.key.as_str() {
+                "up" => line,
+                "down" => -line,
+                "pageup" => page,
+                "pagedown" => -page,
+                "home" => end,
+                "end" => -end,
+                _ => px(0.),
+            };
+            if by != px(0.) {
+                let offset = sheet.offset();
+                let y = (offset.y + by).clamp(-end, px(0.));
+                sheet.set_offset(point(offset.x, y));
+                return true;
+            }
+        }
         let page = open.rows.viewport_bounds().size.height;
         match keystroke.key.as_str() {
             "escape" => {

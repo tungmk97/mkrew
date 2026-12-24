@@ -53,6 +53,61 @@ pub fn caret_text(
     field_text(text, cursor, selection, false, placeholder, focused, theme)
 }
 
+/// [`caret_text`] with the bytes of `quiet` (sorted, apart) in `text_subtle`.
+#[allow(clippy::too_many_arguments)]
+pub fn quiet_text(
+    text: &str,
+    cursor: usize,
+    selection: Option<Range<usize>>,
+    quiet: &[Range<usize>],
+    placeholder: impl IntoElement,
+    focused: bool,
+    theme: &Theme,
+) -> (AnyElement, Option<TextLayout>) {
+    if text.is_empty() {
+        return (empty_field(placeholder, focused, theme), None);
+    }
+    let selection = selection.filter(|s| !s.is_empty());
+    let show_caret = focused && selection.is_none();
+    let subtle: Hsla = rgb(theme.text_subtle).into();
+    let highlights = quiet_highlights(quiet, selection, subtle, selection_bg(theme));
+    let styled = StyledText::new(text.to_owned()).with_highlights(highlights);
+    let (shown, layout) = caret_over(styled, cursor.min(text.len()), show_caret, theme);
+    (shown, Some(layout))
+}
+
+/// `quiet` ranges in `color` and `selection` on `lit`, sorted and not overlapping.
+fn quiet_highlights(
+    quiet: &[Range<usize>],
+    selection: Option<Range<usize>>,
+    color: Hsla,
+    lit: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let selection = selection.unwrap_or(0..0);
+    let mut cuts: Vec<usize> = (quiet.iter())
+        .flat_map(|r| [r.start, r.end])
+        .chain([selection.start, selection.end])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter_map(|cut| {
+            let part = cut[0]..cut[1];
+            let within = |r: &Range<usize>| r.start <= part.start && part.end <= r.end;
+            let dim = quiet.iter().any(within);
+            let selected = within(&selection);
+            (dim || selected).then(|| {
+                let style = HighlightStyle {
+                    color: dim.then_some(color),
+                    background_color: selected.then_some(lit),
+                    ..HighlightStyle::default()
+                };
+                (part, style)
+            })
+        })
+        .collect()
+}
+
 /// [`caret_text`] for a commit message: its first line (the summary) is semibold.
 pub fn summary_text(
     text: &str,

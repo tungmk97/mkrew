@@ -457,6 +457,8 @@ impl Shell {
             dbs: HashMap::new(),
             db_flushes: Vec::new(),
             meeting_outbox: Default::default(),
+            notes_closing: false,
+            held_notes: Default::default(),
             meetings: HashMap::new(),
             meeting_setup: None,
             meeting_ending: false,
@@ -887,6 +889,9 @@ impl Shell {
     /// Clears everything bound to the lost connection: the new connection's lists are about to
     /// replace it (or, with nothing shown, at once).
     fn reset_connection_state(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Asked before the tabs go: without them no pane has the focus.
+        self.held_notes
+            .set((self.focused_meeting(window)).filter(|_| self.typing_meeting_notes(window)));
         self.drop_floating_if(|_| true, window, cx);
         self.tabs.clear();
         self.loading_tabs.clear();

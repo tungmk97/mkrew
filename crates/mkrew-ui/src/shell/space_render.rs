@@ -136,6 +136,10 @@ impl Shell {
             // `/` focuses the sidebar filter while nothing else has the keyboard (a terminal or
             // a field keeps its `/`).
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                if shell.focus_handle.is_focused(window) && shell.held_notes_key(event, window, cx)
+                {
+                    return;
+                }
                 if shell.reconnecting() && !shell.modal_open() {
                     return;
                 }
@@ -155,6 +159,10 @@ impl Shell {
                     cx.notify();
                 }
             }))
+            .children(
+                (self.held_notes.get().is_some())
+                    .then(|| self.typing(&self.focus_handle, Self::held_notes_typed, cx)),
+            )
             .child(tear_off_catcher(cx))
             .child(self.render_title_bar(host, now, &theme, window, cx))
             .children(self.render_reconnect_banner(&theme, cx))

@@ -97,6 +97,9 @@ pub const MEETING_WIDE_MIN: f32 = 900.0;
 /// The notes column is a third of the pane, within these widths.
 pub const MEETING_NOTES_MIN_WIDTH: f32 = 300.0;
 pub const MEETING_NOTES_MAX_WIDTH: f32 = 440.0;
+/// A close waits this long for the daemon to take the notes, then asks; it looks this often.
+pub const MEETING_CLOSE_WAIT: Duration = Duration::from_secs(2);
+pub const MEETING_CLOSE_TICK: Duration = Duration::from_millis(20);
 /// Meeting notes are saved this long after typing stops.
 pub const MEETING_NOTES_DELAY: Duration = Duration::from_millis(500);
 /// Widest a transcript of two columns is drawn; wider panes center it. One column reads at
