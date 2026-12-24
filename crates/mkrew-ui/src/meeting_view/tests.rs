@@ -154,7 +154,7 @@ fn heads(rows: &[Segment]) -> Vec<bool> {
 }
 
 #[test]
-fn a_name_line_shows_for_a_new_speaker_after_a_mark_and_every_30_s() {
+fn a_name_line_shows_for_a_new_speaker_after_a_mark_and_in_a_new_minute() {
     let mut me = said(2, 2_000, "1");
     me.source = MeetingSource::Me;
     let mut mark = said(4, 4_000, "1");
@@ -170,16 +170,13 @@ fn a_name_line_shows_for_a_new_speaker_after_a_mark_and_every_30_s() {
     assert_eq!(heads(&rows)[..4], [true; 4]);
     assert!(shows_head(&rows, 5), "after a mark");
 
-    // Counted from the last name line (0, then 30 s), not from the row above.
-    let rows: Vec<Segment> = [0, 20_000, 29_999, 30_000, 50_000, 59_999, 60_000, 120_000]
+    // By the clock minute of the row above, not by the time that passed.
+    let rows: Vec<Segment> = [0, 40_000, 59_999, 60_000, 119_999, 120_000, 150_000]
         .into_iter()
         .zip(0..)
         .map(|(at, seq)| said(seq, at, "1"))
         .collect();
-    assert_eq!(
-        heads(&rows),
-        [true, false, false, true, false, false, true, true]
-    );
+    assert_eq!(heads(&rows), [true, false, false, true, false, true, false]);
 }
 
 #[test]
@@ -208,9 +205,14 @@ fn unfinished_text_gets_a_name_line_by_the_same_rule() {
     ));
     let both = [one[0].clone(), text(MeetingSource::Me, "1")];
     assert!(pending_shows_head(&rows, &both, 1), "another source");
-    rows.push(said(1, 29_600, "1"));
-    // The last row ends 30.1 s after the name line: what follows it starts later still.
+    rows.push(said(1, 59_600, "1"));
+    // The last row ends in the next minute: what follows it starts there or later.
     assert!(pending_shows_head(&rows, &one, 0));
+    let two = [one[0].clone(), one[0].clone()];
+    assert!(
+        !pending_shows_head(&rows, &two, 1),
+        "under the text before it"
+    );
     rows.truncate(1);
     rows.push(Segment {
         kind: SegmentKind::SpeakersReset,

@@ -18,9 +18,6 @@ mod tests;
 /// Levels come 5 times per second; this long without one, the meeting may have ended unseen.
 const SILENT: Duration = Duration::from_secs(2);
 
-/// One speaker who goes on gets a new name line after this long.
-const HEAD_AGAIN_MS: i64 = 30_000;
-
 /// What an update did to the rows, in the order to tell the list.
 #[derive(Debug, Default, PartialEq)]
 pub struct Applied {
@@ -100,9 +97,7 @@ impl Transcript {
                 RowChange::Remeasure(at) => at + 1,
             };
             changes.push(change);
-            // Its name line depends on the rows before it.
-            // ponytail: a row further down the same speaker's run can gain or lose one too; the
-            // list measures it when it draws it. Remeasure the run if scrolling shows it.
+            // Its name line depends on the row above it.
             if next < self.rows.len() {
                 changes.push(RowChange::Remeasure(next));
             }
@@ -132,35 +127,21 @@ impl Transcript {
     }
 }
 
-/// Whether `row` goes on under the name line of `before`, the row above it, as far as these two
-/// can tell.
-fn continues(before: &Segment, row: &Segment) -> bool {
-    before.kind == SegmentKind::Speech
-        && before.source == row.source
-        && before.speaker == row.speaker
-        && row.start_ms - before.start_ms < HEAD_AGAIN_MS
+fn minute(ms: i64) -> i64 {
+    ms / 60_000
 }
 
-/// The row whose name line row `ix` is under (`ix` itself when it shows one).
-// ponytail: walks the speaker's whole unbroken run, twice; store the heads if a very long
-// monologue makes drawing slow.
-fn head_of(rows: &[Segment], ix: usize) -> usize {
-    let mut first = ix;
-    while first > 0 && continues(&rows[first - 1], &rows[first]) {
-        first -= 1;
-    }
-    (first + 1..=ix).fold(first, |head, at| {
-        if rows[at].start_ms - rows[head].start_ms >= HEAD_AGAIN_MS {
-            at
-        } else {
-            head
-        }
-    })
-}
-
-/// Whether row `ix` shows the speaker and time line. Depends only on the rows up to `ix`.
+/// Whether row `ix` shows the speaker and time line: the time shown is to the minute, so a
+/// speaker who goes on gets a new one when the minute changes. Depends on the row above only.
 pub fn shows_head(rows: &[Segment], ix: usize) -> bool {
-    head_of(rows, ix) == ix
+    let Some(above) = ix.checked_sub(1).map(|at| &rows[at]) else {
+        return true;
+    };
+    let row = &rows[ix];
+    above.kind != SegmentKind::Speech
+        || above.source != row.source
+        || above.speaker != row.speaker
+        || minute(above.start_ms) != minute(row.start_ms)
 }
 
 /// [`shows_head`] for the unfinished text `pending[ix]`, drawn after `rows`.
@@ -176,7 +157,7 @@ pub fn pending_shows_head(rows: &[Segment], pending: &[PendingText], ix: usize) 
     last.kind != SegmentKind::Speech
         || last.source != text.source
         || last.speaker != text.speaker
-        || last.end_ms - rows[head_of(rows, rows.len() - 1)].start_ms >= HEAD_AGAIN_MS
+        || minute(last.start_ms) != minute(last.end_ms)
 }
 
 /// What the daemon says about the one live meeting.
