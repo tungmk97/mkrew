@@ -24,6 +24,9 @@ A meeting event redraws only the Meeting panes, never the terminals.
 - No test opens a window, a device, the network or the keyring.
 - Paths below are relative to `crates/mkrew-ui/src` unless they start with `crates/` or `docs/`. Line numbers are of `master` at `392f3bc7`: search for the quoted name.
 - No new dependency.
+- The user asked for a beautiful interface with good UX (2026-12-24): it is a requirement, not a wish.
+  Every task that draws is looked at on the real screen (`scripts/smoke.ps1`, dark and light, wide and half width) before its commit, and gets a UI review besides the code review.
+  `docs/SPEC.md` §14 and the skill `mkrew-ui-design` are the rules.
 
 ## Decisions this plan adds to the spec
 
