@@ -36,6 +36,8 @@ pub struct Transcript {
     load: u32,
     /// Rows that came while a `meeting.get` is out; its answer may be older.
     since_load: Option<Vec<Segment>>,
+    /// An update was missed and no answer has filled the hole yet.
+    missing: bool,
 }
 
 impl Transcript {
@@ -65,6 +67,7 @@ impl Transcript {
             return false;
         }
         self.rows = segments;
+        self.missing = false;
         for segment in self.since_load.take().unwrap_or_default() {
             self.put(segment);
         }
@@ -79,12 +82,15 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, update: MeetingUpdate) -> Applied {
-        let gap = self.rev.is_some_and(|rev| update.rev != rev + 1);
+        let jumped = self.rev.is_some_and(|rev| update.rev != rev + 1);
+        self.missing |= jumped;
+        // Reported once per load: again only when none is out (it failed) or on a new jump.
+        let gap = jumped || (self.missing && self.since_load.is_none());
         self.rev = Some(update.rev);
         self.pending = update.pending;
         if let Some(waiting) = &mut self.since_load {
             // Rows from before a gap may be older than what the next answer holds.
-            if gap {
+            if jumped {
                 waiting.clear();
             }
             waiting.extend(update.segments.iter().cloned());
@@ -106,9 +112,14 @@ impl Transcript {
     }
 
     /// The meeting ended, or the connection is new: no text is open and the count starts again.
+    /// The caller starts a new load after this.
     pub fn settle(&mut self) {
         self.pending.clear();
         self.rev = None;
+        // Rows collected so far may be older than what that load answers.
+        if let Some(waiting) = &mut self.since_load {
+            waiting.clear();
+        }
     }
 
     fn put(&mut self, segment: Segment) -> RowChange {
@@ -190,7 +201,11 @@ impl LiveState {
         self.live = status.live;
         self.heard = Some(now);
         let after = self.live.as_ref().map(|l| l.meeting.id);
-        before.filter(|_| before != after)
+        let gone = before.filter(|_| before != after);
+        if gone.is_some() {
+            self.level = None;
+        }
+        gone
     }
 
     pub fn level(&mut self, level: MeetingLevel, now: Instant) {
@@ -303,16 +318,19 @@ pub struct Notes {
 }
 
 impl Notes {
-    /// The stored notes. Words typed while they were on the way stay above them.
+    /// The stored notes were read: the field may be edited.
+    pub fn is_ready(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    /// The stored notes, read again. A change that waits to be saved wins over them.
     pub fn loaded(&mut self, stored: String) {
-        if self.saved.is_some() {
+        if (self.saved.as_deref()).is_some_and(|saved| saved != self.field.text()) {
             return;
         }
-        if self.field.text().is_empty() {
+        // An equal text leaves the field alone, so that the caret stays.
+        if self.field.text() != stored {
             self.field = TextBox::from(stored.as_str());
-        } else if !stored.is_empty() {
-            let typed = format!("{}\n{stored}", self.field.text());
-            self.field = TextBox::from(typed.as_str());
         }
         self.saved = Some(stored);
     }

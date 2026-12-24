@@ -142,6 +142,74 @@ fn rows_from_before_a_gap_do_not_undo_the_next_answer() {
     assert_eq!(texts(&t), ["short and long"]);
 }
 
+#[test]
+fn rows_from_before_a_reconnect_do_not_undo_the_next_answer() {
+    let mut t = Transcript::default();
+    t.start_load();
+    t.apply(update(1, vec![segment(0, 0, "short")]));
+    t.settle();
+    let serial = t.start_load();
+    assert!(t.loaded(serial, vec![segment(0, 0, "short and long")]));
+    assert_eq!(texts(&t), ["short and long"]);
+}
+
+#[test]
+fn a_gap_is_reported_again_after_its_load_failed() {
+    let mut t = read(Vec::new());
+    t.apply(update(1, Vec::new()));
+    assert!(t.apply(update(3, Vec::new())).gap);
+    let failed = t.start_load();
+    assert!(!t.apply(update(4, Vec::new())).gap, "a load is out");
+    assert!(t.apply(update(6, Vec::new())).gap, "a new gap");
+    assert!(!t.apply(update(7, Vec::new())).gap);
+    t.load_failed(failed);
+    assert!(t.apply(update(8, Vec::new())).gap);
+    assert!(t.apply(update(9, Vec::new())).gap, "until a load answers");
+    let serial = t.start_load();
+    assert!(!t.apply(update(10, Vec::new())).gap);
+    assert!(t.loaded(serial, Vec::new()));
+    assert!(!t.apply(update(11, Vec::new())).gap);
+}
+
+#[test]
+fn the_levels_go_with_the_meeting() {
+    let now = Instant::now();
+    let loud = MeetingLevel {
+        client: 0.5,
+        me: 0.5,
+    };
+    let silent = MeetingLevel {
+        client: 0.0,
+        me: 0.0,
+    };
+    let status = |live| MeetingStatus { live };
+    let mut other = live_meeting();
+    other.meeting.id = Ulid::from_parts(1, 1);
+    let mut live = LiveState::default();
+    live.status(status(Some(live_meeting())), now);
+    live.level(loud, now);
+    live.status(status(Some(live_meeting())), now);
+    assert_eq!(live.levels(), loud, "the same meeting");
+    live.status(status(Some(other)), now);
+    assert_eq!(live.levels(), silent, "another meeting");
+    live.level(loud, now);
+    live.status(status(None), now);
+    assert_eq!(live.levels(), silent, "ended");
+}
+
+#[test]
+fn a_length_runs_while_live_and_stops_at_the_end() {
+    let mut meeting = live_meeting().meeting;
+    meeting.started_at = 1_000;
+    assert_eq!(length_ms(&meeting, 5_000), 4_000);
+    meeting.state = MeetingState::Ended;
+    meeting.ended_at = Some(3_000);
+    assert_eq!(length_ms(&meeting, 5_000), 2_000);
+    meeting.state = MeetingState::Interrupted;
+    meeting.ended_at = None;
+    assert_eq!(length_ms(&meeting, 5_000), 0);
+}
+
 fn said(seq: u32, start_ms: i64, speaker: &str) -> Segment {
     Segment {
         speaker: Some(speaker.into()),
@@ -285,25 +353,47 @@ fn labels_name_the_speaker_and_the_time() {
 }
 
 #[test]
-fn notes_are_sent_only_when_they_changed_and_were_loaded() {
+fn nothing_is_due_before_the_notes_were_loaded() {
     let mut notes = Notes::default();
-    notes.field.insert("typed before the answer");
-    assert_eq!(notes.take_due(), None, "the stored notes are not known yet");
+    assert!(!notes.is_ready());
+    assert_eq!(
+        notes.take_due(),
+        None,
+        "a save now would erase the stored notes"
+    );
     notes.loaded("stored".into());
-    assert_eq!(notes.field.text(), "typed before the answer\nstored");
-    let sent = notes.take_due().unwrap();
+    assert!(notes.is_ready());
+    assert_eq!(notes.field.text(), "stored");
     assert_eq!(notes.take_due(), None, "nothing new");
-    notes.failed();
-    assert_eq!(notes.take_due(), Some(sent), "a failed save is sent again");
 }
 
 #[test]
-fn a_second_load_does_not_touch_notes_that_wait() {
+fn a_load_takes_the_new_text_only_when_no_change_waits() {
     let mut notes = Notes::default();
-    notes.loaded("a".into());
-    notes.field.insert("b");
-    notes.loaded("a".into());
-    assert_eq!(notes.field.text(), "ab");
+    notes.loaded("ab".into());
+    notes.field.click(1, false, 1);
+    notes.loaded("ab".into());
+    assert_eq!(notes.field.input().cursor(), 1, "the caret stays");
+    // Another pane saved.
+    notes.loaded("abc".into());
+    assert_eq!(notes.field.text(), "abc");
+    assert_eq!(notes.take_due(), None);
+    notes.field.insert("d");
+    notes.loaded("other".into());
+    assert_eq!(notes.field.text(), "abcd");
+    assert_eq!(notes.take_due(), Some("abcd".into()));
+}
+
+#[test]
+fn a_failed_save_is_due_again_and_survives_a_load() {
+    let mut notes = Notes::default();
+    notes.loaded(String::new());
+    notes.field.insert("typed");
+    assert_eq!(notes.take_due(), Some("typed".into()));
+    notes.failed();
+    notes.loaded("stored".into());
+    assert_eq!(notes.field.text(), "typed");
+    assert_eq!(notes.take_due(), Some("typed".into()));
 }
 
 #[test]
