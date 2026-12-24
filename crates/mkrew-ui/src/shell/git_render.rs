@@ -198,6 +198,9 @@ impl Shell {
         let chooser = self
             .target_chooser(project_id, view.worktree_task_id, true, theme, cx)
             .map(|chooser| chooser.px(px(space::M)).py(px(space::S)));
+        // The Diff pane says it under its header; without one the list does.
+        let stage_error =
+            (view.stage_error.clone()).filter(|_| !self.diff_on_screen(self.space_host(window)));
         div()
             .flex_none()
             .flex()
@@ -216,6 +219,11 @@ impl Shell {
                         div()
                             .px(px(space::M))
                             .child(error_note(format!("Refresh failed: {text}"), theme))
+                    }))
+                    .children(stage_error.map(|text| {
+                        div()
+                            .px(px(space::M))
+                            .child(error_note(format!("Staging failed: {text}"), theme))
                     })),
             )
     }

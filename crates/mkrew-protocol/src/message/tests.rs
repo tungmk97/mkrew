@@ -822,6 +822,21 @@ fn event_wire_shape_matches_spec() {
     )));
     assert_eq!(clicked["event"], "notification.clicked");
     assert_eq!(clicked["data"]["session_id"], sid().to_string());
+    let forked = round_trip(&Message::Event(Event::SessionForked(SessionForkedEvent {
+        session_id: sid(),
+        project_id: sid(),
+    })));
+    assert_eq!(forked["event"], "session.forked");
+    let fork = round_trip(&Message::Request {
+        id: 1,
+        request: Request::SessionFork(SessionForkParams {
+            session_id: sid(),
+            native_session_id: None,
+            place: ForkPlace::Pane,
+        }),
+    });
+    assert_eq!(fork["method"], "session.fork");
+    assert_eq!(fork["params"]["place"], "pane");
     let conflict = round_trip(&Message::Event(Event::ConflictDetected(
         ConflictDetectedEvent {
             project_id: sid(),

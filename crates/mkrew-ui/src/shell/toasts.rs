@@ -7,13 +7,31 @@ impl Shell {
     /// A failure that has no place of its own to show in (its dialog closed, its view moved).
     pub(crate) fn toast_error(&mut self, text: impl Into<String>, cx: &mut Context<'_, Self>) {
         self.toasts.push(toast::Kind::Error, text, Instant::now());
+        self.toasts_left(cx);
         cx.notify();
     }
 
     /// Feedback for an action that otherwise shows nothing (a copy).
     pub(crate) fn toast_info(&mut self, text: impl Into<String>, cx: &mut Context<'_, Self>) {
         self.toasts.push(toast::Kind::Info, text, Instant::now());
+        self.toasts_left(cx);
         cx.notify();
+    }
+
+    /// Drops the hidden toasts as soon as they faded out, so they hold no empty place.
+    pub(crate) fn toasts_left(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.toasts.is_leaving() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(theme::motion::SLOW).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.toasts.purge(Instant::now()) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// In a machine window an entry that opens files on this computer (Zed, Explorer, Reveal,
@@ -56,10 +74,11 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
-        if self.toasts.items().is_empty() {
+        let drawn = self.toasts.drawn();
+        if drawn.is_empty() {
             return None;
         }
-        let cards = self.toasts.items().iter().map(|item| {
+        let cards = drawn.into_iter().map(|(item, leaving)| {
             // Icon + text, never color alone.
             let (glyph, color) = match item.kind {
                 toast::Kind::Info => (Icon::Info, theme.accent_text),
@@ -67,6 +86,44 @@ impl Shell {
             };
             let id = item.id;
             let is_error = item.kind == toast::Kind::Error;
+            let frame = pop_surface(theme, radius::LARGE)
+                .w(theme::rems_px(theme::TOAST_WIDTH))
+                .min_h(theme::rems_px(theme::TOAST_MIN_HEIGHT))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(space::S))
+                .pl(px(space::M))
+                .pr(px(space::S))
+                .py(px(space::S))
+                // An error is ringed in its own color, not only a red icon.
+                .when(is_error, |el| {
+                    el.border_color(gpui::rgba(theme::with_alpha(
+                        theme.status_exited,
+                        theme::TOAST_ERROR_RING_ALPHA,
+                    )))
+                });
+            // Fading out: only its look, so it takes no clicks.
+            if leaving {
+                let text = div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(theme::TOAST_MAX_LINES)
+                    .text_size(font_size::BODY)
+                    .text_color(rgb(theme.text))
+                    .child(item.text.clone());
+                let card = frame
+                    .child(icon_svg(glyph, theme::ICON_SIZE_SMALL, color))
+                    .child(text)
+                    // The room of the ✕, so the text wraps as before.
+                    .child(
+                        div()
+                            .flex_none()
+                            .p(px(space::XS))
+                            .child(div().size(theme::rems_px(theme::ICON_SIZE_SMALL))),
+                    );
+                return leave(("toast-leave", id), card).into_any_element();
+            }
             let text = item.text.clone();
             let body = div()
                 .id(("toast-text", id))
@@ -92,26 +149,10 @@ impl Shell {
                 body.into_any_element()
             };
             let group = SharedString::from(format!("toast-{id}"));
-            pop_surface(theme, radius::LARGE)
+            let card = frame
                 .id(("toast", id))
                 .group(group.clone())
                 .occlude()
-                .w(theme::rems_px(theme::TOAST_WIDTH))
-                .min_h(theme::rems_px(theme::TOAST_MIN_HEIGHT))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(space::S))
-                .pl(px(space::M))
-                .pr(px(space::S))
-                .py(px(space::S))
-                // An error is ringed in its own color, not only a red icon.
-                .when(is_error, |el| {
-                    el.border_color(gpui::rgba(theme::with_alpha(
-                        theme.status_exited,
-                        theme::TOAST_ERROR_RING_ALPHA,
-                    )))
-                })
                 // Hovering pauses the countdown; leaving restarts it (toast.rs).
                 .on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
                     shell.toasts.set_hovered(id, *hovered, Instant::now());
@@ -134,11 +175,13 @@ impl Shell {
                         .on_press(
                             true,
                             cx.listener(move |shell, _, _, cx| {
-                                shell.toasts.dismiss(id);
+                                shell.toasts.dismiss(id, Instant::now());
+                                shell.toasts_left(cx);
                                 cx.notify();
                             }),
                         ),
-                )
+                );
+            enter(("toast-enter", id), card).into_any_element()
         });
         Some(
             div()

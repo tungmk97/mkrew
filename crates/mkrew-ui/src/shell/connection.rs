@@ -64,6 +64,7 @@ impl Shell {
                 if Shell::with_primary(&this, cx, |shell, window, cx| {
                     shell.page_event(id, event, window, cx)
                 })
+                .await
                 .is_none()
                 {
                     break;
@@ -79,7 +80,8 @@ impl Shell {
             while let Ok(event) = tray_events.recv().await {
                 let handled = Shell::with_primary(&this, cx, |shell, window, cx| {
                     shell.tray_event(event, window, cx)
-                });
+                })
+                .await;
                 if handled.is_none() {
                     return;
                 }
@@ -107,7 +109,8 @@ impl Shell {
                 while let Ok(mkrew_ui::launcher::Command::Quit) = commands_rx.recv().await {
                     let quit = Shell::with_primary(&this, cx, |shell, window, cx| {
                         shell.quit_ui(window, cx)
-                    });
+                    })
+                    .await;
                     if quit.is_none() {
                         return;
                     }
@@ -140,6 +143,7 @@ impl Shell {
                     }
                     // Toasts hide here, within one tick of their time (SPEC §14).
                     if shell.toasts.expire(Instant::now()) {
+                        shell.toasts_left(cx);
                         cx.notify();
                     }
                     shell.warn_running_sessions(cx);
@@ -195,7 +199,8 @@ impl Shell {
                             shell.notify_session_panes(session, cx);
                         }
                     }
-                });
+                })
+                .await;
                 last = now;
                 if ticked.is_none() {
                     return;
@@ -214,7 +219,8 @@ impl Shell {
                         if shell.phone.due(Instant::now(), shell.phone_open) {
                             shell.poll_phone(window, cx);
                         }
-                    });
+                    })
+                    .await;
                     if ticked.is_none() {
                         return;
                     }
@@ -232,7 +238,8 @@ impl Shell {
                 loop {
                     let checked = Shell::with_primary(&this, cx, |shell, window, cx| {
                         shell.check_updates(false, window, cx)
-                    });
+                    })
+                    .await;
                     if checked.is_none() {
                         return;
                     }
@@ -545,6 +552,8 @@ impl Shell {
             no_view: shell::hosts::HostView::default(),
             git_summaries: HashMap::new(),
             schedules: HashMap::new(),
+            arrivals: Arrivals::default(),
+            edits: Edits::default(),
             git_summary_busy: HashSet::new(),
             git_summary_again: HashSet::new(),
             menu_host: first,
@@ -721,7 +730,7 @@ impl Shell {
                     shell.poll_phone(window, cx);
                 }
                 true
-            });
+            }).await;
             if loaded != Some(true) {
                 return;
             }
@@ -740,7 +749,7 @@ impl Shell {
                 let started = Instant::now();
                 let fed = Shell::with_primary(&this, cx, |shell, window, cx| {
                     (shell.connect_gen == generation).then(|| shell.dispatch(batch, window, cx))
-                });
+                }).await;
                 match fed {
                     Some(Some(true)) => {
                         let painted = async {
@@ -790,7 +799,7 @@ impl Shell {
                 }
                 shell.schedule_reconnect(cx);
                 cx.notify();
-            });
+            }).await;
         })
         .detach();
     }
@@ -925,6 +934,8 @@ impl Shell {
             .collect();
         self.git_summaries.clear();
         self.schedules.clear();
+        self.edits.clear();
+        self.arrivals.clear();
         self.limits.clear();
         self.close_popups(window, cx);
     }
@@ -973,6 +984,7 @@ impl Shell {
                 match tasks {
                     Ok(tasks) => {
                         shell.board.load(tasks);
+                        shell.reapply_edits();
                         shell.drop_gone_targets(window, cx);
                         shell.board_error = None;
                     }
@@ -995,6 +1007,7 @@ impl Shell {
                 match listed {
                     Ok((projects, sessions)) => {
                         shell.sidebar.load(projects, sessions);
+                        shell.reapply_edits();
                         let listed: HashSet<Ulid> = (shell.sidebar.projects().iter())
                             .map(|project| project.id)
                             .collect();
@@ -1100,7 +1113,8 @@ impl Shell {
                 if std::mem::take(&mut shell.refresh_again) {
                     shell.refresh(cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -1352,9 +1366,20 @@ impl Shell {
         let mut fed: Vec<Entity<TerminalPane>> = Vec::new();
         let mut layout_changed = false;
         let mut peek_changed = false;
+        // An event that writes a field edits may be pending on, or adds a row.
+        let mut listed = false;
         let mut shown_now: Option<Vec<redraw::Shown>> = None;
         for incoming in batch {
             if let Incoming::Event(event) = &incoming {
+                listed |= matches!(
+                    event,
+                    Event::SessionUpdated(_)
+                        | Event::ProjectUpdated(_)
+                        | Event::TabUpdated(_)
+                        | Event::TaskUpdated(_)
+                        | Event::TaskDeleted(_)
+                        | Event::CommentUpdated(_)
+                );
                 // Every model keeps its data; the root only redraws what the window draws.
                 // `|=` (not `||`): each model must see the event.
                 let mut data_changed = false;
@@ -1454,6 +1479,11 @@ impl Shell {
                 if let Event::NotificationClicked(clicked) = event {
                     self.notification_clicked(clicked.session_id, clicked.project_id, window, cx);
                 }
+                // Placed by the daemon, so its tab came just before; the sidebar may not list
+                // the session yet.
+                if let Event::SessionForked(forked) = event {
+                    self.open_session_of(forked.project_id, forked.session_id, window, cx);
+                }
                 if matches!(event, Event::DocChanged(_) | Event::CommentUpdated(_)) {
                     self.doc_event(event, window, cx);
                 }
@@ -1523,6 +1553,9 @@ impl Shell {
             {
                 fed.push(pane);
             }
+        }
+        if listed {
+            self.reapply_edits();
         }
         if layout_changed {
             self.sync_panes(window, cx);

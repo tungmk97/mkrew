@@ -16,7 +16,7 @@ Feel: simple, calm, soft, never rigid — Linear / Zed / Raycast. The terminal i
 4. Separate regions with spacing and subtle surface shifts; borders 1 px, faint, only if needed.
 5. Secondary actions appear on hover/focus; every interactive element has hover, focus (visible ring), active, disabled states.
 6. Every list/view has an empty state: one short sentence + one primary action showing its shortcut.
-7. Motion 120–180 ms ease-out; respect reduce-motion.
+7. Motion 120–180 ms ease-out; respect reduce-motion. Only through `shell/motion.rs` (`enter`, `arrive`, `leave`, `follow`), with an id unique among what is drawn; nothing loops, no pane or panel size moves (ADR 0130).
 8. Both themes (dark/light) must work; follow the OS setting.
 9. Text contrast ≥ 4.5:1 for body text.
 10. Tooltips show keyboard shortcuts; the command palette lists every action.

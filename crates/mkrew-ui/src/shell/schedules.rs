@@ -65,7 +65,9 @@ impl Shell {
                     return;
                 };
                 view.loaded(listed);
-                if let Some(id) = view.expanded {
+                let expanded = view.expanded;
+                shell.reapply_edits();
+                if let Some(id) = expanded {
                     shell.load_schedule_runs(project_id, id, window, cx);
                 }
                 cx.notify();
@@ -89,6 +91,7 @@ impl Shell {
             self.refresh_schedules(project_id, window, cx);
         } else {
             self.schedules.remove(&project_id);
+            self.arrivals.forget(("schedules", project_id));
         }
     }
 
@@ -157,13 +160,8 @@ impl Shell {
             enabled: Some(enabled),
             ..Default::default()
         });
-        self.schedule_request(
-            request,
-            "Cannot change the schedule",
-            |_, _: IgnoredAny, _| {},
-            window,
-            cx,
-        );
+        let edits = vec![Edit::ScheduleEnabled(id, enabled)];
+        self.send_edit(edits, request, "Cannot change the schedule", window, cx);
     }
 
     fn run_schedule_now(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -324,7 +322,11 @@ impl Shell {
                         let runs = view
                             .filter(|view| view.expanded == Some(s.id))
                             .map(|view| self.schedule_runs_block(project_id, view, theme, cx));
-                        div().flex_none().child(row).children(runs)
+                        arrive(
+                            SharedString::from(format!("schedule-arrive-{}", s.id)),
+                            self.arrivals.fresh(("schedule", s.id), Instant::now()),
+                            div().flex_none().child(row).children(runs),
+                        )
                     }))
                     .into_any_element()
             }

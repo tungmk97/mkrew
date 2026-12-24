@@ -132,7 +132,8 @@ impl Shell {
                     shell.list_failed(format!("{error:#}"));
                     cx.notify();
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -253,6 +254,7 @@ impl Shell {
                 tabs.apply(&event);
             }
         }
+        self.reapply_edits();
         if let Some(session) = self.reveal
             && self.project_of(session) == Some(project_id)
         {
@@ -304,9 +306,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(project_id) = self.project_of(session) else {
-            return;
-        };
+        if let Some(project_id) = self.project_of(session) {
+            self.open_session_of(project_id, session, window, cx);
+        }
+    }
+
+    /// [`Shell::open_session`] for a session of `project_id` the sidebar may not list yet.
+    pub(crate) fn open_session_of(
+        &mut self,
+        project_id: Ulid,
+        session: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let held = self.tab_of_session(session);
         if let Some((project, tab_id)) = held
             && let Some(host @ HostId::Detached(key)) = self.terminal_host(project, tab_id)

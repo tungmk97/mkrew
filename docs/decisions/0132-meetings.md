@@ -2,7 +2,7 @@
 
 - Date: 2026-12-23
 - Status: accepted (SPEC §1, §4, §5, §7, §8, §20O)
-- Protocol: 67 to 68. Migration: 0026.
+- Protocol: 68 to 69. Migration: 0026.
 
 ## Context
 

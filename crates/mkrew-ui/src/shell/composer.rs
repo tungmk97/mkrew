@@ -290,7 +290,7 @@ impl Shell {
     }
 
     /// `session.send` of `session`'s draft with Enter (one bracketed paste when multi-line,
-    /// §7); the draft empties once it is written or queued.
+    /// §7); the draft empties at once, a failure puts it back.
     pub(crate) fn send_composer(
         &mut self,
         session: Ulid,
@@ -315,11 +315,39 @@ impl Shell {
                 if let Err(error) = &result {
                     tracing::warn!(%session, "session.send failed: {error}");
                 }
+                if let Err(error) = &result
+                    && shell.composers.shown(session).is_none()
+                {
+                    shell.toast_error(
+                        format!("Cannot send: {error}. The text is in the pane's composer."),
+                        cx,
+                    );
+                }
                 shell.composers.sent(session, result);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// A send failed after its field was closed: a toast says so, and a typed `text` waits in the
+    /// pane's composer.
+    pub(crate) fn send_failed_elsewhere(
+        &mut self,
+        session: Ulid,
+        text: &str,
+        error: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if text.is_empty() {
+            self.toast_error(format!("Cannot send: {error}"), cx);
+            return;
+        }
+        self.composers.give_back(session, text, error);
+        self.toast_error(
+            format!("Cannot send: {error}. The text is in the pane's composer."),
+            cx,
+        );
     }
 
     /// The prompt variables known for `project_id` (§20B.3): its name, `task` (a task title)
@@ -801,7 +829,12 @@ impl Shell {
         theme: &Theme,
     ) -> Option<(Option<Icon>, u32, String)> {
         if draft.busy {
-            Some((Some(Icon::ArrowUp), theme.text_muted, "Sending…".to_owned()))
+            let line = draft.sending.trim().lines().next().unwrap_or_default();
+            Some((
+                Some(Icon::ArrowUp),
+                theme.text_muted,
+                format!("Sending… {line}"),
+            ))
         } else if draft.prompt.rewriting() {
             Some((
                 Some(Icon::Sparkles),
@@ -851,7 +884,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        if is_focused && !draft.busy {
+        if is_focused {
             let prompts = quiet_button(
                 "composer-prompts",
                 if compact {
@@ -1011,7 +1044,7 @@ impl Shell {
             "composer",
             draft.prompt.text.input(),
             "Message the agent…",
-            focused && !draft.busy && !rewriting,
+            focused && !rewriting,
             theme,
             cx,
             move |shell, caret| {
@@ -1022,7 +1055,7 @@ impl Shell {
         )
         .max_h(px(theme::COMPOSER_MAX_HEIGHT))
         .overflow_y_scroll()
-        .when(draft.busy || rewriting, |el| el.opacity(opacity::DISABLED))
+        .when(rewriting, |el| el.opacity(opacity::DISABLED))
         .when(is_focused, |el| {
             el.track_focus(&self.composer_focus)
                 .track_scroll(&self.composer_scroll)
@@ -1191,7 +1224,7 @@ impl Shell {
         let rewriting = draft.prompt.rewriting();
         let can_send = !draft.busy && !rewriting && !blank;
         let input = draft.prompt.text.input();
-        let caret = focused && !draft.busy && !rewriting;
+        let caret = focused && !rewriting;
         let (text, layout) = mkrew_ui::field::caret_text(
             input.as_str(),
             input.cursor(),
@@ -1218,7 +1251,7 @@ impl Shell {
         )
         .max_h(px(theme::COMPOSER_MAX_HEIGHT))
         .overflow_y_scroll()
-        .when(draft.busy || rewriting, |el| el.opacity(opacity::DISABLED))
+        .when(rewriting, |el| el.opacity(opacity::DISABLED))
         .when(is_focused, |el| {
             el.track_focus(&self.composer_focus)
                 .track_scroll(&self.composer_scroll)
@@ -1243,7 +1276,7 @@ impl Shell {
             cx,
         );
         let ctx = chat::FitCtx {
-            typing: is_focused && !draft.busy && !blank,
+            typing: is_focused && !blank,
             branch: stats.branch.as_ref().map_or(0.0, chat::branch_width),
         };
         let shown = chat::fit_chips(chat::Chips::wanted(&stats), room, ctx);

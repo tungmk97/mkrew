@@ -434,6 +434,7 @@ icon = "π"
 command = "omp"
 prompt_mode = "type"
 resume = "omp --resume {session_id}"   # {session_id} reported by the Mkrew extension
+fork = "omp --fork {session_id}"   # `/fork pane|tab` (ADR 0131); this is omp's default, "" = off
 oneshot = "omp -p --no-session"  # one-shot text; prompt on stdin
 # tsp = true                      # native surface (ADR 0107): on by default for omp_jsonl profiles; false = omp draws as text
 [state]
@@ -613,6 +614,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.transcript` | `session_id`, `offset` (0 on the first read) | `found`, `format` (the profile's `[usage] format` as written, `""` without `[usage]`), `start`, `len`, `data` (base64): one window (at most `READ_WINDOW`) of the agent's transcript file. From `offset` while the file still reaches it, else from 0; from 0 the last window. `found: false` with empty `data` when there is no profile `[usage]`, native id or file. omp only: `recap` (`{text, at}`, `at` in Unix seconds), the newest row of `session_recaps` in omp's `history.db` for the session (ADR 0105); absent for the other agents and when omp wrote none |
 | `session.resume` | `session_id`, `tab_id?` | `SessionSpawnResult` — relaunches an exited agent session into its conversation with the profile's `resume` command, as a new session (same title, color, pin, plan, size; a task's session stays the task's, in its worktree); placed where the old pane still is, else into `tab_id` when that tab is empty (the client places it otherwise). `invalid_state` while the session is live, for a shell, without `native_session_id` or `resume`, in an archived workspace, or while a live session has the same `native_session_id` or task (ADR 0055) |
 | `session.relaunch` | `session_id`, `tsp` | `SessionSpawnResult` — stops a live agent session and resumes its conversation like `session.resume`, in the same pane, with TSP on (`tsp: true`) or off (omp's own terminal UI); the pane keeps the choice as `"tsp"` on its layout leaf, which every later resume of that pane follows (ADR 0121). `invalid_state` for a shell, an exited session, while the agent is `working`, or when the session could not resume; `timeout` when it does not stop within 10 s |
+| `session.fork` | `session_id`, `native_session_id?` (default: the last one reported), `place` (`pane`/`tab`) | `SessionSpawnResult` — runs the profile's `fork` command as a new session in the source's folder (a task's worktree too, but never as part of the task); the source keeps running. `pane` splits the source's pane, the copy on the right with the same `chat`/`tsp`; `tab`, or a source no tab shows, makes a tab after the source's. Sends `tab.updated`, then `session.forked` (ADR 0131). `invalid_state` for a shell, without a native id or `fork`, or in an archived workspace |
 | `session.link_plan` | `session_id`, `path?` (a `.md` file, absolute or project-relative; `null` unlinks) | the Session (also `session.updated`) — live sessions only (`invalid_state`/`not_found` otherwise); `invalid_request` when the file is not `.md`, missing, a folder, over 2 MiB or not UTF-8; the daemon then watches that one file (ADR 0039) |
 | `session.plan` | `project_id` | `[{session_id, name, done, total, items[], error?}]` of the project's live sessions with a plan (the last announced checklist, for a client that connects later) |
 | `tsp.snapshot` | `session_id` | `{state, surfaces, blobs, reason?}` (ADR 0107): `state` is the session's `tsp`; `surfaces` = `[{id, mode, role?, title?, read_only, seq, root}]` (`mode` `inline` or `screen`, `seq` the last applied frame of omp, `root` the node tree `{id, k, p?, c?}`; at most 3 surfaces); `blobs` = `[{id, mime, data}]` (`data` base64) of the images an `image` node still names, at most 4 MiB; `reason?` is why the session fell back, for the toast. A session that is not TSP, or has no open surface, answers its `state` with empty lists; a session that is not live is answered as `session.attach` answers it. A reply that would pass the 16 MiB frame limit is sent without its blobs (an image then draws its alt text); if it is still too large the call fails with `internal` ("snapshot too large") and the connection stays open |
@@ -700,6 +702,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `conflict.detected` | two sessions edited the same file within 60 s (M5): `project_id`, `path`, `session_ids`, `task_ids` |
 | `doc.changed` | a watched md file changed (`project_id`, `file_path`, new `hash`, `null` = deleted); its comments are re-anchored right after (`comment.updated`) |
 | `comment.updated` | comment created/replied/state changed (incl. agent replies via CLI) |
+| `session.forked` | a `session.fork` placed its session (`session_id`, `project_id`); the UI focuses that pane |
 | `notification.clicked` | user clicked an OS notification on Linux (UI focuses that pane; Windows uses a `mkrew://` link, §8) |
 | `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing) |
 | `ai.generated` | answer to an `ai.generate` (`generation_id`, `project_id?` = the request's, `text?` trimmed and, except for `ask`, unfenced, `error?`) |
@@ -772,7 +775,9 @@ Protocol 66 (ADR 0123): `db.*` requests; a layout leaf can be a database pane.
 Protocol 67 (ADR 0127): requests `schedule.list`, `schedule.create`, `schedule.update`, `schedule.delete`, `schedule.run_now` and `schedule.runs`, event `schedule.changed { project_id }`.
 `schedule.create` and `schedule.update` take `when` (`{"once": <unix ms>}` or `{"cron": "<5 fields>"}`); a bad value is an `invalid_request` error.
 
-Protocol 68 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.update`, `meeting.status` and `meeting.level`.
+Protocol 68 (ADR 0131): request `session.fork`, event `session.forked`.
+
+Protocol 69 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.update`, `meeting.status` and `meeting.level`.
 `mk web` refuses these requests and does not forward these events.
 
 Protocol 41: `session.move` and `Session.position`.
@@ -855,6 +860,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Shutdown:** `daemon.stop` asks every PTY to terminate, waits ≤ 5 s, then kills.
   A live meeting gets 2 s to save its text; the next start marks it `interrupted`.
 - **Logging:** daily rotating files; level via `MKREW_LOG`. Panics are logged with backtrace.
+  The UI writes `<data>/logs/ui.log` the same way (moved to `ui.log.1` at a start that finds it above 1 MiB).
 - On Windows, start detached with no console window (`CREATE_NO_WINDOW | DETACHED_PROCESS`).
 
 ---
@@ -878,6 +884,7 @@ mk task undo <task-id> [--yes]         # prints files + diff since the checkpoin
 mk session list [--project P]
 mk session history <session-id>        # prints the session's raw output log (also exited ones)
 mk session resume <session-id>         # relaunches an exited agent session's conversation; prints the new id
+mk session fork [<session-id>] [--tab] [--native-id ID]   # copies its conversation into a pane beside it (or a tab); default: this pane's session; prints the new id
 mk session spawn <project> --agent <profile>   # prints the new session id
 mk attach <session-id>                 # raw-mode attach; detach with Ctrl+]
 mk web [--listen ADDR] [--host NAME] [--new-token]  # phone page over the tailnet (ADR 0052); --new-token also drops push subscriptions (ADR 0067)
@@ -1308,6 +1315,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Closing the last Space window hides every window to the tray with `[ui] close_to_tray`, else Mkrew saves and quits; detached windows alone never keep the app running.
   A workspace that is removed or archived closes its window, except the last one, which shows the default workspace (the one with the newest live session), or the empty state with Add workspace when none is left.
   A palette or menu whose window closes closes with it; an open dialog moves to the Space window used last with what was typed.
+- **A dialog in another window:** one dialog is open at a time, in one window. The panes of the other windows keep working; a press on their title bar, a shortcut or a menu there brings the dialog's window forward (restored when minimized).
 - `[ui] panel_side` (`right` default, `left`; both modes) puts the Files / Session / Git panel on that side of the panes; its resize edge and the toggle icon follow; the palette "Panel: Move to the other side" switches it.
 - `<data>/windows.json` version 2 keeps the Space windows (`spaces`: workspace, bounds, maximized, full screen; the one used last at the end, which gets the keyboard at start) and the detached windows.
   Mode 1 opens its one window where the window used last was, showing the workspace it showed before modes existed (the one with the newest live session); mode 2 restores every entry whose workspace is listed, the one used last in front.
@@ -1955,7 +1963,7 @@ The terminal is the hero; everything else steps back.
    of a colored pane.
 3. **One accent color** for selection, primary buttons, focus. Status colors only for agent states.
 4. **Progressive disclosure.** Secondary actions on cards and rows appear on hover/focus.
-5. **Gentle motion.** Panels, view switches, drag & drop: 120–180 ms ease-out. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086).
+5. **Gentle motion.** Panels, menus, toasts, view and tab switches, switches and new rows: 120–180 ms ease-out, then still (ADR 0130). Sizes of panes and panels, terminals and typed text never move. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086).
    Respect the OS reduce-motion setting.
 6. **Helpful empty states.** One short sentence plus one primary action with its shortcut.
 7. **Keyboard = mouse.** Everything clickable has a visible focus ring; tooltips show shortcuts.
@@ -2072,6 +2080,13 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - One look per kind of control (ADR 0128): a row or check row you can click has `radius::CHIP`; a small label chip or count has `radius::TAG`;
   an icon button that stays on (Board, Docs, Chat, Reading width, Share, the panel, ignored files) is `toggle_icon_button` (`accent-bg` fill, `accent-text` icon); every check box is `check_box` (14 px, an l4 ring, an accent fill with a check);
   a failure of a view, dialog or request is an `error_note`, a field's own refusal is `danger-text` META text under it; error notes, banners, the composer's status and queue rows are marked with `circle-alert`, `triangle-alert` and `hourglass`, not text glyphs (sentences that start with `✕`, such as a pane that exited, stay text).
+- Motion comes only from `shell/motion.rs` (ADR 0130; the voice pill, which follows sound, has its own): `enter` for a panel, a menu, the content of a view, right panel tab or Settings page; `arrive` for a row or card that was just added (`Arrivals`; never for a list that loads, scrolls or is filtered); `follow` for switches, segments and check boxes; `leave` for a hidden toast and the scrim of a closed dialog.
+  Every animated element has an id that is unique among what is drawn.
+- Edits show before the daemon answers (ADR 0129).
+  At once, undone with an error toast when refused (`Shell::send_edit`): moving a card; renaming, pinning, coloring and reordering tabs and sessions; pinning, coloring and reordering workspaces, their run commands and defaults; resolving and reopening a comment; turning a schedule on or off.
+  Staging and unstaging files moves them to their new group at once and queues the next ones; a commit waits until none is running.
+  A sent prompt (composer, Chat, peek, card follow-up) leaves its field at once, shows "Sending…", and returns before what was typed since when the send fails; one send at a time.
+  Commit, push, pull, checkout, discard, delete, archive, kill, database writes, file saves and the task dialog show the result only once the daemon confirms it.
 - Shared controls (`shell/widgets.rs`): segmented control, primary / secondary / ghost / destructive
   buttons (`CONTROL_HEIGHT` 32), 32 px icon button, panel icon tab, underlined tab, search box, status pill, tinted chip, overline, key hint (18 px tall, `layer` fill and ring); the switch is 36 x 22 with a white knob; a segmented control is a `layer[0]` track whose selected segment is a lifted `surface_raised` chip with a ring.
   The terminal find bar is a glass panel (`radius::LARGE`, `layer[1]` ring, `shadow_pop`) with a `well` query field in the terminal font, a 72 px right-aligned match count (`danger_text` with no match) and a 24 px close button.

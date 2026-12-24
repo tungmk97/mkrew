@@ -3,6 +3,8 @@
 use mkrew_protocol::{RunStatus, Schedule, ScheduleAction, ScheduleRun};
 use ulid::Ulid;
 
+use crate::optimistic::Edit;
+
 pub struct SchedulesView {
     pub project_id: Ulid,
     /// `None` = loading.
@@ -39,6 +41,16 @@ impl SchedulesView {
         self.runs = None;
         self.expanded = (self.expanded != Some(id)).then_some(id);
         self.expanded.is_some()
+    }
+
+    /// Turns a listed schedule on or off and returns what it was; `None` = not listed here.
+    pub fn swap(&mut self, edit: Edit) -> Option<Edit> {
+        let (Edit::ScheduleEnabled(id, enabled), Some(Ok(list))) = (edit, &mut self.list) else {
+            return None;
+        };
+        let schedule = list.iter_mut().find(|schedule| schedule.id == id)?;
+        let held = std::mem::replace(&mut schedule.enabled, enabled);
+        Some(Edit::ScheduleEnabled(id, held))
     }
 }
 
@@ -95,8 +107,10 @@ pub fn subtitle(s: &Schedule, now: i64) -> String {
         ScheduleAction::Command => "command",
         ScheduleAction::Agent => s.agent_profile.as_deref().unwrap_or("default agent"),
     };
+    // A switched-off schedule keeps its time until the list is read again.
     let next = s
         .next_run_at
+        .filter(|_| s.enabled)
         .map_or_else(|| "off".to_string(), |at| until(at, now));
     format!(
         "{} · {who} · {next}",
@@ -174,6 +188,12 @@ mod tests {
             ..s.clone()
         };
         assert_eq!(subtitle(&off, 0), "Weekdays 09:00 · default agent · off");
+        // Switched, before the list is read again.
+        let switched_off = Schedule {
+            enabled: false,
+            ..s.clone()
+        };
+        assert_eq!(subtitle(&switched_off, 0), "Weekdays 09:00 · omp · off");
         let cmd = Schedule {
             action: ScheduleAction::Command,
             ..s

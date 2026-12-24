@@ -117,6 +117,7 @@ impl Shell {
         for dir in requests.list {
             self.list_dir(project_id, dir, window, cx);
         }
+        self.note_arrivals();
         cx.notify();
     }
 

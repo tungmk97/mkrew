@@ -292,6 +292,7 @@ pub(crate) fn render_menu(
         .on_mouse_down_out(cx.listener(|shell, _, window, cx| shell.dismiss_menus(window, cx)))
         .children(header)
         .children(rows);
+    let panel = enter(SharedString::from(format!("{id}-enter")), panel);
     match place {
         Place::At(position) => deferred(
             anchored()

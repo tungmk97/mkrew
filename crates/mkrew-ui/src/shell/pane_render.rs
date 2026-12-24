@@ -75,8 +75,14 @@ impl Shell {
                             cx,
                         )
                         .child(record_strip(strip.clone(), Some(slot)));
+                    let fresh = self.arrivals.fresh(("tab", tab_id), Instant::now());
+                    let chip = arrive(
+                        SharedString::from(format!("tab-arrive-{tab_id}")),
+                        fresh,
+                        chip,
+                    );
                     self.reorderable_shrinking(
-                        chip.into_any_element(),
+                        chip,
                         item,
                         true,
                         space::XS,

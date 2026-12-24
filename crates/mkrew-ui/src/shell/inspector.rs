@@ -466,7 +466,10 @@ impl Shell {
             .flex()
             .flex_col()
             .child(tabs)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(enter(
+                SharedString::from(format!("panel-{tab:?}-{project_id}")),
+                div().flex_1().min_h_0().flex().flex_col().child(body),
+            ))
             .child(grip)
             .child(record_bounds(Anchor::RightPanel, cx))
             .into_any_element()
@@ -576,7 +579,12 @@ impl Shell {
                     .flex_col()
                     .gap(px(space::XS))
                     .child(progress_bar(card.fraction, theme::PLAN_BAR_HEIGHT, theme))
-                    .children(card.rows.iter().map(|row| plan_row(row, theme)))
+                    .children(
+                        card.rows
+                            .iter()
+                            .enumerate()
+                            .map(|(index, row)| plan_row(id, index, row, theme)),
+                    )
                     .children(
                         (card.more > 0)
                             .then(|| meta_line(theme, format!("{} more", card.more).into())),
@@ -815,13 +823,14 @@ pub(crate) fn inspector_card(theme: &Theme, title: &'static str) -> gpui::Div {
 
 /// One checklist line of the Plan card: a check box and the item text; the first unchecked
 /// item is in the accent text color, checked ones are muted.
-pub(crate) fn plan_row(row: &plan::Row, theme: &Theme) -> gpui::Div {
+pub(crate) fn plan_row(session: Ulid, index: usize, row: &plan::Row, theme: &Theme) -> gpui::Div {
     let color = match (row.done, row.current) {
         (true, _) => theme.text_muted,
         (false, true) => theme.accent_text,
         (false, false) => theme.text_dim,
     };
-    let check = check_box(row.done, theme).mt(px(space::XS / 2.0));
+    let box_id = SharedString::from(format!("plan-box-{session}-{index}"));
+    let check = check_box(box_id, row.done, theme).mt(px(space::XS / 2.0));
     div()
         .flex()
         .items_start()

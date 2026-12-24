@@ -1,5 +1,7 @@
 //! Tabs and panes: switch, split, rename, pin, color, close, kill.
 
+use serde::de::IgnoredAny;
+
 use crate::*;
 
 impl Shell {
@@ -325,16 +327,10 @@ impl Shell {
             .find_map(|tabs| tabs.tab(tab_id))
             .and_then(|tab| rename_params(tab, draft));
         if let Some(params) = params {
-            // Shown at once, without waiting for the `tab.updated` echo.
-            let shown = |shell: &mut Self, tab: TerminalTab| {
-                if let Some(tabs) = shell.tabs.get_mut(&tab.project_id) {
-                    tabs.apply(&Event::TabUpdated(tab));
-                }
-            };
             self.send_edit(
+                vec![Edit::TabTitle(params.tab_id, params.title.clone())],
                 Request::TabRename(params),
                 "Cannot rename the tab",
-                shown,
                 window,
                 cx,
             );
@@ -355,23 +351,18 @@ impl Shell {
         }
         let params = session.and_then(|session| lifecycle::session_rename_params(session, draft));
         if let Some(params) = params {
-            // Shown at once (header, sidebar, Inbox), without waiting for the echo.
-            let shown = |shell: &mut Self, session: Session| {
-                // Title only: the reply may predate state events already applied.
-                shell.sidebar.set_title(session.id, session.title);
-            };
             self.send_edit(
+                vec![Edit::SessionTitle(session_id, params.title.clone())],
                 Request::SessionRename(params),
                 "Cannot rename the pane",
-                shown,
                 window,
                 cx,
             );
         }
     }
 
-    /// "Pin" / "Unpin" of a session (sidebar row or pane menu): `session.pin`. The
-    /// `session.updated` event that follows moves the row.
+    /// "Pin" / "Unpin" of a session (sidebar row or pane menu): `session.pin`; the row moves at
+    /// once.
     pub(crate) fn pin_session(
         &mut self,
         session_id: Ulid,
@@ -382,9 +373,9 @@ impl Shell {
         self.pane_menu = None;
         let params = SessionPinParams { session_id, pinned };
         self.send_edit(
+            vec![Edit::SessionPinned(session_id, pinned)],
             Request::SessionPin(params),
             "Cannot pin the pane",
-            |_: &mut Self, _: serde_json::Value| {},
             window,
             cx,
         );
@@ -432,8 +423,7 @@ impl Shell {
         }
     }
 
-    /// "Pin" / "Unpin" of a tab (tab menu): `tab.pin`. The `tab.updated` event that follows
-    /// moves the tab.
+    /// "Pin" / "Unpin" of a tab (tab menu): `tab.pin`; the tab moves at once.
     pub(crate) fn pin_tab(
         &mut self,
         tab_id: Ulid,
@@ -448,9 +438,9 @@ impl Shell {
         }
         let params = TabPinParams { tab_id, pinned };
         self.send_edit(
+            vec![Edit::TabPinned(tab_id, pinned)],
             Request::TabPin(params),
             "Cannot pin the tab",
-            |_: &mut Self, _: serde_json::Value| {},
             window,
             cx,
         );
@@ -469,14 +459,10 @@ impl Shell {
             .find(|s| s.id == session_id)
             .and_then(|session| lifecycle::session_color_params(session, color));
         if let Some(params) = params {
-            // Shown at once (header, chip), without waiting for the echo.
-            let shown = |shell: &mut Self, session: Session| {
-                shell.sidebar.set_color(session.id, session.color);
-            };
             self.send_edit(
+                vec![Edit::SessionColor(session_id, params.color.clone())],
                 Request::SessionSetColor(params),
                 "Cannot change the pane color",
-                shown,
                 window,
                 cx,
             );
@@ -503,34 +489,123 @@ impl Shell {
         self.finish_menu(window.last_input_was_keyboard(), window, cx);
     }
 
-    /// Sends a `tab.rename` / `session.rename` / `session.set_color` / `session.pin` /
-    /// `tab.pin`; `shown` applies the reply, a failure toasts after `failure`.
-    pub(crate) fn send_edit<T: serde::de::DeserializeOwned + Send + 'static>(
+    /// Shows `edits` at once and sends `request`, which saves them; a refusal puts the daemon's
+    /// values back and toasts after `failure` (SPEC §14).
+    pub(crate) fn send_edit(
         &mut self,
+        edits: Vec<Edit>,
         request: Request,
         failure: &'static str,
-        shown: impl FnOnce(&mut Self, T) + 'static,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = self.connected_or_toast(cx) else {
             return;
         };
-        let edited = connection.call::<T>(request);
+        let mut sent = Vec::with_capacity(edits.len());
+        for edit in edits {
+            // Not listed any more: nothing to show, the daemon decides.
+            if let Some(before) = self.swap_edit(edit.clone()) {
+                sent.push((self.edits.begin(before, edit.clone()), edit));
+            }
+        }
+        self.note_arrivals();
+        cx.notify();
+        let answer = connection.call::<IgnoredAny>(request);
         cx.spawn_in(window, async move |this, cx| {
-            let edited = edited.await;
+            let answer = answer.await;
             let _ = this.update(cx, |shell, cx| {
-                match edited {
-                    Ok(edited) => shown(shell, edited),
-                    Err(error) => {
-                        tracing::warn!("{failure}: {error:#}");
-                        shell.toast_error(format!("{failure}: {error:#}"), cx);
+                for (token, edit) in &sent {
+                    if let Some(back) = shell.edits.answered(*token, edit, answer.is_ok()) {
+                        shell.swap_edit(back);
                     }
+                }
+                if let Err(error) = answer {
+                    tracing::warn!("{failure}: {error:#}");
+                    shell.toast_error(format!("{failure}: {error:#}"), cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Writes `edit` into the model that holds its field; returns the value it replaced.
+    fn swap_edit(&mut self, edit: Edit) -> Option<Edit> {
+        match edit {
+            Edit::TabTitle(..) | Edit::TabPinned(..) | Edit::TabPosition(..) => {
+                (self.tabs.values_mut()).find_map(|tabs| tabs.swap(edit.clone()))
+            }
+            Edit::TaskPlace(..) => self.board.swap(edit),
+            Edit::CommentStatus(..) => (self.docs.values_mut())
+                .map(|docs| &mut docs.comments)
+                .chain(self.git.values_mut().map(|view| &mut view.comments))
+                .find_map(|comments| comments.swap(edit.clone())),
+            Edit::ScheduleEnabled(..) => {
+                (self.schedules.values_mut()).find_map(|view| view.swap(edit.clone()))
+            }
+            _ => self.sidebar.swap(edit),
+        }
+    }
+
+    /// Tells `arrivals` what every list holds now, so what was just added fades in.
+    pub(crate) fn note_arrivals(&mut self) {
+        let now = Instant::now();
+        let arrivals = &mut self.arrivals;
+        let sessions = self.sidebar.sessions().iter();
+        arrivals.list("sessions", sessions.map(|s| ("session", s.id)), now);
+        let cards = self.board.tasks().iter();
+        arrivals.list("cards", cards.map(|t| ("card", t.id, t.status)), now);
+        for (project, tabs) in &self.tabs {
+            let ids = tabs.tabs().iter().map(|tab| ("tab", tab.id));
+            arrivals.list(("tabs", project), ids, now);
+        }
+        for (project, view) in &self.schedules {
+            if let Some(Ok(list)) = &view.list {
+                let ids = list.iter().map(|s| ("schedule", s.id));
+                arrivals.list(("schedules", project), ids, now);
+            }
+        }
+        for (project, view) in &self.files {
+            let folders = view.open_folders().map(|dir| ("folder", project, dir));
+            arrivals.list(("folders", project, view.worktree_task_id), folders, now);
+        }
+        let docs = (self.docs.iter()).map(|(project, docs)| (project, "docs", &docs.comments));
+        let diffs = (self.git.iter()).map(|(project, view)| (project, "diff", &view.comments));
+        for (project, place, comments) in docs.chain(diffs) {
+            if let comments::List::Loaded(list) = &comments.list {
+                let ids = list.iter().map(|comment| ("comment", comment.id.0));
+                arrivals.list((place, project, &comments.file_path), ids, now);
+            }
+        }
+        for (project, view) in &self.git {
+            if let git_view::Status::Loaded(status) = &view.status {
+                let since = view.since.as_ref().map(|since| &since.checkpoint);
+                let base = match since {
+                    Some(_) => git_view::Group::Since,
+                    None => git_view::Group::Base,
+                };
+                let files = [
+                    (git_view::Group::Staged, &status.staged),
+                    (git_view::Group::Unstaged, &status.unstaged),
+                    (git_view::Group::Untracked, &status.untracked),
+                    (base, &status.against_base),
+                ]
+                .into_iter()
+                .flat_map(|(group, files)| {
+                    (files.iter()).map(move |file| ("file", *project, group, file.path.as_str()))
+                });
+                arrivals.list(("git", project, view.at(), view.mode, since), files, now);
+            }
+        }
+    }
+
+    /// Shows the unanswered edits over values the daemon just sent (events, a fresh list).
+    pub(crate) fn reapply_edits(&mut self) {
+        let mut edits = std::mem::take(&mut self.edits);
+        edits.reapply(|edit| self.swap_edit(edit));
+        self.edits = edits;
+        self.note_arrivals();
     }
 
     /// Keys typed while renaming edit the draft; Enter commits, Esc cancels.
@@ -615,6 +690,8 @@ impl Shell {
                 };
                 if let Some(project_id) = project_id {
                     self.sidebar.set_expanded(project_id, side == "right");
+                    self.arrivals
+                        .open(("workspace", project_id), Instant::now());
                     // The highlight stays on the workspace (its sessions may have gone).
                     let rows = self.sidebar.view(&self.viewed).rows;
                     self.sidebar.browse_from(&rows, None, Some(project_id));

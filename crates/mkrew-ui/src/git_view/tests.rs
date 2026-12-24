@@ -1075,27 +1075,159 @@ fn keys_stage_the_current_hunk_of_a_modified_file_else_the_file() {
     assert_eq!(paths(&file), (Stage::Stage, vec!["b.rs".into()], None));
 }
 
+/// The paths listed as staged, unstaged and untracked.
+fn listed(view: &GitView) -> [Vec<&str>; 3] {
+    let Status::Loaded(status) = &view.status else {
+        panic!("not loaded");
+    };
+    [&status.staged, &status.unstaged, &status.untracked]
+        .map(|files| files.iter().map(|file| file.path.as_str()).collect())
+}
+
 #[test]
-fn one_stage_at_a_time_and_failures_are_shown() {
+fn staged_files_move_at_once_and_wait_in_line() {
     let mut view = loaded();
-    assert!(view.begin_stage());
-    assert!(!view.begin_stage());
-    assert_eq!(view.stage_key(Stage::Unstage), None, "in flight");
+    let b = view.file_change(&target(Group::Unstaged, "b.rs")).unwrap();
+    let new = view
+        .file_change(&target(Group::Untracked, "new.txt"))
+        .unwrap();
+    view.select(target(Group::Unstaged, "b.rs"));
+
+    assert_eq!(view.begin_stage(b.clone()), Some(b.clone()));
     assert_eq!(
-        view.staged(Err("patch does not apply".into())),
-        Requests::default()
+        listed(&view),
+        [vec!["a.rs", "b.rs"], vec!["a.rs"], vec!["new.txt"]]
     );
-    assert_eq!(view.stage_error.as_deref(), Some("patch does not apply"));
-    assert!(view.begin_stage());
-    assert_eq!(view.stage_error, None);
+    assert_eq!(view.selected, Some(target(Group::Staged, "b.rs")));
+    // The second one shows too, and is sent after the first.
+    assert_eq!(view.begin_stage(new.clone()), None);
     assert_eq!(
-        view.staged(Ok(())),
-        Requests {
-            status: true,
-            diff: Some(target(Group::Staged, "a.rs")),
-            ..Requests::default()
-        }
+        listed(&view),
+        [vec!["a.rs", "b.rs", "new.txt"], vec!["a.rs"], vec![]]
     );
+    assert!(view.staging());
+
+    // A status read between the two still shows both as staged.
+    view.begin_status();
+    view.status_loaded(Ok(working()));
+    assert_eq!(
+        listed(&view),
+        [vec!["a.rs", "b.rs", "new.txt"], vec!["a.rs"], vec![]]
+    );
+
+    assert_eq!(view.staged(Ok(())), (Some(new), Requests::default()));
+    let (next, requests) = view.staged(Ok(()));
+    assert_eq!(next, None);
+    assert!(requests.status && !view.staging());
+}
+
+#[test]
+fn a_failed_stage_drops_the_line_and_reads_the_truth() {
+    let mut view = loaded();
+    let b = view.file_change(&target(Group::Unstaged, "b.rs")).unwrap();
+    let new = view
+        .file_change(&target(Group::Untracked, "new.txt"))
+        .unwrap();
+    view.select(target(Group::Unstaged, "b.rs"));
+    view.begin_stage(b);
+    view.begin_stage(new);
+    let (next, requests) = view.staged(Err("index.lock exists".into()));
+    assert_eq!(next, None);
+    assert!(requests.status);
+    assert!(view.staging(), "the list is wrong until it is read again");
+    view.begin_status();
+    view.status_loaded(Ok(working()));
+    assert!(!view.staging());
+    assert_eq!(
+        listed(&view),
+        [vec!["a.rs"], vec!["a.rs", "b.rs"], vec!["new.txt"]]
+    );
+    assert_eq!(view.selected, Some(target(Group::Unstaged, "b.rs")));
+    assert_eq!(view.stage_error.as_deref(), Some("index.lock exists"));
+}
+
+#[test]
+fn a_status_asked_for_before_the_last_stage_landed_is_dropped() {
+    let mut view = loaded();
+    let b = view.file_change(&target(Group::Unstaged, "b.rs")).unwrap();
+    view.begin_stage(b);
+    view.begin_status();
+    view.staged(Ok(()));
+    let again = view.status_loaded(Ok(working()));
+    assert!(again.status, "asked again");
+    assert_eq!(listed(&view)[0], ["a.rs", "b.rs"], "no step back");
+}
+
+#[test]
+fn unstaging_splits_new_files_from_changed_ones() {
+    let mut view = loaded();
+    let new = view
+        .file_change(&target(Group::Untracked, "new.txt"))
+        .unwrap();
+    view.begin_stage(new);
+    view.staged(Ok(()));
+    let all = view.group_change(Group::Staged).unwrap();
+    view.begin_stage(all);
+    assert_eq!(
+        listed(&view),
+        [vec![], vec!["a.rs", "b.rs"], vec!["new.txt"]]
+    );
+}
+
+/// The diff shown right after a file moved is still its old group's: discarding on it could
+/// drop changes nobody saw.
+#[test]
+fn a_moved_file_cannot_be_discarded_before_its_diff_is_read_again() {
+    let mut view = loaded();
+    let staged = target(Group::Staged, "a.rs");
+    view.select(staged.clone());
+    view.begin_diff();
+    view.diff_loaded(&staged, Ok(laid_out(vec![hunk(1, 1, 1, 1)])));
+    let change = view.file_change(&staged).unwrap();
+    view.begin_stage(change);
+    let unstaged = target(Group::Unstaged, "a.rs");
+    assert_eq!(view.selected, Some(unstaged.clone()));
+    let discard = view.discard(&unstaged).unwrap();
+    assert!(!view.discard_ready(&discard), "the staged diff is shown");
+    view.staged(Ok(()));
+    assert!(!view.discard_ready(&discard));
+    view.begin_diff();
+    view.diff_loaded(&unstaged, Ok(laid_out(vec![hunk(1, 1, 1, 1)])));
+    assert!(view.discard_ready(&discard));
+}
+
+#[test]
+fn git_changed_waits_for_the_stages_in_line() {
+    let mut view = loaded();
+    let b = view.file_change(&target(Group::Unstaged, "b.rs")).unwrap();
+    view.begin_stage(b);
+    let changed = Event::GitChanged(GitChangedEvent {
+        project_id: view.project_id,
+        worktree_task_id: None,
+    });
+    assert_eq!(view.apply(&changed), Requests::default());
+    assert!(view.staged(Ok(())).1.status, "read once at the end");
+    assert!(view.apply(&changed).status);
+}
+
+#[test]
+fn a_hunk_waits_for_the_change_in_flight() {
+    let mut view = loaded();
+    let a = target(Group::Staged, "a.rs");
+    view.select(a.clone());
+    view.begin_diff();
+    view.diff_loaded(&a, Ok(laid_out(vec![hunk(1, 1, 1, 1)])));
+    view.key(Key::NextHunk);
+    let one = view.stage_key(Stage::Unstage).unwrap();
+    assert!(one.params.hunk.is_some());
+    assert!(view.begin_stage(one.clone()).is_some());
+    assert_eq!(
+        view.stage_key(Stage::Unstage),
+        None,
+        "never the whole file instead"
+    );
+    assert_eq!(view.begin_stage(one), None);
+    assert_eq!(view.staged(Ok(())).0, None, "and it is not queued");
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! them (from [`crate::run::summary`]). Pure and tested headlessly; `main.rs` renders the rows.
 
 use std::collections::{HashMap, HashSet};
+use std::mem::replace;
 
 use mkrew_core::settings::SidebarMode;
 use mkrew_protocol::{Event, Project, Session, SessionKind, SessionState, StateSource};
@@ -11,6 +12,7 @@ use ulid::Ulid;
 use crate::history;
 use crate::icons::AgentLogo;
 use crate::inbox::{self, Viewed};
+use crate::optimistic::Edit;
 use crate::status;
 use crate::text_box::Input;
 use crate::theme::{self, Theme};
@@ -566,28 +568,60 @@ impl Sidebar {
         self.sessions.retain(|session| session.id != session_id);
     }
 
-    /// The title from a `session.rename` reply: only the title, because the reply can be older
-    /// than state events already applied.
-    pub fn set_title(&mut self, session_id: Ulid, title: Option<String>) {
-        self.update_session(session_id, |session| session.title = title);
-    }
-
-    /// The color from a `session.set_color` reply: only the color, like [`Sidebar::set_title`].
-    pub fn set_color(&mut self, session_id: Ulid, color: Option<String>) {
-        self.update_session(session_id, |session| session.color = color);
-    }
-
-    /// Positions from a sidebar drag, shown before the `session.updated` echoes arrive.
-    pub fn set_position(&mut self, session_id: Ulid, position: f64) {
-        self.update_session(session_id, |session| session.position = position);
-    }
-
-    /// A workspace's position from a sidebar drag, shown before the `project.updated` echo.
-    pub fn set_project_position(&mut self, project_id: Ulid, position: i64) {
-        if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
-            project.position = position;
-            self.sort_projects();
+    /// Writes the value of a session's or workspace's field and returns the one it replaced;
+    /// `None` = not listed (or not a field of either).
+    pub fn swap(&mut self, edit: Edit) -> Option<Edit> {
+        match edit {
+            Edit::SessionTitle(id, title) => {
+                let held = replace(&mut self.session_mut(id)?.title, title);
+                return Some(Edit::SessionTitle(id, held));
+            }
+            Edit::SessionPinned(id, pinned) => {
+                let held = replace(&mut self.session_mut(id)?.pinned, pinned);
+                return Some(Edit::SessionPinned(id, held));
+            }
+            Edit::SessionColor(id, color) => {
+                let held = replace(&mut self.session_mut(id)?.color, color);
+                return Some(Edit::SessionColor(id, held));
+            }
+            Edit::SessionPosition(id, position) => {
+                let held = replace(&mut self.session_mut(id)?.position, position);
+                return Some(Edit::SessionPosition(id, held));
+            }
+            _ => {}
         }
+        let held = match edit {
+            Edit::ProjectAgent(id, agent) => {
+                Edit::ProjectAgent(id, replace(&mut self.project_mut(id)?.default_agent, agent))
+            }
+            Edit::ProjectShell(id, shell) => {
+                Edit::ProjectShell(id, replace(&mut self.project_mut(id)?.default_shell, shell))
+            }
+            Edit::ProjectCommands(id, commands) => Edit::ProjectCommands(
+                id,
+                replace(&mut self.project_mut(id)?.run_commands, commands),
+            ),
+            Edit::ProjectColor(id, color) => {
+                Edit::ProjectColor(id, replace(&mut self.project_mut(id)?.color, color))
+            }
+            Edit::ProjectPinned(id, pinned) => {
+                Edit::ProjectPinned(id, replace(&mut self.project_mut(id)?.pinned, pinned))
+            }
+            Edit::ProjectPosition(id, position) => {
+                Edit::ProjectPosition(id, replace(&mut self.project_mut(id)?.position, position))
+            }
+            _ => return None,
+        };
+        self.sort_projects();
+        Some(held)
+    }
+
+    fn session_mut(&mut self, id: Ulid) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    fn project_mut(&mut self, id: Ulid) -> Option<&mut Project> {
+        self.projects.iter_mut().find(|project| project.id == id)
     }
 
     /// The ids of the pinned (`pinned` true) or unpinned workspaces, in sidebar order.
@@ -622,6 +656,7 @@ impl Sidebar {
                     | Event::TaskDeleted(_)
                     | Event::SessionSnapshot(_)
                     | Event::NotificationClicked(_)
+                    | Event::SessionForked(_)
                     | Event::ConflictDetected(_)
                     | Event::CommentUpdated(_)
                     | Event::AiGenerated(_)
@@ -661,6 +696,7 @@ impl Sidebar {
             | Event::TaskDeleted(_)
             | Event::SessionSnapshot(_)
             | Event::NotificationClicked(_)
+            | Event::SessionForked(_)
             | Event::ConflictDetected(_)
             | Event::DocChanged(_)
             | Event::CommentUpdated(_)

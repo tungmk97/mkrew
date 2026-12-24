@@ -203,20 +203,14 @@ impl Shell {
                         })
                         .nth(at)
                         .map(|other| other.id);
-                    self.tabs.get_mut(&project)?.move_tab_before(tab_id, anchor)
+                    tabs.move_tab_before(tab_id, anchor)
                 });
             if let Some(tabs) = self.tabs.get_mut(&project) {
                 tabs.activate(tab_id);
             }
             self.views.insert(project, View::Terminals);
             if let Some(params) = params {
-                self.send_edit(
-                    Request::TabMove(params),
-                    "Cannot move the tab",
-                    |_: &mut Self, _: serde_json::Value| {},
-                    window,
-                    cx,
-                );
+                self.send_tab_move(params, window, cx);
             }
         }
         self.windows_dirty = true;
@@ -376,6 +370,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // Another window shows a dialog: it comes forward instead of the key doing nothing.
+        if self.raise_modal(window, cx) {
+            return;
+        }
         if command == Command::OpenSettings {
             // The Space window's own guards: no Settings over another dialog or the palette
             // (the key goes on, as in the rest of this function), none while reconnecting.

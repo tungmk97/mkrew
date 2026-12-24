@@ -381,6 +381,7 @@ impl Shell {
                     return;
                 };
                 let requests = view.status_loaded(loaded);
+                shell.note_arrivals();
                 shell.git_requests(project_id, requests, window, cx);
                 // Which of the listed files are still marked as viewed (no-op in the History).
                 shell.load_git_viewed(project_id, window, cx);
@@ -727,9 +728,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// `git.stage` / `git.unstage` of a file or hunk; then the list and diff are read again
-    /// (a failure shows under the diff header).
+    /// `git.stage` / `git.unstage` of a file or hunk. A file moves to its new group at once, and
+    /// waits in line while another change runs. Once none is left, or one failed (shown under
+    /// the diff header), the list and diff are read again.
     pub(crate) fn stage_git(
+        &mut self,
+        project_id: Ulid,
+        change: git_view::StageRequest,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.connected_or_toast(cx).is_none() {
+            return;
+        }
+        let now = self.git_view(project_id).begin_stage(change);
+        self.note_arrivals();
+        cx.notify();
+        if let Some(change) = now {
+            self.send_stage(project_id, change, window, cx);
+        }
+    }
+
+    /// Sends `change`, then the ones that wait for it.
+    fn send_stage(
         &mut self,
         project_id: Ulid,
         change: git_view::StageRequest,
@@ -739,10 +760,6 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        if !self.git_view(project_id).begin_stage() {
-            return;
-        }
-        cx.notify();
         let stage = change.stage;
         let at = (change.params.worktree_task_id, change.params.repo.clone());
         let sent = connection.request(change.request());
@@ -763,8 +780,12 @@ impl Shell {
                     }
                     return;
                 };
-                let requests = view.staged(result);
+                let (next, requests) = view.staged(result);
+                if let Some(next) = next {
+                    shell.send_stage(project_id, next, window, cx);
+                }
                 shell.git_requests(project_id, requests, window, cx);
+                cx.notify();
             });
         })
         .detach();
@@ -825,6 +846,10 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        if self.git_view(project_id).staging() {
+            self.toast_info("Still reading the staged files. Try again in a moment.", cx);
+            return;
+        }
         let view = self.git_view(project_id);
         let staged = match &view.status {
             git_view::Status::Loaded(status) => status.staged.len(),
@@ -887,6 +912,10 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        if self.git_view(project_id).staging() {
+            self.toast_info("Still reading the staged files. Try again in a moment.", cx);
+            return;
+        }
         let view = self.git_view(project_id);
         let generation_id = Ulid::new();
         if !view.commit.begin_generate(generation_id) {

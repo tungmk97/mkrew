@@ -178,6 +178,10 @@ impl Shell {
         if *command == Command::VoiceInput {
             return self.toggle_voice(window, cx);
         }
+        // Another window shows a dialog: it comes forward instead of the key doing nothing.
+        if self.raise_modal(window, cx) {
+            return;
+        }
         // A shortcut ends every open popover and gives the keyboard back before it acts. The
         // context menu key pressed while a menu is open only closes it.
         let menu_was_open = self.menu_open();

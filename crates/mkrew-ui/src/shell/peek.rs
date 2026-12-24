@@ -379,8 +379,9 @@ impl Shell {
         }
     }
 
-    /// `session.send` from the peek; a sent `draft` empties the reply field. Once sent, a peek
-    /// with the keyboard moves on to the next session that needs you (closing when none is left).
+    /// `session.send` from the peek; a sent `draft` empties the reply field at once, a failure
+    /// puts it back. Once sent, a peek with the keyboard and nothing typed since moves on to the
+    /// next session that needs you (closing when none is left).
     pub(crate) fn send_peek(
         &mut self,
         params: SessionSendParams,
@@ -395,8 +396,13 @@ impl Shell {
             return;
         };
         let session_id = peek.session_id;
-        peek.busy = true;
-        peek.error = None;
+        peek.begin_send(draft);
+        let send_id = peek.send_id;
+        let text = if draft {
+            params.text.clone()
+        } else {
+            String::new()
+        };
         cx.notify();
         let sent = connection.request(Request::SessionSend(params));
         cx.spawn_in(window, async move |this, cx| {
@@ -413,12 +419,15 @@ impl Shell {
                 let Some(peek) = shell
                     .peek
                     .as_mut()
-                    .filter(|peek| peek.session_id == session_id)
+                    .filter(|peek| (peek.session_id, peek.send_id) == (session_id, send_id))
                 else {
+                    if let Err(error) = result {
+                        shell.send_failed_elsewhere(session_id, &text, &error, cx);
+                    }
                     return;
                 };
-                let advance = result.is_ok() && peek.focused;
-                peek.sent(result, draft);
+                let advance = result.is_ok() && peek.focused && peek.text.is_empty();
+                peek.sent(result);
                 cx.notify();
                 if advance {
                     match peek::cycle(&shell.inbox_entries(), session_id, 1) {
@@ -555,7 +564,6 @@ impl Shell {
                             }
                         },
                     )
-                    .when(peek.busy, |el| el.opacity(opacity::DISABLED))
                     .on_click(cx.listener(|shell, _, window, cx| {
                         if shell.peek.as_ref().is_some_and(|peek| !peek.focused) {
                             shell.take_peek_focus(window, cx);
@@ -674,7 +682,7 @@ impl Shell {
             deferred(
                 anchored()
                     .snap_to_window_with_margin(px(space::S))
-                    .child(area),
+                    .child(enter("peek-enter", area)),
             )
             .into_any_element(),
         )

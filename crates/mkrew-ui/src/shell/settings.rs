@@ -417,6 +417,11 @@ impl Shell {
                     .text_color(rgb(theme.text_subtle))
                     .child(dialog.lead()),
             );
+        let page = SharedString::from(if dialog.searching() {
+            "settings-results".to_owned()
+        } else {
+            format!("settings-{}", dialog.tab.title())
+        });
         let body = div()
             .id("settings-rows")
             .flex_1()
@@ -511,7 +516,7 @@ impl Shell {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(body)
+            .child(enter(page, body))
             .child(footer)
             .child(
                 div()

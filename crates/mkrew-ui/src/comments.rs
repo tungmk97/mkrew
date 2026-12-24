@@ -9,6 +9,7 @@ use mkrew_protocol::{
 };
 use ulid::Ulid;
 
+use crate::optimistic::Edit;
 use crate::pick::{self, Head, Unit};
 use crate::task_dialog::DialogKey;
 use crate::text_box::Input;
@@ -201,8 +202,6 @@ pub struct Comments {
     /// Which end of `selection` Shift+↑ / Shift+↓ move (a click resets it to the end).
     pub head: Head,
     pub draft: Option<Draft>,
-    /// Why the last Resolve / Reopen failed.
-    pub error: Option<String>,
     /// `comment.updated` that arrived while listing, applied on top of the answer.
     early: Vec<DocComment>,
     /// The last draft's serial (kept across files).
@@ -224,7 +223,6 @@ impl Comments {
             selection: None,
             head: Head::End,
             draft: None,
-            error: None,
             early: Vec::new(),
             serial: 0,
         }
@@ -305,6 +303,17 @@ impl Comments {
         }
     }
 
+    /// Writes a listed comment's status and returns the one it had; `None` = not listed here.
+    pub fn swap(&mut self, edit: Edit) -> Option<Edit> {
+        let (Edit::CommentStatus(id, status), List::Loaded(comments)) = (edit, &mut self.list)
+        else {
+            return None;
+        };
+        let comment = comments.iter_mut().find(|comment| comment.id == id)?;
+        let held = std::mem::replace(&mut comment.status, status);
+        Some(Edit::CommentStatus(id, held))
+    }
+
     /// A click on `start..=end`.
     pub fn pick(&mut self, start: u32, end: u32, extend: bool) {
         self.selection = Some(Selection::pick(self.selection, start, end, extend));
@@ -373,8 +382,8 @@ impl Comments {
             .map(|(root, status)| (root, !can_reopen(status)))
     }
 
-    /// The place of `root`'s thread among the children of the margin: after the error line
-    /// and the new-comment draft when those show. For scrolling it into view.
+    /// The place of `root`'s thread among the children of the margin: after the
+    /// new-comment draft when it shows. For scrolling it into view.
     pub fn margin_index(&self, root: CommentId) -> Option<usize> {
         let List::Loaded(list) = &self.list else {
             return None;
@@ -386,7 +395,7 @@ impl Comments {
             .draft
             .as_ref()
             .is_some_and(|draft| matches!(draft.target, Target::New(_)));
-        Some(at + usize::from(draft) + usize::from(self.error.is_some()))
+        Some(at + usize::from(draft))
     }
 
     /// Shift+↓ / Shift+↑ over `units` (see [`pick::step`]); `start` is the unit picked when
@@ -791,6 +800,24 @@ mod tests {
     }
 
     #[test]
+    fn swap_changes_only_a_listed_comments_status() {
+        let mut comments = loaded(vec![comment(1, None, Some((2, 2)), 1)]);
+        let resolved = Edit::CommentStatus(id(1), CommentStatus::Resolved);
+        let open = Edit::CommentStatus(id(1), CommentStatus::Open);
+        assert_eq!(comments.swap(resolved.clone()), Some(open.clone()));
+        assert_eq!(comments.swap(open), Some(resolved));
+        assert_eq!(
+            comments.swap(Edit::CommentStatus(id(9), CommentStatus::Open)),
+            None
+        );
+        let mut loading = Comments::default();
+        assert_eq!(
+            loading.swap(Edit::CommentStatus(id(1), CommentStatus::Open)),
+            None
+        );
+    }
+
+    #[test]
     fn the_margin_index_counts_the_children_before_the_thread() {
         let mut comments = loaded(vec![
             comment(1, None, Some((9, 9)), 1),
@@ -798,18 +825,12 @@ mod tests {
         ]);
         assert_eq!(comments.margin_index(id(2)), Some(0));
         assert_eq!(comments.margin_index(id(1)), Some(1));
-        comments.error = Some("Cannot resolve".into());
-        assert_eq!(
-            comments.margin_index(id(2)),
-            Some(1),
-            "the error line comes first"
-        );
         comments.pick(3, 4, false);
         comments.start_quoted(Some("q".into()));
         assert_eq!(
             comments.margin_index(id(2)),
-            Some(2),
-            "so does the new-comment draft"
+            Some(1),
+            "the new-comment draft comes first"
         );
         assert_eq!(comments.margin_index(id(99)), None);
     }

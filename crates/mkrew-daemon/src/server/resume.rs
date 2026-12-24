@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mkrew_protocol::{
-    ErrorCode, Event, Outcome, Session, SessionKind, SessionRelaunchParams, SessionResumeParams,
-    SessionSpawnResult, SessionState, Task, TaskStatus,
+    ErrorCode, Event, Outcome, Project, Session, SessionKind, SessionRelaunchParams,
+    SessionResumeParams, SessionSpawnResult, SessionState, Task, TaskStatus,
 };
 use serde_json::Value;
 use ulid::Ulid;
@@ -240,22 +240,8 @@ impl Daemon {
             .get_project(last.project_id)
             .map_err(|e| store_outcome::<()>(Err(e)))?;
         let project_id = project.id;
-        // A worktree task resumes in its worktree (SPEC §20E.1), never in the project folder.
-        let dir = match task.and_then(|t| t.worktree_path.as_ref()) {
-            Some(root) => {
-                let git = Arc::clone(&self.git);
-                let (project_dir, root) = (PathBuf::from(&project.path), PathBuf::from(root));
-                let found =
-                    tokio::task::spawn_blocking(move || task_dir(&*git, &project_dir, Some(&root)))
-                        .await
-                        .unwrap_or_else(|e| Err(io::Error::other(e)));
-                match found {
-                    Ok(dir) => Some(dir),
-                    Err(e) => return Err(no_resume(&format!("task folder: {e}"))),
-                }
-            }
-            None => None,
-        };
+        let dir = (self.worktree_dir(&project, task).await)
+            .map_err(|e| no_resume(&format!("task folder: {e}")))?;
         let start = Start {
             project,
             profile,
@@ -278,6 +264,23 @@ impl Daemon {
         tracing::info!(session_id = %last.id, %new_id, ?native, "session resumed");
         self.replace_in_tabs(project_id, last.id, new_id);
         Ok(new_id)
+    }
+
+    /// Where the agent of a worktree `task` works (SPEC §20E.1); `None` = the project folder.
+    pub(super) async fn worktree_dir(
+        &self,
+        project: &Project,
+        task: Option<&Task>,
+    ) -> io::Result<Option<PathBuf>> {
+        let Some(root) = task.and_then(|t| t.worktree_path.as_ref()) else {
+            return Ok(None);
+        };
+        let git = Arc::clone(&self.git);
+        let (project_dir, root) = (PathBuf::from(&project.path), PathBuf::from(root));
+        tokio::task::spawn_blocking(move || task_dir(&*git, &project_dir, Some(&root)))
+            .await
+            .unwrap_or_else(|e| Err(io::Error::other(e)))
+            .map(Some)
     }
 
     fn mark_stopped(&self, task_id: Ulid) {
@@ -304,7 +307,7 @@ impl Daemon {
     }
 
     /// The TSP choice saved on `session`'s pane, if a tab shows it with one.
-    fn pane_tsp(&self, session: &Session) -> Option<bool> {
+    pub(super) fn pane_tsp(&self, session: &Session) -> Option<bool> {
         let tabs = self.store().list_tabs(session.project_id).ok()?;
         tabs.iter()
             .find_map(|tab| leaf_tsp(&tab.layout, session.id))

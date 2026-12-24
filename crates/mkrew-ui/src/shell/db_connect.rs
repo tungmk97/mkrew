@@ -795,7 +795,7 @@ impl Shell {
                 "Refuse every write on this connection",
                 "Space",
             ))
-            .child(check_box(checked, theme))
+            .child(check_box("db-read-only-box", checked, theme))
             .child("Read-only")
             .on_press(
                 true,

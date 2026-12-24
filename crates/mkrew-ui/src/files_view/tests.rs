@@ -277,6 +277,7 @@ fn toggling_ignored_relists_the_root_then_open_folders() {
     let requests = view.toggle_ignored();
     assert!(view.show_ignored);
     assert_eq!(requests.list, [""]);
+    assert!(view.open_folders().any(|dir| dir == "src/a"), "stays open");
     assert_eq!(view.root(), &Listing::Loading);
     assert!(view.begin_list(""));
     // The root answers: its open folder `src` follows.

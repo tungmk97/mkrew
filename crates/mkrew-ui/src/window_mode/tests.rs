@@ -4,7 +4,7 @@ use mkrew_protocol::{SessionState, StateSource};
 use ulid::Ulid;
 
 use super::*;
-use crate::detached::SpaceKey;
+use crate::detached::{HostId, SpaceKey, WindowKey};
 use crate::inbox::Entry;
 
 fn ids<const N: usize>() -> [Ulid; N] {
@@ -292,4 +292,16 @@ fn need_you_counts_other_workspaces_only_newest_first() {
         "2 need you · 2 workspaces"
     );
     assert_eq!(need_you(&entries[..1], Some(api)), None);
+}
+
+#[test]
+fn a_dialog_in_another_window_is_raised_not_silent() {
+    let shows = HostId::Space(SpaceKey(1));
+    for other in [HostId::Space(SpaceKey(2)), HostId::Detached(WindowKey(1))] {
+        assert_eq!(cover(other, Some(shows), false), Cover::Raise);
+        assert_eq!(cover(other, Some(shows), true), Cover::Raise);
+        assert_eq!(cover(other, None, false), Cover::Clear);
+        assert_eq!(cover(other, None, true), Cover::Inert);
+    }
+    assert_eq!(cover(shows, Some(shows), false), Cover::Inert);
 }

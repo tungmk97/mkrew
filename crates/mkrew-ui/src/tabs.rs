@@ -3,6 +3,7 @@
 //! params to send, and `visible()` + [`attach_diff`] tell which sessions to (de)attach.
 
 use std::collections::VecDeque;
+use std::mem::replace;
 
 use mkrew_protocol::{
     Event, Session, SessionKind, SessionState, TabMoveParams, TabRenameParams, TabSetLayoutParams,
@@ -11,6 +12,7 @@ use mkrew_protocol::{
 use ulid::Ulid;
 
 use crate::documents::{self, Doc, Documents};
+use crate::optimistic::Edit;
 use crate::split::{
     Axis, Direction, Divider, Edge, Leaf, Node, PaneKey, Preset, RESIZE_STEP, Rect,
 };
@@ -227,6 +229,25 @@ impl Tabs {
         }
     }
 
+    /// Writes the value of a tab's field and returns the one it replaced; `None` = not a tab of
+    /// this workspace (or not a tab field).
+    pub fn swap(&mut self, edit: Edit) -> Option<Edit> {
+        let held = match edit {
+            Edit::TabTitle(id, title) => {
+                Edit::TabTitle(id, replace(&mut self.tab_mut(id)?.title, title))
+            }
+            Edit::TabPinned(id, pinned) => {
+                Edit::TabPinned(id, replace(&mut self.tab_mut(id)?.pinned, pinned))
+            }
+            Edit::TabPosition(id, position) => {
+                Edit::TabPosition(id, replace(&mut self.tab_mut(id)?.position, position))
+            }
+            _ => return None,
+        };
+        self.sort();
+        Some(held)
+    }
+
     /// Drops a closed tab (the daemon sends no event for `tab.close`). The tab after it, else
     /// the one before, becomes active if it was.
     pub fn remove(&mut self, tab_id: Ulid) {
@@ -336,11 +357,11 @@ impl Tabs {
     }
 
     /// Moves `tab_id` to the `to`-th place among the tabs of its pin group (pinned tabs only move
-    /// among pinned ones): a position between its new neighbors, applied at once. Returns the
-    /// `tab.move` to send; `None` if nothing moves.
+    /// among pinned ones): a position between its new neighbors. Returns the `tab.move` to send
+    /// (`Shell::send_edit` shows it); `None` if nothing moves.
     // ponytail: midpoints halve the gap per move; ~50 moves into one gap exhaust f64. Renumber
     // the group if that ever shows.
-    pub fn move_tab(&mut self, tab_id: Ulid, to: usize) -> Option<TabMoveParams> {
+    pub fn move_tab(&self, tab_id: Ulid, to: usize) -> Option<TabMoveParams> {
         let pinned = self.tab(tab_id)?.pinned;
         let others: Vec<f64> = (self.tabs.iter())
             .filter(|tab| tab.pinned == pinned && tab.id != tab_id)
@@ -353,15 +374,12 @@ impl Tabs {
             (None, Some(after)) => after - 1.0,
             (None, None) => return None,
         };
-        let tab = self.tab_mut(tab_id)?;
-        tab.position = position;
-        self.sort();
         Some(TabMoveParams { tab_id, position })
     }
 
     /// Moves `tab_id` before `anchor` (the end of its pin group when `None`); an anchor of the
     /// other pin group means the start (anchor pinned) or the end of the tab's own group.
-    pub fn move_tab_before(&mut self, tab_id: Ulid, anchor: Option<Ulid>) -> Option<TabMoveParams> {
+    pub fn move_tab_before(&self, tab_id: Ulid, anchor: Option<Ulid>) -> Option<TabMoveParams> {
         let pinned = self.tab(tab_id)?.pinned;
         let mut group = (self.tabs.iter()).filter(|tab| tab.pinned == pinned && tab.id != tab_id);
         let to = match anchor.and_then(|id| self.tab(id)) {
@@ -375,13 +393,8 @@ impl Tabs {
 
     /// Moves the active tab one place (`by` -1 / 1) along the tabs of its pin group that are
     /// not `hidden` (shown in a detached window): Move tab left / right never steps over a tab
-    /// the strip does not show. Applied at once; returns the `tab.move` to send, `None` at
-    /// either end.
-    pub fn move_active(
-        &mut self,
-        by: isize,
-        hidden: impl Fn(Ulid) -> bool,
-    ) -> Option<TabMoveParams> {
+    /// the strip does not show. Returns the `tab.move` to send, `None` at either end.
+    pub fn move_active(&self, by: isize, hidden: impl Fn(Ulid) -> bool) -> Option<TabMoveParams> {
         let active = self.active()?;
         let (id, pinned) = (active.id, active.pinned);
         let group: Vec<Ulid> = (self.tabs.iter())

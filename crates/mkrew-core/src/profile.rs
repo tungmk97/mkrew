@@ -32,6 +32,10 @@ pub struct AgentProfile {
     pub env: BTreeMap<String, String>,
     /// Resume command template with `{session_id}`; `None` = no resume.
     pub resume: Option<String>,
+    /// Command template with `{session_id}` starting a copy of that conversation (ADR 0131),
+    /// split like `resume`. Absent in the file: `<command> --fork {session_id}` for omp, else
+    /// `None` = no fork; blank also turns it off.
+    pub fork: Option<String>,
     /// Non-interactive command for one-shot text (commit messages, prompt rewrites; SPEC §6):
     /// split like `resume`, the prompt goes on stdin; `None` = this agent cannot generate.
     pub oneshot: Option<String>,
@@ -184,7 +188,18 @@ impl AgentProfile {
     /// (`"…"` / `'…'` group words, no escapes, so Windows paths stay intact), then
     /// `{session_id}` is replaced inside each word, so an id never splits into two args.
     pub fn resumed(&self, native_id: &str) -> Option<AgentProfile> {
-        let mut words = split_words(self.resume.as_deref()?)
+        self.on_session(self.resume.as_deref()?, native_id)
+    }
+
+    /// This profile running its `fork` command on the agent's own session `native_id`
+    /// (ADR 0131); `None` without a usable `fork`. Split like [`Self::resumed`].
+    pub fn forked(&self, native_id: &str) -> Option<AgentProfile> {
+        self.on_session(self.fork.as_deref()?, native_id)
+    }
+
+    /// This profile running `template` with `{session_id}` replaced by `native_id`.
+    fn on_session(&self, template: &str, native_id: &str) -> Option<AgentProfile> {
+        let mut words = split_words(template)
             .into_iter()
             .map(|w| w.replace("{session_id}", native_id));
         let command = words.next()?;
@@ -446,6 +461,12 @@ pub fn parse_profile(id: &str, file: &Path, src: &str) -> Result<AgentProfile, P
             .is_some_and(|u| matches!(UsageFormat::parse(&u.format), UsageFormat::OmpJsonl))
     });
 
+    let fork = match raw.fork {
+        Some(fork) => Some(fork).filter(|f| !f.trim().is_empty()),
+        None if cli == Some(Cli::Omp) => Some(format!("\"{command}\" --fork {{session_id}}")),
+        None => None,
+    };
+
     Ok(AgentProfile {
         id: id.to_owned(),
         name: raw.name.unwrap_or_else(|| id.to_owned()),
@@ -457,6 +478,7 @@ pub fn parse_profile(id: &str, file: &Path, src: &str) -> Result<AgentProfile, P
         prompt_mode: raw.prompt_mode,
         env: raw.env,
         resume: raw.resume.filter(|r| !r.trim().is_empty()),
+        fork,
         oneshot: raw.oneshot.filter(|o| !o.trim().is_empty()),
         ask: raw.ask.filter(|a| !a.trim().is_empty()),
         ask_web: raw.ask_web.filter(|a| !a.trim().is_empty()),
@@ -495,6 +517,7 @@ struct RawProfile {
     #[serde(default)]
     env: BTreeMap<String, String>,
     resume: Option<String>,
+    fork: Option<String>,
     oneshot: Option<String>,
     ask: Option<String>,
     ask_web: Option<String>,
@@ -771,6 +794,22 @@ oneshot = '"C:\Program Files\x.exe" -p --model fast'"#,
             ..quoted
         };
         assert_eq!(blank.resumed("n"), None);
+    }
+
+    #[test]
+    fn omp_forks_by_default_and_others_only_with_a_fork_command() {
+        let forked =
+            |src: &str| (parse(src).unwrap().forked("abc")).map(|p| (p.command, p.args.join(" ")));
+        assert_eq!(
+            forked("command = 'C:\\My Tools\\omp.exe'"),
+            Some(("C:\\My Tools\\omp.exe".into(), "--fork abc".into()))
+        );
+        assert_eq!(forked("command = \"omp\"\nfork = \" \""), None);
+        assert_eq!(forked("command = \"claude\""), None);
+        assert_eq!(
+            forked("command = \"claude\"\nfork = \"claude --resume {session_id} --fork-session\""),
+            Some(("claude".into(), "--resume abc --fork-session".into()))
+        );
     }
 
     #[test]

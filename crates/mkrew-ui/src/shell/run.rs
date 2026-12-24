@@ -660,7 +660,7 @@ impl Shell {
                 .text_color(rgb(theme.text))
                 .pressable(Look::Row, true, theme)
                 .tooltip(tooltip(theme, tip, "Space"))
-                .child(check_box(checked, theme))
+                .child(check_box("run-box", checked, theme))
                 .child(label)
                 .when(focused, |el| {
                     el.child(

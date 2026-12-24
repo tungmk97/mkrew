@@ -170,8 +170,8 @@ impl Shell {
     }
 
     /// A card was dropped into the `status` column right before `before` (`None` = at the
-    /// end): `task.move` it (and renumber the column if its gap collapsed). Each reply is
-    /// shown at once, without waiting for the `task.updated` echo.
+    /// end): `task.move` it (and renumber the column if its gap collapsed), shown at
+    /// once.
     pub(crate) fn drop_card(
         &mut self,
         task_id: Ulid,
@@ -181,7 +181,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let moves = self.board.drop_moves(task_id, status, before);
-        self.move_cards(task_id, moves, "Cannot move the card", window, cx);
+        self.move_cards(moves, "Cannot move the card", window, cx);
     }
 
     /// Approve on a Review card: it moves to the end of Done.
@@ -192,7 +192,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let moves = self.board.approve_moves(task_id);
-        self.move_cards(task_id, moves, "Cannot approve the task", window, cx);
+        self.move_cards(moves, "Cannot approve the task", window, cx);
     }
 
     /// "Changes" on a Review card: the Git tab and Diff pane with the task's changes since its checkpoint.
@@ -235,50 +235,22 @@ impl Shell {
         self.open_git(project_id, window, cx);
     }
 
-    /// Sends the `task.move`s of one action on `task_id`'s card; a failure shows `what` and
-    /// the error on its board.
+    /// Sends the `task.move`s of one action: the cards move at once, a refused one goes back and
+    /// `what` toasts.
     pub(crate) fn move_cards(
         &mut self,
-        task_id: Ulid,
         moves: Vec<TaskMoveParams>,
         what: &'static str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let Some(project_id) = self.board.task(task_id).map(|task| task.project_id) else {
-            return;
-        };
-        let moves: Vec<_> = moves
-            .into_iter()
-            .map(|params| connection.call::<Task>(Request::TaskMove(params)))
-            .collect();
-        if moves.is_empty() {
-            return;
+        if !moves.is_empty() {
+            self.card_error = None;
         }
-        // Cleared once per action: a later move of the same batch must not hide a failure.
-        self.card_error = None;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            for moved in moves {
-                let moved = moved.await;
-                let _ = this.update(cx, |shell, cx| {
-                    match moved {
-                        Ok(task) => {
-                            shell.board.apply(&Event::TaskUpdated(task));
-                        }
-                        Err(error) => {
-                            tracing::warn!(%task_id, "task.move failed: {error:#}");
-                            shell.card_error = Some((project_id, format!("{what}: {error:#}")));
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        for params in moves {
+            let edit = Edit::TaskPlace(params.task_id, params.status, params.position);
+            self.send_edit(vec![edit], Request::TaskMove(params), what, window, cx);
+        }
     }
 
     /// Run on a Todo card (or Ctrl+Enter on the selected one): `task.run`. The card follows
@@ -576,7 +548,7 @@ impl Shell {
             board::CardKey::MoveLeft | board::CardKey::MoveRight => {
                 if let Some(task_id) = selected {
                     let moves = self.board.shift_moves(task_id, key);
-                    self.move_cards(task_id, moves, "Cannot move the card", window, cx);
+                    self.move_cards(moves, "Cannot move the card", window, cx);
                 }
             }
             board::CardKey::Open => {
@@ -674,7 +646,7 @@ impl Shell {
         }
     }
 
-    /// `session.send` of the draft (text + Enter); the field empties once it is written.
+    /// `session.send` of the draft (text + Enter); the field empties at once, a failure puts it back.
     pub(crate) fn send_follow_up(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
@@ -682,37 +654,35 @@ impl Shell {
         let Some(draft) = self.follow_up.as_mut() else {
             return;
         };
-        let Some(params) = draft.send_params() else {
+        let Some(params) = draft.begin_send() else {
             return;
         };
-        let (task_id, session_id) = (draft.task_id, draft.session_id);
-        draft.busy = true;
-        draft.error = None;
+        let (session_id, send_id) = (draft.session_id, draft.send_id);
+        let text = params.text.clone();
         cx.notify();
         let sent = connection.request(Request::SessionSend(params));
         cx.spawn_in(window, async move |this, cx| {
-            let failure = match sent.await {
-                Ok(Outcome::Result(_)) => None,
-                Ok(Outcome::Error(body)) => Some(body.message),
-                Err(error) => Some(format!("{error:#}")),
+            let result = match sent.await {
+                Ok(Outcome::Result(_)) => Ok(()),
+                Ok(Outcome::Error(body)) => Err(body.message),
+                Err(error) => Err(format!("{error:#}")),
             };
             let _ = this.update(cx, |shell, cx| {
+                if let Err(error) = &result {
+                    tracing::warn!(%session_id, "session.send failed: {error}");
+                }
                 // The field was closed or moved to another session meanwhile.
                 let Some(draft) = shell
                     .follow_up
                     .as_mut()
-                    .filter(|d| (d.task_id, d.session_id) == (task_id, session_id))
+                    .filter(|draft| draft.send_id == send_id)
                 else {
+                    if let Err(error) = result {
+                        shell.send_failed_elsewhere(session_id, &text, &error, cx);
+                    }
                     return;
                 };
-                draft.busy = false;
-                match failure {
-                    None => draft.text.clear(),
-                    Some(error) => {
-                        tracing::warn!(%session_id, "session.send failed: {error}");
-                        draft.error = Some(format!("Cannot send: {error}"));
-                    }
-                }
+                draft.sent(result);
                 cx.notify();
             });
         })
@@ -781,6 +751,7 @@ impl Shell {
         }
         let columns = self.board.columns(scope, self.sidebar.sessions());
         let cards = CardContext {
+            arrivals: &self.arrivals,
             selected: self.selected_card,
             starting: &self.starting,
             follow_up: self.follow_up.as_ref(),

@@ -2,6 +2,7 @@
 // `mk integration uninstall omp` deletes it. Put your own extensions beside it.
 // @ts-nocheck
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 
 // Only inside a Mkrew pane, and never for an `omp` started by omp's own shell (OMPCODE=1):
 // that nested session would report its id over the pane's root session.
@@ -29,6 +30,28 @@ function report(event, ctx) {
   );
 }
 
+// `/fork pane`, `/fork tab` and `/fork window` (a tab too): omp opens these only in the
+// multiplexers it knows, so Mkrew does it. Bare `/fork` stays omp's own.
+const FORK = /^\/fork[\s:]+(pane|tab|window)$/i;
+
+async function fork(place, ctx) {
+  const session = ctx.sessionManager;
+  await session.flush?.();
+  const file = session.getSessionFile?.();
+  if (!file || !existsSync(file)) {
+    ctx.ui.notify("Nothing to fork yet: this conversation is not saved.", "warning");
+    return;
+  }
+  const args = ["session", "fork", "--native-id", session.getSessionId()];
+  if (place !== "pane") args.push("--tab");
+  const { promise, resolve } = Promise.withResolvers();
+  execFile(mk, args, { windowsHide: true, timeout: 20000 }, (error, _stdout, stderr) => {
+    if (error) ctx.ui.notify(`Cannot fork: ${String(stderr).trim() || error.message}`, "error");
+    resolve();
+  });
+  await promise;
+}
+
 export default function (pi) {
   if (!enabled) return;
   // The pane's root session is the one with a UI; task subagents have none.
@@ -51,6 +74,17 @@ export default function (pi) {
     if (waiting === 0) report("busy", ctx);
   };
 
+  // Not through `on`: the result tells omp the command is handled.
+  pi.on("input", async (event, ctx) => {
+    const place = ctx?.hasUI === true && FORK.exec(String(event?.text ?? "").trim())?.[1];
+    if (!place) return;
+    try {
+      await fork(place.toLowerCase(), ctx);
+    } catch (error) {
+      ctx.ui.notify(`Cannot fork: ${error?.message ?? error}`, "error");
+    }
+    return { handled: true };
+  });
   on("session_start", (_event, ctx) => report("session_start", ctx));
   on("session_switch", (_event, ctx) => report("session_start", ctx));
   on("agent_start", (_event, ctx) => report("busy", ctx));

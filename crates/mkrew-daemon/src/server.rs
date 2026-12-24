@@ -42,6 +42,7 @@ mod comment;
 mod db;
 mod doc;
 mod fanout;
+mod fork;
 mod fs;
 mod git;
 mod meeting;
@@ -458,6 +459,7 @@ impl Daemon {
             Request::SessionRelaunch(params) => {
                 (self.session_relaunch(params).await, After::Continue)
             }
+            Request::SessionFork(params) => (self.session_fork(params).await, After::Continue),
             Request::SessionRead(params) if !(1..=200).contains(&params.lines) => (
                 Outcome::error(ErrorCode::InvalidRequest, "lines must be 1–200"),
                 After::Continue,

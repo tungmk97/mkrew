@@ -35,6 +35,28 @@ The automated tests use a fake audio device and a fake provider; nothing ran aga
 - [ ] **A one-hour call:** no drop in speed, no missing text, and the computer does not sleep.
 - [ ] **Key:** save a real key, test it, and check that it is in Windows Credential Manager (`mkrew` / `soniox`) and in no file under the data folder.
 
+### To verify - 2026-12-23 omp /fork pane and /fork tab (branch feat/fork-pane, ADR 0131)
+
+First: install the new build, restart the daemon, run `mk integration install omp`, reopen the omp panes.
+
+- [ ] **Pane:** in an omp pane with a finished turn, `/fork pane` opens a copy on the right with the whole conversation and the keyboard; the source goes on.
+- [ ] **Tab:** `/fork tab` and `/fork window` open the copy in a tab right after this one.
+- [ ] **Both ways to type it:** from Mkrew's composer and in omp's own terminal UI (`Ctrl+Alt+T`).
+- [ ] **While omp answers:** the source is not interrupted; the copy may lack the unfinished reply.
+- [ ] **Nothing saved yet:** in a new omp without a turn, `/fork pane` only shows "Nothing to fork yet".
+- [ ] **Bare `/fork`** still forks in place.
+- [ ] **Detached window:** `/fork pane` there splits that window's tab and keeps the keyboard in it.
+
+### To verify - 2026-12-23 input lock and UI log (branch fix/ui-input-lock)
+
+Written without a build or tests, at the user's request.
+
+- [ ] **First build:** `sh scripts/verify.sh` is green.
+- [ ] **Dialog in another window:** with two workspace windows, open Settings in A and minimize A. In B a click on the title bar or a tab, Ctrl+Shift+P and a right-click on a pane each bring A back with Settings; typing in B's terminal still works.
+- [ ] **Same with a detached window,** and with the palette open in A.
+- [ ] **One window:** the title bar stays inert under a dialog, Tab and Esc stay in it.
+- [ ] **UI log:** `%APPDATA%\mkrew\logs\ui.log` has "first frame" after a start; after a crash it ends with `panic:` and a backtrace.
+
 ### To verify - 2026-12-23 Schedules (ADR 0127, plan docs/superpowers/plans/2026-12-20-schedules.md)
 
 Nothing on this branch was compiled, tested or screenshotted (C: was full); the code was only reviewed by reading.
@@ -47,6 +69,24 @@ Nothing on this branch was compiled, tested or screenshotted (C: was full); the 
 - [ ] **macOS sleep:** the same two checks.
 - [ ] **Notifications (Windows and macOS):** the "⏰ <name>" started notification appears and a click opens the pane; a failed run (agent profile deleted) shows a failure notification; `[notify] schedules = false` silences both. On Windows, clicking a failure toast that has no session must not open PowerShell or anything else.
 - [ ] **Busy skip:** a schedule every 5 minutes whose agent stops on a permission question: later runs show `skipped_busy` and no second agent starts.
+
+### To verify - 2026-12-23 motion (ADR 0130, plan docs/superpowers/plans/2026-12-23-motion.md)
+
+Check in dark and light, with Windows "Animation effects" on and off (off: everything shows at once).
+
+- [ ] **Views:** switch Board, Docs, workspaces, right panel tabs and Settings pages; open menus, dialogs and the palette. Each fades in once; the terminal is readable at once; the keyboard works from the first moment.
+- [ ] **Controls:** a switch's knob slides, segments and check boxes fade, and nothing plays when their page opens.
+- [ ] **Rows:** a new session, tab, card, comment, schedule and changed file fades in; starting the app, reconnecting, scrolling and filtering play nothing.
+- [ ] **Late click:** open a folder in Files, rest the pointer on a file in it for half a second, click once: it opens. The same for a session of a workspace just opened.
+- [ ] **Toasts and scrim:** a dismissed toast fades in its place; closing a dialog fades the shade without a flash.
+- [ ] **CPU:** with nothing happening, Task Manager shows the UI as idle as before.
+
+### To verify - 2026-12-23 optimistic edits (ADR 0129, plan docs/superpowers/plans/2026-12-23-optimistic-edits.md)
+
+- [ ] **At once:** drag a card, a tab, a session and a workspace; pin, rename and color; resolve a comment; switch a schedule. Nothing waits and nothing jumps back.
+- [ ] **Git:** press `s` on several files quickly: each moves to Staged at once and all are staged in the end (`git status`). Commit right after works, or says it is still staging.
+- [ ] **Git failure:** create an empty `.git/index.lock`, stage two files: both go back and the reason shows. Delete the lock file.
+- [ ] **Prompt:** send in the composer, in Chat, in the peek and on a card: the field empties at once and takes the next text; the status line shows "Sending…".
 
 ### To verify - 2026-12-23 calmer look (ADR 0128, plan docs/superpowers/plans/2026-12-23-ui-look-and-feel.md)
 

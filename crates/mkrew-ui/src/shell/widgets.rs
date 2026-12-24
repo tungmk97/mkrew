@@ -1,10 +1,10 @@
 //! Shared widgets: buttons, text fields, menus, status marks, tooltips.
 
 use crate::*;
-use gpui::AnimationExt as _;
 pub(crate) use mkrew_ui::pressable::{
     Look, PressStyle, Pressable, apply_press, press_style, press_style_on,
 };
+use mkrew_ui::window_mode::Cover;
 
 /// A filled control (primary button, switch): the fill stays, it dims on hover and press.
 fn filled_press(
@@ -540,6 +540,20 @@ pub(crate) fn inert_layer() -> gpui::Div {
     div().absolute().inset_0().occlude()
 }
 
+/// [`inert_layer`], but over a window whose dialog is open in another one a press brings that
+/// window forward.
+pub(crate) fn cover_layer(cover: Cover, cx: &Context<'_, Shell>) -> gpui::Div {
+    inert_layer().when(cover == Cover::Raise, |el| {
+        el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|shell, _, window, cx| {
+                cx.stop_propagation();
+                shell.raise_modal(window, cx);
+            }),
+        )
+    })
+}
+
 /// One minimize / maximize / close button of the Windows title bar. `area` makes Windows treat
 /// it as the system caption button (hover shows here; the click and the Snap Layouts flyout are
 /// the system's). The close icon turns `on_accent` on the red hover through the `id` group: an
@@ -649,29 +663,30 @@ pub(crate) fn toggle_icon_button(
     )
 }
 
-/// A check box: a `layer[3]` ring; checked, an accent fill with a check. Only the box: the row
-/// around it takes the press.
-pub(crate) fn check_box(checked: bool, theme: &Theme) -> gpui::Div {
-    div()
-        .flex_none()
-        .size(theme::rems_px(theme::ICON_SIZE_SMALL))
+/// A check box: a `layer[3]` ring; the accent fill with its check fades with `checked`. Only the
+/// box: the row around it takes the press. `id` must be unique in the row's parent.
+pub(crate) fn check_box(id: impl Into<gpui::ElementId>, checked: bool, theme: &Theme) -> gpui::Div {
+    let mark = div()
+        .absolute()
+        .inset(px(-theme::BORDER_WIDTH))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(radius::SMALL))
+        .bg(rgb(theme.accent))
+        .child(icon_svg(
+            Icon::Check,
+            theme::CHECK_MARK_SIZE,
+            theme.on_accent,
+        ));
+    div()
+        .relative()
+        .flex_none()
+        .size(theme::rems_px(theme::ICON_SIZE_SMALL))
+        .rounded(px(radius::SMALL))
         .border(px(theme::BORDER_WIDTH))
-        .border_color(if checked {
-            rgb(theme.accent)
-        } else {
-            gpui::rgba(theme.layer[3])
-        })
-        .when(checked, |el| {
-            el.bg(rgb(theme.accent)).child(icon_svg(
-                Icon::Check,
-                theme::CHECK_MARK_SIZE,
-                theme.on_accent,
-            ))
-        })
+        .border_color(gpui::rgba(theme.layer[3]))
+        .child(follow(id, checked, mark, |el, on| el.opacity(on)))
 }
 
 /// A 26 px icon button with a 14 px icon in `text_subtle` (a dialog's close).
@@ -808,11 +823,22 @@ pub(crate) fn segment_in(
         .whitespace_nowrap()
         .text_size(font_size::BODY)
         .font_weight(FontWeight(weight::MEDIUM))
-        .when(active, |el| {
-            el.bg(rgb(theme.surface_raised))
+        // The lifted chip is a layer under the label: it fades from one segment to the other.
+        .child(follow(
+            "segment-lift",
+            active,
+            div()
+                .absolute()
+                .inset(px(-theme::BORDER_WIDTH))
+                .rounded(px(radius::CHIP))
+                .border(px(theme::BORDER_WIDTH))
                 .border_color(gpui::rgba(theme.layer[1]))
-                .text_color(rgb(theme.text))
-                .child(top_highlight(theme, radius::CHIP))
+                .bg(rgb(theme.surface_raised))
+                .child(top_highlight(theme, radius::CHIP)),
+            |el, on| el.opacity(on),
+        ))
+        .when(active, |el| {
+            el.text_color(rgb(theme.text))
                 .when(enabled, |el| el.cursor_pointer())
                 .when(!enabled, |el| el.opacity(opacity::DISABLED))
         })
@@ -1366,7 +1392,7 @@ pub(crate) fn menu_panel(
 }
 
 /// The on / off switch: `SWITCH_WIDTH` x `SWITCH_HEIGHT`, knob inset `SWITCH_INSET`, accent
-/// track while `on` (a `layer[2]` track with a `layer[0]` ring while off), a white knob. A
+/// track while `on` (a `layer[2]` track with a `layer[0]` ring while off), a white knob that slides. A
 /// disabled switch is faded and takes no press.
 pub(crate) fn toggle(
     id: impl Into<gpui::ElementId>,
@@ -1375,7 +1401,8 @@ pub(crate) fn toggle(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     // 22 px = 1 px ring + 1 px gap + 18 px knob + 1 px + 1 px.
-    let knob = px(theme::SWITCH_HEIGHT - 2.0 * theme::SWITCH_INSET);
+    let knob = theme::SWITCH_HEIGHT - 2.0 * theme::SWITCH_INSET;
+    let travel = theme::SWITCH_WIDTH - 2.0 * theme::SWITCH_INSET - knob;
     filled_press(
         div()
             .id(id)
@@ -1385,7 +1412,6 @@ pub(crate) fn toggle(
             .p(px(theme::SWITCH_INSET - theme::BORDER_WIDTH))
             .rounded_full()
             .flex()
-            .when(on, |el| el.justify_end())
             .border(px(theme::BORDER_WIDTH))
             .border_color(if on {
                 gpui::transparent_black()
@@ -1397,13 +1423,17 @@ pub(crate) fn toggle(
             } else {
                 gpui::rgba(theme.layer[2])
             })
-            .child(
+            .child(follow(
+                "switch-knob",
+                on,
                 div()
-                    .size(knob)
+                    .flex_none()
+                    .size(px(knob))
                     .rounded_full()
                     .bg(rgb(theme::SWITCH_KNOB))
                     .shadow(theme::shadow_knob()),
-            ),
+                move |el, on| el.ml(px(travel * on)),
+            )),
         enabled,
         theme,
     )
@@ -1746,22 +1776,14 @@ pub(crate) fn appear(
     content: impl IntoElement,
     top: bool,
 ) -> gpui::AnimationElement<gpui::Div> {
-    div()
+    let framed = div()
         .size_full()
         .flex()
         .when(top, |el| el.items_start())
         .when(!top, |el| el.items_center())
         .justify_center()
-        .child(content)
-        .with_animation(
-            id,
-            gpui::Animation::new(theme::motion::FAST).with_easing(gpui::ease_out_quint()),
-            |el, delta| {
-                el.opacity(delta)
-                    .relative()
-                    .top(px(theme::PANEL_RISE * (1.0 - delta)))
-            },
-        )
+        .child(content);
+    enter(id, framed)
 }
 
 /// One color choice of a color menu: a filled dot (`None` = an empty ring = no color); the

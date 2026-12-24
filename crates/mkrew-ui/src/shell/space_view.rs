@@ -79,8 +79,8 @@ impl SpaceWindow {
                 // The focused control of a dialog left the frame (a button swapped for the next
                 // step): the dialog takes the keyboard back so Tab and Esc keep working. A
                 // confirm prompt keeps it; menus are never open over a modal.
-                cx.on_focus_lost(window, |shell, window, cx| {
-                    if shell.modal_open() && !window.has_active_prompt() {
+                cx.on_focus_lost(window, move |shell, window, cx| {
+                    if shell.modal_window() == Some(host) && !window.has_active_prompt() {
                         window.focus(&shell.dialog_focus, cx);
                     }
                 }),

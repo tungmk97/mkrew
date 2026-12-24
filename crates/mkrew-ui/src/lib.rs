@@ -17,6 +17,7 @@
 //! the taskbar / tray attention model, and the in-app update (GitHub releases, install in place).
 
 pub mod app_menu;
+pub mod arrivals;
 pub mod ask;
 pub mod attention;
 pub mod base_dialog;
@@ -77,6 +78,7 @@ pub mod markdown;
 pub mod media;
 pub mod menu;
 pub mod mk_install;
+pub mod optimistic;
 pub mod palette;
 pub mod pane_text;
 pub mod peek;
@@ -119,6 +121,7 @@ pub mod tsp;
 pub mod tsp_picker;
 pub mod turn;
 pub mod turns_dialog;
+pub mod ui_log;
 pub mod undo_dialog;
 pub mod update;
 pub mod usage;

@@ -556,6 +556,8 @@ impl Shell {
     ) {
         if self.workspace_in(window) == Some(project_id) {
             self.sidebar.toggle(project_id);
+            self.arrivals
+                .open(("workspace", project_id), Instant::now());
             cx.notify();
         } else {
             self.route_workspace(

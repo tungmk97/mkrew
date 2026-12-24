@@ -110,6 +110,7 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         | Event::TabUpdated(_)
         | Event::SessionSnapshot(_)
         | Event::NotificationClicked(_)
+        | Event::SessionForked(_)
         | Event::SessionEdited(_)
         | Event::DocChanged(_)
         | Event::GitChanged(_) => true,

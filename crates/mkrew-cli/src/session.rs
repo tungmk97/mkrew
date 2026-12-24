@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use mkrew_protocol::{
-    Project, Request, Session, SessionHistory, SessionKind, SessionListParams, SessionRef,
-    SessionResumeParams, SessionSendParams, SessionSendResult, SessionSpawnParams,
-    SessionSpawnResult, SessionState, SessionWaitParams, SessionWaitResult,
+    ForkPlace, Project, Request, Session, SessionForkParams, SessionHistory, SessionKind,
+    SessionListParams, SessionRef, SessionResumeParams, SessionSendParams, SessionSendResult,
+    SessionSpawnParams, SessionSpawnResult, SessionState, SessionWaitParams, SessionWaitResult,
 };
 use ulid::Ulid;
 
@@ -153,6 +153,28 @@ pub fn resume(client: &mut Client, session_id: Ulid) -> anyhow::Result<()> {
         tab_id: None,
     }))?;
     println!("{}", resumed.session_id);
+    Ok(())
+}
+
+/// Forks an agent session's conversation into a new pane or tab (ADR 0131; default: the
+/// session of this pane) and prints the new session's id.
+pub fn fork(
+    client: &mut Client,
+    source: Option<Ulid>,
+    native_session_id: Option<String>,
+    place: ForkPlace,
+) -> anyhow::Result<()> {
+    let source = match source {
+        Some(id) => id,
+        None => session_id()?
+            .with_context(|| format!("name a session: {ENV_SESSION_ID} is not set here"))?,
+    };
+    let forked: SessionSpawnResult = client.call(Request::SessionFork(SessionForkParams {
+        session_id: source,
+        native_session_id,
+        place,
+    }))?;
+    println!("{}", forked.session_id);
     Ok(())
 }
 

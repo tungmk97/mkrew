@@ -1,6 +1,7 @@
 //! Sidebar (full and compact) and its footer.
 
 use crate::*;
+use mkrew_ui::window_mode::Cover;
 
 /// Payload of a drag of the sidebar's right edge (a resize, nothing is dropped).
 pub(crate) struct SidebarGrip;
@@ -285,14 +286,13 @@ impl Shell {
             if !moved {
                 continue;
             }
-            self.sidebar.set_position(session_id, position);
             self.send_edit(
+                vec![Edit::SessionPosition(session_id, position)],
                 Request::SessionMove(SessionMoveParams {
                     session_id,
                     position,
                 }),
                 "Cannot move the session",
-                |_: &mut Self, _: serde_json::Value| {},
                 window,
                 cx,
             );
@@ -686,6 +686,7 @@ impl Shell {
                                 || highlighted == Some(sidebar::Target::Session(row.session_id)),
                             row.session_id,
                         );
+                        let project_of_row = row.project_id;
                         let (group, rows_of) = if row.shell {
                             (RowGroup::Terminal, &mut terminals)
                         } else {
@@ -704,13 +705,22 @@ impl Shell {
                         let progress = selected.then(|| self.plans.fraction(session_id)).flatten();
                         let badge = self.agent_badge(&row.agent);
                         let row = session_row(row, badge, selected, progress, now, theme, cx);
+                        let at = Instant::now();
+                        let fresh = self.arrivals.fresh(("session", session_id), at)
+                            || self.arrivals.fresh(("workspace", project_of_row), at);
                         let row = self.with_peek(row, session_id, now, theme, cx);
                         // Dragging reorders the whole group: off while a filter hides rows.
-                        rows_of.push(if filtering {
+                        let row = if filtering {
                             row
                         } else {
                             self.reorderable(row, item, false, 0.0, theme, cx)
-                        });
+                        };
+                        // Outermost: the id above it names the place, which a newer row takes.
+                        rows_of.push(arrive(
+                            SharedString::from(format!("session-arrive-{session_id}")),
+                            fresh,
+                            div().child(row),
+                        ));
                     }
                     // Hide what's empty: an open workspace without sessions shows nothing.
                     Row::NoSessions { .. } => {}
@@ -989,7 +999,11 @@ impl Shell {
             .when(!compact, |el| el.child(div().flex_1()))
             .child(compact_toggle)
             // Behind a dialog the buttons do nothing, like the keys (`Shell::run`).
-            .when(self.modal_open(), |el| el.relative().child(inert_layer()))
+            // Only the single window of mode 1 has a sidebar: the primary one.
+            .map(|el| match self.cover(self.primary_host()) {
+                Cover::Clear => el,
+                cover => el.relative().child(cover_layer(cover, cx)),
+            })
     }
 
     /// Voice input (§20G): a steady dot while it records, the loading dots while it
@@ -1162,6 +1176,7 @@ pub(crate) fn workspace_row(
                     // Only expands / collapses: not a click on the row (which shows it).
                     cx.stop_propagation();
                     shell.sidebar.toggle(project_id);
+                    (shell.arrivals).open(("workspace", project_id), Instant::now());
                     cx.notify();
                 }),
             )

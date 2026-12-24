@@ -189,6 +189,11 @@ pub enum Request {
     /// the pane keeps that choice (ADR 0121).
     #[serde(rename = "session.relaunch")]
     SessionRelaunch(SessionRelaunchParams),
+    /// Returns [`SessionSpawnResult`]: a new session running a copy of an agent session's
+    /// conversation with the profile's `fork` command, beside it or in a new tab; the source
+    /// keeps running (ADR 0131).
+    #[serde(rename = "session.fork")]
+    SessionFork(SessionForkParams),
     /// Returns [`SessionReadResult`]; live sessions only (SPEC §20A).
     #[serde(rename = "session.read")]
     SessionRead(SessionReadParams),
@@ -594,6 +599,9 @@ pub enum Event {
     /// The user clicked the OS notification of a session (SPEC §8); the UI focuses its pane.
     #[serde(rename = "notification.clicked")]
     NotificationClicked(NotificationClickedEvent),
+    /// A `session.fork` started and placed its session (ADR 0131); the UI focuses its pane.
+    #[serde(rename = "session.forked")]
+    SessionForked(SessionForkedEvent),
     /// Two or more sessions of a project edited the same file within 60 s (SPEC §7, M5).
     #[serde(rename = "conflict.detected")]
     ConflictDetected(ConflictDetectedEvent),
@@ -1393,6 +1401,26 @@ pub struct SessionRelaunchParams {
     pub tsp: bool,
 }
 
+/// `session.fork`: the agent session whose conversation is copied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionForkParams {
+    pub session_id: Ulid,
+    /// The agent's own id of the conversation to copy; `None` = the last one it reported.
+    #[serde(default)]
+    pub native_session_id: Option<String>,
+    pub place: ForkPlace,
+}
+
+/// Where a forked session's pane goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkPlace {
+    /// Right of the source's pane; a new tab when no tab shows the source.
+    Pane,
+    /// A new tab after the source's.
+    Tab,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRenameParams {
     pub session_id: Ulid,
@@ -2142,6 +2170,13 @@ pub struct TaskDeletedEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationClickedEvent {
+    pub session_id: Ulid,
+    pub project_id: Ulid,
+}
+
+/// `session.forked`: the new session, already in a tab of its project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionForkedEvent {
     pub session_id: Ulid,
     pub project_id: Ulid,
 }
