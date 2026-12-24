@@ -92,6 +92,9 @@ pub const TOAST_DURATION: Duration = Duration::from_secs(4);
 pub const TOAST_WIDTH: f32 = 320.0;
 pub const TOAST_MAX_LINES: usize = 4;
 
+/// A Meeting pane shows the notes beside the transcript from this width on.
+pub const MEETING_WIDE_MIN: f32 = 900.0;
+
 /// Status refresh period: one step of the loading dots and the elapsed/idle time update
 /// (SPEC §11, §14).
 pub const STATUS_TICK: Duration = Duration::from_millis(500);

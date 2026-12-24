@@ -76,6 +76,7 @@ pub mod machine_notify;
 pub mod machines;
 pub mod markdown;
 pub mod media;
+pub mod meeting_view;
 pub mod menu;
 pub mod mk_install;
 pub mod optimistic;

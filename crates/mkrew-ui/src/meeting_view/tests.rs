@@ -1,0 +1,338 @@
+use std::time::{Duration, Instant};
+
+use super::*;
+
+fn segment(seq: u32, start_ms: i64, text: &str) -> Segment {
+    Segment {
+        seq,
+        kind: SegmentKind::Speech,
+        source: MeetingSource::Client,
+        speaker: Some("1".into()),
+        start_ms,
+        end_ms: start_ms + 500,
+        text: text.into(),
+        translation: None,
+    }
+}
+
+fn update(rev: u64, segments: Vec<Segment>) -> MeetingUpdate {
+    MeetingUpdate {
+        id: Ulid::nil(),
+        rev,
+        segments,
+        pending: Vec::new(),
+    }
+}
+
+fn texts(t: &Transcript) -> Vec<&str> {
+    t.rows().iter().map(|s| s.text.as_str()).collect()
+}
+
+/// A transcript that was read once and holds `rows`.
+fn read(rows: Vec<Segment>) -> Transcript {
+    let mut t = Transcript::default();
+    let serial = t.start_load();
+    assert!(t.loaded(serial, rows));
+    t
+}
+
+#[test]
+fn rows_stay_in_spoken_order_and_a_known_row_is_replaced() {
+    let mut t = read(vec![segment(0, 0, "a"), segment(1, 2_000, "c")]);
+    let added = t.apply(update(1, vec![segment(2, 1_000, "b")]));
+    // The row after the new one may lose or gain its name line.
+    assert_eq!(
+        added.changes,
+        [
+            RowChange::Splice {
+                range: 1..1,
+                count: 1
+            },
+            RowChange::Remeasure(2)
+        ]
+    );
+    let changed = t.apply(update(2, vec![segment(2, 1_000, "b!")]));
+    assert_eq!(
+        changed.changes,
+        [RowChange::Remeasure(1), RowChange::Remeasure(2)]
+    );
+    // The last row has none after it.
+    let last = t.apply(update(3, vec![segment(1, 2_000, "c!")]));
+    assert_eq!(last.changes, [RowChange::Remeasure(2)]);
+    let appended = t.apply(update(4, vec![segment(3, 3_000, "d")]));
+    assert_eq!(
+        appended.changes,
+        [RowChange::Splice {
+            range: 3..3,
+            count: 1
+        }]
+    );
+    assert_eq!(texts(&t), ["a", "b!", "c!", "d"]);
+}
+
+#[test]
+fn a_missing_update_is_a_gap() {
+    let mut t = read(Vec::new());
+    assert!(
+        !t.apply(update(7, Vec::new())).gap,
+        "the first one seen starts the count"
+    );
+    assert!(!t.apply(update(8, Vec::new())).gap);
+    assert!(t.apply(update(10, Vec::new())).gap);
+}
+
+#[test]
+fn an_update_during_a_load_is_kept() {
+    let mut t = Transcript::default();
+    let serial = t.start_load();
+    t.apply(update(
+        1,
+        vec![segment(1, 1_000, "new"), segment(0, 0, "a, longer")],
+    ));
+    // The answer was read before that update.
+    assert!(t.loaded(serial, vec![segment(0, 0, "a")]));
+    assert_eq!(texts(&t), ["a, longer", "new"]);
+    // It was replayed once: the next load does not bring it back.
+    let serial = t.start_load();
+    assert!(t.loaded(serial, vec![segment(0, 0, "z")]));
+    assert_eq!(texts(&t), ["z"]);
+}
+
+#[test]
+fn only_the_newest_of_two_loads_counts() {
+    for older_first in [true, false] {
+        let mut t = Transcript::default();
+        let older = t.start_load();
+        t.apply(update(1, vec![segment(1, 1_000, "between")]));
+        let newer = t.start_load();
+        if older_first {
+            assert!(!t.loaded(older, vec![segment(0, 0, "old")]));
+            t.load_failed(older);
+            t.apply(update(2, vec![segment(2, 2_000, "after")]));
+        }
+        assert!(t.loaded(newer, vec![segment(0, 0, "a")]));
+        if !older_first {
+            assert!(!t.loaded(older, vec![segment(0, 0, "old")]));
+            t.apply(update(2, vec![segment(2, 2_000, "after")]));
+        }
+        assert_eq!(texts(&t), ["a", "between", "after"], "{older_first}");
+    }
+}
+
+#[test]
+fn a_failed_load_stops_the_waiting() {
+    let mut t = Transcript::default();
+    let failed = t.start_load();
+    t.load_failed(failed);
+    t.apply(update(1, vec![segment(0, 0, "not collected")]));
+    let serial = t.start_load();
+    assert!(t.loaded(serial, Vec::new()));
+    assert!(t.rows().is_empty());
+}
+
+#[test]
+fn rows_from_before_a_gap_do_not_undo_the_next_answer() {
+    let mut t = Transcript::default();
+    t.start_load();
+    t.apply(update(1, vec![segment(0, 0, "short")]));
+    // Update 2, with the longer text, is lost.
+    assert!(t.apply(update(3, Vec::new())).gap);
+    let serial = t.start_load();
+    assert!(t.loaded(serial, vec![segment(0, 0, "short and long")]));
+    assert_eq!(texts(&t), ["short and long"]);
+}
+
+fn said(seq: u32, start_ms: i64, speaker: &str) -> Segment {
+    Segment {
+        speaker: Some(speaker.into()),
+        ..segment(seq, start_ms, "x")
+    }
+}
+
+fn heads(rows: &[Segment]) -> Vec<bool> {
+    (0..rows.len()).map(|ix| shows_head(rows, ix)).collect()
+}
+
+#[test]
+fn a_name_line_shows_for_a_new_speaker_after_a_mark_and_every_30_s() {
+    let mut me = said(2, 2_000, "1");
+    me.source = MeetingSource::Me;
+    let mut mark = said(4, 4_000, "1");
+    mark.kind = SegmentKind::Gap;
+    let rows = [
+        said(0, 0, "1"),
+        said(1, 1_000, "2"),
+        me,
+        said(3, 3_000, "1"),
+        mark,
+        said(5, 5_000, "1"),
+    ];
+    assert_eq!(heads(&rows)[..4], [true; 4]);
+    assert!(shows_head(&rows, 5), "after a mark");
+
+    // Counted from the last name line (0, then 30 s), not from the row above.
+    let rows: Vec<Segment> = [0, 20_000, 29_999, 30_000, 50_000, 59_999, 60_000, 120_000]
+        .into_iter()
+        .zip(0..)
+        .map(|(at, seq)| said(seq, at, "1"))
+        .collect();
+    assert_eq!(
+        heads(&rows),
+        [true, false, false, true, false, false, true, true]
+    );
+}
+
+#[test]
+fn an_insert_between_two_rows_of_one_speaker_splits_them() {
+    let mut t = read(vec![said(0, 0, "1"), said(1, 2_000, "1")]);
+    assert_eq!(heads(t.rows()), [true, false]);
+    t.apply(update(1, vec![said(2, 1_000, "2")]));
+    assert_eq!(heads(t.rows()), [true, true, true]);
+}
+
+#[test]
+fn unfinished_text_gets_a_name_line_by_the_same_rule() {
+    let text = |source, speaker: &str| PendingText {
+        source,
+        speaker: Some(speaker.into()),
+        text: "…".into(),
+    };
+    let one = [text(MeetingSource::Client, "1")];
+    assert!(pending_shows_head(&[], &one, 0), "nothing before it");
+    let mut rows = vec![said(0, 0, "1")];
+    assert!(!pending_shows_head(&rows, &one, 0));
+    assert!(pending_shows_head(
+        &rows,
+        &[text(MeetingSource::Client, "2")],
+        0
+    ));
+    let both = [one[0].clone(), text(MeetingSource::Me, "1")];
+    assert!(pending_shows_head(&rows, &both, 1), "another source");
+    rows.push(said(1, 29_600, "1"));
+    // The last row ends 30.1 s after the name line: what follows it starts later still.
+    assert!(pending_shows_head(&rows, &one, 0));
+    rows.truncate(1);
+    rows.push(Segment {
+        kind: SegmentKind::SpeakersReset,
+        ..said(1, 1_000, "1")
+    });
+    assert!(pending_shows_head(&rows, &one, 0), "after a mark");
+}
+
+#[test]
+fn a_silent_live_meeting_is_asked_about() {
+    let start = Instant::now();
+    let mut live = LiveState::default();
+    assert!(
+        !live.ask_again(start + Duration::from_secs(9)),
+        "nothing is live"
+    );
+    live.status(
+        MeetingStatus {
+            live: Some(live_meeting()),
+        },
+        start,
+    );
+    live.level(
+        MeetingLevel {
+            client: 0.5,
+            me: 0.0,
+        },
+        start + Duration::from_secs(1),
+    );
+    assert!(!live.ask_again(start + Duration::from_millis(2_900)));
+    assert!(live.ask_again(start + Duration::from_millis(3_100)));
+    assert!(
+        !live.ask_again(start + Duration::from_millis(3_200)),
+        "one question at a time"
+    );
+    assert!(
+        live.ask_again(start + Duration::from_millis(5_300)),
+        "no answer: again"
+    );
+}
+
+fn live_meeting() -> LiveMeeting {
+    LiveMeeting {
+        meeting: Meeting {
+            id: Ulid::nil(),
+            project_id: Ulid::nil(),
+            title: "Weekly".into(),
+            started_at: 0,
+            ended_at: None,
+            state: MeetingState::Live,
+        },
+        translate: true,
+        output: String::new(),
+        input: String::new(),
+        sources: Vec::new(),
+    }
+}
+
+#[test]
+fn labels_name_the_speaker_and_the_time() {
+    let mut s = segment(0, 0, "x");
+    assert_eq!(speaker_label(&s), "Client 1");
+    s.speaker = None;
+    assert_eq!(speaker_label(&s), "Client");
+    s.source = MeetingSource::Me;
+    assert_eq!(speaker_label(&s), "Me");
+    assert_eq!(clock_label(740_000), "12:20");
+    assert_eq!(clock_label(3_661_000), "1:01:01");
+    assert_eq!(stamp(740_000), "[12:20] ");
+}
+
+#[test]
+fn notes_are_sent_only_when_they_changed_and_were_loaded() {
+    let mut notes = Notes::default();
+    notes.field.insert("typed before the answer");
+    assert_eq!(notes.take_due(), None, "the stored notes are not known yet");
+    notes.loaded("stored".into());
+    assert_eq!(notes.field.text(), "typed before the answer\nstored");
+    let sent = notes.take_due().unwrap();
+    assert_eq!(notes.take_due(), None, "nothing new");
+    notes.failed();
+    assert_eq!(notes.take_due(), Some(sent), "a failed save is sent again");
+}
+
+#[test]
+fn a_second_load_does_not_touch_notes_that_wait() {
+    let mut notes = Notes::default();
+    notes.loaded("a".into());
+    notes.field.insert("b");
+    notes.loaded("a".into());
+    assert_eq!(notes.field.text(), "ab");
+}
+
+#[test]
+fn a_start_needs_a_title_a_key_and_no_other_meeting() {
+    let mut setup = Setup::new("2026-12-24 09:00".into(), &Default::default());
+    assert_eq!(
+        setup.refusal(None),
+        Some("Checking the audio devices…".into())
+    );
+    setup.devices = Some(Ok(AudioDevices {
+        available: true,
+        has_key: false,
+        ..Default::default()
+    }));
+    assert_eq!(
+        setup.refusal(None),
+        Some("Add the Soniox API key first.".into())
+    );
+    setup.devices = Some(Ok(AudioDevices {
+        available: true,
+        has_key: true,
+        ..Default::default()
+    }));
+    assert_eq!(setup.refusal(None), None);
+    assert_eq!(
+        setup.refusal(Some("Weekly")),
+        Some("\"Weekly\" is live. End it first.".into())
+    );
+    setup.title.clear();
+    assert_eq!(
+        setup.refusal(None),
+        Some("Give the meeting a title.".into())
+    );
+}

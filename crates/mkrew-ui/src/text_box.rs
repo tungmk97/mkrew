@@ -472,6 +472,14 @@ pub struct TextBox {
     input: Input,
 }
 
+impl From<&str> for TextBox {
+    fn from(text: &str) -> Self {
+        Self {
+            input: Input::from(text),
+        }
+    }
+}
+
 impl TextBox {
     pub fn text(&self) -> &str {
         self.input.as_str()
