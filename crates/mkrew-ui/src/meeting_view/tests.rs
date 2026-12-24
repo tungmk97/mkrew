@@ -633,3 +633,113 @@ fn the_key_block_opens_without_a_key_and_stays_open() {
     setup.answered(devices(true, &[]));
     assert!(setup.key_open, "Test is still there after a save");
 }
+
+#[test]
+fn a_probe_runs_only_for_a_ready_form_on_screen_with_no_live_meeting() {
+    use ProbeStep::{Keep, Start, Stop};
+    let wanted = ProbeWanted {
+        on_screen: true,
+        ready: true,
+        live: false,
+    };
+    assert_eq!(wanted.step(false), Start);
+    assert_eq!(wanted.step(true), Keep);
+    for off in [
+        ProbeWanted {
+            on_screen: false,
+            ..wanted
+        },
+        ProbeWanted {
+            ready: false,
+            ..wanted
+        },
+        ProbeWanted {
+            live: true,
+            ..wanted
+        },
+    ] {
+        assert_eq!(off.step(true), Stop, "{off:?}");
+        assert_eq!(off.step(false), Keep, "{off:?}");
+    }
+}
+
+#[test]
+fn sound_is_held_for_a_second_and_a_stale_level_is_dropped() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let loud = MeetingLevel {
+        client: 0.5,
+        me: 0.0,
+    };
+    let quiet = MeetingLevel {
+        client: 0.0,
+        me: 0.0,
+    };
+    let mut live = LiveState::default();
+    live.level(loud, at(0));
+    assert!(live.sounding(MeetingSource::Client, at(0)));
+    assert!(!live.sounding(MeetingSource::Me, at(0)));
+    live.level(quiet, at(800));
+    assert!(live.sounding(MeetingSource::Client, at(900)), "held");
+    assert!(!live.sounding(MeetingSource::Client, at(1_100)));
+    assert!(!live.drop_stale(at(1_500)), "levels still come");
+    live.level(loud, at(1_500));
+    assert!(live.drop_stale(at(2_600)), "none for a second");
+    assert_eq!(live.levels(), quiet);
+    assert!(!live.sounding(MeetingSource::Client, at(2_000)));
+    assert!(!live.drop_stale(at(2_700)), "only once");
+}
+
+#[test]
+fn each_meter_says_what_it_hears() {
+    let choices = Choices {
+        output: "Headset".into(),
+        ..Default::default()
+    };
+    let mut setup = Setup::new("Weekly".into(), &choices);
+    let word = |setup: &Setup, source, live, sounding| setup.meter_word(source, live, sounding);
+    assert_eq!(word(&setup, MeetingSource::Me, false, false), None);
+    setup.answered(devices(true, &[]));
+    assert_eq!(
+        word(&setup, MeetingSource::Client, true, false),
+        Some("Not connected")
+    );
+    assert_eq!(word(&setup, MeetingSource::Me, true, true), Some("Paused"));
+    assert_eq!(
+        word(&setup, MeetingSource::Me, false, true),
+        Some("Hearing sound")
+    );
+    assert_eq!(
+        word(&setup, MeetingSource::Me, false, false),
+        Some("No sound yet")
+    );
+    setup.probe_error = Some("busy".into());
+    assert_eq!(word(&setup, MeetingSource::Me, false, false), None);
+}
+
+#[test]
+fn start_waits_for_the_key_field_and_says_why() {
+    let mut setup = Setup::new("Weekly".into(), &Default::default());
+    setup.answered(Err("The audio service is off.".into()));
+    assert_eq!(
+        setup.refusal(None),
+        Some("The audio devices could not be read.".into())
+    );
+    setup.answered(devices(true, &[]));
+    setup.key_open = true;
+    setup.key.insert("abc");
+    assert_eq!(
+        setup.refusal(None),
+        Some("Save or clear the new key first.".into())
+    );
+    setup.busy = Some(Work::SaveKey);
+    assert_eq!(setup.refusal(None), Some("Saving the key…".into()));
+    setup.key.clear();
+    setup.busy = Some(Work::TestKey);
+    assert_eq!(setup.refusal(None), Some("Testing the key…".into()));
+    setup.busy = None;
+    assert_eq!(setup.refusal(None), None);
+    setup.key.insert("abc");
+    setup.close_key_block();
+    assert_eq!((setup.key_open, setup.key.as_str()), (false, ""));
+}

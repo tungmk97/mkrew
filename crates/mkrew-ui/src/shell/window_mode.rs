@@ -226,6 +226,8 @@ impl Shell {
         }
         self.desktop.detach(window);
         self.sync_watches(cx);
+        // Its forms are off screen: they stop listening.
+        self.sync_meeting_probes(window, cx);
         cx.notify();
     }
 

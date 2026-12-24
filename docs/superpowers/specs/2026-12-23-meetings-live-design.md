@@ -213,7 +213,7 @@ App text is in English, like the rest of Mkrew.
 
 - The list shows the workspace's meetings, newest first, with title, date and duration.
   A search field matches the title, transcript, translation and notes.
-- "New meeting" opens the setup: title (default: date and time), output device, microphone, a loudness meter for each, the translation switch and Start.
+- "New meeting" opens the setup: title (default: "Meeting" and the local time, for example "Meeting 15:34"), output device, microphone, a loudness meter for each, the translation switch and Start.
 - Without a saved API key, the setup shows a field for it and a Test button.
 - Only one meeting is live at a time; Start elsewhere names the live one and offers to open it.
 

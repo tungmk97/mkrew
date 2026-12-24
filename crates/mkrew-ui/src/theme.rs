@@ -102,6 +102,8 @@ pub const MEETING_MENU_WIDTH: f32 = 480.0;
 /// The setup form asks for levels again this long after the last answer (the daemon's probe
 /// ends by itself after 10 s).
 pub const MEETING_PROBE_RENEW: Duration = Duration::from_secs(5);
+/// How often a probing form checks that levels still come.
+pub const MEETING_STALE_TICK: Duration = Duration::from_millis(500);
 
 /// Status refresh period: one step of the loading dots and the elapsed/idle time update
 /// (SPEC §11, §14).

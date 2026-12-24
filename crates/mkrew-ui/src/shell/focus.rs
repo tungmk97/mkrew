@@ -275,6 +275,27 @@ impl Shell {
         hosted
     }
 
+    /// The Meeting panes on screen, by the rule of [`Self::hosted_sessions`].
+    pub(crate) fn meetings_on_screen(&self) -> Vec<Ulid> {
+        let spaces = (self.spaces_shown()).filter_map(|(key, _)| {
+            let space = HostId::Space(key);
+            (self.space_visible(space) && self.view(space) == View::Terminals)
+                .then(|| self.tabs.get(&self.workspace_of(space)?)?.active())?
+        });
+        let detached = self.detached.visible_tabs().into_iter().filter_map(|tab| {
+            let DockTab::Terminal { project, tab_id } = tab;
+            self.tabs.get(&project)?.tab(tab_id)
+        });
+        spaces
+            .chain(detached)
+            .flat_map(|tab| tab.shown())
+            .filter_map(|key| match key {
+                PaneKey::Meeting(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every file pane drawn now, with its leaf's Markdown mode: each shown Space window's
     /// active tab (while it shows Terminals) and the visible detached tabs.
     pub(crate) fn visible_files(&self) -> Vec<(Ulid, FileKey, Option<MdMode>)> {

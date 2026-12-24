@@ -666,6 +666,11 @@ pub(crate) fn write_value(
     key: &str,
     value: &str,
 ) -> Result<(), SettingsError> {
+    write_values(path, section, &[(key, value)])
+}
+
+/// [`write_value`] for several keys of one section: all of them are saved, or none.
+fn write_values(path: &Path, section: &str, values: &[(&str, &str)]) -> Result<(), SettingsError> {
     let io_error = |e: io::Error| SettingsError {
         file: path.to_path_buf(),
         line_col: None,
@@ -677,7 +682,9 @@ pub(crate) fn write_value(
         Err(e) => return Err(io_error(e)),
     };
     parse(path, &src)?;
-    let out = set_value(&src, section, key, value);
+    let out = (values.iter()).fold(src, |src, (key, value)| {
+        set_value(&src, section, key, value)
+    });
     parse(path, &out)?;
     std::fs::write(path, out).map_err(io_error)
 }
@@ -713,19 +720,15 @@ pub fn write_jira_layout(path: &Path, layout: JiraLayout) -> Result<(), Settings
 /// Saves `[meeting]`; see [`write_value`].
 pub fn write_meeting(path: &Path, meeting: &MeetingSettings) -> Result<(), SettingsError> {
     let text = |value: &str| toml::Value::from(value).to_string();
-    write_value(
+    write_values(
         path,
         "meeting",
-        "output_device",
-        &text(&meeting.output_device),
-    )?;
-    write_value(
-        path,
-        "meeting",
-        "input_device",
-        &text(&meeting.input_device),
-    )?;
-    write_value(path, "meeting", "translate", &meeting.translate.to_string())
+        &[
+            ("output_device", &text(&meeting.output_device)),
+            ("input_device", &text(&meeting.input_device)),
+            ("translate", &meeting.translate.to_string()),
+        ],
+    )
 }
 
 /// A font size in px, 8–32 (checked when parsed).

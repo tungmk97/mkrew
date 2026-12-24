@@ -14,6 +14,7 @@ use ulid::Ulid;
 use crate::chat::format_elapsed;
 use crate::text_box::{Input, TextBox};
 use crate::tsp::RowChange;
+use crate::voice;
 
 #[cfg(test)]
 mod tests;
@@ -182,12 +183,49 @@ pub fn pending_shows_head(rows: &[Segment], pending: &[PendingText], ix: usize) 
         || minute(last.start_ms) != minute(last.end_ms)
 }
 
+/// A probe's sound counts this long, so that the word beside a meter does not flicker; a level
+/// this old is no level.
+const LEVEL_HOLD: Duration = Duration::from_secs(1);
+
+/// What the New meeting form's meters depend on.
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeWanted {
+    /// The form is drawn: active tab, Terminals view, a window that is shown.
+    pub on_screen: bool,
+    /// The devices were read and no start is out.
+    pub ready: bool,
+    /// A meeting is live: the daemon probes nothing then.
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeStep {
+    Start,
+    Stop,
+    Keep,
+}
+
+impl ProbeWanted {
+    pub fn step(self, probing: bool) -> ProbeStep {
+        let due = self.on_screen && self.ready && !self.live;
+        match (probing, due) {
+            (false, true) => ProbeStep::Start,
+            (true, false) => ProbeStep::Stop,
+            _ => ProbeStep::Keep,
+        }
+    }
+}
+
 /// What the daemon says about the one live meeting.
 #[derive(Default)]
 pub struct LiveState {
     live: Option<LiveMeeting>,
     level: Option<MeetingLevel>,
+    /// The last event of any kind.
     heard: Option<Instant>,
+    level_at: Option<Instant>,
+    /// When the client's and the user's sound last moved a meter.
+    sound_at: [Option<Instant>; 2],
 }
 
 impl LiveState {
@@ -214,14 +252,43 @@ impl LiveState {
         let after = self.live.as_ref().map(|l| l.meeting.id);
         let gone = before.filter(|_| before != after);
         if gone.is_some() {
-            self.level = None;
+            self.clear_level();
         }
         gone
     }
 
     pub fn level(&mut self, level: MeetingLevel, now: Instant) {
         self.level = Some(level);
+        self.level_at = Some(now);
         self.heard = Some(now);
+        for (at, rms) in self.sound_at.iter_mut().zip([level.client, level.me]) {
+            if voice::meter(rms) > 0.0 {
+                *at = Some(now);
+            }
+        }
+    }
+
+    /// What was measured says nothing about what comes next.
+    pub fn clear_level(&mut self) {
+        self.level = None;
+        self.level_at = None;
+        self.sound_at = [None; 2];
+    }
+
+    /// Drops a level that no newer one followed; `true` when the meters change by it.
+    pub fn drop_stale(&mut self, now: Instant) -> bool {
+        let stale =
+            (self.level_at).is_some_and(|at| now.saturating_duration_since(at) >= LEVEL_HOLD);
+        if stale {
+            self.clear_level();
+        }
+        stale
+    }
+
+    /// Whether `source` made a sound a moment ago.
+    pub fn sounding(&self, source: MeetingSource, now: Instant) -> bool {
+        let at = self.sound_at[usize::from(source == MeetingSource::Me)];
+        at.is_some_and(|at| now.saturating_duration_since(at) < LEVEL_HOLD)
     }
 
     /// Whether to send `meeting.status`: the final event may be lost. Counts as asked.
@@ -322,6 +389,38 @@ impl Setup {
         self.devices = Some(devices);
     }
 
+    /// Closes the key block and forgets what was typed in it.
+    pub fn close_key_block(&mut self) {
+        self.key_open = false;
+        self.key = Input::default();
+        self.key_saved = false;
+        self.tested = None;
+    }
+
+    /// The word above the meter of `source`; `None` when nothing is known.
+    pub fn meter_word(
+        &self,
+        source: MeetingSource,
+        live: bool,
+        sounding: bool,
+    ) -> Option<&'static str> {
+        self.names(source)?;
+        if !self.connected(source) {
+            return Some("Not connected");
+        }
+        if live {
+            return Some("Paused");
+        }
+        if self.probe_error.is_some() {
+            return None;
+        }
+        Some(if sounding {
+            "Hearing sound"
+        } else {
+            "No sound yet"
+        })
+    }
+
     /// The chosen name of `source`; empty = the Windows default.
     pub fn chosen(&self, source: MeetingSource) -> &str {
         match source {
@@ -380,10 +479,19 @@ impl Setup {
         }
         match &self.devices {
             None => return Some("Checking the audio devices…".into()),
-            Some(Err(error)) => return Some(error.clone()),
+            // The form says what the daemon said, once.
+            Some(Err(_)) => return Some("The audio devices could not be read.".into()),
             Some(Ok(d)) if !d.available => return Some("Meetings work on Windows only.".into()),
             Some(Ok(d)) if !d.has_key => return Some("Add the Soniox API key first.".into()),
             Some(Ok(_)) => {}
+        }
+        match self.busy {
+            Some(Work::SaveKey) => return Some("Saving the key…".into()),
+            Some(Work::TestKey) => return Some("Testing the key…".into()),
+            _ => {}
+        }
+        if !self.key.as_str().trim().is_empty() {
+            return Some("Save or clear the new key first.".into());
         }
         [MeetingSource::Client, MeetingSource::Me]
             .into_iter()

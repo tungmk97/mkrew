@@ -50,20 +50,32 @@ fn hint(text: &'static str, theme: &Theme) -> gpui::Div {
         .child(text)
 }
 
-/// One field of the form: caption, control, hint.
+/// One field of the form: caption (with `word` at its right end), control, hint.
 fn labelled(
     name: &'static str,
+    word: Option<&'static str>,
     control: impl IntoElement,
-    note: Option<&'static str>,
+    note: Option<gpui::Div>,
     theme: &Theme,
 ) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .gap(px(space::XS))
-        .child(caption(name, theme))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .child(caption(name, theme))
+                .children(word.map(|word| {
+                    div()
+                        .text_size(font_size::META)
+                        .text_color(rgb(theme.text_muted))
+                        .child(word)
+                })),
+        )
         .child(control)
-        .children(note.map(|note| hint(note, theme)))
+        .children(note)
 }
 
 /// The two columns of a row; without `right` the one column, at a readable width.
@@ -507,8 +519,10 @@ impl Shell {
             },
         )
         .track_focus(&ui.title_focus)
-        .whitespace_nowrap()
-        .overflow_hidden()
+        // A long title wraps: the caret and the ring stay whole.
+        .flex()
+        .flex_col()
+        .justify_center()
         .when(title_focused, |el| {
             let focus = if on_root { &ui.focus } else { &ui.title_focus };
             el.child(self.typing(focus, Self::meeting_key_down, cx))
@@ -540,31 +554,15 @@ impl Shell {
                         }),
                     ),
             );
-        let replace =
-            (!setup.key_open && matches!(&setup.devices, Some(Ok(d)) if d.has_key)).then(|| {
-                div().flex().child(
-                    quiet_button("meeting-key-replace", "Replace API key", theme)
-                        // The words, not the box, stand on the text edge.
-                        .ml(px(-space::M))
-                        .focus_stop(theme)
-                        .on_press(
-                            true,
-                            cx.listener(move |shell, _, window, cx| {
-                                if let Some(ui) = shell.meetings.get_mut(&id)
-                                    && let Some(setup) = &mut ui.setup
-                                {
-                                    setup.key_open = true;
-                                    window.focus(&ui.key_focus, cx);
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                )
-            });
         let devices_failed = matches!(&setup.devices, Some(Err(_)));
         let device_error = match &setup.devices {
             Some(Err(error)) => Some(error.clone()),
-            _ => setup.probe_error.clone(),
+            // A start that just failed for the same reason says it once, beside Start.
+            _ if setup.probe_error == setup.error => None,
+            _ => setup.probe_error.as_ref().map(|error| {
+                let error = error.trim_end_matches('.');
+                format!("Cannot listen to these devices: {error}. Mkrew tries again by itself.")
+            }),
         };
         let device_error = device_error.map(|error| {
             let retry = secondary_button("meeting-devices-retry", "Try again", theme)
@@ -573,7 +571,6 @@ impl Shell {
                     true,
                     cx.listener(move |shell, _, window, cx| {
                         shell.load_meeting_devices(id, window, cx);
-                        shell.keep_probe(id, window, cx);
                         // The button may go with the error.
                         shell.focus_meeting_title_field(id, window, cx);
                     }),
@@ -585,43 +582,69 @@ impl Shell {
                 .child(error_note(error, theme).flex_1().min_w_0())
                 .when(devices_failed, |el| el.child(retry))
         });
+        let inner = width.min(column.max) - 2.0 * column.pad;
+        let live = self.live.live().is_some();
+        let device = |source: MeetingSource,
+                      name: &'static str,
+                      note: &'static str,
+                      cx: &mut Context<'_, Self>| {
+            let row = self.meeting_device_row(id, setup, source, inner, theme, cx);
+            let sounding = self.live.sounding(source, std::time::Instant::now());
+            let word = setup.meter_word(source, live, sounding);
+            // A missing device is said where it is.
+            let note = if setup.names(source).is_some() && !setup.connected(source) {
+                hint("Not connected. Choose another device.", theme)
+                    .text_color(rgb(theme.danger_text))
+            } else {
+                hint(note, theme)
+            };
+            labelled(name, word, row, Some(note), theme)
+        };
         let form = div()
             .flex()
             .flex_col()
             .gap(px(space::L))
             .py(px(space::L))
-            .child(labelled("Title", title, None, theme))
-            .child(labelled(
+            .child(labelled("Title", None, title, None, theme))
+            .child(device(
+                MeetingSource::Client,
                 "Client sound",
-                self.meeting_device_row(id, setup, MeetingSource::Client, theme, cx),
-                Some("Everything this device plays is transcribed, also music and notifications. The sound goes to Soniox."),
-                theme,
+                "All its sound goes to the Soniox speech service, also music.",
+                cx,
             ))
-            .child(labelled(
+            .child(device(
+                MeetingSource::Me,
                 "Microphone",
-                self.meeting_device_row(id, setup, MeetingSource::Me, theme, cx),
-                Some("Use headphones: with loudspeakers the microphone hears the client too."),
-                theme,
+                "Use headphones: with loudspeakers the microphone hears the client too.",
+                cx,
             ))
             .children(device_error)
             .child(translate_row)
-            .children(replace)
             .children(
                 setup
                     .key_open
                     .then(|| self.meeting_key_block(id, ui, setup, theme, window, cx)),
-            )
+            );
+        // Under the form, and always in sight: a short pane scrolls the form alone.
+        let foot = div()
+            .flex()
+            .flex_col()
+            .gap(px(space::M))
+            .py(px(space::L))
+            .border_t(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.divider))
             .children(setup.error.clone().map(|error| error_note(error, theme)))
-            .child(self.meeting_start_row(id, setup, theme, cx));
+            .child(self.meeting_start_row(id, ui, setup, theme, cx));
         page.child(
             div()
-                .flex_1()
-                .min_h_0()
                 .relative()
+                .flex()
+                .flex_col()
+                .min_h_0()
                 .child(
                     div()
                         .id("meeting-setup-body")
-                        .size_full()
+                        .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&ui.setup_scroll)
                         .child(column.wrap(form)),
@@ -632,6 +655,7 @@ impl Shell {
                     theme,
                 )),
         )
+        .child(column.wrap(foot).flex_none())
     }
 
     fn meeting_setup_mut(&mut self, id: Ulid) -> Option<&mut Setup> {
@@ -656,6 +680,7 @@ impl Shell {
         id: Ulid,
         setup: &Setup,
         source: MeetingSource,
+        column_inner: f32,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
@@ -704,8 +729,10 @@ impl Shell {
             .items_center()
             .gap(px(space::M))
             .child(div().flex_1().min_w_0().child(trigger).when(open, |el| {
+                // As wide as the field: it stays in its pane.
+                let meter = 7.0 * theme::VOICE_BAR_WIDTH + 6.0 * theme::VOICE_BAR_GAP + space::M;
                 let state = MenuState {
-                    width: theme::MEETING_MENU_WIDTH,
+                    width: (column_inner - meter).min(theme::MEETING_MENU_WIDTH),
                     ..self.menu_state()
                 };
                 el.child(render_menu(
@@ -794,10 +821,10 @@ impl Shell {
             },
         )
         .track_focus(&ui.key_focus)
-        .flex_1()
-        .min_w_0()
-        .whitespace_nowrap()
-        .overflow_hidden()
+        // A long key wraps: the caret and the ring stay whole.
+        .flex()
+        .flex_col()
+        .justify_center()
         .when(focused, |el| {
             el.child(self.typing(&ui.key_focus, Self::meeting_key_down, cx))
         });
@@ -809,8 +836,19 @@ impl Shell {
         } else {
             "Save"
         };
+        // Off, a button keeps its frame and size: the row does not move.
+        let off = |id: &'static str, label: &'static str| {
+            disabled_button(id, label, theme, false)
+                .border(px(theme::BORDER_WIDTH))
+                .border_color(rgb(theme.divider))
+                .font_weight(FontWeight(weight::MEDIUM))
+                .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
+                .justify_center()
+        };
         let save = if idle && typed {
             secondary_button("meeting-key-save", save_label, theme)
+                .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
+                .justify_center()
                 .focusable_bordered(theme)
                 .on_press(
                     true,
@@ -821,7 +859,7 @@ impl Shell {
                     }),
                 )
         } else {
-            disabled_button("meeting-key-save", save_label, theme, false)
+            off("meeting-key-save", save_label)
         };
         let test_label = if setup.busy == Some(Work::TestKey) {
             "Testing…"
@@ -830,6 +868,8 @@ impl Shell {
         };
         let test = if idle && (typed || has_key) {
             secondary_button("meeting-key-test", test_label, theme)
+                .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
+                .justify_center()
                 .focusable_bordered(theme)
                 .on_press(
                     true,
@@ -839,7 +879,7 @@ impl Shell {
                     }),
                 )
         } else {
-            disabled_button("meeting-key-test", test_label, theme, false)
+            off("meeting-key-test", test_label)
         };
         let good = |words: &'static str| {
             div()
@@ -875,14 +915,26 @@ impl Shell {
                 "Soniox turns the sound into text. The key stays in this computer's Windows Credential Manager.",
                 theme,
             ))
+            // On its own line: beside three buttons a half-width pane leaves it no room.
+            .child(field)
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .justify_end()
                     .gap(px(space::S))
-                    .child(field)
                     .child(save)
-                    .child(test),
+                    .child(test)
+                    .children(has_key.then(|| {
+                        quiet_button("meeting-key-cancel", "Cancel", theme)
+                            .focus_stop(theme)
+                            .tooltip(tooltip(theme, "Keep the stored key", "Esc"))
+                            .on_press(
+                                true,
+                                cx.listener(move |shell, _, window, cx| {
+                                    shell.close_meeting_key_block(id, window, cx);
+                                }),
+                            )
+                    })),
             )
             .children(result)
     }
@@ -903,6 +955,7 @@ impl Shell {
     fn meeting_start_row(
         &self,
         id: Ulid,
+        ui: &MeetingUi,
         setup: &Setup,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
@@ -941,24 +994,62 @@ impl Shell {
                 .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
                 .justify_center()
         };
+        // Where no reason has to stand: a thing done perhaps once a year.
+        let has_key = matches!(&setup.devices, Some(Ok(d)) if d.has_key);
+        let replace = (reason.is_none() && !setup.key_open && has_key).then(|| {
+            div().flex().child(
+                quiet_button("meeting-key-replace", "Replace API key", theme)
+                    // The words, not the box, stand on the text edge.
+                    .ml(px(-(space::M + theme::BORDER_WIDTH)))
+                    .text_size(font_size::META)
+                    .focus_stop(theme)
+                    .track_focus(&ui.replace_focus)
+                    .on_press(
+                        true,
+                        cx.listener(move |shell, _, window, cx| {
+                            if let Some(ui) = shell.meetings.get_mut(&id)
+                                && let Some(setup) = &mut ui.setup
+                            {
+                                setup.key_open = true;
+                                window.focus(&ui.key_focus, cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            )
+        });
         div()
             .flex()
             .items_center()
             .justify_end()
             .gap(px(space::M))
-            .pt(px(space::L))
-            .border_t(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.divider))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(font_size::META)
                     .text_color(rgb(theme.text_muted))
-                    .children(reason),
+                    .children(reason)
+                    .children(replace),
             )
             .children(open_live)
             .child(start)
+    }
+
+    /// Cancel and Esc of the key block, offered while a key is stored.
+    fn close_meeting_key_block(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.meetings.get_mut(&id)
+            && let Some(setup) = &mut ui.setup
+        {
+            setup.close_key_block();
+            window.focus(&ui.replace_focus, cx);
+            cx.notify();
+        }
     }
 
     /// Keys of the form: Esc leaves, Enter starts (saves in the key field), the rest types.
@@ -974,12 +1065,19 @@ impl Shell {
         };
         let keystroke = &event.keystroke;
         let in_key = ui.key_focus.is_focused(window);
+        let closable = (ui.setup.as_ref()).is_some_and(|setup| {
+            setup.key_open && matches!(&setup.devices, Some(Ok(d)) if d.has_key)
+        });
         match keystroke.key.as_str() {
+            // One step back: the key block first, then the form.
+            "escape" if closable => self.close_meeting_key_block(id, window, cx),
             "escape" => self.show_meeting_list(id, window, cx),
             "enter" if !keystroke.modifiers.modified() => {
                 // The Enter that opened the form, held, must not start.
                 if !event.is_held {
-                    if in_key {
+                    let typed = (ui.setup.as_ref())
+                        .is_some_and(|setup| !setup.key.as_str().trim().is_empty());
+                    if in_key && typed {
                         self.save_meeting_key(id, false, window, cx);
                     } else {
                         self.start_meeting(id, window, cx);
@@ -991,11 +1089,14 @@ impl Shell {
                     return false;
                 };
                 if in_key {
-                    // The key never goes to the clipboard.
-                    if !matches!(edit, FieldEdit::Key(DialogKey::Copy | DialogKey::Cut)) {
-                        let before = setup.key.as_str().len();
+                    // The key never goes to the clipboard. While it is saved or tested, what
+                    // is typed would be lost, or would belie the answer.
+                    if setup.busy.is_none()
+                        && !matches!(edit, FieldEdit::Key(DialogKey::Copy | DialogKey::Cut))
+                    {
+                        let before = setup.key.as_str().to_owned();
                         edit.apply(&mut setup.key, cx);
-                        if setup.key.as_str().len() != before {
+                        if setup.key.as_str() != before {
                             setup.tested = None;
                             setup.key_saved = false;
                         }
