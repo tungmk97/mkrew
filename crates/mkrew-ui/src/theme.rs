@@ -94,6 +94,11 @@ pub const TOAST_MAX_LINES: usize = 4;
 
 /// A Meeting pane shows the notes beside the transcript from this width on.
 pub const MEETING_WIDE_MIN: f32 = 900.0;
+/// The notes column is a third of the pane, within these widths.
+pub const MEETING_NOTES_MIN_WIDTH: f32 = 300.0;
+pub const MEETING_NOTES_MAX_WIDTH: f32 = 440.0;
+/// Meeting notes are saved this long after typing stops.
+pub const MEETING_NOTES_DELAY: Duration = Duration::from_millis(500);
 /// Widest a transcript of two columns is drawn; wider panes center it. One column reads at
 /// `CHAT_COLUMN_WIDTH`, as the meeting list does.
 pub const MEETING_TRANSCRIPT_WIDTH: f32 = 1120.0;

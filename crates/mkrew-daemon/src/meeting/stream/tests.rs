@@ -194,7 +194,11 @@ async fn a_refused_reconnect_hands_the_unfinished_audio_back() {
     )
     .await;
     match next(&mut output).await {
-        Output::Lost { audio, .. } => {
+        Output::Lost { audio, reason } => {
+            assert_eq!(
+                reason, "expired",
+                "the provider's words, not its error type"
+            );
             assert_eq!(audio.len(), 30);
             assert_eq!(audio[0].at_ms, 1_000);
         }
@@ -642,7 +646,7 @@ async fn a_refused_reconnect_is_never_the_end_of_the_meeting_source() {
     )
     .await;
     match next(&mut output).await {
-        Output::Lost { reason, .. } => assert_eq!(reason, "invalid_request"),
+        Output::Lost { reason, .. } => assert_eq!(reason, "Invalid token."),
         other => panic!("{other:?}"),
     }
 }
@@ -690,4 +694,44 @@ fn the_librarys_words_never_reach_the_user() {
     }
     let io = WsError::Io(std::io::Error::other("os words"));
     assert_eq!(describe(&io), "the connection failed");
+}
+
+#[tokio::test]
+async fn a_refused_reconnect_without_words_says_a_plain_sentence() {
+    let (listener, url) = listen().await;
+    let (_input, mut output) = start(&url);
+    let mut first = accept(&listener).await;
+    text(&mut first).await;
+    say(&mut first, RECONNECT.replace("URL", &url)).await;
+    drop(first);
+    let mut second = accept(&listener).await;
+    text(&mut second).await;
+    say(&mut second, r#"{"error_type":"reconnect_failed"}"#.into()).await;
+    loop {
+        match next(&mut output).await {
+            Output::Lost { reason, .. } => break assert_eq!(reason, NOT_RESUMED),
+            Output::Failed(reason) => panic!("{reason}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_log_of_a_connection_error_has_no_url_query_and_no_provider_text() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let url = "wss://stream.test/v1?reconnect_token=hush";
+    describe(&WsError::Url(UrlError::UnableToConnect(url.into())));
+    describe(&WsError::Utf8("secret words".into()));
+    describe(&WsError::ConnectionClosed);
+
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("speech provider connection"), "{log}");
+    assert!(!log.contains("hush") && !log.contains("secret"), "{log}");
 }

@@ -846,6 +846,8 @@ struct Shell {
     dbs: HashMap<Ulid, shell::db::DbPaneUi>,
     /// `db.pane_save` requests sent at quit whose answers `on_app_quit` waits for (`flush_db_saves`).
     db_flushes: Vec<gpui::Task<()>>,
+    /// Meeting notes the daemon has not confirmed; their saves join `db_flushes` at quit.
+    meeting_outbox: mkrew_ui::meeting_view::Outbox,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
     /// A new Meeting pane that opens on the New meeting form.

@@ -1,6 +1,7 @@
 //! The Meeting pane without its window (spec 2026-12-23 section 9): transcript rows, the live
 //! status, the setup form and the notes. `shell/meeting*.rs` sends and draws.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, TimeZone};
@@ -624,9 +625,9 @@ impl Setup {
     }
 
     /// Closes the key block and forgets what was typed in it; `false`, and nothing happens,
-    /// while that key is being saved.
+    /// while that key is being saved or tested: the answer is said in it.
     pub fn close_key_block(&mut self) -> bool {
-        if self.busy == Some(Work::SaveKey) {
+        if matches!(self.busy, Some(Work::SaveKey | Work::TestKey)) {
             return false;
         }
         self.key_open = false;
@@ -782,7 +783,12 @@ impl Notes {
         }
     }
 
-    /// The text to send, once per change.
+    /// Typed and not yet handed to the [`Outbox`].
+    fn is_dirty(&self) -> bool {
+        (self.saved.as_deref()).is_some_and(|saved| saved != self.field.text())
+    }
+
+    /// The text to save, once per change.
     pub fn take_due(&mut self) -> Option<String> {
         let saved = self.saved.as_mut()?;
         if saved == self.field.text() {
@@ -791,12 +797,150 @@ impl Notes {
         *saved = self.field.text().to_owned();
         Some(saved.clone())
     }
+}
 
-    /// The last save was refused or lost: it is due again.
-    pub fn failed(&mut self) {
-        // A NUL cannot be typed, so this never equals the field.
-        self.saved = Some("\0".into());
+/// Notes the daemon has not confirmed, by meeting. It outlives the panes: closing one, or
+/// showing another meeting in it, loses nothing.
+#[derive(Default)]
+pub struct Outbox {
+    waiting: HashMap<Ulid, Waiting>,
+    /// Of the newest text of any meeting: an answer to an older one says nothing.
+    serial: u64,
+    /// A failure was told and no save has worked since.
+    told: bool,
+}
+
+struct Waiting {
+    text: String,
+    serial: u64,
+    /// Why the last send of `text` failed.
+    error: Option<String>,
+    /// The user chose to close without it.
+    let_go: bool,
+}
+
+const OFFLINE: &str = "Mkrew is not connected. The notes are sent when it is back.";
+
+impl Outbox {
+    /// `text` is the newest of `meeting`.
+    pub fn put(&mut self, meeting: Ulid, text: String) {
+        self.serial += 1;
+        let waiting = Waiting {
+            text,
+            serial: self.serial,
+            error: None,
+            let_go: false,
+        };
+        self.waiting.insert(meeting, waiting);
     }
+
+    /// What to send for `meeting`, with the serial its answer must name.
+    pub fn next(&self, meeting: Ulid) -> Option<(u64, &str)> {
+        let waiting = self.waiting.get(&meeting)?;
+        Some((waiting.serial, &waiting.text))
+    }
+
+    /// The daemon answered a send. `true` for the first failure of an outage: tell the user.
+    pub fn answered(&mut self, meeting: Ulid, serial: u64, result: Result<(), String>) -> bool {
+        if result.is_ok() {
+            self.told = false;
+        }
+        let Some(waiting) = self
+            .waiting
+            .get_mut(&meeting)
+            .filter(|w| w.serial == serial)
+        else {
+            return false;
+        };
+        match result {
+            Ok(()) => {
+                self.waiting.remove(&meeting);
+                false
+            }
+            Err(error) => {
+                waiting.error = Some(error);
+                !std::mem::replace(&mut self.told, true)
+            }
+        }
+    }
+
+    /// The meeting is deleted: its notes went with it.
+    pub fn forget(&mut self, meeting: Ulid) {
+        self.waiting.remove(&meeting);
+    }
+
+    /// The unconfirmed notes of `meeting`, newer than what the daemon holds.
+    pub fn text(&self, meeting: Ulid) -> Option<&str> {
+        self.waiting.get(&meeting).map(|w| w.text.as_str())
+    }
+
+    pub fn meetings(&self) -> Vec<Ulid> {
+        self.waiting.keys().copied().collect()
+    }
+
+    /// Why closing Mkrew now would lose notes; `None` when what waits is on its way.
+    pub fn blocked(&self, connected: bool) -> Option<String> {
+        let mut waiting = self.waiting.values().filter(|w| !w.let_go);
+        if connected {
+            waiting.find_map(|w| w.error.clone())
+        } else {
+            waiting.next().map(|_| OFFLINE.into())
+        }
+    }
+
+    /// The user chose to close: not asked again for these texts.
+    pub fn let_go(&mut self) {
+        for waiting in self.waiting.values_mut() {
+            waiting.let_go = true;
+        }
+    }
+
+    /// Every unconfirmed text, for the clipboard.
+    pub fn unsaved_text(&self) -> String {
+        let mut waiting: Vec<&Waiting> = self.waiting.values().collect();
+        waiting.sort_unstable_by_key(|w| w.serial);
+        let texts: Vec<&str> = waiting.iter().map(|w| w.text.as_str()).collect();
+        texts.join("\n\n")
+    }
+}
+
+/// The word beside the notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotesWord {
+    Saving,
+    /// The daemon answered.
+    Saved,
+    /// With the reason.
+    NotSaved(String),
+}
+
+/// `None` while there is nothing to say: not read yet, or empty and nothing to save.
+pub fn notes_word(
+    notes: &Notes,
+    outbox: &Outbox,
+    meeting: Ulid,
+    connected: bool,
+) -> Option<NotesWord> {
+    if !notes.is_ready() {
+        return None;
+    }
+    let waiting = outbox.waiting.get(&meeting);
+    let unsaved = notes.is_dirty() || waiting.is_some();
+    Some(match waiting.and_then(|w| w.error.as_ref()) {
+        _ if unsaved && !connected => NotesWord::NotSaved(OFFLINE.into()),
+        Some(error) => NotesWord::NotSaved(error.clone()),
+        None if unsaved => NotesWord::Saving,
+        None if notes.field.text().is_empty() => return None,
+        None => NotesWord::Saved,
+    })
+}
+
+/// The width of the notes column beside the transcript in a pane this wide: a third, within
+/// what reads as a sheet of paper. `None`: the notes are a tab.
+pub fn notes_width(pane_width: f32) -> Option<f32> {
+    use crate::theme::{MEETING_NOTES_MAX_WIDTH, MEETING_NOTES_MIN_WIDTH};
+    (!is_narrow(pane_width))
+        .then(|| (pane_width / 3.0).clamp(MEETING_NOTES_MIN_WIDTH, MEETING_NOTES_MAX_WIDTH))
 }
 
 pub fn speaker_label(segment: &Segment) -> String {

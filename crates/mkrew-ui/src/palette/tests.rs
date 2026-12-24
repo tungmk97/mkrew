@@ -16,6 +16,7 @@ fn context(view: View) -> Context {
         web_pane: false,
         db_pane: false,
         meetings: false,
+        meeting_notes: false,
         browser: true,
         file_pane: false,
         media_pane: false,
@@ -130,8 +131,13 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     context.meetings = true;
     assert!(commands(&context).contains(&Command::MeetingOpen));
     assert!(commands(&context).contains(&Command::MeetingToggle));
-    // No notes can be typed yet.
-    assert!(!commands(&context).contains(&Command::MeetingStamp));
+    assert!(
+        !commands(&context).contains(&Command::MeetingStamp),
+        "no notes can be typed in"
+    );
+    context.meeting_notes = true;
+    assert!(commands(&context).contains(&Command::MeetingStamp));
+    context.meeting_notes = false;
     context.meetings = false;
     assert!(!commands(&context).contains(&Command::MeetingOpen));
     assert_eq!(title(Command::MeetingOpen), "Meeting: Open");

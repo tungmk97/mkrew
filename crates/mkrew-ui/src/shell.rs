@@ -69,6 +69,7 @@ mod jira;
 mod limits;
 mod machines;
 pub(crate) mod meeting;
+mod meeting_notes;
 mod meeting_pane;
 mod navigation;
 mod path_field;

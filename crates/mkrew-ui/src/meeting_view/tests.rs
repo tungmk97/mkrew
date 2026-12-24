@@ -417,10 +417,6 @@ fn a_reload_never_replaces_the_notes() {
     notes.loaded("stored".into());
     assert_eq!(notes.field.text(), sent);
     assert_eq!(notes.take_due(), None);
-    notes.failed();
-    notes.loaded("stored".into());
-    assert_eq!(notes.field.text(), sent);
-    assert_eq!(notes.take_due(), Some(sent));
 }
 
 #[test]
@@ -439,9 +435,6 @@ fn a_second_pane_follows_what_the_first_one_sent() {
     notes.field.insert("d");
     notes.follow("other");
     assert_eq!(notes.field.text(), "abcd");
-    assert_eq!(notes.take_due(), Some("abcd".into()));
-    notes.failed();
-    notes.follow("other");
     assert_eq!(notes.take_due(), Some("abcd".into()));
 }
 
@@ -797,9 +790,11 @@ fn the_key_block_stays_while_the_key_is_saved() {
     setup.answered(devices(true, &[]));
     setup.key_open = true;
     setup.key.insert("abc");
-    setup.busy = Some(Work::SaveKey);
-    assert!(!setup.close_key_block());
-    assert_eq!((setup.key_open, setup.key.as_str()), (true, "abc"));
+    for busy in [Work::SaveKey, Work::TestKey] {
+        setup.busy = Some(busy);
+        assert!(!setup.close_key_block(), "{busy:?}");
+        assert_eq!((setup.key_open, setup.key.as_str()), (true, "abc"));
+    }
     setup.busy = None;
     assert!(setup.close_key_block());
     assert!(!setup.key_open);
@@ -991,4 +986,124 @@ fn a_form_opened_from_a_live_meeting_leads_back_to_it() {
         setup.refusal(Some("Weekly")).as_deref(),
         Some("The live meeting uses the new key as soon as you save it.")
     );
+}
+
+/// A meeting's notes after `typed` was typed and handed over, with the serial of the send.
+fn sent(outbox: &mut Outbox, meeting: Ulid, typed: &str) -> u64 {
+    outbox.put(meeting, typed.into());
+    outbox.next(meeting).unwrap().0
+}
+
+#[test]
+fn notes_wait_until_the_daemon_has_the_newest_text() {
+    let meeting = Ulid::from_parts(1, 1);
+    let mut outbox = Outbox::default();
+    let first = sent(&mut outbox, meeting, "a");
+    let second = sent(&mut outbox, meeting, "ab");
+    // The answer to the older text says nothing about the newer one.
+    assert!(!outbox.answered(meeting, first, Ok(())));
+    assert_eq!(outbox.text(meeting), Some("ab"));
+    assert!(!outbox.answered(meeting, first, Err("late".into())));
+    assert_eq!(outbox.blocked(true), None);
+    outbox.answered(meeting, second, Ok(()));
+    assert_eq!(outbox.text(meeting), None);
+    assert!(outbox.meetings().is_empty());
+}
+
+#[test]
+fn a_failed_save_is_kept_and_told_once_an_outage() {
+    let (one, two) = (Ulid::from_parts(1, 1), Ulid::from_parts(2, 2));
+    let mut outbox = Outbox::default();
+    let serial = sent(&mut outbox, one, "a");
+    assert!(
+        outbox.answered(one, serial, Err("disk full".into())),
+        "told"
+    );
+    let serial = sent(&mut outbox, two, "b");
+    assert!(
+        !outbox.answered(two, serial, Err("disk full".into())),
+        "once"
+    );
+    assert_eq!(outbox.text(one), Some("a"), "kept");
+    assert_eq!(outbox.blocked(true), Some("disk full".into()));
+    // A save that works ends the outage.
+    let serial = sent(&mut outbox, two, "bb");
+    outbox.answered(two, serial, Ok(()));
+    let serial = sent(&mut outbox, one, "aa");
+    assert!(
+        outbox.answered(one, serial, Err("gone".into())),
+        "told again"
+    );
+}
+
+#[test]
+fn closing_is_questioned_only_for_notes_that_cannot_be_saved() {
+    let meeting = Ulid::from_parts(1, 1);
+    let mut outbox = Outbox::default();
+    assert_eq!(outbox.blocked(false), None, "nothing waits");
+    outbox.put(meeting, "a".into());
+    assert_eq!(outbox.blocked(true), None, "on its way");
+    assert!(outbox.blocked(false).unwrap().contains("not connected"));
+    outbox.let_go();
+    assert_eq!(outbox.blocked(false), None, "the user chose to close");
+    outbox.put(meeting, "ab".into());
+    assert!(outbox.blocked(false).is_some(), "typed again: asked again");
+    assert_eq!(outbox.unsaved_text(), "ab");
+    outbox.forget(meeting);
+    assert!(outbox.meetings().is_empty(), "a deleted meeting");
+}
+
+#[test]
+fn saved_is_said_only_after_the_answer() {
+    let meeting = Ulid::from_parts(1, 1);
+    let mut outbox = Outbox::default();
+    let mut notes = Notes::default();
+    assert_eq!(notes_word(&notes, &outbox, meeting, true), None, "not read");
+    notes.loaded(String::new());
+    assert_eq!(notes_word(&notes, &outbox, meeting, true), None, "empty");
+    notes.field.insert("a");
+    assert_eq!(
+        notes_word(&notes, &outbox, meeting, true),
+        Some(NotesWord::Saving)
+    );
+    assert!(matches!(
+        notes_word(&notes, &outbox, meeting, false),
+        Some(NotesWord::NotSaved(_))
+    ));
+    outbox.put(meeting, notes.take_due().unwrap());
+    let (serial, text) = outbox.next(meeting).unwrap();
+    assert_eq!(text, "a");
+    assert_eq!(
+        notes_word(&notes, &outbox, meeting, true),
+        Some(NotesWord::Saving)
+    );
+    outbox.answered(meeting, serial, Err("disk full".into()));
+    assert_eq!(
+        notes_word(&notes, &outbox, meeting, true),
+        Some(NotesWord::NotSaved("disk full".into()))
+    );
+    // Sent again: saving, until the daemon says so.
+    outbox.put(meeting, "a".into());
+    let serial = outbox.next(meeting).unwrap().0;
+    outbox.answered(meeting, serial, Ok(()));
+    assert_eq!(
+        notes_word(&notes, &outbox, meeting, true),
+        Some(NotesWord::Saved)
+    );
+}
+
+#[test]
+fn both_languages_stay_readable_beside_the_notes() {
+    use crate::theme::{self, space};
+    assert_eq!(notes_width(theme::MEETING_WIDE_MIN - 1.0), None, "a tab");
+    let at_least = |width: f32| {
+        let notes = notes_width(width).unwrap();
+        // Two columns, their gap and the narrow side padding.
+        (width - notes - 2.0 * space::L - space::XL) / 2.0
+    };
+    // 30 characters of the body font, 8 px at most each.
+    assert!(at_least(theme::MEETING_WIDE_MIN) >= 240.0);
+    let wide = notes_width(2_400.0).unwrap();
+    assert_eq!(wide, theme::MEETING_NOTES_MAX_WIDTH);
+    assert_eq!(notes_width(1_200.0), Some(400.0), "a third");
 }

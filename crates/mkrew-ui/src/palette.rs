@@ -58,6 +58,8 @@ pub struct Context {
     pub db_pane: bool,
     /// Meetings can run in this window (Windows, this computer).
     pub meetings: bool,
+    /// The focused pane is a meeting whose notes can be typed in.
+    pub meeting_notes: bool,
     /// A terminal pane had the keyboard (copy, paste, find… act on it).
     pub terminal: bool,
     /// The Git list's selected file can be discarded (unstaged or untracked).
@@ -838,8 +840,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::DbShowBrowse
         | Command::DbShowExecute => context.db_pane,
         Command::MeetingOpen | Command::MeetingToggle => context.meetings,
-        // Until the notes column exists there is nothing to type the time into.
-        Command::MeetingStamp => false,
+        Command::MeetingStamp => context.meeting_notes,
         Command::RenameTab
         | Command::CloseTab
         | Command::Focus(_)

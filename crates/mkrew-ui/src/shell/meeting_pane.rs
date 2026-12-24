@@ -183,7 +183,7 @@ impl Column {
 
 const LIST_HEADER: f32 = theme::CONTROL_HEIGHT + 2.0 * space::S;
 /// Two lines: the title and when.
-const MEETING_HEADER: f32 = theme::CONTROL_HEIGHT + 2.0 * space::M;
+pub(crate) const MEETING_HEADER: f32 = theme::CONTROL_HEIGHT + 2.0 * space::M;
 
 /// The second row of a narrow meeting header, as high whatever it holds.
 fn second_row() -> gpui::Div {
@@ -1055,6 +1055,10 @@ impl Shell {
                     .child(save)
                     .child(test)
                     .children(has_key.then(|| {
+                        // The block stays for the answer of a save or a test.
+                        if !idle {
+                            return off("meeting-key-cancel", "Cancel");
+                        }
                         quiet_button("meeting-key-cancel", "Cancel", theme)
                             .focus_stop(theme)
                             .tooltip(tooltip(theme, "Keep the stored key", "Esc"))
@@ -1250,10 +1254,41 @@ impl Shell {
         true
     }
 
+    /// One meeting: the transcript, with the notes beside it or, in a narrow pane, as a tab.
     fn meeting_page(
         &self,
         id: Ulid,
         ui: &MeetingUi,
+        width: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let Some(open) = &ui.open else {
+            return div();
+        };
+        let side = meeting_view::notes_width(width).filter(|_| !open.gone);
+        open.wide.set(side.is_some());
+        let rest = width - side.unwrap_or(0.0);
+        let main = self.meeting_main(id, ui, side.is_none(), rest, theme, window, cx);
+        match side {
+            Some(side) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(main.min_w_0())
+                .child(self.meeting_notes_column(id, ui, open, side, theme, window, cx)),
+            None => main,
+        }
+    }
+
+    /// The header and the transcript, `width` wide; `tabbed` puts the notes behind a tab.
+    #[allow(clippy::too_many_arguments)]
+    fn meeting_main(
+        &self,
+        id: Ulid,
+        ui: &MeetingUi,
+        tabbed: bool,
         width: f32,
         theme: &Theme,
         window: &Window,
@@ -1301,11 +1336,26 @@ impl Shell {
                         let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
                         if let Some(open) = open {
                             open.error = None;
+                            cx.notify();
                         }
                         shell.load_meeting(id, meeting, window, cx);
                     }),
                 )
         };
+        // The keyboard in the notes keeps them in sight when the pane turns narrow.
+        let notes_tab = tabbed && (open.notes_tab || ui.field == Focus::Notes);
+        let page = page.when(tabbed, |el| {
+            let tabs = self.meeting_notes_tabs(id, open, notes_tab, theme, cx);
+            el.child(column.wrap(tabs).flex_none())
+        });
+        if notes_tab {
+            // What is wrong with the transcript shows here too.
+            let lines = live.map_or_else(Vec::new, |live| {
+                self.live_problems(id, live, column, width, theme, cx)
+            });
+            let sheet = self.meeting_notes_sheet(id, ui, open, column.pad, theme, window, cx);
+            return page.children(lines).child(sheet);
+        }
         if !ready {
             return page.child(match &open.error {
                 Some(error) => failed(theme, "Cannot load this meeting", error, retry(cx)),
@@ -1923,24 +1973,41 @@ impl Shell {
                 )
             }
         });
+        let words = div()
+            .size_full()
+            // A click into the words takes the keyboard from the notes, so that Ctrl+C
+            // copies what is selected here.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |shell, _, _, cx| {
+                    if let Some(ui) = shell.meetings.get_mut(&id)
+                        && ui.field == Focus::Notes
+                    {
+                        ui.field = Focus::None;
+                        cx.notify();
+                    }
+                }),
+            );
         div()
             .flex_1()
             .min_h_0()
             .relative()
             .child(
-                gpui::list(rows.clone(), move |ix, _, cx| {
-                    let row = shell
-                        .update(cx, |shell, cx| {
-                            shell.meeting_row(id, ix, two, column, &row_theme, cx)
-                        })
-                        .unwrap_or_else(|_| div().into_any_element());
-                    if ix == 0 && room.get() > px(0.) {
-                        div().pt(room.get()).child(row).into_any_element()
-                    } else {
-                        row
-                    }
-                })
-                .size_full(),
+                words.child(
+                    gpui::list(rows.clone(), move |ix, _, cx| {
+                        let row = shell
+                            .update(cx, |shell, cx| {
+                                shell.meeting_row(id, ix, two, column, &row_theme, cx)
+                            })
+                            .unwrap_or_else(|_| div().into_any_element());
+                        if ix == 0 && room.get() > px(0.) {
+                            div().pt(room.get()).child(row).into_any_element()
+                        } else {
+                            row
+                        }
+                    })
+                    .size_full(),
+                ),
             )
             // The list knows its height only once laid out: the button was built before that.
             .child(
@@ -2121,6 +2188,8 @@ impl Shell {
             || (ui.page == Page::Setup
                 && (ui.title_focus.is_focused(window) || ui.key_focus.is_focused(window)));
         let on_control = !on_field;
+        let page = ui.page;
+        let typing = !on_control && matches!(page, Page::Meeting(_)) && ui.field == Focus::Notes;
         match dialog_focus::nav(keystroke, on_control, true) {
             Nav::Move(forward) => {
                 self.meeting_tab(id, forward, window, cx);
@@ -2131,7 +2200,10 @@ impl Shell {
             Nav::Absorb => return cx.stop_propagation(),
             Nav::Pass => {}
         }
-        let used = match ui.page {
+        if typing && self.meeting_notes_typable(id) && self.meeting_notes_key(id, event, cx) {
+            return cx.stop_propagation();
+        }
+        let used = match page {
             Page::List => self.meeting_list_key(id, keystroke, window, cx),
             Page::Setup => self.meeting_setup_key(id, event, window, cx),
             Page::Meeting(_) => self.meeting_page_key(id, keystroke, window, cx),
@@ -2163,7 +2235,16 @@ impl Shell {
             ui.field = Focus::Search;
             return;
         }
-        ui.field = Focus::None;
+        // The notes have no focus handle of their own: they are the last stop, on the root.
+        let notes = matches!(ui.page, Page::Meeting(_))
+            && (ui.open.as_ref()).is_some_and(|open| {
+                open.notes.is_ready() && !open.gone && (open.wide.get() || open.notes_tab)
+            });
+        let was = std::mem::replace(&mut ui.field, Focus::None);
+        if notes && !forward && on_root && was != Focus::Notes {
+            ui.field = Focus::Notes;
+            return;
+        }
         // The pane stands for the title of the form: Tab goes on from there.
         if on_root && ui.page == Page::Setup {
             window.focus(&ui.title_focus, cx);
@@ -2177,6 +2258,9 @@ impl Shell {
             window.focus(&ui.focus, cx);
             if searchable && !forward && !on_root {
                 ui.field = Focus::Search;
+            }
+            if notes && forward && !on_root {
+                ui.field = Focus::Notes;
             }
         }
     }

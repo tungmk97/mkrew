@@ -62,19 +62,23 @@ pub(crate) struct OpenMeeting {
     pub(crate) meeting: Meeting,
     pub(crate) transcript: Transcript,
     pub(crate) notes: Notes,
-    #[expect(dead_code, reason = "the notes column saves with it")]
+    /// Bumped by every edit of the notes: an older save timer does nothing.
     pub(crate) notes_serial: u64,
-    #[expect(dead_code, reason = "the notes column scrolls with it")]
     pub(crate) notes_scroll: ScrollHandle,
+    pub(crate) notes_drag: scrollbar::Drag,
+    /// A key wrote or moved the caret: the next frame scrolls it into sight.
+    pub(crate) notes_reveal: Rc<Cell<bool>>,
+    /// The notes were last drawn as a column beside the transcript, not as a tab.
+    pub(crate) wide: Cell<bool>,
     /// One item per row, and one for the text that is not final.
     pub(crate) rows: gpui::ListState,
-    /// What the rows' heights were measured with: the columns, the font and its size.
     /// The height of the lines over the list; its first row keeps that much above itself.
     pub(crate) room: Rc<Cell<gpui::Pixels>>,
+    /// What the rows' heights were measured with: the columns, the font and its size.
     pub(crate) drawn: Cell<Option<(bool, SharedString, gpui::Pixels)>>,
     pub(crate) rows_drag: scrollbar::Drag,
     pub(crate) title: Option<Input>,
-    #[expect(dead_code, reason = "a narrow pane's notes tab")]
+    /// A narrow pane shows the notes tab.
     pub(crate) notes_tab: bool,
     /// The cell with a text selection: row `seq`, the Vietnamese column, the cell's text.
     pub(crate) selecting: Option<(u32, bool, Input)>,
@@ -96,6 +100,9 @@ impl OpenMeeting {
             notes: Notes::default(),
             notes_serial: 0,
             notes_scroll: ScrollHandle::new(),
+            notes_drag: scrollbar::Drag::default(),
+            notes_reveal: Rc::default(),
+            wide: Cell::new(false),
             rows: new_rows(false),
             room: Rc::default(),
             drawn: Cell::new(None),
@@ -256,7 +263,11 @@ impl Shell {
                     self.place_meeting_leaf(leaf, None, None, window, cx);
                 }
             },
-            // The notes column types the stamp.
+            Command::MeetingStamp => {
+                if let Some(id) = self.focused_meeting(window) {
+                    self.stamp_meeting_notes(id, window, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -378,7 +389,7 @@ impl Shell {
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
-            self.send_meeting_notes(id, cx);
+            self.save_meeting_notes(id, cx);
             self.leave_meeting_setup(id, cx);
             self.meetings.remove(&id);
         }
@@ -548,6 +559,14 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let detail = db_view::reply_of::<MeetingDetail>(call.await);
             let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                // Notes that another pane holds, or that still wait for the daemon, are newer
+                // than the stored ones.
+                let held = (shell.meetings.iter())
+                    .filter(|(pane, _)| **pane != id)
+                    .filter_map(|(_, ui)| ui.open.as_ref())
+                    .find(|open| open.meeting.id == meeting && open.notes.is_ready())
+                    .map(|open| open.notes.field.text().to_owned())
+                    .or_else(|| shell.meeting_outbox.text(meeting).map(str::to_owned));
                 let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
                 let Some(open) = open.filter(|open| open.meeting.id == meeting) else {
                     return;
@@ -560,7 +579,7 @@ impl Shell {
                         }
                         open.error = None;
                         open.meeting = detail.meeting;
-                        open.notes.loaded(detail.notes);
+                        open.notes.loaded(held.unwrap_or(detail.notes));
                         open.reset_rows();
                         // A live meeting opens at its end, a finished one at its start.
                         if first && open.meeting.state == MeetingState::Live {
@@ -626,7 +645,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.send_meeting_notes(pane, cx);
+        self.save_meeting_notes(pane, cx);
         self.leave_meeting_setup(pane, cx);
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
@@ -653,7 +672,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.end_meeting_title(pane, true, window, cx);
-        self.send_meeting_notes(pane, cx);
+        self.save_meeting_notes(pane, cx);
         self.leave_meeting_setup(pane, cx);
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
@@ -684,7 +703,7 @@ impl Shell {
             return;
         }
         self.end_meeting_title(pane, true, window, cx);
-        self.send_meeting_notes(pane, cx);
+        self.save_meeting_notes(pane, cx);
         let Some(ui) = self.meetings.get_mut(&pane) else {
             return;
         };
@@ -893,6 +912,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.meeting_outbox.forget(meeting);
         let mut lists = Vec::new();
         let mut back = false;
         for (id, ui) in &mut self.meetings {
@@ -924,37 +944,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Sends the notes of the shown meeting when they changed since the last send.
-    fn send_meeting_notes(&mut self, pane: Ulid, cx: &mut Context<'_, Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let Some(open) = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut()) else {
-            return;
-        };
-        let Some(notes) = open.notes.take_due() else {
-            return;
-        };
-        let meeting = open.meeting.id;
-        let call = connection.call::<()>(Request::MeetingUpdateInfo(MeetingInfoParams {
-            id: meeting,
-            title: None,
-            notes: Some(notes),
-        }));
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = call.await {
-                let _ = this.update(cx, |shell, cx| {
-                    let open = (shell.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut());
-                    if let Some(open) = open.filter(|open| open.meeting.id == meeting) {
-                        open.notes.failed();
-                    }
-                    shell.toast_error(format!("Cannot save the notes: {error:#}"), cx);
-                });
-            }
-        })
-        .detach();
-    }
-
     pub(crate) fn close_meeting_pane(
         &mut self,
         id: Ulid,
@@ -962,7 +951,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.end_meeting_title(id, true, window, cx);
-        self.send_meeting_notes(id, cx);
+        self.save_meeting_notes(id, cx);
         self.leave_meeting_setup(id, cx);
         self.meetings.remove(&id);
         // A window without meetings has leaves without state.
@@ -1535,14 +1524,29 @@ impl Shell {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() != Some(0) {
-                return;
-            }
+            let end = answer.await.ok() == Some(0);
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                shell.end_meeting(meeting, window, cx);
+                if end {
+                    shell.end_meeting(meeting, window, cx);
+                }
+                // The prompt gave the keyboard back to the End button, which is gone if the
+                // meeting ended meanwhile.
+                if !shell.live.is_live(meeting) {
+                    shell.keep_keyboard_of(meeting, window, cx);
+                }
             });
         })
         .detach();
+    }
+
+    /// The panes that show `meeting` take back the keyboard of their buttons. Not the others:
+    /// a key typed into a form there would land as text in its title.
+    fn keep_keyboard_of(&self, meeting: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        for (pane, ui) in &self.meetings {
+            if ui.page == Page::Meeting(meeting) {
+                self.keep_meeting_keyboard(*pane, window, cx);
+            }
+        }
     }
 
     /// Sends due notes, then stops; the daemon takes up to 12 s to get the last words.
@@ -1556,11 +1560,11 @@ impl Shell {
         };
         let panes: Vec<Ulid> = self.meetings.keys().copied().collect();
         for pane in panes {
-            self.send_meeting_notes(pane, cx);
-            // End goes off and then away. The prompt has just given it the keyboard again, so
-            // the frame on screen is the prompt's and no lost focus is reported for it.
-            self.keep_meeting_keyboard(pane, window, cx);
+            self.save_meeting_notes(pane, cx);
         }
+        // End goes off and then away. The prompt has just given it the keyboard again, so
+        // the frame on screen is the prompt's and no lost focus is reported for it.
+        self.keep_keyboard_of(meeting, window, cx);
         self.meeting_ending = true;
         let call = connection.request(Request::MeetingStop);
         cx.spawn_in(window, async move |this, cx| {

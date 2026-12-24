@@ -456,6 +456,7 @@ impl Shell {
             page_events,
             dbs: HashMap::new(),
             db_flushes: Vec::new(),
+            meeting_outbox: Default::default(),
             meetings: HashMap::new(),
             meeting_setup: None,
             meeting_ending: false,
@@ -873,7 +874,11 @@ impl Shell {
         self.split_picker = None;
         // An open confirmation keeps the keyboard; it hands focus back when answered.
         // A kept dialog (typed text survives) keeps it too.
-        if !window.has_active_prompt() && self.task_dialog.is_none() && self.add_workspace.is_none()
+        // So do the meeting notes being typed: they are kept until the daemon is back.
+        if !window.has_active_prompt()
+            && self.task_dialog.is_none()
+            && self.add_workspace.is_none()
+            && !self.typing_meeting_notes(window)
         {
             window.focus(&self.focus_handle, cx);
         }
@@ -1058,6 +1063,7 @@ impl Shell {
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);
                         shell.refresh_meeting_status(window, cx);
+                        shell.resend_meeting_notes(cx);
                         shell.load_usage(window, cx);
                         shell.load_ports(window, cx);
                         shell.load_plans(window, cx);

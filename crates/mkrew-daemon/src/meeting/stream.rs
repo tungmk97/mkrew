@@ -125,8 +125,16 @@ enum End {
         kind: String,
         message: String,
     },
+    /// The provider would not resume the stream. As with `Refused`, `message` is for the
+    /// user only; a new stream is tried.
+    NotResumed {
+        kind: String,
+        message: String,
+    },
     Finished,
 }
+
+const NOT_RESUMED: &str = "The speech service could not resume the stream.";
 
 struct Stream {
     spec: Spec,
@@ -162,7 +170,7 @@ pub async fn run(
     };
     let end = stream.live().await;
     let why = match &end {
-        End::Refused { kind, .. } => kind,
+        End::Refused { kind, .. } | End::NotResumed { kind, .. } => kind,
         End::Dropped(reason) | End::Over(reason) | End::Failed(reason) => reason,
         End::Finished => "finished",
     };
@@ -174,6 +182,9 @@ pub async fn run(
         End::Dropped(reason)
         | End::Over(reason)
         | End::Refused {
+            message: reason, ..
+        }
+        | End::NotResumed {
             message: reason, ..
         } => Output::Lost {
             audio: stream.rest().await,
@@ -395,7 +406,8 @@ impl Stream {
             let reply: Reply = serde_json::from_str(text.as_str())
                 .map_err(|_| End::Dropped("unreadable answer".into()))?;
             if let Some(kind) = reply.error_type {
-                return Err(End::Over(kind));
+                let message = reply.error_message.unwrap_or_else(|| NOT_RESUMED.into());
+                return Err(End::NotResumed { kind, message });
             }
             if let (Some("reconnected"), Some(token), Some(got)) = (
                 reply.kind.as_deref(),

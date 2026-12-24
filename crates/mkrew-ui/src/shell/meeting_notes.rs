@@ -1,0 +1,597 @@
+//! The notes of a meeting (ADR 0132): the sheet beside the transcript, its keys, and every way
+//! the text reaches the daemon. What waits for the daemon is in `Shell.meeting_outbox`, not in a
+//! pane: closing a pane, or showing another meeting in it, loses nothing.
+
+use std::rc::Rc;
+
+use gpui::{ClipboardItem, KeyDownEvent, MouseButton, PromptLevel, TextLayout, relative};
+use mkrew_protocol::{ErrorCode, MeetingInfoParams};
+use mkrew_ui::db_view::{self, Failure};
+use mkrew_ui::field::copy_selection;
+use mkrew_ui::meeting_view::{self, Focus, NotesWord, Page};
+use mkrew_ui::task_dialog::DialogKey;
+
+use super::meeting::{MeetingUi, OpenMeeting};
+use crate::*;
+
+const CLOSE_ANSWERS: [&str; 3] = ["Copy notes and close", "Close without saving", "Cancel"];
+
+fn update_notes(meeting: Ulid, notes: &str) -> Request {
+    Request::MeetingUpdateInfo(MeetingInfoParams {
+        id: meeting,
+        title: None,
+        notes: Some(notes.to_owned()),
+    })
+}
+
+/// Saving.
+impl Shell {
+    /// Whether the notes of `pane` can be typed in: a meeting that was read and is still there.
+    pub(crate) fn meeting_notes_typable(&self, pane: Ulid) -> bool {
+        (self.meetings.get(&pane))
+            .filter(|ui| matches!(ui.page, Page::Meeting(_)))
+            .and_then(|ui| ui.open.as_ref())
+            .is_some_and(|open| open.notes.is_ready() && !open.gone)
+    }
+
+    /// Whether the keyboard of `window` is in the notes of its focused pane.
+    pub(crate) fn typing_meeting_notes(&self, window: &Window) -> bool {
+        self.focused_meeting(window).is_some_and(|id| {
+            self.meeting_notes_typable(id)
+                && (self.meetings.get(&id)).is_some_and(|ui| ui.field == Focus::Notes)
+        })
+    }
+
+    /// After every edit of the notes: they are saved when typing stops.
+    fn meeting_notes_edited(&mut self, pane: Ulid, cx: &mut Context<'_, Self>) {
+        let Some(open) = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut()) else {
+            return;
+        };
+        open.notes_serial += 1;
+        let serial = open.notes_serial;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(theme::MEETING_NOTES_DELAY)
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let newest = (shell.meetings.get(&pane))
+                    .and_then(|ui| ui.open.as_ref())
+                    .is_some_and(|open| open.notes_serial == serial);
+                if newest {
+                    shell.save_meeting_notes(pane, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Hands the changed notes of `pane` to the outbox and sends them. Without a connection
+    /// they wait there for it. Another pane of the meeting shows them.
+    pub(crate) fn save_meeting_notes(&mut self, pane: Ulid, cx: &mut Context<'_, Self>) {
+        let Some(open) = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut()) else {
+            return;
+        };
+        let Some(notes) = open.notes.take_due() else {
+            return;
+        };
+        let meeting = open.meeting.id;
+        for (other, ui) in &mut self.meetings {
+            let open = ui.open.as_mut().filter(|open| open.meeting.id == meeting);
+            if let Some(open) = open.filter(|_| *other != pane) {
+                open.notes.follow(&notes);
+            }
+        }
+        self.meeting_outbox.put(meeting, notes);
+        self.send_meeting_notes(meeting, cx);
+        self.notify_meeting_panes(cx);
+    }
+
+    fn send_meeting_notes(&mut self, meeting: Ulid, cx: &mut Context<'_, Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let Some((serial, notes)) = self.meeting_outbox.next(meeting) else {
+            return;
+        };
+        let call = connection.request(update_notes(meeting, notes));
+        cx.spawn(async move |this, cx| {
+            let answer = db_view::reply_of::<()>(call.await);
+            let _ = this.update(cx, |shell, cx| {
+                match answer {
+                    // Deleted: there is nothing to keep them for.
+                    Err(Failure {
+                        code: Some(ErrorCode::NotFound),
+                        ..
+                    }) => shell.meeting_outbox.forget(meeting),
+                    answer => {
+                        let result = answer.map_err(|failure| failure.message);
+                        let error = result.as_ref().err().cloned();
+                        if shell.meeting_outbox.answered(meeting, serial, result)
+                            && let Some(error) = error
+                        {
+                            shell.toast_error(format!("Cannot save the notes: {error}"), cx);
+                        }
+                    }
+                }
+                shell.notify_meeting_panes(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn save_all_meeting_notes(&mut self, cx: &mut Context<'_, Self>) {
+        let panes: Vec<Ulid> = self.meetings.keys().copied().collect();
+        for pane in panes {
+            self.save_meeting_notes(pane, cx);
+        }
+    }
+
+    /// A new connection: what the daemon has not confirmed is sent again.
+    pub(crate) fn resend_meeting_notes(&mut self, cx: &mut Context<'_, Self>) {
+        self.save_all_meeting_notes(cx);
+        for meeting in self.meeting_outbox.meetings() {
+            self.send_meeting_notes(meeting, cx);
+        }
+    }
+
+    /// The app or a window is closing: everything unconfirmed goes out, and `on_app_quit` waits
+    /// for the answers (`db_flushes`), since no other task of this thread runs by then.
+    pub(crate) fn flush_meeting_notes(&mut self, cx: &mut Context<'_, Self>) {
+        self.save_all_meeting_notes(cx);
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        for meeting in self.meeting_outbox.meetings() {
+            if let Some((_, notes)) = self.meeting_outbox.next(meeting) {
+                let call = connection.request(update_notes(meeting, notes));
+                self.db_flushes
+                    .push(cx.background_executor().spawn(async move {
+                        if let Err(error) = call.await {
+                            tracing::warn!(%meeting, "cannot save the notes: {error:#}");
+                        }
+                    }));
+            }
+        }
+    }
+
+    /// Before Mkrew closes: notes that cannot reach the daemon are asked about. `true` while
+    /// that question stands (`then` runs after it).
+    pub(crate) fn ask_unsaved_notes(
+        &mut self,
+        then: AfterSave,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<bool, AfterSave> {
+        self.save_all_meeting_notes(cx);
+        let Some(reason) = self.meeting_outbox.blocked(self.connection.is_some()) else {
+            return Err(then);
+        };
+        // Another question is open (Alt+F4 reaches here): answer it first.
+        if window.has_active_prompt() {
+            return Ok(true);
+        }
+        let reason = reason.trim_end_matches('.');
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Meeting notes are not saved",
+            Some(&format!("{reason}. If Mkrew closes now, they are lost.")),
+            &CLOSE_ANSWERS,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let copy = match answer.await {
+                Ok(0) => true,
+                Ok(1) => false,
+                _ => return,
+            };
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if copy {
+                    let notes = shell.meeting_outbox.unsaved_text();
+                    cx.write_to_clipboard(ClipboardItem::new_string(notes));
+                }
+                shell.meeting_outbox.let_go();
+                then(shell, window, cx);
+            });
+        })
+        .detach();
+        Ok(true)
+    }
+}
+
+/// Keys.
+impl Shell {
+    /// A key while the notes have the keyboard; `false` leaves it to the pane.
+    pub(crate) fn meeting_notes_key(
+        &mut self,
+        id: Ulid,
+        event: &KeyDownEvent,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(key) = task_dialog::dialog_key(&event.keystroke) else {
+            return false;
+        };
+        match key {
+            DialogKey::Cancel => {
+                if let Some(ui) = self.meetings.get_mut(&id) {
+                    ui.field = Focus::None;
+                }
+                self.notify_meeting_panes(cx);
+                return true;
+            }
+            DialogKey::Save | DialogKey::SwitchField => return false,
+            _ => {}
+        }
+        let shown = (self.meetings.get(&id))
+            .and_then(|ui| ui.open.as_ref())
+            .map(|open| open.meeting.id);
+        // Another pane of this meeting hands over what waits in it first: this one then has
+        // nothing of the other's left to overwrite.
+        let others: Vec<Ulid> = (self.meetings.iter())
+            .filter(|(pane, ui)| {
+                **pane != id && ui.open.as_ref().map(|open| open.meeting.id) == shown
+            })
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in others {
+            self.save_meeting_notes(pane, cx);
+        }
+        let paste = (key == DialogKey::Paste)
+            .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
+            .flatten();
+        let Some(open) = (self.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut()) else {
+            return false;
+        };
+        copy_selection(&key, open.notes.field.input(), cx);
+        if let Some(text) = paste {
+            open.notes.field.insert(&text);
+        }
+        let edits = !matches!(
+            key,
+            DialogKey::Copy | DialogKey::Move { .. } | DialogKey::SelectAll
+        );
+        open.notes.field.key(key);
+        open.notes_reveal.set(true);
+        if edits {
+            self.meeting_notes_edited(id, cx);
+        }
+        // The pane only: a window's terminals are not painted again for a letter (ADR 0118).
+        self.notify_meeting_panes(cx);
+        true
+    }
+
+    /// Gives the notes of `pane` the keyboard.
+    fn focus_meeting_notes(&mut self, pane: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.meeting_notes_typable(pane) {
+            return;
+        }
+        self.end_meeting_title(pane, true, window, cx);
+        if let Some(ui) = self.meetings.get_mut(&pane) {
+            ui.field = Focus::Notes;
+            window.focus(&ui.focus, cx);
+            self.notify_meeting_panes(cx);
+        }
+    }
+
+    /// `Ctrl+;`: the meeting's time at the caret.
+    pub(crate) fn stamp_meeting_notes(
+        &mut self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.focus_meeting_notes(pane, window, cx);
+        let typable = self.meeting_notes_typable(pane);
+        let Some(open) = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut()) else {
+            return;
+        };
+        if !typable {
+            return;
+        }
+        let at = meeting_view::length_ms(&open.meeting, status::now_ms());
+        open.notes.field.insert(&meeting_view::stamp(at));
+        // In a narrow pane the notes are a tab, and it stays.
+        open.notes_tab = true;
+        open.notes_reveal.set(true);
+        self.meeting_notes_edited(pane, cx);
+    }
+
+    /// The `Transcript | Notes` tabs of a narrow pane.
+    fn show_meeting_tab(
+        &mut self,
+        pane: Ulid,
+        notes: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.meetings.get_mut(&pane) else {
+            return;
+        };
+        let Some(open) = &mut ui.open else {
+            return;
+        };
+        open.notes_tab = notes;
+        if notes {
+            self.focus_meeting_notes(pane, window, cx);
+        } else {
+            ui.field = Focus::None;
+        }
+        self.notify_meeting_panes(cx);
+    }
+}
+
+/// Drawing.
+impl Shell {
+    /// The quiet word on the state of the notes; a failed save says why in its tooltip.
+    fn meeting_notes_word(
+        &self,
+        open: &OpenMeeting,
+        theme: &Theme,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let connected = self.connection.is_some();
+        let word = meeting_view::notes_word(
+            &open.notes,
+            &self.meeting_outbox,
+            open.meeting.id,
+            connected,
+        )?;
+        let line = div()
+            .id("meeting-notes-word")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(space::XS))
+            .text_size(font_size::META)
+            .text_color(rgb(theme.text_subtle));
+        Some(match word {
+            NotesWord::Saving => line.child("Saving…"),
+            NotesWord::Saved => line.child("Saved"),
+            NotesWord::NotSaved(reason) => line
+                .text_color(rgb(theme.danger_text))
+                .tooltip(tooltip(theme, &reason, ""))
+                .child(icon_svg(
+                    Icon::CircleAlert,
+                    theme::ICON_SIZE_SMALL,
+                    theme.danger_text,
+                ))
+                .child("Not saved"),
+        })
+    }
+
+    /// The column beside the transcript: its name and the word, then the sheet. No box: the
+    /// divider is all that sets it apart.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn meeting_notes_column(
+        &self,
+        id: Ulid,
+        ui: &MeetingUi,
+        open: &OpenMeeting,
+        width: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let head = div()
+            .flex_none()
+            .min_h(theme::rems_px(super::meeting_pane::MEETING_HEADER))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S))
+            .px(px(space::L))
+            .child(
+                div()
+                    .text_size(font_size::META)
+                    .font_weight(FontWeight(weight::SEMIBOLD))
+                    .text_color(rgb(theme.text_muted))
+                    .child("Notes"),
+            )
+            .children(self.meeting_notes_word(open, theme));
+        div()
+            .flex_none()
+            .w(px(width))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .border_l(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.divider))
+            .child(head)
+            .child(self.meeting_notes_sheet(id, ui, open, space::L, theme, window, cx))
+    }
+
+    /// The `Transcript | Notes` row of a narrow pane, with the word at its end.
+    pub(crate) fn meeting_notes_tabs(
+        &self,
+        id: Ulid,
+        open: &OpenMeeting,
+        notes: bool,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let tab =
+            |name: &'static str, label: &'static str, picked: bool, cx: &mut Context<'_, Self>| {
+                segment(name, picked == notes, theme)
+                    .focusable_bordered(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.show_meeting_tab(id, picked, window, cx);
+                    }))
+                    .child(label)
+            };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S))
+            .pb(px(space::S))
+            .child(
+                segmented(theme)
+                    .child(tab("meeting-tab-transcript", "Transcript", false, cx))
+                    .child(tab("meeting-tab-notes", "Notes", true, cx)),
+            )
+            .children(self.meeting_notes_word(open, theme))
+    }
+
+    /// The text, `pad` from the sides: it wraps, scrolls, and takes a click anywhere below it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn meeting_notes_sheet(
+        &self,
+        id: Ulid,
+        ui: &MeetingUi,
+        open: &OpenMeeting,
+        pad: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let sheet = div().relative().flex_1().min_h_0().flex().flex_col();
+        if !open.notes.is_ready() {
+            // Nothing to type into before the stored notes are here.
+            let Some(error) = &open.error else {
+                return sheet;
+            };
+            let meeting = open.meeting.id;
+            return sheet.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(space::S))
+                    .px(px(pad))
+                    .py(px(space::S))
+                    .child(error_note(format!("Cannot load the notes: {error}"), theme))
+                    .child(
+                        secondary_button("meeting-notes-retry", "Try again", theme)
+                            .focusable_bordered(theme)
+                            .on_press(
+                                true,
+                                cx.listener(move |shell, _, window, cx| {
+                                    shell.load_meeting(id, meeting, window, cx);
+                                }),
+                            ),
+                    ),
+            );
+        }
+        let focused = ui.focus.is_focused(window) && ui.field == Focus::Notes;
+        let input = open.notes.field.input();
+        let (text, layout) = caret_text(
+            input.as_str(),
+            input.cursor(),
+            input.selection().filter(|_| focused),
+            // As readable as the hint under it, and no louder.
+            div()
+                .text_color(rgb(theme.text_subtle))
+                .child("Your notes…"),
+            focused,
+            theme,
+        );
+        // The way to mark a moment, while there is a moment to mark and nothing written yet.
+        let hint = (input.as_str().is_empty() && self.live.is_live(open.meeting.id)).then(|| {
+            let keys = self.keymap.label(Command::MeetingStamp);
+            div()
+                .pt(px(space::XS))
+                .text_size(font_size::META)
+                .text_color(rgb(theme.text_subtle))
+                .child(format!("{keys} adds the meeting time"))
+        });
+        let field = div()
+            .id("meeting-notes")
+            .relative()
+            .flex_none()
+            .px(px(pad))
+            .pt(px(space::S))
+            .cursor(CursorStyle::IBeam)
+            .child(text)
+            .children(hint)
+            .child(reveal_caret(open, layout.clone(), input.cursor()))
+            .when(focused, |el| {
+                el.child(self.typing(&ui.focus, Self::meeting_key_down, cx))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.focus_meeting_notes(id, window, cx);
+                }),
+            );
+        let field = caret_mouse(field, &cx.entity(), layout, move |shell, caret| {
+            let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
+            if let Some(open) = open {
+                open.notes.field.click(caret.at, caret.extend, caret.clicks);
+            }
+        });
+        // The rest of the sheet: a click there goes to the end of the text.
+        let below = div()
+            .id("meeting-notes-below")
+            .flex_grow(1.)
+            .flex_shrink_0()
+            .min_h(px(space::XL))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _, window, cx| {
+                    let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
+                    if let Some(open) = open {
+                        let end = open.notes.field.text().len();
+                        open.notes.field.click(end, false, 1);
+                        open.notes_reveal.set(true);
+                    }
+                    shell.focus_meeting_notes(id, window, cx);
+                }),
+            );
+        sheet
+            .child(
+                div()
+                    .id("meeting-notes-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&open.notes_scroll)
+                    .text_size(font_size::BODY)
+                    .line_height(relative(theme::doc::CHAT_LINE_HEIGHT))
+                    .text_color(rgb(theme.text))
+                    .child(field)
+                    .child(below),
+            )
+            .child(scrollbar::bar(
+                scrollbar::Source::Handle(open.notes_scroll.clone()),
+                Rc::clone(&open.notes_drag),
+                theme,
+            ))
+    }
+}
+
+/// After a key that moved or wrote: scrolls the sheet so that the caret is in sight. A layer of
+/// no size, painted once the text under it is laid out.
+fn reveal_caret(open: &OpenMeeting, layout: Option<TextLayout>, cursor: usize) -> impl IntoElement {
+    let (reveal, scroll) = (Rc::clone(&open.notes_reveal), open.notes_scroll.clone());
+    canvas(
+        move |_, window, _| {
+            if !reveal.replace(false) {
+                return;
+            }
+            let Some((layout, at)) = layout
+                .as_ref()
+                .and_then(|layout| Some((layout, layout.position_for_index(cursor)?)))
+            else {
+                return;
+            };
+            let view = scroll.bounds();
+            let room = px(space::XL);
+            let past = at.y + layout.line_height() + room - view.bottom();
+            let short = view.top() + room - at.y;
+            let by = if past > px(0.) {
+                -past
+            } else if short > px(0.) {
+                short.min(-scroll.offset().y)
+            } else {
+                return;
+            };
+            let offset = scroll.offset();
+            scroll.set_offset(point(offset.x, offset.y + by));
+            window.request_animation_frame();
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
+}

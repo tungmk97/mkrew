@@ -829,6 +829,11 @@ impl Shell {
             self.leave_prompt_draft(then, window, cx);
             return true;
         }
+        // Meeting notes the daemon cannot take now.
+        let then = match self.ask_unsaved_notes(then, window, cx) {
+            Ok(asking) => return asking,
+            Err(then) => then,
+        };
         let unsaved = (self.documents.iter()).find_map(|(project_id, docs)| {
             let files = docs.unsaved_files();
             (!files.is_empty()).then_some((*project_id, files))
