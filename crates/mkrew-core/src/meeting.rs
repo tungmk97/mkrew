@@ -81,7 +81,19 @@ pub struct Step {
     /// New and changed segments, by their number within the stream.
     pub changed: Vec<(u32, Draft)>,
     /// Text that is not final, one entry per speaker run.
-    pub pending: Vec<(Option<String>, String)>,
+    pub pending: Vec<Unfinished>,
+}
+
+/// Words the provider may still change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfinished {
+    pub speaker: Option<String>,
+    pub text: String,
+    /// Meeting time of its first word.
+    pub start_ms: i64,
+    /// The segment these words will join, by its number within the stream. Such a text keeps
+    /// its leading space.
+    pub row: Option<u32>,
 }
 
 /// Turns the tokens of one stream into segments.
@@ -114,19 +126,13 @@ impl Segmenter {
 
     pub fn step(&mut self, tokens: &[Token]) -> Step {
         let mut changed = BTreeMap::new();
-        let mut pending: Vec<(Option<String>, String)> = Vec::new();
+        let mut open = Vec::new();
         for token in tokens {
             if token.is_marker() {
                 self.closed = true;
             } else if !token.is_final {
-                if token.is_translation() || self.known(token) {
-                    continue;
-                }
-                match pending.last_mut() {
-                    Some((speaker, text)) if *speaker == token.speaker => {
-                        text.push_str(&token.text)
-                    }
-                    _ => pending.push((token.speaker.clone(), token.text.trim_start().to_owned())),
+                if !token.is_translation() && !self.known(token) {
+                    open.push(token);
                 }
             } else if token.is_translation() {
                 if let (false, Some(draft)) = (self.skipping, self.current.as_mut()) {
@@ -149,8 +155,55 @@ impl Segmenter {
         }
         Step {
             changed: changed.into_iter().collect(),
-            pending,
+            // Against the segment as the final words of this reply left it.
+            pending: self.unfinished(&open),
         }
+    }
+
+    /// The runs of `tokens`, divided where [`Self::word`] will divide them.
+    fn unfinished(&self, tokens: &[&Token]) -> Vec<Unfinished> {
+        let mut runs: Vec<Unfinished> = Vec::new();
+        // The length and the sentence end of the segment each token would join.
+        let mut chars = 0;
+        let mut ended = false;
+        let mut last_end = self.current.as_ref().map_or(self.offset_ms, |d| d.end_ms);
+        let mut translated = self.untranslated;
+        for token in tokens {
+            let row = match (&self.current, runs.is_empty()) {
+                (Some(d), true) if !self.closed && d.speaker == token.speaker => {
+                    chars = d.text.chars().count();
+                    ended = ends_sentence(&d.text);
+                    Some(self.index)
+                }
+                _ => None,
+            };
+            let start_ms = token.start_ms.map_or(last_end, |ms| self.at(ms));
+            last_end = token.end_ms.map_or(start_ms, |ms| self.at(ms));
+            let splits = !translated && splits(&token.text, ended, chars);
+            let joins = !splits && (runs.last()).is_some_and(|run| run.speaker == token.speaker);
+            let row = row.filter(|_| !splits);
+            if splits || (!joins && row.is_none()) {
+                chars = 0;
+            }
+            // Words that are to be translated wait for it before they can split.
+            translated |= token.translation_status.as_deref() == Some("original");
+            chars += token.text.chars().count();
+            ended = ends_sentence(&token.text);
+            match runs.last_mut() {
+                Some(run) if joins => run.text.push_str(&token.text),
+                _ => runs.push(Unfinished {
+                    speaker: token.speaker.clone(),
+                    text: if row.is_some() {
+                        token.text.clone()
+                    } else {
+                        token.text.trim_start().to_owned()
+                    },
+                    start_ms,
+                    row,
+                }),
+            }
+        }
+        runs
     }
 
     fn at(&self, ms: u64) -> i64 {
@@ -170,11 +223,8 @@ impl Segmenter {
         let start = token.start_ms.map_or(last_end, |ms| self.at(ms));
         let end = token.end_ms.map_or(start, |ms| self.at(ms));
         let continues = self.current.as_ref().is_some_and(|d| {
-            // A token without a leading space continues a word or number, as in "3." "5".
             let splits = !self.untranslated
-                && token.text.starts_with(char::is_whitespace)
-                && ends_sentence(&d.text)
-                && is_long(&d.text);
+                && splits(&token.text, ends_sentence(&d.text), d.text.chars().count());
             !self.closed && d.speaker == token.speaker && !splits
         });
         self.closed = false;
@@ -201,8 +251,10 @@ impl Segmenter {
     }
 }
 
-fn is_long(text: &str) -> bool {
-    text.chars().count() > SEGMENT_CHARS
+/// Whether `next` opens a new segment after one of `chars` characters that `ended` a sentence.
+/// A token without a leading space continues a word or number, as in "3." "5".
+fn splits(next: &str, ended: bool, chars: usize) -> bool {
+    next.starts_with(char::is_whitespace) && ended && chars > SEGMENT_CHARS
 }
 
 fn ends_sentence(text: &str) -> bool {

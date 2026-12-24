@@ -615,19 +615,21 @@ impl<S: Sink> Live<S> {
                 translation: draft.translation,
             });
         }
+        let pending: Vec<PendingText> = (step.pending.into_iter())
+            .map(|open| PendingText {
+                source,
+                speaker: open.speaker,
+                text: open.text,
+                start_ms: open.start_ms,
+                row: open.row.and_then(|index| feed.seqs.get(&index).copied()),
+            })
+            .collect();
         let lane = self.lane(source);
         for segment in &changed {
             lane.known_ms = lane.known_ms.max(segment.end_ms);
         }
         let mut pending_changed = false;
         if current {
-            let pending: Vec<PendingText> = (step.pending.into_iter())
-                .map(|(speaker, text)| PendingText {
-                    source,
-                    speaker,
-                    text,
-                })
-                .collect();
             pending_changed = lane.pending != pending;
             lane.pending = pending;
         }

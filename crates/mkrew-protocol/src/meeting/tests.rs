@@ -120,6 +120,8 @@ fn an_update_event_keeps_its_segments() {
             source: MeetingSource::Me,
             speaker: None,
             text: "And".into(),
+            start_ms: 1_000,
+            row: None,
         }],
     });
     assert!(event.is_meeting());

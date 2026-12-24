@@ -1094,3 +1094,41 @@ async fn a_stream_that_is_not_live_is_not_replaced_for_its_age() {
     meeting.hear(200, 0.5);
     assert_eq!(meeting.current().map(|c| c.0), Some(1));
 }
+
+#[tokio::test]
+async fn unfinished_words_name_the_row_they_continue_also_after_a_switch() {
+    let mut meeting = stepped();
+    meeting.hear(100, 0.5);
+    meeting.live.output(1, Output::Open);
+    let text = |is_final: bool, text: &str| {
+        format!(
+            r#"{{"text":"{text}","is_final":{is_final},"start_ms":0,"end_ms":50,"speaker":"1"}}"#
+        )
+    };
+    let reply = |tokens: &[String]| format!(r#"{{"tokens":[{}]}}"#, tokens.join(","));
+    meeting.reply(1, &reply(&[text(true, "One"), text(false, " and")]));
+    let last = |meeting: &Stepped| {
+        let log = meeting.log.0.lock().unwrap();
+        let update = (log.1.iter().rev()).find_map(|e| match e {
+            Event::MeetingUpdate(u) => Some(u.clone()),
+            _ => None,
+        });
+        let pending = update.unwrap().pending;
+        (pending.into_iter())
+            .map(|p| (p.text, p.row))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(last(&meeting), [(" and".to_owned(), Some(0))]);
+    meeting.live.set(MeetingSetParams {
+        translate: Some(false),
+        ..Default::default()
+    });
+    meeting.hear(200, 0.5);
+    // The new stream has no segment yet: the old row is not its own.
+    meeting.reply(2, &reply(&[text(false, " two")]));
+    assert_eq!(last(&meeting), [("two".to_owned(), None)]);
+    meeting.reply(2, &reply(&[text(true, "Two"), text(false, " more")]));
+    let rows = meeting.rows();
+    let seq = rows.iter().find(|s| s.text == "Two").unwrap().seq;
+    assert_eq!(last(&meeting), [(" more".to_owned(), Some(seq))]);
+}

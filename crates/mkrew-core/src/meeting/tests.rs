@@ -166,8 +166,82 @@ fn text_that_is_not_final_is_only_pending() {
     };
     let step = s.step(&[open]);
     assert!(step.changed.is_empty());
-    assert_eq!(step.pending, [(Some("2".into()), "And the".to_owned())]);
+    assert_eq!(step.pending, [unfinished("2", "And the", 0, None)]);
     assert!(s.step(&[]).pending.is_empty());
+}
+
+fn unfinished(speaker: &str, text: &str, start_ms: i64, row: Option<u32>) -> Unfinished {
+    Unfinished {
+        speaker: Some(speaker.into()),
+        text: text.into(),
+        start_ms,
+        row,
+    }
+}
+
+/// `word` as the provider sends it before it is sure.
+fn open(text: &str, start: u64, end: u64, speaker: &str) -> Token {
+    Token {
+        is_final: false,
+        ..word(text, start, end, speaker)
+    }
+}
+
+#[test]
+fn unfinished_words_continue_the_segment_their_final_form_will_join() {
+    let mut s = Segmenter::new(1_000, i64::MIN);
+    s.step(&[word("We need", 0, 300, "1")]);
+    let step = s.step(&[open(" it", 300, 400, "1"), open(" now", 400, 500, "1")]);
+    assert_eq!(step.pending, [unfinished("1", " it now", 1_300, Some(0))]);
+    // The final words of the same reply count.
+    let step = s.step(&[word(" it.", 300, 400, "1"), open(" Today", 600, 700, "1")]);
+    assert_eq!(step.pending, [unfinished("1", " Today", 1_600, Some(0))]);
+    // Another speaker, and only the first run can continue.
+    let step = s.step(&[open(" No", 700, 800, "2"), open(" Yes", 800, 900, "1")]);
+    assert_eq!(
+        step.pending,
+        [
+            unfinished("2", "No", 1_700, None),
+            unfinished("1", "Yes", 1_800, None),
+        ]
+    );
+    // After the endpoint the next words open a segment.
+    let step = s.step(&[end(), open(" So", 900, 1_000, "1")]);
+    assert_eq!(step.pending, [unfinished("1", "So", 1_900, None)]);
+}
+
+#[test]
+fn unfinished_words_split_by_length_where_final_ones_will() {
+    let mut s = Segmenter::new(0, i64::MIN);
+    s.step(&[plain(&"a".repeat(241), 0, 100)]);
+    let pending = |text: &str, start| Token {
+        is_final: false,
+        ..plain(text, start, start + 100)
+    };
+    let step = s.step(&[
+        pending(" b.", 100),
+        pending(" Next", 200),
+        pending(" one", 300),
+    ]);
+    assert_eq!(
+        step.pending,
+        [
+            unfinished("1", " b.", 100, Some(0)),
+            unfinished("1", "Next one", 200, None),
+        ]
+    );
+    // A sentence that waits for its translation is not split.
+    let mut s = Segmenter::new(0, i64::MIN);
+    s.step(&[word(&("a".repeat(241) + "."), 0, 100, "1")]);
+    let step = s.step(&[open(" Next", 100, 200, "1")]);
+    assert_eq!(step.pending, [unfinished("1", " Next", 100, Some(0))]);
+}
+
+#[test]
+fn unfinished_words_of_a_replacement_stream_skip_what_is_saved() {
+    let mut s = Segmenter::new(4_000, 5_000);
+    let step = s.step(&[open("old", 500, 900, "1"), open(" new", 1_100, 1_500, "1")]);
+    assert_eq!(step.pending, [unfinished("1", "new", 5_100, None)]);
 }
 
 #[test]

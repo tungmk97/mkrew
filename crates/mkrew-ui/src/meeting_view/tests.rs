@@ -286,6 +286,8 @@ fn unfinished_text_gets_a_name_line_by_the_same_rule() {
         source,
         speaker: Some(speaker.into()),
         text: "…".into(),
+        start_ms: 0,
+        row: None,
     };
     let one = [text(MeetingSource::Client, "1")];
     assert!(pending_shows_head(&[], &one, 0), "nothing before it");

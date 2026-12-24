@@ -166,6 +166,7 @@ The keyring code in `db/secret.rs` takes an account name instead of a connection
 - A segment is one stretch of speech by one speaker, with start and end time, English text and optional Vietnamese text.
 - Final tokens are appended to the open segment.
   Non-final tokens are shown after them in a muted color and replaced by every new response.
+  The daemon says for each unfinished text when it started and which segment it will join, by the same rule as the final tokens.
 - A segment closes at an endpoint, at a speaker change, or at the end of a sentence once it holds more than 240 characters.
   That last split waits until the segment's words have their translation, and never cuts inside a word or number.
 - Translated tokens belong to the final words just before them in the stream, so they go to the segment of those words.
@@ -315,7 +316,7 @@ New settings in `[meeting]`: `output_device`, `input_device` (empty = Windows de
 
 | Event | Content |
 |---|---|
-| `meeting.update` | changed segments with final and non-final text |
+| `meeting.update` | changed segments with final text; non-final text with its start time and the segment it continues |
 | `meeting.status` | live meeting id, state per source, error, translation on or off; sent on change |
 | `meeting.level` | loudness of both sources, 5 times per second |
 

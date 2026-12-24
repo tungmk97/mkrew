@@ -77,6 +77,10 @@ pub struct PendingText {
     pub source: MeetingSource,
     pub speaker: Option<String>,
     pub text: String,
+    /// Ms from the start of the meeting, of its first word.
+    pub start_ms: i64,
+    /// The `seq` of the segment this text continues; it keeps its leading space then.
+    pub row: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
