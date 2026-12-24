@@ -525,7 +525,9 @@ impl Shell {
             return;
         }
         // A pane is back on the screen: the notes held over a new connection are done.
-        if self.focused_key(window).is_some() {
+        if (self.held_notes.get()).is_some_and(|(host, _)| host == self.host_of(window))
+            && self.focused_key(window).is_some()
+        {
             self.held_notes.set(None);
         }
         // The panes' connection is dead: the keyboard stays with the window until it is back.

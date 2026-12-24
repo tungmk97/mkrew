@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Sink, SinkExt, StreamExt};
 use mkrew_core::meeting::Reply;
-use mkrew_protocol::Secret;
+use mkrew_protocol::{API_KEY_WORDS, Secret};
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, channel};
@@ -463,8 +463,11 @@ fn for_good(kind: &str) -> bool {
 
 async fn open(url: &str, key: &Secret) -> Result<Socket, End> {
     let mut request = (url.into_client_request()).map_err(|e| End::Failed(describe(&e)))?;
-    let mut bearer = HeaderValue::from_str(&format!("Bearer {}", key.0))
-        .map_err(|_| End::Failed("The API key has characters a key cannot have.".into()))?;
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {}", key.0)).map_err(|_| {
+        End::Failed(format!(
+            "The {API_KEY_WORDS} has characters a key cannot have."
+        ))
+    })?;
     bearer.set_sensitive(true);
     request.headers_mut().insert("Authorization", bearer);
     let connect = async {
@@ -474,7 +477,7 @@ async fn open(url: &str, key: &Secret) -> Result<Socket, End> {
     match timeout(PING, connect).await {
         Ok(Ok((socket, _))) => Ok(socket),
         Ok(Err(WsError::Http(r))) if matches!(r.status().as_u16(), 401 | 403) => {
-            Err(End::Failed("Soniox refused the API key.".into()))
+            Err(End::Failed(format!("Soniox refused the {API_KEY_WORDS}.")))
         }
         Ok(Err(e)) => Err(End::Dropped(describe(&e))),
         Err(_) => Err(End::Dropped(NO_ANSWER.into())),

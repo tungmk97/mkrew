@@ -17,7 +17,7 @@ impl DetachedWindow {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let weak = shell.downgrade();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             // Every `Shell` change may change what this window shows.
             cx.observe(&shell, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -47,7 +47,6 @@ impl DetachedWindow {
                 });
             }),
         ];
-        let mut subscriptions = subscriptions;
         // As a Space window's, for the Meeting panes of this one.
         subscriptions.extend(shell.update(cx, |_, cx| {
             [cx.on_focus_lost(window, |shell, window, cx| {

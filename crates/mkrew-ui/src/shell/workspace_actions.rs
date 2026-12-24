@@ -786,6 +786,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.meeting_holds_workspace(project_id, cx) {
+            return;
+        }
         // Its unsaved file text is lost with the workspace: ask first; the question runs this
         // again once every file was answered (a Cancel stops it).
         let unsaved =
@@ -827,6 +830,10 @@ impl Shell {
     ) {
         self.workspace_menu = None;
         cx.notify();
+        // It may have started while the files and databases were asked about.
+        if self.meeting_holds_workspace(project_id, cx) {
+            return;
+        }
         let Some(connection) = self.connection.clone() else {
             return;
         };

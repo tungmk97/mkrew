@@ -16,13 +16,18 @@ const BUTTON_IDS: [&str; 4] = ["confirm-0", "confirm-1", "confirm-2", "confirm-3
 /// The title of the dialog that waits for the end of the live meeting on the way out.
 pub(crate) const ENDING_TITLE: &str = "Ending the meeting…";
 
-/// The end that dialog waits for has answered: it goes by itself, with answer 1 when the
-/// meeting is saved.
-pub(crate) struct MeetingEndAnswered {
-    pub(crate) saved: bool,
-}
+/// The answers that dialog gets without a press: the end failed, the meeting is saved, or no
+/// answer came in time. 0 is also its "Stay open".
+pub(crate) const END_FAILED: usize = 0;
+pub(crate) const END_SAVED: usize = 1;
+pub(crate) const END_STUCK: usize = 2;
 
-impl gpui::Global for MeetingEndAnswered {}
+/// Closes the dialog that waits for the end of a meeting, with one of the answers above.
+// ponytail: the builder knows that dialog by its title; a second one of the kind needs a
+// prompt of its own instead.
+pub(crate) struct MeetingEndDialog(pub(crate) usize);
+
+impl gpui::Global for MeetingEndDialog {}
 
 pub(crate) struct ConfirmPrompt {
     level: PromptLevel,
@@ -50,9 +55,9 @@ pub(crate) fn build(
     let order = confirm::visual_order(&buttons);
     let view = cx.new(|cx| {
         if message == ENDING_TITLE {
-            cx.observe_global::<MeetingEndAnswered>(|_, cx| {
-                let saved = cx.global::<MeetingEndAnswered>().saved;
-                cx.emit(PromptResponse(usize::from(saved)));
+            cx.observe_global::<MeetingEndDialog>(|_, cx| {
+                let answer = cx.global::<MeetingEndDialog>().0;
+                cx.emit(PromptResponse(answer));
             })
             .detach();
         }

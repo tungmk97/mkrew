@@ -463,7 +463,8 @@ impl Shell {
             meeting_setup: None,
             keywords: None,
             keyword_counts: HashMap::new(),
-            meeting_ending: false,
+            meeting_ending: None,
+            meeting_key_refused: None,
             meeting_reveal: None,
             meeting_menu: None,
             live: Default::default(),
@@ -893,12 +894,10 @@ impl Shell {
     /// replace it (or, with nothing shown, at once).
     fn reset_connection_state(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Asked before the tabs go: without them no pane has the focus.
-        // ponytail: this window only; a detached or second window loses the keys of the gap.
-        let typing = self.typing_meeting_notes(window);
         let focused = self.focused_meeting(window);
-        self.held_notes.set(focused.filter(|_| typing));
+        let held = self.hold_meeting_notes(window, cx);
         // Notes that were left for another field do not get the keyboard back with the pane.
-        if !typing
+        if held.is_none_or(|(_, pane)| Some(pane) != focused)
             && let Some(ui) = focused.and_then(|id| self.meetings.get_mut(&id))
             && ui.field == mkrew_ui::meeting_view::Focus::Notes
         {
@@ -920,7 +919,7 @@ impl Shell {
         self.reset_keywords();
         self.restart_meetings();
         self.meeting_reveal = None;
-        self.meeting_ending = false;
+        self.meeting_ending = None;
         self.db_picker = None;
         self.db_dialog = None;
         self.db_dialog_then = None;
@@ -1076,6 +1075,8 @@ impl Shell {
                             shell.doc_views.retain(|(id, _), _| known(id));
                             shell.docs.retain(|id, _| known(id));
                             shell.git.retain(|id, _| known(id));
+                            // The last words typed there go out before the panes do.
+                            shell.resend_meeting_notes(cx);
                             shell.meetings.retain(|_, ui| known(&ui.project));
                         }
                         shell.sync_attention(cx);

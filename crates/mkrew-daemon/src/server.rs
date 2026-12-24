@@ -581,10 +581,6 @@ impl Daemon {
                 ok(&self.hub.plans.for_project(params.project_id)),
                 After::Continue,
             ),
-            Request::MeetingList(p) => (
-                store_outcome(self.store().meetings(p.project_id, p.query.as_deref())),
-                After::Continue,
-            ),
             Request::MeetingGet(p) => (self.meeting_get(p).await, After::Continue),
             Request::MeetingStatus => (ok(&self.meetings.status()), After::Continue),
             Request::MeetingSet(p) => (self.meeting_set(p), After::Continue),
@@ -1097,13 +1093,16 @@ impl Daemon {
     /// `project.archive` (ADR 0019): hides the project and stops its live sessions (run
     /// commands too); tasks, history and comments stay.
     fn project_archive(&self, project_id: Ulid) -> Outcome {
-        let archived = {
+        let archived = self.meetings.unless_live(project_id, || {
             // One lock for archive and list.
             let store = self.store();
             store.archive_project(project_id).and_then(|project| {
                 let sessions = store.list_sessions(Some(project_id))?;
                 Ok((project, sessions))
             })
+        });
+        let Some(archived) = archived else {
+            return Outcome::error(ErrorCode::InvalidState, "End the meeting first.");
         };
         let (project, sessions) = match archived {
             Ok(archived) => archived,

@@ -445,6 +445,15 @@ impl Tabs {
         self.active().map(Tab::shown_sessions).unwrap_or_default()
     }
 
+    /// After the tabs were read again: the pane `key` gets the focus back in its tab, which
+    /// becomes the active one unless it is `detached`. False if no tab holds it.
+    pub fn restore_focus(&mut self, key: &PaneKey, detached: impl Fn(Ulid) -> bool) -> bool {
+        match self.tab_with(key).map(|tab| tab.id) {
+            Some(tab_id) if detached(tab_id) => self.focus_pane(tab_id, key),
+            _ => self.focus(key),
+        }
+    }
+
     /// Activates the tab holding `key` and focuses its pane; false if no tab holds it.
     pub fn focus(&mut self, key: &PaneKey) -> bool {
         let Some(tab_id) = self.tab_with(key).map(|tab| tab.id) else {

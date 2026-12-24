@@ -2250,3 +2250,41 @@ fn the_first_browser_pane_in_tree_order_takes_the_link() {
     tabs.load(vec![wire(project, "Terminal", 1.0, tree)]);
     assert_eq!(web_place(tabs.active(), None), WebPlace::Load(first));
 }
+
+#[test]
+fn a_meeting_gets_the_focus_back_after_a_reload() {
+    let (project, session, meeting, pane_id) = (Ulid::new(), Ulid::new(), Ulid::new(), Ulid::new());
+    let leaf = json!({"meeting": meeting.to_string(), "id": pane_id.to_string()});
+    let key = PaneKey::Meeting(pane_id);
+    let second_leaf = json!({"split": "vertical", "ratio": 0.5, "children": [pane(session), leaf]});
+
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![wire(project, "1", 1.0, second_leaf)]);
+    assert_eq!(
+        tabs.active().unwrap().focused(),
+        Some(&k(session)),
+        "the first"
+    );
+    assert!(tabs.restore_focus(&key, |_| false));
+    assert_eq!(tabs.active().unwrap().focused(), Some(&key));
+
+    let second_tab = vec![
+        wire(project, "1", 1.0, pane(session)),
+        wire(project, "2", 2.0, leaf),
+    ];
+    let id = second_tab[1].id;
+    let mut tabs = Tabs::new(project);
+    tabs.load(second_tab.clone());
+    assert!(tabs.restore_focus(&key, |_| false));
+    assert_eq!(tabs.active().unwrap().id, id);
+    assert_eq!(tabs.active().unwrap().focused(), Some(&key));
+
+    // In a detached window: its tab's focus only.
+    let mut tabs = Tabs::new(project);
+    tabs.load(second_tab);
+    assert!(tabs.restore_focus(&key, |tab| tab == id));
+    assert_ne!(tabs.active().unwrap().id, id);
+    assert_eq!(tabs.tab(id).unwrap().focused(), Some(&key));
+
+    assert!(!tabs.restore_focus(&PaneKey::Meeting(Ulid::new()), |_| false));
+}

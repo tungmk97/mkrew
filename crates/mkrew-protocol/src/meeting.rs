@@ -10,6 +10,11 @@ mod tests;
 
 /// What a glossary may hold, counted by `mkrew_core::meeting::glossary_size`.
 pub const GLOSSARY_CHARS_MAX: usize = 8_000;
+/// The daemon's refusal of a stop or a change when nothing is live: the UI reads it.
+pub const NO_MEETING_LIVE: &str = "No meeting is live.";
+/// Every refusal of the provider's key names it in these words (in any case): the UI reads
+/// them.
+pub const API_KEY_WORDS: &str = "API key";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

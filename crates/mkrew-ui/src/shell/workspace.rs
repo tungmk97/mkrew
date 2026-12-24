@@ -255,6 +255,7 @@ impl Shell {
             }
         }
         self.reapply_edits();
+        self.restore_held_notes(project_id, cx);
         if let Some(session) = self.reveal
             && self.project_of(session) == Some(project_id)
         {

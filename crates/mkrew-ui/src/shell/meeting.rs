@@ -9,7 +9,7 @@ use mkrew_core::settings::MeetingSettings;
 use mkrew_protocol::{
     AudioDevices, ErrorCode, Meeting, MeetingDetail, MeetingInfoParams, MeetingListParams,
     MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingSetParams, MeetingSource,
-    MeetingStartParams, MeetingState, MeetingStatus, Secret, SourceState,
+    MeetingStartParams, MeetingState, MeetingStatus, NO_MEETING_LIVE, Secret, SourceState,
 };
 use mkrew_ui::db_view::{self, Failure};
 use mkrew_ui::meeting_view::{
@@ -92,6 +92,8 @@ pub(crate) struct OpenMeeting {
     pub(crate) devices: Option<AudioDevices>,
     /// The meeting was deleted while the pane showed it.
     pub(crate) gone: bool,
+    /// The search it was opened from, lowercase: its words are marked in the transcript.
+    pub(crate) find: Option<String>,
 }
 
 impl OpenMeeting {
@@ -116,6 +118,7 @@ impl OpenMeeting {
             retry: Retry::default(),
             devices: None,
             gone: false,
+            find: None,
         }
     }
 
@@ -613,8 +616,17 @@ impl Shell {
                         open.meeting = detail.meeting;
                         open.notes.loaded(held.unwrap_or(detail.notes));
                         open.reset_rows();
-                        // A live meeting opens at its end, a finished one at its start.
-                        if first && open.meeting.state == MeetingState::Live {
+                        // A live meeting opens at its end, a finished one at its start;
+                        // a search at the first row it found.
+                        let found = (open.find.as_deref()).filter(|_| first).and_then(|find| {
+                            meeting_view::first_match(open.transcript.rows(), find)
+                        });
+                        if let Some(row) = found {
+                            open.rows.scroll_to(gpui::ListOffset {
+                                item_ix: row,
+                                offset_in_item: px(0.),
+                            });
+                        } else if first && open.meeting.state == MeetingState::Live {
                             open.rows.set_follow_mode(gpui::FollowMode::Tail);
                         }
                     }
@@ -694,6 +706,25 @@ impl Shell {
         self.load_meeting(pane, meeting, window, cx);
         self.keep_meeting_keyboard(pane, window, cx);
         cx.notify();
+    }
+
+    /// A row of the list was opened: what was searched for is marked in it.
+    pub(crate) fn open_listed_meeting(
+        &mut self,
+        pane: Ulid,
+        meeting: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let find = (self.meetings.get(&pane))
+            .and_then(|ui| ui.list.as_ref())
+            .filter(|list| !list.query.is_empty())
+            .map(|list| list.query.to_lowercase());
+        self.open_meeting(pane, meeting, window, cx);
+        let open = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut());
+        if let Some(open) = open {
+            open.find = find;
+        }
     }
 
     /// Back to the list of the pane, which is read again.
@@ -840,6 +871,13 @@ impl Shell {
         let Some(open) = ui.open.as_mut() else {
             return;
         };
+        // Without the daemon the typed title stays in its field: it is not thrown away.
+        let typed = open.title.as_ref().map(|input| input.as_str().trim());
+        let changed = typed.is_some_and(|t| !t.is_empty() && t != open.meeting.title);
+        if save && changed && self.connection.is_none() {
+            self.connected_or_toast(cx);
+            return;
+        }
         let Some(input) = open.title.take() else {
             return;
         };
@@ -897,11 +935,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // A long title would make a wall of the question.
-        let title = match title.char_indices().nth(60) {
-            Some((end, _)) => format!("{}…", title[..end].trim_end()),
-            None => title.to_owned(),
-        };
+        let title = meeting_view::short_title(title).into_owned();
         let answer = window.prompt(
             PromptLevel::Critical,
             &format!("Delete the meeting \"{title}\"?"),
@@ -1016,6 +1050,8 @@ impl Shell {
         let title = chrono::Local::now().format("Meeting %H:%M").to_string();
         let mut setup = Setup::new(title, &choices);
         setup.title.select_all();
+        setup.refused = self.meeting_key_refused.clone();
+        setup.key_open = setup.refused.is_some();
         ui.setup = Some(setup);
         ui.setup_scroll = ScrollHandle::new();
         self.refresh_meeting_status(window, cx);
@@ -1084,7 +1120,17 @@ impl Shell {
                 let Some((setup, _)) = shell.meeting_form(pane) else {
                     return;
                 };
-                if setup.answered(result) {
+                let first = setup.devices.is_none();
+                let restart = setup.answered(result);
+                let key_only = first && setup.only_the_key_is_missing();
+                // The one thing to type: the caret is there.
+                if key_only
+                    && let Some(ui) = shell.meetings.get(&pane)
+                    && (ui.focus.is_focused(window) || ui.title_focus.is_focused(window))
+                {
+                    window.focus(&ui.key_focus, cx);
+                }
+                if restart {
                     shell.restart_meeting_probe(pane, window, cx);
                 } else {
                     shell.sync_meeting_probes(window, cx);
@@ -1260,6 +1306,9 @@ impl Shell {
         setup.busy = Some(Work::SaveKey);
         setup.tested = None;
         setup.key_saved = false;
+        // A wrong key shows now, not as the call starts. One typed for a live meeting goes
+        // back there instead, which says it itself.
+        let then_test = then_test || setup.from_live.is_none();
         let request = Request::MeetingSetKey(MeetingSetKeyParams { key: Secret(key) });
         self.meeting_form_call::<()>(
             pane,
@@ -1276,6 +1325,8 @@ impl Shell {
                         // A new field: no undo brings the key back.
                         setup.key = Input::default();
                         setup.key_saved = true;
+                        setup.refused = None;
+                        shell.meeting_key_refused = None;
                         shell.load_meeting_devices(pane, window, cx);
                         if then_test {
                             shell.test_meeting_key(pane, window, cx);
@@ -1323,7 +1374,10 @@ impl Shell {
             move |shell, result, _, _| {
                 if let Some((setup, _)) = shell.meeting_form(pane) {
                     setup.busy = None;
-                    setup.tested = Some(result);
+                    setup.key_tested(result);
+                    // The field to fix it in is there.
+                    setup.key_open |= setup.refused.is_some();
+                    shell.meeting_key_refused = setup.refused.clone();
                 }
             },
         );
@@ -1469,6 +1523,7 @@ impl Shell {
         let before = self.live.live().map(|live| live.meeting.id);
         let ended = self.live.status(status, Instant::now());
         if let Some(ended) = ended {
+            self.say_if_interrupted(ended, cx);
             let mut panes = Vec::new();
             for (pane, ui) in &mut self.meetings {
                 let Some(open) = ui.open.as_mut().filter(|open| open.meeting.id == ended) else {
@@ -1508,6 +1563,33 @@ impl Shell {
         cx.notify();
     }
 
+    /// A meeting that was live is not any more: if the recorder restarted under it, the chip
+    /// would just be gone.
+    fn say_if_interrupted(&mut self, meeting: Ulid, cx: &mut Context<'_, Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let call = connection.request(Request::MeetingGet(MeetingRef { id: meeting }));
+        cx.spawn(async move |this, cx| {
+            let detail = db_view::reply_of::<MeetingDetail>(call.await);
+            if let Ok(detail) = detail
+                && detail.meeting.state == MeetingState::Interrupted
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    let title = meeting_view::short_title(&detail.meeting.title);
+                    shell.toast_error(
+                        format!(
+                            "The meeting \"{title}\" was interrupted: Mkrew restarted in the background. \
+                             The text up to then is saved."
+                        ),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     /// The 500 ms tick: old levels go, a silent meeting is asked about, and a meeting that
     /// could not be read is read again while it is on screen.
     pub(crate) fn meeting_tick(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1545,7 +1627,7 @@ impl Shell {
         let Some(meeting) = self.live.live().map(|live| live.meeting.id) else {
             return;
         };
-        if self.meeting_ending {
+        if self.meeting_end_out() {
             return;
         }
         // The prompt hands the keyboard back to what has it now, which may be gone by then
@@ -1589,8 +1671,9 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> bool {
         // It may have ended while the question stood.
-        if self.meeting_ending || !self.live.is_live(meeting) {
-            return self.meeting_ending;
+        // One that got no answer in time may be asked again.
+        if self.meeting_end_out() || !self.live.is_live(meeting) {
+            return self.meeting_end_out();
         }
         let Some(connection) = self.connected_or_toast(cx) else {
             return false;
@@ -1599,7 +1682,7 @@ impl Shell {
         for pane in panes {
             self.save_meeting_notes(pane, cx);
         }
-        self.meeting_ending = true;
+        self.meeting_ending = Some(Instant::now());
         let call = connection.request(Request::MeetingStop);
         cx.spawn_in(window, async move |this, cx| {
             let stopped = db_view::reply_of::<Meeting>(call.await);
@@ -1607,23 +1690,26 @@ impl Shell {
             let status = connection.request(Request::MeetingStatus).await;
             let status = db_view::reply_of::<MeetingStatus>(status);
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                shell.meeting_ending = false;
+                shell.meeting_ending = None;
                 let asked = status.is_ok();
                 if let Ok(status) = status {
                     shell.set_meeting_status(status, window, cx);
+                } else if stopped.is_ok() {
+                    // A stop that answered is proof enough.
+                    shell.set_meeting_status(MeetingStatus::default(), window, cx);
                 }
                 // Someone else ended it first: that is what was asked.
                 let failed = match stopped {
                     Err(Failure { message, .. })
-                        if shell.live.is_live(meeting)
-                            || !message.contains("No meeting is live") =>
+                        if shell.live.is_live(meeting) || !message.contains(NO_MEETING_LIVE) =>
                     {
                         shell.toast_error(format!("Cannot end the meeting: {message}"), cx);
                         true
                     }
-                    _ => false,
+                    Err(_) => !asked,
+                    Ok(_) => false,
                 };
-                shell.meeting_end_answered(!failed && asked && !shell.live.is_live(meeting), cx);
+                shell.meeting_end_answered(!failed && !shell.live.is_live(meeting), cx);
                 cx.notify();
             });
         })

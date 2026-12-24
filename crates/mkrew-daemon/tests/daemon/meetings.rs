@@ -6,7 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use mkrew_protocol::{
     AudioDevices, Glossary, GlossarySaveParams, Meeting, MeetingDetail, MeetingInfoParams,
     MeetingListParams, MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingStartParams,
-    MeetingState, MeetingStatus, Secret, Term,
+    MeetingState, MeetingStatus, ProjectRef, Secret, Term,
 };
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message as Ws;
@@ -286,4 +286,26 @@ fn a_new_title_reaches_the_live_meeting() {
         matches!(e, Event::MeetingStatus(s)
             if s.live.as_ref().is_some_and(|l| l.meeting.title == "Renamed"))
     });
+}
+
+#[test]
+fn a_workspace_with_a_live_meeting_is_not_removed() {
+    let env = Env::new();
+    let (_daemon, mut client) = start(&env, &provider(), "debug");
+    let project = client.add_project(&env.repo());
+    begin(&mut client, &project);
+    let archive = Request::ProjectArchive(ProjectRef {
+        project_id: project.id,
+    });
+    let refused = client.call(archive.clone()).into_result::<Project>();
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("End the meeting first"), "{error}");
+    let projects: Vec<Project> = ask(&mut client, Request::ProjectList);
+    assert!(!projects.iter().any(|p| p.archived), "it stayed");
+
+    let _: Meeting = ask(&mut client, Request::MeetingStop);
+    let removed: Project = ask(&mut client, archive);
+    assert!(removed.archived);
+    let start = client.call(Request::MeetingStart(start_params(&project)));
+    assert!(start.into_result::<Meeting>().is_err(), "no meeting for it");
 }

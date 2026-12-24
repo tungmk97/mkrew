@@ -1,15 +1,18 @@
 //! The way out of Mkrew (Quit, the last window, the tray, an update) and the live meeting
 //! (ADR 0132). The questions come in one order: the prompt draft, the keywords, the files, the
 //! notes (`ask_unsaved`), and last the live meeting, since ending it cannot be taken back.
+//! Also what else waits for the end of a meeting: an update and a workspace's removal.
+
+use std::time::Instant;
 
 use gpui::{PromptButton, PromptLevel};
-use mkrew_ui::meeting_view::Leaving;
+use mkrew_ui::meeting_view::{self, Leaving};
 
-use super::confirm_prompt::{ENDING_TITLE, MeetingEndAnswered};
+use super::confirm_prompt::{END_FAILED, END_SAVED, END_STUCK, ENDING_TITLE, MeetingEndDialog};
 use crate::*;
 
-/// "Keep recording" first: Enter destroys nothing. Esc is Cancel.
-const LEAVE_ANSWERS: [&str; 3] = ["Keep recording", "End meeting", "Cancel"];
+/// "Keep transcribing" first: Enter destroys nothing. Esc is Cancel.
+const LEAVE_ANSWERS: [&str; 3] = ["Keep transcribing", "End meeting", "Cancel"];
 
 impl Shell {
     /// Every question before Mkrew ends; `again` runs the whole way out after an answer.
@@ -24,15 +27,25 @@ impl Shell {
             || self.ask_live_meeting(Box::new(again), window, cx)
     }
 
-    /// A live meeting asks before the app ends: End meeting, Keep recording (the daemon goes on
-    /// without a window) or Cancel.
+    /// Since how long `meeting.stop` is out.
+    fn meeting_end_age(&self) -> Option<Duration> {
+        self.meeting_ending.map(|since| since.elapsed())
+    }
+
+    /// An end is out and still within the time the daemon takes.
+    pub(crate) fn meeting_end_out(&self) -> bool {
+        (self.meeting_end_age()).is_some_and(|age| age < theme::MEETING_END_WAIT)
+    }
+
+    /// A live meeting asks before the app ends: End meeting, Keep transcribing (the daemon
+    /// goes on without a window) or Cancel.
     pub(crate) fn ask_live_meeting(
         &mut self,
         then: AfterSave,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let leaving = self.live.leaving(self.meeting_ending);
+        let leaving = self.live.leaving(self.meeting_end_age());
         if leaving == Leaving::Go {
             return false;
         }
@@ -40,23 +53,35 @@ impl Shell {
         if window.has_active_prompt() {
             return true;
         }
-        if leaving == Leaving::Wait {
-            self.wait_for_meeting_end(then, window, cx);
-            return true;
+        match leaving {
+            Leaving::Wait => self.wait_for_meeting_end(then, window, cx),
+            Leaving::Stuck => self.ask_meeting_stuck(then, window, cx),
+            Leaving::Ask => self.ask_keep_or_end(then, window, cx),
+            Leaving::Go => return false,
         }
+        true
+    }
+
+    fn ask_keep_or_end(
+        &mut self,
+        then: AfterSave,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(live) = self.live.live() else {
-            return false;
+            return;
         };
-        // A long title would make a wall of the question.
-        let title = &live.meeting.title;
-        let title = match title.char_indices().nth(60) {
-            Some((end, _)) => format!("{}…", title[..end].trim_end()),
-            None => title.clone(),
+        let meeting = live.meeting.id;
+        let title = meeting_view::short_title(&live.meeting.title);
+        let detail = if self.connection.is_some() {
+            format!("\"{title}\" is live. Mkrew can transcribe without its window.")
+        } else {
+            format!("\"{title}\" may still be live: Mkrew is not connected to it.")
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("The meeting \"{title}\" is live."),
-            Some("Mkrew can go on recording without its window."),
+            "Keep the meeting going?",
+            Some(detail.as_str()),
             &LEAVE_ANSWERS,
             cx,
         );
@@ -64,27 +89,31 @@ impl Shell {
             let choice = answer.await.ok();
             let _ = Shell::answer(&this, cx, |shell, window, cx| match choice {
                 Some(0) => {
-                    shell.live.keep_recording();
+                    shell.live.keep_transcribing();
                     then(shell, window, cx);
                 }
-                Some(1) => shell.end_meeting_then(then, window, cx),
-                _ => shell.way_out_cancelled(),
+                Some(1) => shell.end_meeting_then(meeting, then, window, cx),
+                _ => {
+                    shell.way_out_cancelled();
+                    shell.back_to_notes(window, cx);
+                }
             });
         })
         .detach();
-        true
     }
 
-    /// Ends the live meeting; `then` runs once nothing is live any more.
+    /// Ends `meeting`; `then` runs once it is saved. If another one is live by now, `then`
+    /// asks about that one instead of ending it.
     fn end_meeting_then(
         &mut self,
+        meeting: Ulid,
         then: AfterSave,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(meeting) = self.live.live().map(|live| live.meeting.id) else {
+        if !self.live.is_live(meeting) {
             return then(self, window, cx);
-        };
+        }
         if self.end_meeting(meeting, window, cx) {
             self.wait_for_meeting_end(then, window, cx);
         } else {
@@ -93,7 +122,7 @@ impl Shell {
     }
 
     /// Says that the meeting is ending, while `meeting.stop` is out. "Stay open" calls the way
-    /// out off; the meeting still ends.
+    /// out off; the meeting still ends. Without an answer in time it becomes a question.
     fn wait_for_meeting_end(
         &mut self,
         then: AfterSave,
@@ -107,12 +136,62 @@ impl Shell {
             &[PromptButton::cancel("Stay open")],
             cx,
         );
+        let since = self.meeting_ending;
+        let left =
+            theme::MEETING_END_WAIT.saturating_sub(self.meeting_end_age().unwrap_or_default());
         cx.spawn_in(window, async move |this, cx| {
-            let saved = answer.await.ok() == Some(1);
+            cx.background_executor().timer(left).await;
+            let _ = this.update(cx, |shell, cx| {
+                if since.is_some() && shell.meeting_ending == since {
+                    cx.set_global(MeetingEndDialog(END_STUCK));
+                }
+            });
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.ok();
+            let _ = Shell::answer(&this, cx, |shell, window, cx| match answer {
+                Some(END_SAVED) => then(shell, window, cx),
+                Some(END_STUCK) => shell.ask_meeting_stuck(then, window, cx),
+                _ => {
+                    shell.way_out_cancelled();
+                    shell.back_to_notes(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The daemon takes longer than it ever should: waiting must not be the only way.
+    fn ask_meeting_stuck(
+        &mut self,
+        then: AfterSave,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "The meeting has not ended yet",
+            Some("Mkrew may still be saving it."),
+            &["Keep waiting", "Close anyway"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await.ok();
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                if saved {
+                if choice == Some(1) {
+                    shell.live.keep_transcribing();
+                    then(shell, window, cx);
+                } else if !shell.live.leaving(None).eq(&Leaving::Go)
+                    && shell.meeting_ending.is_some()
+                {
+                    // A new time to wait in.
+                    shell.meeting_ending = Some(Instant::now());
+                    shell.wait_for_meeting_end(then, window, cx);
+                } else if shell.live.live().is_none() {
                     then(shell, window, cx);
                 } else {
+                    // The end failed meanwhile, and said so.
                     shell.way_out_cancelled();
                 }
             });
@@ -122,7 +201,7 @@ impl Shell {
 
     /// `meeting.stop` answered: the waiting dialog, if one is open, goes.
     pub(crate) fn meeting_end_answered(&mut self, saved: bool, cx: &mut Context<'_, Self>) {
-        cx.set_global(MeetingEndAnswered { saved });
+        cx.set_global(MeetingEndDialog(if saved { END_SAVED } else { END_FAILED }));
     }
 
     /// Mkrew stays after all (a question was cancelled, an update stopped): the choices made on
@@ -132,14 +211,25 @@ impl Shell {
         self.live.stayed();
     }
 
-    /// The update restarts the recorder, so it waits for the end of the live meeting.
+    /// The update restarts the recorder, so it waits for the end of the live meeting. A
+    /// recorder that is gone holds nothing back.
     pub(crate) fn meeting_holds_update(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        let live = self.live.live().is_some();
+        let live = self.live.live().is_some() && self.connection.is_some();
         if live {
-            self.toast_info(
-                "End the meeting before the update: the update restarts the recorder.",
-                cx,
-            );
+            self.toast_info("End the meeting before the update.", cx);
+        }
+        live
+    }
+
+    /// A workspace is not removed from under its live meeting (the daemon refuses too).
+    pub(crate) fn meeting_holds_workspace(
+        &mut self,
+        project: Ulid,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let live = (self.live.live()).is_some_and(|live| live.meeting.project_id == project);
+        if live {
+            self.toast_info("End the meeting first.", cx);
         }
         live
     }

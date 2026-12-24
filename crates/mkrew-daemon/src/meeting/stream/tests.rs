@@ -20,10 +20,23 @@ async fn listen() -> (TcpListener, String) {
     (listener, url)
 }
 
+/// The next connection of the stream. A stream that never connects fails the test instead of
+/// hanging the suite. The limit runs on a thread: a paused tokio clock would skip to its end.
 async fn accept(listener: &TcpListener) -> Socket {
-    accept_async(listener.accept().await.unwrap().0)
-        .await
-        .unwrap()
+    let (late, limit) = tokio::sync::oneshot::channel();
+    let (connected, waiting) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let waited = waiting.recv_timeout(Duration::from_secs(20));
+        if waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let _ = late.send(());
+        }
+    });
+    let tcp = tokio::select! {
+        tcp = listener.accept() => tcp.unwrap().0,
+        Ok(()) = limit => panic!("the stream did not connect within 20 s"),
+    };
+    drop(connected);
+    accept_async(tcp).await.unwrap()
 }
 
 fn is_ping(message: &Message) -> bool {
@@ -251,13 +264,16 @@ async fn the_end_waits_for_the_last_text() {
 async fn a_long_replay_is_sent_while_the_answers_are_read() {
     const BLOCKS: i16 = 3_000;
     let (listener, url) = listen().await;
-    let (input, _output) = start(&url);
+    let (input, mut output) = start(&url);
     for n in 1..=BLOCKS {
         input.send(block(n)).unwrap();
     }
     let mut first = accept(&listener).await;
     text(&mut first).await;
     say(&mut first, RECONNECT.replace("URL", &url)).await;
+    say(&mut first, r#"{"tokens":[]}"#.into()).await;
+    // The stream can resume once it has read this far.
+    assert!(matches!(next(&mut output).await, Output::Reply(_)));
     for n in 1..=BLOCKS {
         assert_eq!(audio(&mut first).await, n);
     }
@@ -700,9 +716,7 @@ fn the_librarys_words_never_reach_the_user() {
 async fn a_refused_reconnect_without_words_says_a_plain_sentence() {
     let (listener, url) = listen().await;
     let (_input, mut output) = start(&url);
-    let mut first = accept(&listener).await;
-    text(&mut first).await;
-    say(&mut first, RECONNECT.replace("URL", &url)).await;
+    let first = resumable(&listener, &url, &mut output).await;
     drop(first);
     let mut second = accept(&listener).await;
     text(&mut second).await;

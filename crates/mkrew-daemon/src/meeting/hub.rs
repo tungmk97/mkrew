@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use mkrew_protocol::{
     AudioDevices, Event, Glossary, LiveMeeting, Meeting, MeetingLevel, MeetingProbeParams,
-    MeetingSetParams, MeetingSource, MeetingStartParams, MeetingState, MeetingStatus, Secret,
-    Segment,
+    MeetingSetParams, MeetingSource, MeetingStartParams, MeetingState, MeetingStatus,
+    NO_MEETING_LIVE, Secret, Segment,
 };
 use mkrew_store::StoreError;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -40,7 +40,6 @@ fn refused(message: &str) -> MeetingError {
 }
 
 const CHANGING: &str = "A meeting is starting or ending.";
-const NONE_LIVE: &str = "No meeting is live.";
 const CLOSING: &str = "Mkrew is stopping.";
 
 struct Running {
@@ -290,6 +289,10 @@ impl Meetings {
         if state.closing {
             return Err(refused(CLOSING));
         }
+        // Under the same lock as [`Meetings::unless_live`]: removed while the devices opened.
+        if self.hub.store().get_project(meeting.project_id)?.archived {
+            return Err(refused("The workspace was removed."));
+        }
         self.hub.store().add_meeting(&meeting)?;
         let live = LiveMeeting {
             meeting: meeting.clone(),
@@ -307,12 +310,23 @@ impl Meetings {
         Ok(meeting)
     }
 
+    /// Runs `remove` unless the live meeting is one of `project`'s; no meeting of it starts
+    /// meanwhile. `None`: refused, the workspace would go while it records.
+    pub fn unless_live<T>(&self, project: Ulid, remove: impl FnOnce() -> T) -> Option<T> {
+        let state = lock(&self.state);
+        let live = (state.running.as_ref()).is_some_and(|r| r.meeting.project_id == project);
+        (!live).then(remove)
+    }
+
     pub fn set(&self, params: MeetingSetParams) -> Result<(), MeetingError> {
         let state = lock(&self.state);
         if state.busy {
             return Err(refused(CHANGING));
         }
-        let running = state.running.as_ref().ok_or_else(|| refused(NONE_LIVE))?;
+        let running = state
+            .running
+            .as_ref()
+            .ok_or_else(|| refused(NO_MEETING_LIVE))?;
         let _ = running.commands.send(Command::Set(params));
         Ok(())
     }
@@ -359,7 +373,10 @@ impl Meetings {
             if state.busy {
                 return Err(refused(CHANGING));
             }
-            let running = state.running.as_ref().ok_or_else(|| refused(NONE_LIVE))?;
+            let running = state
+                .running
+                .as_ref()
+                .ok_or_else(|| refused(NO_MEETING_LIVE))?;
             let id = running.meeting.id;
             let _ = running.commands.send(Command::Stop(done));
             state.busy = true;

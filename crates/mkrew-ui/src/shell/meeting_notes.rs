@@ -45,6 +45,68 @@ impl Shell {
         })
     }
 
+    /// The pane of `window` whose notes are being typed in, also while a question has the
+    /// keyboard for a moment.
+    fn notes_typed_in(&self, window: &Window) -> Option<Ulid> {
+        let pane = self.focused_meeting(window)?;
+        let ui = self.meetings.get(&pane)?;
+        let here = ui.focus.is_focused(window) || window.has_active_prompt();
+        (ui.field == Focus::Notes && here && self.meeting_notes_typable(pane)).then_some(pane)
+    }
+
+    /// Before the tabs of a new connection replace these: remembers the notes being typed, in
+    /// whichever window, so that their pane gets the keyboard back before anything else.
+    pub(crate) fn hold_meeting_notes(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<(HostId, Ulid)> {
+        let mut held = (self.notes_typed_in(window)).map(|pane| (self.host_of(window), pane));
+        let others: Vec<HostId> = self.hosts.keys().copied().collect();
+        for host in others {
+            if held.is_some() {
+                break;
+            }
+            let Some(handle) = self.handle_of(host) else {
+                continue;
+            };
+            if handle != window.window_handle() {
+                held = handle
+                    .update(cx, |_, window, _| {
+                        window
+                            .is_window_active()
+                            .then(|| self.notes_typed_in(window))
+                    })
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .map(|pane| (host, pane));
+            }
+        }
+        // Without tabs, what an earlier call held still waits for them.
+        if held.is_some() || !self.tabs.is_empty() {
+            self.held_notes.set(held);
+        }
+        held
+    }
+
+    /// The tabs of `project` are here again: the held notes' pane is the focused one of its tab
+    /// before anything can take the keyboard.
+    pub(crate) fn restore_held_notes(&mut self, project: Ulid, cx: &mut Context<'_, Self>) {
+        let Some((host, pane)) = self.held_notes.get() else {
+            return;
+        };
+        let detached = &self.detached;
+        let restored = self.tabs.get_mut(&project).is_some_and(|tabs| {
+            tabs.restore_focus(&PaneKey::Meeting(pane), |tab_id| {
+                detached.is_detached(&DockTab::Terminal { project, tab_id })
+            })
+        });
+        if restored {
+            self.in_window(host, cx, |shell, window, cx| shell.focus_pane(window, cx));
+        }
+    }
+
     /// After every edit of the notes: they are saved when typing stops.
     fn meeting_notes_edited(&mut self, pane: Ulid, cx: &mut Context<'_, Self>) {
         let Some(open) = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut()) else {
@@ -167,6 +229,24 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        // A title still being edited goes too.
+        for open in self.meetings.values().filter_map(|ui| ui.open.as_ref()) {
+            let title = open.title.as_ref().map(|input| input.as_str().trim());
+            let changed = title.filter(|t| !t.is_empty() && *t != open.meeting.title);
+            if let Some(title) = changed {
+                let call = connection.request(Request::MeetingUpdateInfo(MeetingInfoParams {
+                    id: open.meeting.id,
+                    title: Some(title.to_owned()),
+                    notes: None,
+                }));
+                self.db_flushes
+                    .push(cx.background_executor().spawn(async move {
+                        if let Err(error) = call.await {
+                            tracing::warn!("cannot rename a meeting: {error:#}");
+                        }
+                    }));
+            }
+        }
         for meeting in self.meeting_outbox.meetings() {
             if let Some(notes) = self.meeting_outbox.text(meeting) {
                 let call = connection.request(update_notes(meeting, notes));
@@ -232,7 +312,7 @@ impl Shell {
 
     /// After a cancelled close: the click on ✕ took the keyboard from the pane whose notes
     /// were typed in, connected or not.
-    fn back_to_notes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn back_to_notes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let notes = (self.focused_meeting(window))
             .and_then(|id| self.meetings.get(&id))
             .filter(|ui| ui.field == Focus::Notes);
@@ -341,8 +421,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let used = self.held_notes.get().is_some_and(|pane| {
-            self.focused_meeting(window) != Some(pane) && self.meeting_notes_key(pane, event, cx)
+        let used = self.held_notes.get().is_some_and(|(host, pane)| {
+            host == self.host_of(window)
+                && self.focused_meeting(window) != Some(pane)
+                && self.meeting_notes_key(pane, event, cx)
         });
         if used {
             cx.stop_propagation();
@@ -384,7 +466,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.meeting_notes_typable(pane) {
+        // A finished meeting has no time to mark: only its length, always the same.
+        let live = (self.meeting_in(pane)).is_some_and(|meeting| self.live.is_live(meeting));
+        if !live || !self.meeting_notes_typable(pane) {
             return;
         }
         self.focus_meeting_notes(pane, window, cx);

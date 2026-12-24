@@ -280,3 +280,15 @@ fn a_paste_without_a_term_goes_into_the_field() {
     assert!(!d.paste("= nghĩa\n= khác"));
     assert!(d.rows.is_empty());
 }
+
+#[test]
+fn what_keeps_save_off_is_said_before_an_old_refusal() {
+    let mut d = dialog(vec![term("API")]);
+    d.add("api");
+    d.error = Some("The connection was lost.".into());
+    assert!(d.reason().unwrap().contains("listed twice"));
+    assert_eq!(d.marked().map(|(row, _)| row), Some(1));
+    let mut d = KeywordsDialog::new(Ulid::nil());
+    d.loaded(Err("database is locked".into()));
+    assert_eq!(d.reason().as_deref(), Some("database is locked"));
+}

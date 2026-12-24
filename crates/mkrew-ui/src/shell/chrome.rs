@@ -530,7 +530,24 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
         let meeting = &self.live.live()?.meeting;
-        let time = meeting_view::clock_label(meeting_view::length_ms(meeting, now));
+        // Without the daemon nobody knows whether it goes on.
+        let known = self.connection.is_some();
+        let time = if known {
+            meeting_view::clock_label(meeting_view::length_ms(meeting, now))
+        } else {
+            "Not connected".to_owned()
+        };
+        let tip = if known {
+            format!("Meeting \"{}\" is live. Click to open it.", meeting.title)
+        } else {
+            let title = &meeting.title;
+            format!("Meeting \"{title}\" may still be live: Mkrew is not connected.")
+        };
+        let (dot, words) = if known {
+            (theme.status_exited, theme.text)
+        } else {
+            (theme.text_disabled, theme.text_muted)
+        };
         Some(
             div()
                 .id("meeting-chip")
@@ -544,18 +561,14 @@ impl Shell {
                 .bg(rgb(theme.well))
                 .text_size(font_size::META)
                 .font_features(tabular_digits())
-                .text_color(rgb(theme.text))
+                .text_color(rgb(words))
                 .pressable_on(Look::Chip, theme.well, theme)
-                .tooltip(tooltip(
-                    theme,
-                    &format!("Meeting \"{}\" is live. Click to open it.", meeting.title),
-                    "",
-                ))
+                .tooltip(tooltip(theme, &tip, ""))
                 .on_press(
                     true,
                     cx.listener(|shell, _, window, cx| shell.open_live_meeting(window, cx)),
                 )
-                .child(status_dot(theme.status_exited, false))
+                .child(status_dot(dot, false))
                 .child(time)
                 .into_any_element(),
         )

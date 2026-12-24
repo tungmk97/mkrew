@@ -40,6 +40,18 @@ impl Daemon {
                 Box::pin(async move { outcome(meetings.start(params).await) })
             }
             Request::MeetingStop => Box::pin(async move { outcome(meetings.stop().await) }),
+            // A search reads every segment of the workspace.
+            Request::MeetingList(p) => {
+                let hub = Arc::clone(&self.hub);
+                Box::pin(async move {
+                    let found = tokio::task::spawn_blocking(move || {
+                        store_outcome(hub.store().meetings(p.project_id, p.query.as_deref()))
+                    });
+                    found.await.unwrap_or_else(|e| {
+                        Outcome::error(ErrorCode::Internal, format!("request failed: {e}"))
+                    })
+                })
+            }
             other => return Err(other),
         })
     }

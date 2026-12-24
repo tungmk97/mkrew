@@ -852,7 +852,7 @@ struct Shell {
     notes_closing: bool,
     /// The Meeting pane whose notes had the keyboard when a new connection took the panes off
     /// the screen: its keys still reach them until it is back.
-    held_notes: std::cell::Cell<Option<Ulid>>,
+    held_notes: std::cell::Cell<Option<(HostId, Ulid)>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
     /// A new Meeting pane that opens on the New meeting form.
@@ -863,8 +863,10 @@ struct Shell {
     keywords: Option<Box<shell::meeting_keywords::Keywords>>,
     /// How many keywords each workspace has, for the headers of its Meeting panes.
     keyword_counts: HashMap<Ulid, usize>,
-    /// `meeting.stop` is out: End waits.
-    meeting_ending: bool,
+    /// Since when `meeting.stop` is out: End waits for it.
+    meeting_ending: Option<Instant>,
+    /// Why the stored speech key was refused when it was last tried.
+    meeting_key_refused: Option<String>,
     /// The workspace whose live meeting is shown once its tabs load (a click on the chip).
     meeting_reveal: Option<Ulid>,
     /// What the daemon says about the one live meeting.

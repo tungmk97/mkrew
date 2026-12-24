@@ -318,7 +318,8 @@ pub fn press_on<V: 'static>(view: &Entity<V>, id: impl Into<ElementId>, cx: &mut
 
 /// Makes `field` put the caret under the pointer: a press calls `on_caret` with the byte
 /// under it (Shift extends, the click count picks word / line), a drag that began here extends
-/// from there (a field without an element id takes every drag). `layout` is [`caret_text`]'s. Focusing the field stays the caller's.
+/// from there (a field without an element id takes every drag). `layout` is [`caret_text`]'s.
+/// Focusing the field stays the caller's.
 pub fn caret_mouse<V: 'static, E: InteractiveElement>(
     mut field: E,
     view: &Entity<V>,

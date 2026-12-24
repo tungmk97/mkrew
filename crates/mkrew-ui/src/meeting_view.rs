@@ -1,14 +1,16 @@
 //! The Meeting pane without its window (spec 2026-12-23 section 9): transcript rows, the live
 //! status, the setup form and the notes. `shell/meeting*.rs` sends and draws.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, TimeZone};
 
 use mkrew_protocol::{
-    AudioDevices, LiveMeeting, Meeting, MeetingLevel, MeetingSource, MeetingState, MeetingStatus,
-    MeetingUpdate, PendingText, Segment, SegmentKind, SourceState, SourceStatus,
+    API_KEY_WORDS, AudioDevices, LiveMeeting, Meeting, MeetingLevel, MeetingSource, MeetingState,
+    MeetingStatus, MeetingUpdate, PendingText, Segment, SegmentKind, SourceState, SourceStatus,
 };
 use ulid::Ulid;
 
@@ -304,7 +306,7 @@ pub struct LiveState {
     sound_at: [Option<Instant>; 2],
     /// Whether each made a sound since this meeting went live.
     ever: [bool; 2],
-    /// "Keep recording" was chosen on the way out: this meeting is not asked about again.
+    /// "Keep transcribing" was chosen on the way out: this meeting is not asked about again.
     kept: bool,
 }
 
@@ -316,21 +318,24 @@ pub enum Leaving {
     Ask,
     /// The end is out: Mkrew closes once the meeting is saved.
     Wait,
+    /// The end got no answer for longer than the daemon takes: the user may leave anyway.
+    Stuck,
 }
 
 impl LiveState {
-    /// `ending`: `meeting.stop` is out.
-    pub fn leaving(&self, ending: bool) -> Leaving {
-        match self.live {
-            None => Leaving::Go,
-            Some(_) if ending => Leaving::Wait,
-            Some(_) if self.kept => Leaving::Go,
-            Some(_) => Leaving::Ask,
+    /// `ending`: how long a `meeting.stop` has been out.
+    pub fn leaving(&self, ending: Option<Duration>) -> Leaving {
+        match (&self.live, ending) {
+            (None, _) => Leaving::Go,
+            _ if self.kept => Leaving::Go,
+            (_, Some(out)) if out >= crate::theme::MEETING_END_WAIT => Leaving::Stuck,
+            (_, Some(_)) => Leaving::Wait,
+            (_, None) => Leaving::Ask,
         }
     }
 
     /// Mkrew leaves and the daemon goes on recording.
-    pub fn keep_recording(&mut self) {
+    pub fn keep_transcribing(&mut self) {
         self.kept = true;
     }
 
@@ -445,6 +450,12 @@ pub enum Fix {
     PickDevice,
 }
 
+/// Whether `error` is the provider refusing the key, and not a failure to reach it.
+// ponytail: the daemon sends words, not a kind; every refusal of a key names it.
+pub fn refuses_key(error: &str) -> bool {
+    (error.to_ascii_lowercase()).contains(&API_KEY_WORDS.to_ascii_lowercase())
+}
+
 /// The line under the live header about one source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -458,7 +469,10 @@ pub fn problem(status: &SourceStatus, named: bool) -> Option<Problem> {
     let who = label(status.source, None);
     let (said, fix) = match status.state {
         SourceState::Connecting | SourceState::Live => return None,
-        SourceState::Reconnecting => ("Lost the speech service. Reconnecting…", Fix::Wait),
+        SourceState::Reconnecting => (
+            "Lost the speech service. Reconnecting… Up to 5 minutes of sound is kept.",
+            Fix::Wait,
+        ),
         SourceState::DeviceLost => (
             match status.source {
                 MeetingSource::Me => "Microphone lost. Looking for it…",
@@ -468,8 +482,7 @@ pub fn problem(status: &SourceStatus, named: bool) -> Option<Problem> {
         ),
         SourceState::Failed => {
             let error = status.error.as_deref().unwrap_or_default();
-            // ponytail: the daemon sends words, not a kind; every refusal of a key names it.
-            let change_key = error.to_ascii_lowercase().contains("api key");
+            let change_key = refuses_key(error);
             let said = format!("{who}: Transcription stopped. {error}");
             return Some(Problem {
                 text: said.trim_end().to_owned(),
@@ -600,6 +613,8 @@ pub enum Work {
 /// The New meeting form.
 pub struct Setup {
     pub title: Input,
+    /// What the form proposed.
+    first_title: String,
     pub choices: Choices,
     pub key: Input,
     /// `meeting.devices`; `None` while it is out.
@@ -610,6 +625,8 @@ pub struct Setup {
     pub key_saved: bool,
     /// The answer of `meeting.test_key`, or why the key was not saved.
     pub tested: Option<Result<(), String>>,
+    /// Why the stored key was refused when it was last tried; Start waits for another one.
+    pub refused: Option<String>,
     pub busy: Option<Work>,
     /// Why the meters do not move.
     pub probe_error: Option<String>,
@@ -622,6 +639,7 @@ pub struct Setup {
 impl Setup {
     pub fn new(title: String, choices: &Choices) -> Self {
         Self {
+            first_title: title.clone(),
             title: Input::from(title),
             choices: choices.clone(),
             key: Input::default(),
@@ -629,6 +647,7 @@ impl Setup {
             key_open: false,
             key_saved: false,
             tested: None,
+            refused: None,
             busy: None,
             probe_error: None,
             error: None,
@@ -647,14 +666,29 @@ impl Setup {
         read && before != owned(self.probed())
     }
 
+    /// No key yet, and the user typed no title of their own: the key is the one thing to type.
+    pub fn only_the_key_is_missing(&self) -> bool {
+        let no_key = matches!(&self.devices, Some(Ok(d)) if d.available && !d.has_key);
+        no_key && self.title.as_str() == self.first_title
+    }
+
     /// The meeting to go back to: the one the form was opened from, while it is `live`.
     pub fn returns_to(&self, live: Option<Ulid>) -> Option<Ulid> {
         self.from_live.filter(|from| live == Some(*from))
     }
 
-    /// Whether "Replace API key" is drawn: beside Start, where no reason has to stand.
+    /// Whether "Replace API key" is drawn: beside Start, where no reason has to stand, or
+    /// where the reason is the key.
     pub fn replace_offered(&self, live: Option<&str>) -> bool {
-        !self.key_open && self.refusal(live).is_none()
+        !self.key_open
+            && (self.refusal(live).is_none() || (live.is_none() && self.refused.is_some()))
+    }
+
+    /// The answer of `meeting.test_key` for the stored key.
+    pub fn key_tested(&mut self, result: Result<(), String>) {
+        self.refused = result.as_ref().err().filter(|e| refuses_key(e)).cloned();
+        self.key_saved = false;
+        self.tested = Some(result);
     }
 
     /// Closes the key block and forgets what was typed in it; `false`, and nothing happens,
@@ -768,6 +802,10 @@ impl Setup {
         }
         if !self.key.as_str().trim().is_empty() {
             return Some("Save or clear the new key first.".into());
+        }
+        if let Some(refused) = &self.refused {
+            let refused = refused.trim_end_matches('.');
+            return Some(format!("{refused}. Replace the key first."));
         }
         [MeetingSource::Client, MeetingSource::Me]
             .into_iter()
@@ -955,7 +993,7 @@ impl Outbox {
         match self.closing(connected) {
             Closing::Wait => {
                 let error = self.held().find_map(|w| w.error.clone());
-                Closing::Ask(error.unwrap_or_else(|| "The daemon has not answered.".into()))
+                Closing::Ask(error.unwrap_or_else(|| "Mkrew could not confirm the save.".into()))
             }
             closing => closing,
         }
@@ -1032,7 +1070,7 @@ pub fn notes_word(
 }
 
 /// Where the times stand in notes: `[m:ss]` or `[h:mm:ss]`, as `Ctrl+;` types them.
-pub fn stamp_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+pub fn stamp_ranges(text: &str) -> Vec<Range<usize>> {
     let is_time = |inside: &str| {
         let mut parts = inside.split(':');
         let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -1200,12 +1238,17 @@ pub enum ListEnter {
     Nothing,
 }
 
+/// Whether Enter on the list opens the New meeting form: no search, and no row picked.
+pub fn opens_form(listed: &Listed, typed: &str, cursor: Option<usize>) -> bool {
+    listed.query.is_empty() && listed.answers(typed) && listed.result.is_ok() && cursor.is_none()
+}
+
 pub fn list_enter(listed: Option<&Listed>, typed: &str, cursor: Option<usize>) -> ListEnter {
     let Some(listed) = listed.filter(|listed| listed.answers(typed) && listed.result.is_ok())
     else {
         return ListEnter::Search;
     };
-    if listed.is_empty_workspace(typed) {
+    if opens_form(listed, typed, cursor) {
         return ListEnter::NewMeeting;
     }
     cursor
@@ -1216,4 +1259,74 @@ pub fn list_enter(listed: Option<&Listed>, typed: &str, cursor: Option<usize>) -
 /// Below this width the notes become a tab beside the transcript.
 pub fn is_narrow(pane_width: f32) -> bool {
     pane_width < crate::theme::MEETING_WIDE_MIN
+}
+
+/// A title for a question: a long one would make a wall of it.
+pub fn short_title(title: &str) -> Cow<'_, str> {
+    match title.char_indices().nth(60) {
+        Some((end, _)) => format!("{}…", title[..end].trim_end()).into(),
+        None => title.into(),
+    }
+}
+
+/// `text` as the daemon's search folds it, and for each of its bytes the byte of `text` it
+/// came from.
+fn folded(text: &str) -> (String, Vec<usize>) {
+    let mut low = String::with_capacity(text.len());
+    let mut from = Vec::with_capacity(text.len() + 1);
+    for (at, c) in text.char_indices() {
+        for l in c.to_lowercase() {
+            low.push(l);
+            from.resize(low.len(), at);
+        }
+    }
+    from.push(text.len());
+    (low, from)
+}
+
+/// Where `needle` (lowercase) stands in `text`, ignoring case.
+pub fn find_ranges(text: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let (low, from) = folded(text);
+    (low.match_indices(needle))
+        .map(|(at, found)| {
+            // The end of the last matched character, also when it folded into several.
+            let last = from[at + found.len() - 1];
+            let end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+            from[at]..end
+        })
+        .collect()
+}
+
+/// The first row whose text or translation holds `needle` (lowercase).
+pub fn first_match(rows: &[Segment], needle: &str) -> Option<usize> {
+    let holds = |text: &str| text.to_lowercase().contains(needle);
+    (rows.iter()).position(|row| {
+        !needle.is_empty()
+            && row.kind == SegmentKind::Speech
+            && (holds(&row.text) || row.translation.as_deref().is_some_and(holds))
+    })
+}
+
+/// `range` of `text` widened to whole words: a quick drag stops inside them.
+pub fn whole_words(text: &str, range: Range<usize>) -> &str {
+    let word = |c: char| c.is_alphanumeric() || c == '-' || c == '\'';
+    let Some(picked) = text.get(range.clone()) else {
+        return "";
+    };
+    let lead = picked.len() - picked.trim_start().len();
+    let picked = picked.trim();
+    if picked.is_empty() {
+        return "";
+    }
+    let (mut start, mut end) = (range.start + lead, range.start + lead + picked.len());
+    if text[start..].starts_with(word) {
+        start = text[..start].trim_end_matches(word).len();
+    }
+    if text[..end].ends_with(word) {
+        end = text.len() - text[end..].trim_start_matches(word).len();
+    }
+    &text[start..end]
 }

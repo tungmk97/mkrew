@@ -15,6 +15,7 @@ use mkrew_ui::meeting_keywords::{Focus, KeywordsDialog};
 use super::meeting::MeetingUi;
 use super::meeting_notes::reveal_caret;
 use crate::*;
+use mkrew_ui::meeting_view::whole_words;
 
 /// The open dialog, in `Shell.keywords`.
 pub(crate) struct Keywords {
@@ -407,6 +408,10 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(connection) = self.connected_or_toast(cx) else {
+            // A quit or an update that waited is off.
+            if then.is_some() {
+                self.way_out_cancelled();
+            }
             return;
         };
         let call = connection.call::<()>(Request::MeetingSet(MeetingSetParams {
@@ -558,8 +563,8 @@ impl Shell {
         let picked = (ui.open.as_ref())
             .and_then(|open| open.selecting.as_ref())
             .filter(|(_, vietnamese, _)| !vietnamese)
-            .and_then(|(.., input)| input.selected_text())
-            .map(str::trim)
+            // A quick drag stops inside words: half a word is no keyword.
+            .and_then(|(.., input)| Some(whole_words(input.as_str(), input.selection()?)))
             .filter(|picked| !picked.is_empty())
             .map(str::to_owned);
         let count = self.keyword_counts.get(&project).copied().unwrap_or(0);

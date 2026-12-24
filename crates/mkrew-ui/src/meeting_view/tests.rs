@@ -348,33 +348,99 @@ fn the_rows_that_held_or_hold_unfinished_words_are_measured_again() {
 fn the_way_out_asks_about_a_live_meeting_once_and_waits_for_its_end() {
     let now = Instant::now();
     let status = |live| MeetingStatus { live };
+    let out = |secs| Some(Duration::from_secs(secs));
     let mut live = LiveState::default();
-    assert_eq!(live.leaving(false), Leaving::Go, "nothing is live");
+    assert_eq!(live.leaving(None), Leaving::Go, "nothing is live");
     live.status(status(Some(live_meeting())), now);
-    assert_eq!(live.leaving(false), Leaving::Ask);
-    assert_eq!(live.leaving(true), Leaving::Wait, "the end is out");
-
-    live.keep_recording();
-    live.status(status(Some(live_meeting())), now);
-    assert_eq!(live.leaving(false), Leaving::Go, "asked once");
+    assert_eq!(live.leaving(None), Leaving::Ask);
+    assert_eq!(live.leaving(out(1)), Leaving::Wait, "the end is out");
     assert_eq!(
-        live.leaving(true),
+        live.leaving(out(12)),
         Leaving::Wait,
-        "End wins over the choice"
+        "the daemon takes 12 s"
     );
+    assert_eq!(live.leaving(out(20)), Leaving::Stuck, "no answer: ask");
+
+    live.keep_transcribing();
+    live.status(status(Some(live_meeting())), now);
+    assert_eq!(live.leaving(None), Leaving::Go, "asked once");
+    assert_eq!(live.leaving(out(20)), Leaving::Go, "closing anyway");
 
     live.stayed();
-    assert_eq!(live.leaving(false), Leaving::Ask, "cancelled: asks again");
+    assert_eq!(live.leaving(None), Leaving::Ask, "cancelled: asks again");
 
-    live.keep_recording();
+    live.keep_transcribing();
     live.status(status(None), now);
-    assert_eq!(live.leaving(false), Leaving::Go);
+    assert_eq!(live.leaving(out(20)), Leaving::Go);
     live.status(status(Some(live_meeting())), now);
     assert_eq!(
-        live.leaving(false),
+        live.leaving(None),
         Leaving::Ask,
         "a new meeting is asked about"
     );
+}
+
+#[test]
+fn a_search_finds_and_marks_its_words_ignoring_case() {
+    let text = "Gửi KẾ HOẠCH cho khách, kế hoạch mới.";
+    let found: Vec<&str> = (find_ranges(text, "kế hoạch").into_iter())
+        .map(|range| &text[range])
+        .collect();
+    assert_eq!(found, ["KẾ HOẠCH", "kế hoạch"]);
+    assert!(find_ranges(text, "").is_empty());
+    assert!(
+        find_ranges(text, "ke hoach").is_empty(),
+        "as the daemon: marks count"
+    );
+    // One character that folds into two keeps the ranges on character borders.
+    assert_eq!(find_ranges("İstanbul", "i"), vec![0..2]);
+    assert_eq!(
+        &"İstanbul"[find_ranges("İstanbul", "stan")[0].clone()],
+        "stan"
+    );
+
+    let row = |seq, text: &str, translation: Option<&str>, kind| Segment {
+        seq,
+        kind,
+        source: MeetingSource::Client,
+        speaker: None,
+        start_ms: 0,
+        end_ms: 0,
+        text: text.into(),
+        translation: translation.map(str::to_owned),
+    };
+    let rows = [
+        row(1, "rollback", None, SegmentKind::Gap),
+        row(
+            2,
+            "Good morning",
+            Some("Chào buổi sáng"),
+            SegmentKind::Speech,
+        ),
+        row(
+            3,
+            "The ROLLBACK plan",
+            Some("Kế hoạch"),
+            SegmentKind::Speech,
+        ),
+    ];
+    assert_eq!(first_match(&rows, "rollback"), Some(2), "text, not a mark");
+    assert_eq!(first_match(&rows, "buổi sáng"), Some(1), "translation");
+    assert_eq!(first_match(&rows, "title only"), None);
+}
+
+#[test]
+fn picked_words_are_whole() {
+    let text = "The deployment finished, go-live is Friday. Kế hoạch";
+    let pick = |from: &str| {
+        let at = text.find(from).unwrap();
+        whole_words(text, at..at + from.len())
+    };
+    assert_eq!(pick("eployment fini"), "deployment finished");
+    assert_eq!(pick("live"), "go-live");
+    assert_eq!(pick(" finished, "), "finished,", "no next word is taken");
+    assert_eq!(pick("oạc"), "hoạch");
+    assert_eq!(pick(" "), "");
 }
 
 #[test]
@@ -558,7 +624,11 @@ fn enter_opens_only_the_highlighted_row_of_the_list_that_answers_the_typed_query
         list_enter(Some(&all), "", Some(1)),
         ListEnter::Open(Ulid(2))
     );
-    assert_eq!(list_enter(Some(&all), "", None), ListEnter::Nothing);
+    assert_eq!(
+        list_enter(Some(&all), "", None),
+        ListEnter::NewMeeting,
+        "no search, no row picked"
+    );
     // Typed, not answered yet: the rows are of another query.
     assert_eq!(list_enter(Some(&all), "kick", Some(0)), ListEnter::Search);
     assert_eq!(list_enter(None, "", None), ListEnter::Search);
@@ -800,6 +870,28 @@ fn replace_is_offered_only_where_it_is_drawn() {
 }
 
 #[test]
+fn a_refused_key_stops_start_until_it_is_replaced() {
+    let mut setup = Setup::new("Weekly".into(), &Default::default());
+    setup.answered(devices(true, &[]));
+    setup.key_tested(Err("Soniox did not answer.".into()));
+    assert_eq!(
+        setup.refusal(None),
+        None,
+        "a network error says nothing of the key"
+    );
+    setup.key_tested(Err("Incorrect API key provided.".into()));
+    assert_eq!(
+        setup.refusal(None).as_deref(),
+        Some("Incorrect API key provided. Replace the key first.")
+    );
+    assert!(setup.replace_offered(None), "the way to replace it stays");
+    setup.close_key_block();
+    assert!(setup.refusal(None).is_some(), "the stored key is the same");
+    setup.key_tested(Ok(()));
+    assert_eq!(setup.refusal(None), None);
+}
+
+#[test]
 fn only_a_read_list_asks_for_another_probe() {
     let choices = Choices {
         output: "Headset".into(),
@@ -920,7 +1012,8 @@ fn a_problem_says_what_happened_and_what_can_be_done() {
     assert_eq!(
         said(client, SourceState::Reconnecting, None, false),
         Some((
-            "Client: Lost the speech service. Reconnecting…".into(),
+            "Client: Lost the speech service. Reconnecting… Up to 5 minutes of sound is kept."
+                .into(),
             Fix::Wait
         ))
     );
@@ -994,11 +1087,11 @@ fn what_both_sources_say_is_said_once() {
     };
     assert_eq!(
         texts(SourceState::Reconnecting, SourceState::Reconnecting),
-        ["Lost the speech service. Reconnecting…"]
+        ["Lost the speech service. Reconnecting… Up to 5 minutes of sound is kept."]
     );
     assert_eq!(
         texts(SourceState::Live, SourceState::Reconnecting),
-        ["Me: Lost the speech service. Reconnecting…"]
+        ["Me: Lost the speech service. Reconnecting… Up to 5 minutes of sound is kept."]
     );
     assert_eq!(
         texts(SourceState::DeviceLost, SourceState::Failed),
@@ -1119,7 +1212,7 @@ fn no_answer_counts_as_not_saved() {
     let Closing::Ask(reason) = outbox.waited(true) else {
         panic!("a silent daemon");
     };
-    assert!(reason.contains("not answered"), "{reason}");
+    assert!(reason.contains("could not confirm"), "{reason}");
     let Closing::Ask(reason) = outbox.closing(false) else {
         panic!("no daemon: nothing to wait for");
     };

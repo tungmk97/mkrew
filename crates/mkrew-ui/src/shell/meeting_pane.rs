@@ -375,6 +375,10 @@ impl Shell {
         }));
         let search = search_box(field, None, focused, theme).flex_1().min_w_0();
         let compact = width < theme::MEETING_COMPACT_WIDTH;
+        // While Enter does it, the button says so.
+        let enter = (ui.list.as_ref())
+            .is_some_and(|list| meeting_view::opens_form(list, ui.search.as_str(), ui.cursor))
+            .then(|| "↵".to_owned());
         let page = page.child(
             column.header(
                 LIST_HEADER,
@@ -384,7 +388,11 @@ impl Shell {
                     .child(if compact {
                         icon_button("meeting-new", Icon::Plus, theme)
                             .focus_stop(theme)
-                            .tooltip(tooltip(theme, "New meeting", ""))
+                            .tooltip(tooltip(
+                                theme,
+                                "New meeting",
+                                if enter.is_some() { "↵" } else { "" },
+                            ))
                             .on_press(
                                 true,
                                 cx.listener(move |shell, _, window, cx| {
@@ -393,7 +401,7 @@ impl Shell {
                             )
                             .into_any_element()
                     } else {
-                        new_meeting(None, cx).into_any_element()
+                        new_meeting(enter, cx).into_any_element()
                     }),
             ),
         );
@@ -547,7 +555,7 @@ impl Shell {
                     if let Some(ui) = shell.meetings.get_mut(&pane) {
                         ui.cursor = Some(ix);
                     }
-                    shell.open_meeting(pane, id, window, cx);
+                    shell.open_listed_meeting(pane, id, window, cx);
                 }),
             )
     }
@@ -604,21 +612,61 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let column = Column::new(theme::DIALOG_WIDTH, width);
+        let live_meeting = self.live.live().map(|live| live.meeting.id);
+        // Opened from a live meeting whose key was refused: that key is all there is to do.
+        let back = (ui.setup.as_ref()).and_then(|setup| setup.returns_to(live_meeting));
         let page = div().flex_1().min_h_0().flex().flex_col().child(
             column.header(
-                LIST_HEADER,
+                // As a meeting's: the arrow and the title stay when it starts.
+                MEETING_HEADER,
                 div().child(self.meeting_back_button(id, theme, cx)).child(
                     div()
                         .text_size(font_size::CARD_TITLE)
                         .font_weight(FontWeight(weight::SEMIBOLD))
                         .text_color(rgb(theme.text))
-                        .child("New meeting"),
+                        .child(if back.is_some() {
+                            "Change API key"
+                        } else {
+                            "New meeting"
+                        }),
                 ),
             ),
         );
         let Some(setup) = &ui.setup else {
             return page;
         };
+        if let Some(meeting) = back {
+            let reason = setup.refusal(self.live.live().map(|live| live.meeting.title.as_str()));
+            let to_meeting = secondary_button("meeting-open-live", "Back to the meeting", theme)
+                .focusable_bordered(theme)
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.open_meeting(id, meeting, window, cx);
+                    }),
+                );
+            return page.child(
+                column.wrap(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(space::L))
+                        .py(px(space::L))
+                        .child(
+                            self.meeting_key_block(id, ui, setup, theme, window, cx)
+                                .w_full(),
+                        )
+                        .children(reason.map(|reason| {
+                            div()
+                                .text_size(font_size::META)
+                                .text_color(rgb(theme.text_muted))
+                                .child(reason)
+                        }))
+                        .child(to_meeting),
+                ),
+            );
+        }
         // The pane itself having the keyboard stands for the title: a new pane gets it there.
         let on_root = ui.focus.is_focused(window);
         let title_focused = on_root || ui.title_focus.is_focused(window);
@@ -732,7 +780,7 @@ impl Shell {
             .child(device(
                 MeetingSource::Client,
                 "Client sound",
-                "All its sound goes to the Soniox speech service, also music.",
+                "Everything this device plays goes to Soniox, music too.",
                 cx,
             ))
             .child(device(
@@ -1043,6 +1091,14 @@ impl Shell {
         } else {
             off("meeting-key-test", test_label)
         };
+        let get_key = quiet_button("meeting-key-get", "Get a key", theme)
+            .text_size(font_size::META)
+            .focus_stop(theme)
+            .tooltip(tooltip(theme, "Open console.soniox.com", ""))
+            .on_press(
+                true,
+                cx.listener(|_, _, _, cx| cx.open_url("https://console.soniox.com")),
+            );
         let good = |words: &'static str| {
             div()
                 .flex()
@@ -1072,7 +1128,15 @@ impl Shell {
             .bg(rgb(theme.surface_raised))
             .border(px(theme::BORDER_WIDTH))
             .border_color(rgb(theme.divider))
-            .child(caption("Soniox API key", theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S))
+                    .child(caption("Soniox API key", theme))
+                    .child(get_key),
+            )
             .child(hint(
                 "Soniox turns the sound into text. The key stays in this computer's Windows Credential Manager.",
                 theme,
@@ -1086,7 +1150,7 @@ impl Shell {
                     .gap(px(space::S))
                     .child(save)
                     .child(test)
-                    .children(has_key.then(|| {
+                    .children((has_key && setup.from_live.is_none()).then(|| {
                         // The block stays for the answer of a save or a test.
                         if !idle {
                             return off("meeting-key-cancel", "Cancel");
@@ -1496,9 +1560,6 @@ impl Shell {
     ) -> gpui::Div {
         let ready = open.notes.is_ready() && !open.gone;
         let live = open.meeting.state == MeetingState::Live;
-        // A narrow live header has a second row: this one says when there, so that the
-        // column names stay when the meeting ends.
-        let two_rows = LiveHeader::for_width(width).two_rows;
         // A meeting that came from the list says when at once.
         let meta = (open.meeting.started_at != 0)
             .then(|| meeting_view::summary_line(&open.meeting, status::now_ms(), &chrono::Local));
@@ -1510,11 +1571,6 @@ impl Shell {
                 .children(live.then(|| status_dot(theme.status_exited, false)))
                 .child(meta_line(theme, meta.into()))
         });
-        let (under_title, second) = if two_rows {
-            (None, Some(second_row().children(when)))
-        } else {
-            (when, None)
-        };
         let title = if let Some(input) = &open.title {
             self.meeting_title_field(id, ui, input, theme, window, cx)
                 .into_any_element()
@@ -1528,7 +1584,7 @@ impl Shell {
                 .flex_col()
                 .items_start()
                 .child(title)
-                .children(under_title)
+                .children(when)
                 .into_any_element()
         };
         let delete = (ready && !live).then(|| {
@@ -1550,18 +1606,11 @@ impl Shell {
             div()
                 .py(px(space::XS))
                 .child(self.meeting_back_button(id, theme, cx))
-                // The room of the live dot: the title keeps its left edge.
-                .child(status_dot(theme.status_exited, false).invisible())
                 .child(title)
                 .child(self.keywords_button(id, ui, compact, theme, cx))
                 .children(delete),
         );
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .child(top)
-            .children(second.map(|row| column.wrap(row)))
+        div().flex().flex_col().flex_none().child(top)
     }
 
     /// The title while it is edited.
@@ -1679,6 +1728,8 @@ impl Shell {
         };
         let time =
             meeting_view::clock_label(meeting_view::length_ms(&live.meeting, status::now_ms()));
+        // Without the daemon nothing here can be done, and the time is a guess.
+        let online = self.connection.is_some();
         // Quiet: the transcript is what is read.
         let meter = |source: MeetingSource| {
             let (level, word) = self.live.meter(source);
@@ -1725,19 +1776,19 @@ impl Shell {
             .items_center()
             .gap(px(space::S))
             // Without room for the word, the tooltip says it.
-            .children((!compact).then(|| {
+            .children((width >= theme::MEETING_SWITCH_WORD_MIN).then(|| {
                 div()
                     .text_size(font_size::META)
                     .text_color(rgb(theme.text_muted))
                     .child("Translate")
             }))
             .child(
-                toggle("meeting-live-translate", translate, true, theme)
-                    .tab_index(0)
+                toggle("meeting-live-translate", translate, online, theme)
+                    .when(online, |el| el.tab_index(0))
                     .focus_visible(move |style| style.border_color(ring))
                     .tooltip(tooltip(theme, "Translate to Vietnamese", ""))
                     .on_press(
-                        true,
+                        online,
                         cx.listener(move |shell, _, _, cx| {
                             let params = MeetingSetParams {
                                 translate: Some(!translate),
@@ -1748,8 +1799,10 @@ impl Shell {
                     ),
             );
         // One width for both words: nothing slides when it ends.
-        let end = if self.meeting_ending {
-            disabled_button("meeting-end", "Ending…", theme, false)
+        let ending = self.meeting_end_out();
+        let end = if ending || !online {
+            let word = if ending { "Ending…" } else { "End" };
+            disabled_button("meeting-end", word, theme, false)
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(gpui::rgba(theme.layer[1]))
                 .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
@@ -1785,7 +1838,11 @@ impl Shell {
                     .flex_none()
                     .font_features(tabular_digits())
                     .text_size(font_size::BODY)
-                    .text_color(rgb(theme.text_muted))
+                    .text_color(rgb(if online {
+                        theme.text_muted
+                    } else {
+                        theme.text_disabled
+                    }))
                     .child(time),
             )
             .child(div().flex_1());
@@ -2160,6 +2217,15 @@ impl Shell {
             .filter(|(s, v, _)| (*s, *v) == (seq, vietnamese))
             .and_then(|(.., input)| input.selection())
             .filter(|range| text.get(range.clone()).is_some());
+        let found = open.find.as_deref().map_or_else(Vec::new, |find| {
+            let mark = HighlightStyle {
+                background_color: Some(rgb(theme.terminal_match_bg).into()),
+                ..HighlightStyle::default()
+            };
+            (meeting_view::find_ranges(text, find).into_iter())
+                .map(|range| (range, mark))
+                .collect()
+        });
         let mut highlights = Vec::with_capacity(2);
         if let Some(range) = selected {
             let lit = HighlightStyle {
@@ -2178,7 +2244,8 @@ impl Shell {
             };
             highlights.push((text.len()..shown.len(), muted));
         }
-        let shown = StyledText::new(shown).with_highlights(highlights);
+        let shown =
+            StyledText::new(shown).with_highlights(gpui::combine_highlights(found, highlights));
         let layout = shown.layout().clone();
         let id = ElementId::from(("meeting-text", u64::from(seq) << 1 | u64::from(vietnamese)));
         let cell = div().id(id).cursor(CursorStyle::IBeam).child(shown);
@@ -2348,7 +2415,9 @@ impl Shell {
             "enter" => {
                 let typed = ui.search.as_str();
                 match meeting_view::list_enter(ui.list.as_ref(), typed, ui.cursor) {
-                    ListEnter::Open(meeting) => self.open_meeting(id, meeting, window, cx),
+                    ListEnter::Open(meeting) => {
+                        self.open_listed_meeting(id, meeting, window, cx);
+                    }
                     ListEnter::Search => self.load_meeting_list(id, window, cx),
                     ListEnter::NewMeeting => self.show_meeting_setup(id, window, cx),
                     ListEnter::Nothing => {}
@@ -2455,8 +2524,11 @@ impl Shell {
                 // A plain click leaves an empty selection behind: that is no step to go back.
                 let selected = (open.selecting.take())
                     .is_some_and(|(.., input)| input.selected_text().is_some());
-                if !selected {
+                // The marks of a search are one step too.
+                if !selected && open.find.take().is_none() {
                     self.show_meeting_list(id, window, cx);
+                } else {
+                    self.notify_meeting_panes(cx);
                 }
             }
             "c" if keystroke.modifiers.secondary() => {

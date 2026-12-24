@@ -100,6 +100,9 @@ pub const MEETING_NOTES_MAX_WIDTH: f32 = 440.0;
 /// A close waits this long for the daemon to take the notes, then asks; it looks this often.
 pub const MEETING_CLOSE_WAIT: Duration = Duration::from_secs(2);
 pub const MEETING_CLOSE_TICK: Duration = Duration::from_millis(20);
+/// A `meeting.stop` without an answer this long is stuck: the daemon itself waits 12 s for the
+/// last words.
+pub const MEETING_END_WAIT: Duration = Duration::from_secs(14);
 /// Meeting notes are saved this long after typing stops.
 pub const MEETING_NOTES_DELAY: Duration = Duration::from_millis(500);
 /// Widest a transcript of two columns is drawn; wider panes center it. One column reads at
@@ -111,9 +114,11 @@ pub const MEETING_ONE_ROW_MIN: f32 = 860.0;
 /// The Keywords dialog: two columns of terms. Its height stays while rows come and go.
 pub const KEYWORDS_DIALOG_WIDTH: f32 = 640.0;
 pub const KEYWORDS_DIALOG_HEIGHT: f32 = 600.0;
-/// Below this pane width the headers' Keywords buttons are icons and the translate switch
-/// stands without its word: the words would push the header out of the pane.
+/// Below this pane width the headers' Keywords buttons are icons: the words would push the
+/// header out of the pane.
 pub const MEETING_COMPACT_WIDTH: f32 = 480.0;
+/// The live translate switch keeps its word down to this width: it has a row to itself.
+pub const MEETING_SWITCH_WORD_MIN: f32 = 400.0;
 /// Rows laid out beyond the live transcript's view: more than any view is high.
 pub const MEETING_LIST_OVERDRAW: f32 = 2_400.0;
 /// The device menus of the New meeting form: device names are long.
