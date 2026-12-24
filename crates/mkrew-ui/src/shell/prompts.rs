@@ -148,7 +148,10 @@ impl Shell {
                         // A prompt whose file cannot be read leaves the list at once.
                         shell.sync_prompts();
                     }
-                    None => window.focus(&shell.dialog_focus, cx),
+                    None => {
+                        shell.meeting_outbox.stayed();
+                        window.focus(&shell.dialog_focus, cx);
+                    }
                 }
                 cx.notify();
             });

@@ -743,7 +743,7 @@ impl Shell {
                         }
                         rest(shell, window, cx);
                     }
-                    None => {}
+                    None => shell.meeting_outbox.stayed(),
                 }
             });
         })

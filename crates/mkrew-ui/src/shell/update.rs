@@ -145,6 +145,7 @@ impl Shell {
                 return;
             }
             if choice != Some(0) {
+                let _ = this.update(cx, |shell, _| shell.meeting_outbox.stayed());
                 return;
             }
             let _ = this.update(cx, |shell, cx| {
@@ -219,6 +220,7 @@ impl Shell {
 
     fn update_failed(&mut self, error: &anyhow::Error, cx: &mut Context<'_, Self>) {
         self.end_update(cx);
+        self.meeting_outbox.stayed();
         self.start_machines();
         self.toast_error(format!("Update failed: {error:#}"), cx);
     }

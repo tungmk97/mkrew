@@ -1091,18 +1091,47 @@ fn no_answer_counts_as_not_saved() {
     assert!(reason.contains("not connected"), "{reason}");
 }
 
-#[test]
-fn close_without_saving_lasts_only_for_that_close() {
+/// The notes cannot be saved and the user chose to close anyway.
+fn let_go() -> (Ulid, Outbox) {
     let meeting = Ulid::from_parts(1, 1);
     let mut outbox = Outbox::default();
     outbox.put(meeting, "ab".into());
     outbox.let_go();
+    (meeting, outbox)
+}
+
+/// The update asks again when the download is there and when the installer has started (and
+/// stopped the daemon): a question then would leave Mkrew open under a silent installer.
+#[test]
+fn an_update_is_not_asked_twice() {
+    let (meeting, mut outbox) = let_go();
+    for connected in [true, true, false] {
+        assert_eq!(outbox.closing(connected), Closing::Go);
+    }
+    // A new connection sends it again; a failure does not take the choice back.
+    let serial = outbox.send(meeting).unwrap().0;
+    outbox.answered(meeting, serial, Err("gone".into()));
+    assert_eq!(outbox.closing(true), Closing::Go);
+    assert!(outbox.settled());
+    // The update failed or was cancelled.
+    outbox.stayed();
+    assert!(matches!(outbox.closing(false), Closing::Ask(_)));
+}
+
+#[test]
+fn a_quit_goes_on_after_close_anyway_and_new_text_is_asked_about() {
+    let (meeting, mut outbox) = let_go();
     assert_eq!(outbox.closing(false), Closing::Go);
-    outbox.hold();
-    assert!(
-        matches!(outbox.closing(false), Closing::Ask(_)),
-        "not closed after all"
-    );
+    outbox.put(meeting, "abc".into());
+    assert!(matches!(outbox.closing(false), Closing::Ask(_)));
+}
+
+#[test]
+fn a_cancelled_question_on_the_way_out_takes_the_choice_back() {
+    let (meeting, mut outbox) = let_go();
+    // "Save changes to main.rs?" answered with Cancel.
+    outbox.stayed();
+    assert!(matches!(outbox.closing(false), Closing::Ask(_)));
     assert_eq!(outbox.unsaved_text(), "ab");
     outbox.forget(meeting);
     assert!(outbox.meetings().is_empty(), "a deleted meeting");

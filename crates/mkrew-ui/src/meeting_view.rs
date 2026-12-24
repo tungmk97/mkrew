@@ -960,15 +960,17 @@ impl Outbox {
         self.waiting.keys().copied().collect()
     }
 
-    /// The user chose to close without them; [`Self::hold`] takes that back.
+    /// The user chose to close without them. That holds, however often the way out asks
+    /// again, until Mkrew has quit or [`Self::stayed`] takes it back.
     pub fn let_go(&mut self) {
         for waiting in self.waiting.values_mut() {
             waiting.let_go = true;
         }
     }
 
-    /// Mkrew is still open: the next close asks again.
-    pub fn hold(&mut self) {
+    /// Mkrew stays after all (an update failed or was cancelled, or a question on the way out
+    /// was cancelled): the next close asks again.
+    pub fn stayed(&mut self) {
         for waiting in self.waiting.values_mut() {
             waiting.let_go = false;
         }

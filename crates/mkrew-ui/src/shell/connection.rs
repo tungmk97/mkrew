@@ -890,8 +890,17 @@ impl Shell {
     /// replace it (or, with nothing shown, at once).
     fn reset_connection_state(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Asked before the tabs go: without them no pane has the focus.
-        self.held_notes
-            .set((self.focused_meeting(window)).filter(|_| self.typing_meeting_notes(window)));
+        // ponytail: this window only; a detached or second window loses the keys of the gap.
+        let typing = self.typing_meeting_notes(window);
+        let focused = self.focused_meeting(window);
+        self.held_notes.set(focused.filter(|_| typing));
+        // Notes that were left for another field do not get the keyboard back with the pane.
+        if !typing
+            && let Some(ui) = focused.and_then(|id| self.meetings.get_mut(&id))
+            && ui.field == mkrew_ui::meeting_view::Focus::Notes
+        {
+            ui.field = mkrew_ui::meeting_view::Focus::None;
+        }
         self.drop_floating_if(|_| true, window, cx);
         self.tabs.clear();
         self.loading_tabs.clear();

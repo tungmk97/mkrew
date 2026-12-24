@@ -3,7 +3,7 @@
 //! pane: closing a pane, or showing another meeting in it, loses nothing.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::Instant;
 
 use gpui::{ClipboardItem, KeyDownEvent, MouseButton, PromptLevel, TextLayout, relative};
 use mkrew_protocol::{ErrorCode, MeetingInfoParams};
@@ -15,7 +15,7 @@ use mkrew_ui::task_dialog::DialogKey;
 use super::meeting::{MeetingUi, OpenMeeting};
 use crate::*;
 
-const CLOSE_ANSWERS: [&str; 3] = ["Copy notes and close", "Close without saving", "Cancel"];
+const CLOSE_ANSWERS: [&str; 3] = ["Copy and close", "Close anyway", "Cancel"];
 
 fn update_notes(meeting: Ulid, notes: &str) -> Request {
     Request::MeetingUpdateInfo(MeetingInfoParams {
@@ -35,11 +35,13 @@ impl Shell {
             .is_some_and(|open| open.notes.is_ready() && !open.gone)
     }
 
-    /// Whether the keyboard of `window` is in the notes of its focused pane.
+    /// Whether the keyboard of `window` is in the notes of its focused pane: not in another
+    /// field, and not gone to the window.
     pub(crate) fn typing_meeting_notes(&self, window: &Window) -> bool {
         self.focused_meeting(window).is_some_and(|id| {
             self.meeting_notes_typable(id)
-                && (self.meetings.get(&id)).is_some_and(|ui| ui.field == Focus::Notes)
+                && (self.meetings.get(&id))
+                    .is_some_and(|ui| ui.field == Focus::Notes && ui.focus.is_focused(window))
         })
     }
 
@@ -199,8 +201,9 @@ impl Shell {
                     self.send_meeting_notes(meeting, cx);
                 }
                 cx.spawn_in(window, async move |this, cx| {
-                    let mut waited = Duration::ZERO;
-                    while waited < theme::MEETING_CLOSE_WAIT
+                    // By the clock: a timer may sleep much longer than its tick.
+                    let since = Instant::now();
+                    while since.elapsed() < theme::MEETING_CLOSE_WAIT
                         && this
                             .update(cx, |shell, _| shell.meeting_outbox.settled())
                             .ok()
@@ -209,7 +212,6 @@ impl Shell {
                         cx.background_executor()
                             .timer(theme::MEETING_CLOSE_TICK)
                             .await;
-                        waited += theme::MEETING_CLOSE_TICK;
                     }
                     let _ = Shell::answer(&this, cx, |shell, window, cx| {
                         shell.notes_closing = false;
@@ -226,6 +228,18 @@ impl Shell {
             }
         }
         true
+    }
+
+    /// After a cancelled close: the click on ✕ took the keyboard from the pane whose notes
+    /// were typed in, connected or not.
+    fn back_to_notes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let notes = (self.focused_meeting(window))
+            .and_then(|id| self.meetings.get(&id))
+            .filter(|ui| ui.field == Focus::Notes);
+        match notes {
+            Some(ui) => window.focus(&ui.focus, cx),
+            None => self.focus_pane(window, cx),
+        }
     }
 
     fn ask_close_without_notes(
@@ -255,8 +269,8 @@ impl Shell {
             };
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 let Some(copy) = copy else {
-                    // The click on ✕ took the keyboard from the pane: back to the notes.
-                    shell.focus_pane(window, cx);
+                    shell.meeting_outbox.stayed();
+                    shell.back_to_notes(window, cx);
                     return;
                 };
                 if copy {
@@ -265,8 +279,6 @@ impl Shell {
                 }
                 shell.meeting_outbox.let_go();
                 then(shell, window, cx);
-                // Still here (another question came up): the next close asks again.
-                shell.meeting_outbox.hold();
             });
         })
         .detach();
@@ -652,9 +664,6 @@ impl Shell {
             let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
             if let Some(open) = open {
                 open.notes.click(caret.at, caret.extend, caret.clicks);
-                if !caret.extend {
-                    shell.ime_marked.forget();
-                }
             }
         });
         // The rest of the sheet: a click there goes to the end of the text.
@@ -673,7 +682,6 @@ impl Shell {
                         open.notes.click(end, false, 1);
                         open.notes_reveal.set(true);
                     }
-                    shell.ime_marked.forget();
                     shell.focus_meeting_notes(id, window, cx);
                 }),
             );

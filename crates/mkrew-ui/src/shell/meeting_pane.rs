@@ -290,6 +290,9 @@ impl Shell {
             .bg(rgb(theme.surface))
             .track_focus(&ui.focus)
             .on_key_down(cx.listener(Self::meeting_key_down))
+            // A press moves the caret or leaves the field (Shift+click too): what was being
+            // composed is done. A drag is no press.
+            .capture_any_mouse_down(cx.listener(|shell, _, _, _| shell.ime_marked.forget()))
             .child(body)
             .into_any_element()
     }
@@ -344,9 +347,6 @@ impl Shell {
             move |shell, caret| {
                 if let Some(ui) = shell.meetings.get_mut(&id) {
                     ui.search.click(caret.at, caret.extend, caret.clicks);
-                    if !caret.extend {
-                        shell.ime_marked.forget();
-                    }
                 }
             },
         )
@@ -614,9 +614,6 @@ impl Shell {
             move |shell, caret| {
                 if let Some(setup) = shell.meeting_setup_mut(id) {
                     setup.title.click(caret.at, caret.extend, caret.clicks);
-                }
-                if !caret.extend {
-                    shell.ime_marked.forget();
                 }
             },
         )
@@ -958,9 +955,6 @@ impl Shell {
                 if let Some(setup) = shell.meeting_setup_mut(id) {
                     let at = unmask_at(setup.key.as_str(), caret.at);
                     setup.key.click(at, caret.extend, caret.clicks);
-                }
-                if !caret.extend {
-                    shell.ime_marked.forget();
                 }
             },
         )
@@ -1566,9 +1560,6 @@ impl Shell {
                 let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
                 if let Some(input) = open.and_then(|open| open.title.as_mut()) {
                     input.click(caret.at, caret.extend, caret.clicks);
-                }
-                if !caret.extend {
-                    shell.ime_marked.forget();
                 }
             },
         )
@@ -2409,15 +2400,16 @@ impl Shell {
             let page = sheet.bounds().size.height;
             let end = sheet.max_offset().y;
             let by = match keystroke.key.as_str() {
-                "up" => line,
-                "down" => -line,
-                "pageup" => page,
-                "pagedown" => -page,
-                "home" => end,
-                "end" => -end,
-                _ => px(0.),
+                "up" => Some(line),
+                "down" => Some(-line),
+                "pageup" => Some(page),
+                "pagedown" => Some(-page),
+                "home" => Some(end),
+                "end" => Some(-end),
+                _ => None,
             };
-            if by != px(0.) {
+            // Used also when the notes fit and there is nothing to scroll.
+            if let Some(by) = by {
                 let offset = sheet.offset();
                 let y = (offset.y + by).clamp(-end, px(0.));
                 sheet.set_offset(point(offset.x, y));
