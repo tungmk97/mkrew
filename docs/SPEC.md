@@ -351,7 +351,7 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff, web pages or databases (ADR 0108, 0111, 0123): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required).
+Leaves are sessions, files, the diff, web pages, databases or meetings (ADR 0108, 0111, 0123, 0132): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
 A key (a session, a file's path with its `task`, the diff, a web page's `id`) appears at most once in a tab, and a file or the diff at most once per workspace; the same path in the project folder and in a worktree are two files.
 The daemon reads only the leaves with a `session` key (`cut`, `layout_sessions`) and keeps the others as they are; a leaf the UI cannot parse is dropped with a warning and the rest of the tab loads.
 
@@ -1016,12 +1016,13 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a chip shrinks to `TAB_MIN_WIDTH` before the area scrolls, `TAB_TITLE_MAX_WIDTH` is its maximum; the `+` row stays visible after the scrolled tabs.
     Only the drag space moves the window, so a click on a tab never does.
     A tab shows a status icon, pane icons (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
+  - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
-    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [▾]`.
+    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O).
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
-    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N) and `▾`.
+    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
     A click on an agent, shell or note item opens a new tab right after the active one; a drag starts the same thing as a leaf at the drop edge of a pane (see Drops below) or a new tab on the tab area.
-    `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Empty tab; each row opens a new tab; it is not draggable.
+    `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Meeting, Empty tab; each row opens a new tab; it is not draggable.
     Keyboard: Tab reaches `+`, ← / → move between the items, Enter picks, Esc collapses.
     While a session starts the row shows the starting spinner (loading dots) instead.
     Every item is a `Look::Icon` button with a focus ring.
@@ -1823,6 +1824,10 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Browser pane | Focus the address field (selects all; Esc gives the keyboard back to the page) | Ctrl+L |
 | Browser pane | Back, Forward, Reload, Open in system browser | command palette only |
 | Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
+| Meeting | Open / Start or end / Keywords (§20O) | command palette only ("Meeting: …") |
+| Meeting pane | Insert the meeting time in the notes | Ctrl+; |
+| Meeting pane, list | Move / open (Enter with no row: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
+| Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
 | Terminal | Copy / paste | Ctrl+Shift+C (or Ctrl+C while text is selected) / Ctrl+V or Ctrl+Shift+V |
 | Terminal / Editor / Docs | Find in scrollback / in the opened file / filter the Docs list | Ctrl+Shift+F |
 | Terminal | Page up / down | Shift+PgUp / Shift+PgDn |
@@ -1879,6 +1884,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Split right / split down / split with agent / split with shell | ⌘D / ⇧⌘D / ⌥⌘A / ⌥⌘S |
 | New browser pane / focus address (browser pane) | ⌥⌘B / ⌘L |
 | Database pane: write changes / execute / execute current statement / filter | ⌘S / ⌘↩ / ⌥⌘↩ / ⌘F |
+| Meeting pane: insert the time (meetings are Windows only, §20O) | ⌘; |
 | Layouts 1-5 / equalize panes | ⌥⌘1-5 / ⌥⌘0 |
 | Focus pane ← → ↑ ↓ / resize pane | ⌥⌘ arrows / ⌥⇧⌘ arrows |
 | Zoom pane / close pane / rename pane | ⇧⌘M / ⇧⌘X / ⌥⌘R |
@@ -2097,6 +2103,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - Docs preview (ADR 0021, 0117, 0119): body 15 px, line height 1.65, headings 32/22/17/15/15/15 px with no rule (h2 `space::XXL` above, h3 `space::XL`, h4 `space::L`), code 13 px at 1.6, block gap 16, a centered column of at most 720 px (ADR 0083); paragraph and list text `text_muted` in dark themes and `text` in light, bold `text`, headings and bullets `accent`. A drawn Mermaid diagram shows "Expand" at
   its bottom-right on hover: a dialog of 90% of the window shows it as wide as fits, up to 2x
   its natural size (a tall one scrolls); Esc or Close closes it.
+- Meeting pane (ADR 0132): the tokens above. The notes are a third column from `MEETING_WIDE_MIN` (900) pane width, `MEETING_NOTES_MIN_WIDTH` to `MEETING_NOTES_MAX_WIDTH` (300 to 440) wide, else a `Transcript | Notes` tab; a two-column transcript is at most `MEETING_TRANSCRIPT_WIDTH` (1120) wide and centered; the live header is one row from `MEETING_ONE_ROW_MIN` (860); below `MEETING_COMPACT_WIDTH` (480) Keywords and the list's New meeting are icons and the translate switch has no word. The Keywords dialog is `KEYWORDS_DIALOG_WIDTH` by `KEYWORDS_DIALOG_HEIGHT` (640 by 600), the device menu `MEETING_MENU_WIDTH` (480). Waits: notes are saved `MEETING_NOTES_DELAY` (500 ms) after typing stops, a close waits `MEETING_CLOSE_WAIT` (2 s) for unsaved notes or keywords, a form renews its probe every `MEETING_PROBE_RENEW` (5 s). `MEETING_LIST_OVERDRAW` (2400) rows' height is laid out beyond the view.
 - Database pane (ADR 0123): colors, spacing and radius from the tokens above; a grid row is `DB_ROW_HEIGHT` (26 px), the row-number gutter `DB_GUTTER_WIDTH`, a cell pads `DB_CELL_PAD`, a column is `DB_COLUMN_MIN_CHARS` to `DB_COLUMN_MAX_CHARS` characters wide; the table picker is `DB_PICKER_WIDTH`, "Filter in any column" `DB_SEARCH_WIDTH`, "Go to row" `DB_GOTO_WIDTH`, the pane's password field `DB_PASSWORD_WIDTH`, the dialog's port field `DB_PORT_WIDTH`, the SQL editor at least `DB_EDITOR_MIN_HEIGHT` and the log strip at most `DB_LOG_MAX_HEIGHT` tall; a filter waits `DB_FILTER_DELAY` (200 ms) and the pane state saves after `DB_SAVE_DELAY` (1 s).
   Every grid cell, text and number, is drawn in the mono font at body size; cells are a selection surface with no hover color (mkrew-ui-design rule 11).
   The dark `syntax_keyword` is `0xB69CF8` (SQL keywords, and the Files editor).
@@ -2674,6 +2681,10 @@ api_key_env = "GROQ_API_KEY"  # env var holding the key ("" = no key, local serv
 language = ""               # "" = detected per recording; "vi" | "en" forces one
 prompt = "Mkrew, Claude Code, Codex, commit, branch, merge, refactor, test, bug. Sửa lỗi này rồi chạy test lại nhé."
 max_seconds = 120           # 1–600; a recording stops by itself after this
+[meeting]                   # §20O, ADR 0132: the New meeting form's last choices (the form writes them)
+output_device = ""          # "" = the Windows default
+input_device = ""           # "" = the Windows default
+translate = true
 [features]                  # ADR 0046; optional modules, off by default
 docs = false                # §12 Docs view, "Review in Docs"; applies live
 turns = false               # §20C.1–2 turn snapshots + "Turns…"; read when a session starts
@@ -3402,7 +3413,6 @@ Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
 ### §20O Meetings (outside the milestones, ADR 0132)
 
 A live transcript, translation, notes and keywords for an online call on this computer.
-**UI follows in plan B:** this section describes the daemon, the store and the protocol.
 Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
 
 1. **Sources.**
@@ -3436,5 +3446,33 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
    No audio is written to disk.
 7. **Tests.**
    `MKREW_MEETING_AUDIO=fake` gives a fake audio device, `MKREW_MEETING_URL` a provider on `ws://127.0.0.1:<port>` (no other address is accepted), and `MKREW_SECRETS=memory` keeps secrets out of the keyring.
-8. **Not done.**
-   The UI, summaries and questions about a meeting, names for speakers, a floating window, audio recording, macOS and Linux, echo cancellation.
+8. **Pane.**
+   A Meeting pane is offered on Windows, outside machine windows: the `+` row, its `▾` menu and the palette.
+   It shows one of three pages; the tab's title is the meeting's title, else "Meeting".
+   - **List:** the workspace's meetings, newest first (the live one says "Live"), with a search over title, transcript, translation and notes, Keywords and New meeting.
+     Delete shows on hover and focus of an ended meeting and asks first.
+   - **New meeting:** title ("Meeting 15:34", selected), client sound and microphone with a loudness meter each, the translate switch and Start; the reason stands beside a disabled Start.
+     The API key block shows while there is no key, or after "Replace API key".
+   - **A meeting:** English left and Vietnamese right, one row per segment; the Vietnamese column is hidden while translation is off and no row has a translation.
+     A name and time line shows when the speaker changes, after a mark and at a new minute; "Me" rows are muted; unfinished words are subtle, where the final row will be.
+     Live: a header with the running time, both meters, the translate switch, Keywords and End, and one line for each problem of a source with its action.
+     End asks first.
+     The page follows new text; scrolling up stops that and shows "Back to live".
+     Finished: the date and length, title editing by a click, Delete.
+   Notes are one plain text field per meeting beside the transcript, saved after typing stops, when the pane closes or shows something else, and on End; `Ctrl+;` writes the meeting time (`[12:20] `).
+   Text that the daemon has not confirmed outlives the pane and is sent again after a reconnect.
+   A click or double click in a transcript cell selects text there; while English words are selected, the header's Keywords button is "Add keyword".
+9. **Keywords dialog.**
+   Opens from the pane's headers and the palette: the description and a table of English and Vietnamese terms; pasted lines `term = meaning` add rows; Alt+Delete removes a row.
+   During a live meeting of the workspace, "Save and apply now" (Ctrl+Enter) also gives the meeting the new keywords.
+10. **Leaving Mkrew.**
+    Quit (tray, palette), closing the last window when that ends the app, and an update ask in one order: an unsaved prompt draft, unsaved keywords, unsaved files, notes that did not reach the daemon, and last the live meeting.
+    Cancel at any question stops the whole way out and takes back the earlier choices to leave without notes or to keep recording; files already saved or dropped stay so.
+    Live meeting: "Keep recording" (the default; Mkrew closes, the daemon goes on, and the title bar shows the meeting at the next start), "End meeting" or Cancel.
+    "End meeting" shows "Ending the meeting…" with "Stay open" and closes Mkrew only once `meeting.status` says that nothing is live; a failed end keeps Mkrew open and says why.
+    "Stay open" keeps Mkrew; the meeting still ends.
+    Hiding the window to the tray asks nothing.
+    An update is refused while a meeting is live ("End the meeting before the update"), checked again before the installer starts.
+    A Windows log-off or shutdown cannot ask; it ends the daemon too, so the next start marks the meeting `interrupted`.
+11. **Not done.**
+   Summaries and questions about a meeting, names for speakers, a floating window, audio recording, macOS and Linux, echo cancellation.

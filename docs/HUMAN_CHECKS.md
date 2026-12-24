@@ -23,7 +23,7 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 
 ### To verify - 2026-12-23 Meetings engine (ADR 0132, plan docs/superpowers/plans/2026-12-23-meetings-engine.md)
 
-There is no meeting pane yet: run these when plan B (the UI) is done.
+The pane is built (plan docs/superpowers/plans/2026-12-24-meetings-ui.md).
 The automated tests use a fake audio device and a fake provider; nothing ran against real devices or Soniox.
 
 - [ ] **Teams and Zoom:** a real call with wired headphones, then with Bluetooth headphones; both sources show text and the client's text is translated.
@@ -34,6 +34,24 @@ The automated tests use a fake audio device and a fake provider; nothing ran aga
 - [ ] **Wi-Fi off for 2 minutes:** the status shows the outage and the text comes back; a lost stretch shows as a gap.
 - [ ] **A one-hour call:** no drop in speed, no missing text, and the computer does not sleep.
 - [ ] **Key:** save a real key, test it, and check that it is in Windows Credential Manager (`mkrew` / `soniox`) and in no file under the data folder.
+
+Real use (brief of the pane):
+
+- [ ] **Telex:** type Vietnamese in the notes, the title, the search and the keywords, across fields, with Unikey or the Windows Telex input.
+- [ ] **Quit during a meeting:** Quit from the tray and from the palette, then ✕ with `close_to_tray` off: each asks; try Keep recording, End meeting and Cancel; after Keep recording the next start shows the meeting in the title bar.
+- [ ] **Reading back:** in a live meeting scroll up with Page Up and with the wheel, resize the window, wait 5 minutes: the row on top stays, and "Back to live" returns.
+
+Not seen on a screen (each is covered by code or model tests only, or by nothing):
+
+- [ ] **Way out:** Quit from the tray; ✕ with `close_to_tray` on; the order with unsaved files, keywords and notes before the meeting question; "Cannot end the meeting"; the update button during a meeting and a meeting that starts during a download; a log-off.
+- [ ] **Way out, dialog icon:** "Ending the meeting…" shows an hourglass (changed after its screenshot).
+- [ ] **Pages:** a failed load of the list, a meeting or the devices with "Try again"; "This meeting was deleted."; an interrupted meeting's page; loading states; a meeting over one hour; a long search text; a pane exactly 480 px wide.
+- [ ] **Setup:** a rejected key, a failed probe, a failed start, "Open it", a reconnect with the form open, Esc or Cancel during a save.
+- [ ] **Live:** a lost device and its "Choose another" menu; the translate switch during speech; "Change key"; stacked problem lines; End answered after the meeting ended elsewhere.
+- [ ] **Notes:** "Not saved" and "Notes not saved" with their tooltip; the close question and "Copy and close"; typing while the daemon is away; two panes on one meeting; a text selection and Tab into the notes.
+- [ ] **Keywords:** "The meeting uses the new keywords now."; a save the daemon refuses or never answers; the load failure; quitting with a dirty dialog or during a save; a connection drop with the dialog open; Alt+Delete held; Tab into a long description.
+- [ ] **Keyboard:** the focus ring on the title, the trash button and the device field after its menu closed.
+- [ ] **Windows:** a detached or second window with a meeting pane (the keys typed into notes while it reconnects are lost there); a minimized window.
 
 ### To verify - 2026-12-23 omp /fork pane and /fork tab (branch feat/fork-pane, ADR 0131)
 

@@ -397,3 +397,18 @@ From the build and its reviews:
 - A device that is away for 1 s or longer leaves a gap row, which does not overlap the gap of a failed provider or of a sleep.
 - A stream is replaced for its age only while it is live.
 - The daemon's log filter keeps `tungstenite` and `tokio_tungstenite` at `info`, after the user's `MKREW_LOG`.
+
+### Decisions this plan adds to the spec
+
+The UI plan is `docs/superpowers/plans/2026-12-24-meetings-ui.md`.
+Where these differ from the text above, they are what the code does.
+
+- **Saved leaf:** `{"meeting": "<meeting id or empty>", "id": "<pane id>"}`. The key is always present: with an optional key, every broken Web or Database leaf would read as a Meeting leaf.
+- **Selecting text:** a click or double click in a transcript cell makes that cell selectable, one cell at a time. "Add keyword" takes the place of the Keywords button while English words are selected.
+- **Quit and update:** ending a meeting is asked on Quit and on closing the last window when that ends the app, after every other question, because it cannot be taken back.
+  An update does not ask: it is refused while a meeting is live, because it restarts the recorder.
+  A log-off cannot ask, and on Windows it ends the daemon too.
+- **One title per meeting pane tab:** the meeting's title; the list and the form say "Meeting".
+- **End asks first** ("End the meeting?"), in the header and in "Meeting: Start / end": a meeting cannot be resumed.
+- **Names are grouped:** the speaker and time line shows when the speaker changes, after a mark, and at a new minute (section 9.3 showed one per row).
+- **New meeting title:** "Meeting 15:34", without the date; the list shows the date under it.

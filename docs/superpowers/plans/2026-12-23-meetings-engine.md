@@ -1,5 +1,7 @@
 # Meetings Engine Implementation Plan (part 1, plan A)
 
+> Merged as protocol 69, ADR 0132.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The daemon can run a live meeting: capture the client's sound and the user's microphone, stream both to Soniox, turn the answers into saved English and Vietnamese segments, and serve meetings, notes and project keywords over the socket.

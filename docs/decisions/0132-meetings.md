@@ -1,7 +1,7 @@
 # 0132 - Meetings
 
 - Date: 2026-12-23
-- Status: accepted (SPEC §1, §4, §5, §7, §8, §20O)
+- Status: accepted (SPEC §1, §4, §5, §7, §8, §10, §13, §14, §20.0, §20O)
 - Protocol: 68 to 69. Migration: 0026.
 
 ## Context
@@ -37,6 +37,20 @@ Which speech model:
 - The key and the text of a meeting never reach a log.
   The WebSocket library logs whole messages at `trace`, so the daemon's log filter keeps it at `info`.
 - The provider address can be changed only to `ws://127.0.0.1:<port>`, for tests, so the key cannot go to another host.
+
+The pane (plan `docs/superpowers/plans/2026-12-24-meetings-ui.md`):
+
+- A meeting is a pane leaf, `{"meeting": "<id or empty>", "id": "<pane id>"}`, offered on Windows and not in a machine window.
+  The `meeting` key is always present, so a broken Web or Database leaf is not read as a Meeting leaf.
+- The transcript is two columns with one row per segment; a name line shows only when the speaker changes, after a mark or at a new minute.
+- Meeting events redraw the Meeting panes only, so levels 5 times a second do not repaint terminals (ADR 0118).
+- One transcript cell at a time can hold a selection; "Add keyword" then takes the place of Keywords.
+- Notes that the daemon has not confirmed are held by the shell, not by the pane, and a close asks before it loses them.
+- End asks first: a meeting cannot be resumed.
+- On the way out of Mkrew the live meeting is asked about last, after every question that can still cancel: Keep recording (the default), End meeting or Cancel.
+  Mkrew closes after End meeting only when the daemon says nothing is live.
+- An update waits for the end of the meeting, because it restarts the daemon.
+- A log-off cannot ask.
 
 ## Measured latency
 
