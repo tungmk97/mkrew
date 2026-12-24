@@ -36,8 +36,8 @@ pub struct Transcript {
     load: u32,
     /// Rows that came while a `meeting.get` is out; its answer may be older.
     since_load: Option<Vec<Segment>>,
-    /// An update was missed and no answer has filled the hole yet.
-    missing: bool,
+    /// An update was missed and no answer has filled the hole yet: the value of `load` then.
+    missing: Option<u32>,
 }
 
 impl Transcript {
@@ -67,7 +67,10 @@ impl Transcript {
             return false;
         }
         self.rows = segments;
-        self.missing = false;
+        // A load from before the gap does not fill it.
+        if self.missing != Some(serial) {
+            self.missing = None;
+        }
         for segment in self.since_load.take().unwrap_or_default() {
             self.put(segment);
         }
@@ -83,9 +86,11 @@ impl Transcript {
 
     pub fn apply(&mut self, update: MeetingUpdate) -> Applied {
         let jumped = self.rev.is_some_and(|rev| update.rev != rev + 1);
-        self.missing |= jumped;
-        // Reported once per load: again only when none is out (it failed) or on a new jump.
-        let gap = jumped || (self.missing && self.since_load.is_none());
+        if jumped {
+            self.missing = Some(self.load);
+        }
+        // Quiet only while a load that started after the gap is out.
+        let gap = (self.missing).is_some_and(|at| at == self.load || self.since_load.is_none());
         self.rev = Some(update.rev);
         self.pending = update.pending;
         if let Some(waiting) = &mut self.since_load {
@@ -323,16 +328,27 @@ impl Notes {
         self.saved.is_some()
     }
 
-    /// The stored notes, read again. A change that waits to be saved wins over them.
+    /// The stored notes, the first time only: a later read may be older than a save in flight.
     pub fn loaded(&mut self, stored: String) {
-        if (self.saved.as_deref()).is_some_and(|saved| saved != self.field.text()) {
-            return;
+        if self.saved.is_none() {
+            self.show(&stored);
+            self.saved = Some(stored);
         }
-        // An equal text leaves the field alone, so that the caret stays.
-        if self.field.text() != stored {
-            self.field = TextBox::from(stored.as_str());
+    }
+
+    /// Another pane of this meeting sent `text`. A change that waits here wins over it.
+    pub fn follow(&mut self, text: &str) {
+        if self.saved.as_deref() == Some(self.field.text()) {
+            self.show(text);
+            self.saved = Some(text.to_owned());
         }
-        self.saved = Some(stored);
+    }
+
+    /// An equal text leaves the field alone, so that the caret stays.
+    fn show(&mut self, text: &str) {
+        if self.field.text() != text {
+            self.field = TextBox::from(text);
+        }
     }
 
     /// The text to send, once per change.

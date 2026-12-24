@@ -161,7 +161,10 @@ fn a_gap_is_reported_again_after_its_load_failed() {
     let failed = t.start_load();
     assert!(!t.apply(update(4, Vec::new())).gap, "a load is out");
     assert!(t.apply(update(6, Vec::new())).gap, "a new gap");
-    assert!(!t.apply(update(7, Vec::new())).gap);
+    assert!(
+        t.apply(update(7, Vec::new())).gap,
+        "the load out is older than that gap"
+    );
     t.load_failed(failed);
     assert!(t.apply(update(8, Vec::new())).gap);
     assert!(t.apply(update(9, Vec::new())).gap, "until a load answers");
@@ -169,6 +172,28 @@ fn a_gap_is_reported_again_after_its_load_failed() {
     assert!(!t.apply(update(10, Vec::new())).gap);
     assert!(t.loaded(serial, Vec::new()));
     assert!(!t.apply(update(11, Vec::new())).gap);
+}
+
+#[test]
+fn a_load_from_before_a_gap_does_not_fill_it() {
+    let mut t = Transcript::default();
+    let older = t.start_load();
+    t.apply(update(4, Vec::new()));
+    assert!(t.apply(update(6, Vec::new())).gap);
+    assert!(t.loaded(older, Vec::new()));
+    assert!(t.apply(update(7, Vec::new())).gap);
+}
+
+#[test]
+fn a_gap_is_not_forgotten_by_settle() {
+    let mut t = read(Vec::new());
+    t.apply(update(1, Vec::new()));
+    t.apply(update(3, Vec::new()));
+    t.settle();
+    let failed = t.start_load();
+    assert!(!t.apply(update(1, Vec::new())).gap, "a load is out");
+    t.load_failed(failed);
+    assert!(t.apply(update(2, Vec::new())).gap);
 }
 
 #[test]
@@ -368,32 +393,43 @@ fn nothing_is_due_before_the_notes_were_loaded() {
 }
 
 #[test]
-fn a_load_takes_the_new_text_only_when_no_change_waits() {
+fn a_reload_never_replaces_the_notes() {
     let mut notes = Notes::default();
-    notes.loaded("ab".into());
-    notes.field.click(1, false, 1);
-    notes.loaded("ab".into());
-    assert_eq!(notes.field.input().cursor(), 1, "the caret stays");
-    // Another pane saved.
-    notes.loaded("abc".into());
-    assert_eq!(notes.field.text(), "abc");
-    assert_eq!(notes.take_due(), None);
-    notes.field.insert("d");
+    notes.loaded("stored".into());
     notes.loaded("other".into());
-    assert_eq!(notes.field.text(), "abcd");
-    assert_eq!(notes.take_due(), Some("abcd".into()));
+    assert_eq!(notes.field.text(), "stored");
+    notes.field.insert(" typed");
+    let sent = notes.take_due().unwrap();
+    // Read before the save arrived; its answer is not known yet.
+    notes.loaded("stored".into());
+    assert_eq!(notes.field.text(), sent);
+    assert_eq!(notes.take_due(), None);
+    notes.failed();
+    notes.loaded("stored".into());
+    assert_eq!(notes.field.text(), sent);
+    assert_eq!(notes.take_due(), Some(sent));
 }
 
 #[test]
-fn a_failed_save_is_due_again_and_survives_a_load() {
+fn a_second_pane_follows_what_the_first_one_sent() {
     let mut notes = Notes::default();
-    notes.loaded(String::new());
-    notes.field.insert("typed");
-    assert_eq!(notes.take_due(), Some("typed".into()));
+    notes.follow("early");
+    assert!(!notes.is_ready(), "only a load makes it ready");
+    assert_eq!(notes.field.text(), "");
+    notes.loaded("ab".into());
+    notes.field.click(1, false, 1);
+    notes.follow("ab");
+    assert_eq!(notes.field.input().cursor(), 1, "the caret stays");
+    notes.follow("abc");
+    assert_eq!(notes.field.text(), "abc");
+    assert_eq!(notes.take_due(), None, "the other pane saved it");
+    notes.field.insert("d");
+    notes.follow("other");
+    assert_eq!(notes.field.text(), "abcd");
+    assert_eq!(notes.take_due(), Some("abcd".into()));
     notes.failed();
-    notes.loaded("stored".into());
-    assert_eq!(notes.field.text(), "typed");
-    assert_eq!(notes.take_due(), Some("typed".into()));
+    notes.follow("other");
+    assert_eq!(notes.take_due(), Some("abcd".into()));
 }
 
 #[test]
