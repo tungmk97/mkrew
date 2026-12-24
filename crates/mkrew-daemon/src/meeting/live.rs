@@ -469,7 +469,7 @@ impl<S: Sink> Live<S> {
     /// Marks the sound that a stream was given and will not turn into text.
     fn mark_unfinished(&mut self, feed: &Feed) {
         if feed.sound_ms > feed.open_ms {
-            self.mark(feed.source, SegmentKind::Gap, feed.open_ms, feed.end_ms);
+            self.mark_once(feed.source, feed.open_ms, feed.end_ms);
         }
     }
 
@@ -547,7 +547,7 @@ impl<S: Sink> Live<S> {
                     && let (Some(first), Some(last)) = (audio.first(), audio.last())
                 {
                     // No other stream will get this audio.
-                    self.mark(source, SegmentKind::Gap, first.at_ms, last.at_ms + BLOCK_MS);
+                    self.mark_once(source, first.at_ms, last.at_ms + BLOCK_MS);
                 }
             }
             Output::Failed(reason) => {
@@ -584,7 +584,7 @@ impl<S: Sink> Live<S> {
         let lane = self.lane(source);
         let spoke = lane.known_ms > i64::MIN;
         if let Some((start_ms, end_ms)) = lane.backlog.take_gap() {
-            self.mark(source, SegmentKind::Gap, start_ms, end_ms);
+            self.mark_once(source, start_ms, end_ms);
         }
         if source == MeetingSource::Client && spoke {
             self.mark(source, SegmentKind::SpeakersReset, began, began);
