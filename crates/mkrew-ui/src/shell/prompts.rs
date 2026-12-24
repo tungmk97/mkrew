@@ -149,7 +149,7 @@ impl Shell {
                         shell.sync_prompts();
                     }
                     None => {
-                        shell.meeting_outbox.stayed();
+                        shell.way_out_cancelled();
                         window.focus(&shell.dialog_focus, cx);
                     }
                 }

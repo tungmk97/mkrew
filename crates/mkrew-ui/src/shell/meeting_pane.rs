@@ -381,7 +381,20 @@ impl Shell {
                 div()
                     .child(search)
                     .child(self.keywords_button(id, ui, compact, theme, cx))
-                    .child(new_meeting(None, cx)),
+                    .child(if compact {
+                        icon_button("meeting-new", Icon::Plus, theme)
+                            .focus_stop(theme)
+                            .tooltip(tooltip(theme, "New meeting", ""))
+                            .on_press(
+                                true,
+                                cx.listener(move |shell, _, window, cx| {
+                                    shell.show_meeting_setup(id, window, cx);
+                                }),
+                            )
+                            .into_any_element()
+                    } else {
+                        new_meeting(None, cx).into_any_element()
+                    }),
             ),
         );
         let Some(listed) = &ui.list else {
@@ -989,7 +1002,7 @@ impl Shell {
         let off = |id: &'static str, label: &'static str| {
             disabled_button(id, label, theme, false)
                 .border(px(theme::BORDER_WIDTH))
-                .border_color(rgb(theme.divider))
+                .border_color(gpui::rgba(theme.layer[1]))
                 .font_weight(FontWeight(weight::MEDIUM))
                 .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
                 .justify_center()
@@ -1738,7 +1751,7 @@ impl Shell {
         let end = if self.meeting_ending {
             disabled_button("meeting-end", "Ending…", theme, false)
                 .border(px(theme::BORDER_WIDTH))
-                .border_color(rgb(theme.divider))
+                .border_color(gpui::rgba(theme.layer[1]))
                 .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
                 .justify_center()
                 .into_any_element()

@@ -13,6 +13,17 @@ use mkrew_ui::confirm;
 // answers today. Raise the count if one ever needs more (extra answers are not drawn).
 const BUTTON_IDS: [&str; 4] = ["confirm-0", "confirm-1", "confirm-2", "confirm-3"];
 
+/// The title of the dialog that waits for the end of the live meeting on the way out.
+pub(crate) const ENDING_TITLE: &str = "Ending the meeting…";
+
+/// The end that dialog waits for has answered: it goes by itself, with answer 1 when the
+/// meeting is saved.
+pub(crate) struct MeetingEndAnswered {
+    pub(crate) saved: bool,
+}
+
+impl gpui::Global for MeetingEndAnswered {}
+
 pub(crate) struct ConfirmPrompt {
     level: PromptLevel,
     message: SharedString,
@@ -37,14 +48,23 @@ pub(crate) fn build(
 ) -> RenderablePromptHandle {
     let buttons: Vec<PromptButton> = actions.iter().take(BUTTON_IDS.len()).cloned().collect();
     let order = confirm::visual_order(&buttons);
-    let view = cx.new(|cx| ConfirmPrompt {
-        level,
-        message: message.to_owned().into(),
-        detail: detail.map(|detail| detail.to_owned().into()),
-        buttons,
-        order,
-        selected: 0,
-        focus: cx.focus_handle(),
+    let view = cx.new(|cx| {
+        if message == ENDING_TITLE {
+            cx.observe_global::<MeetingEndAnswered>(|_, cx| {
+                let saved = cx.global::<MeetingEndAnswered>().saved;
+                cx.emit(PromptResponse(usize::from(saved)));
+            })
+            .detach();
+        }
+        ConfirmPrompt {
+            level,
+            message: message.to_owned().into(),
+            detail: detail.map(|detail| detail.to_owned().into()),
+            buttons,
+            order,
+            selected: 0,
+            focus: cx.focus_handle(),
+        }
     });
     handle.with_view(view, window, cx)
 }
@@ -142,6 +162,9 @@ impl Render for ConfirmPrompt {
             DialogHead {
                 icon: if critical {
                     Icon::TriangleAlert
+                } else if self.message == ENDING_TITLE {
+                    // It asks nothing: it says what Mkrew waits for.
+                    Icon::Hourglass
                 } else {
                     Icon::CircleHelp
                 },

@@ -304,9 +304,41 @@ pub struct LiveState {
     sound_at: [Option<Instant>; 2],
     /// Whether each made a sound since this meeting went live.
     ever: [bool; 2],
+    /// "Keep recording" was chosen on the way out: this meeting is not asked about again.
+    kept: bool,
+}
+
+/// What the way out of Mkrew does about the live meeting, after every question that can still
+/// stop it: ending a meeting cannot be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leaving {
+    Go,
+    Ask,
+    /// The end is out: Mkrew closes once the meeting is saved.
+    Wait,
 }
 
 impl LiveState {
+    /// `ending`: `meeting.stop` is out.
+    pub fn leaving(&self, ending: bool) -> Leaving {
+        match self.live {
+            None => Leaving::Go,
+            Some(_) if ending => Leaving::Wait,
+            Some(_) if self.kept => Leaving::Go,
+            Some(_) => Leaving::Ask,
+        }
+    }
+
+    /// Mkrew leaves and the daemon goes on recording.
+    pub fn keep_recording(&mut self) {
+        self.kept = true;
+    }
+
+    /// Mkrew stays after all: the next way out asks again.
+    pub fn stayed(&mut self) {
+        self.kept = false;
+    }
+
     pub fn live(&self) -> Option<&LiveMeeting> {
         self.live.as_ref()
     }
@@ -331,6 +363,7 @@ impl LiveState {
         if before != after {
             self.clear_level();
             self.ever = [false; 2];
+            self.kept = false;
         }
         before.filter(|_| before != after)
     }

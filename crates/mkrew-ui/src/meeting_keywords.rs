@@ -135,7 +135,11 @@ impl KeywordsDialog {
 
     /// Why nothing can be saved, or why the daemon did not save: the foot says it.
     pub fn reason(&self) -> Option<String> {
-        self.error.clone().or_else(|| self.problem())
+        // What keeps Save off comes before an old refusal, but not before a failed read.
+        match self.stored {
+            Some(_) => self.problem().or_else(|| self.error.clone()),
+            None => self.error.clone().or_else(|| self.problem()),
+        }
     }
 
     /// The row to mark and what to say under it. The row under the caret waits until the caret

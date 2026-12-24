@@ -345,6 +345,39 @@ fn the_rows_that_held_or_hold_unfinished_words_are_measured_again() {
 }
 
 #[test]
+fn the_way_out_asks_about_a_live_meeting_once_and_waits_for_its_end() {
+    let now = Instant::now();
+    let status = |live| MeetingStatus { live };
+    let mut live = LiveState::default();
+    assert_eq!(live.leaving(false), Leaving::Go, "nothing is live");
+    live.status(status(Some(live_meeting())), now);
+    assert_eq!(live.leaving(false), Leaving::Ask);
+    assert_eq!(live.leaving(true), Leaving::Wait, "the end is out");
+
+    live.keep_recording();
+    live.status(status(Some(live_meeting())), now);
+    assert_eq!(live.leaving(false), Leaving::Go, "asked once");
+    assert_eq!(
+        live.leaving(true),
+        Leaving::Wait,
+        "End wins over the choice"
+    );
+
+    live.stayed();
+    assert_eq!(live.leaving(false), Leaving::Ask, "cancelled: asks again");
+
+    live.keep_recording();
+    live.status(status(None), now);
+    assert_eq!(live.leaving(false), Leaving::Go);
+    live.status(status(Some(live_meeting())), now);
+    assert_eq!(
+        live.leaving(false),
+        Leaving::Ask,
+        "a new meeting is asked about"
+    );
+}
+
+#[test]
 fn a_silent_live_meeting_is_asked_about() {
     let start = Instant::now();
     let mut live = LiveState::default();

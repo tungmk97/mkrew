@@ -116,6 +116,9 @@ impl Shell {
             cx.open_url(&release.page_url);
             return;
         };
+        if self.meeting_holds_update(cx) {
+            return;
+        }
         let again: AfterSave = Box::new(|shell, window, cx| shell.start_update(window, cx));
         if self.ask_unsaved(again, window, cx) {
             return;
@@ -145,7 +148,7 @@ impl Shell {
                 return;
             }
             if choice != Some(0) {
-                let _ = this.update(cx, |shell, _| shell.meeting_outbox.stayed());
+                let _ = this.update(cx, |shell, _| shell.way_out_cancelled());
                 return;
             }
             let _ = this.update(cx, |shell, cx| {
@@ -174,12 +177,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // A meeting may have started while the update was asked about or downloaded.
+        if self.meeting_holds_update(cx) {
+            self.end_update(cx);
+            self.way_out_cancelled();
+            return;
+        }
         let (again_kind, again_file) = (kind.clone(), file.clone());
         let again: AfterSave = Box::new(move |shell, window, cx| {
             shell.apply_update(again_kind, again_file, window, cx);
         });
         if self.ask_unsaved(again, window, cx) {
             self.end_update(cx);
+            // The update stops here; `then` may never run.
+            self.way_out_cancelled();
             return;
         }
         self.updating = true;
@@ -206,6 +217,19 @@ impl Shell {
                 }
                 cx.background_executor().timer(theme::STATUS_TICK).await;
             }
+            // And while the machine windows were quitting.
+            let held = this.update(cx, |shell, cx| {
+                let held = shell.meeting_holds_update(cx);
+                if held {
+                    shell.end_update(cx);
+                    shell.way_out_cancelled();
+                    shell.start_machines();
+                }
+                held
+            });
+            if held.unwrap_or(true) {
+                return;
+            }
             let result = cx
                 .background_executor()
                 .spawn(async move { update::apply(&kind, &file) })
@@ -220,7 +244,7 @@ impl Shell {
 
     fn update_failed(&mut self, error: &anyhow::Error, cx: &mut Context<'_, Self>) {
         self.end_update(cx);
-        self.meeting_outbox.stayed();
+        self.way_out_cancelled();
         self.start_machines();
         self.toast_error(format!("Update failed: {error:#}"), cx);
     }

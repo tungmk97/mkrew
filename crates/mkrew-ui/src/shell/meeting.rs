@@ -1460,7 +1460,7 @@ impl Shell {
         }
     }
 
-    fn set_meeting_status(
+    pub(crate) fn set_meeting_status(
         &mut self,
         status: MeetingStatus,
         window: &mut Window,
@@ -1581,13 +1581,19 @@ impl Shell {
     }
 
     /// Sends due notes, then stops; the daemon takes up to 12 s to get the last words.
-    fn end_meeting(&mut self, meeting: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// `true` while an end is out.
+    pub(crate) fn end_meeting(
+        &mut self,
+        meeting: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         // It may have ended while the question stood.
         if self.meeting_ending || !self.live.is_live(meeting) {
-            return;
+            return self.meeting_ending;
         }
         let Some(connection) = self.connected_or_toast(cx) else {
-            return;
+            return false;
         };
         let panes: Vec<Ulid> = self.meetings.keys().copied().collect();
         for pane in panes {
@@ -1597,22 +1603,33 @@ impl Shell {
         let call = connection.request(Request::MeetingStop);
         cx.spawn_in(window, async move |this, cx| {
             let stopped = db_view::reply_of::<Meeting>(call.await);
+            // Neither an answer nor an error says for sure whether the meeting ended.
+            let status = connection.request(Request::MeetingStatus).await;
+            let status = db_view::reply_of::<MeetingStatus>(status);
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 shell.meeting_ending = false;
-                // Someone else ended it first: that is what was asked. The daemon's status
-                // comes before its refusal.
-                if let Err(Failure { message, .. }) = stopped
-                    && (shell.live.is_live(meeting) || !message.contains("No meeting is live"))
-                {
-                    shell.toast_error(format!("Cannot end the meeting: {message}"), cx);
+                let asked = status.is_ok();
+                if let Ok(status) = status {
+                    shell.set_meeting_status(status, window, cx);
                 }
-                // An error does not say whether the meeting ended.
-                shell.refresh_meeting_status(window, cx);
+                // Someone else ended it first: that is what was asked.
+                let failed = match stopped {
+                    Err(Failure { message, .. })
+                        if shell.live.is_live(meeting)
+                            || !message.contains("No meeting is live") =>
+                    {
+                        shell.toast_error(format!("Cannot end the meeting: {message}"), cx);
+                        true
+                    }
+                    _ => false,
+                };
+                shell.meeting_end_answered(!failed && asked && !shell.live.is_live(meeting), cx);
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+        true
     }
 
     /// Changes the live meeting: translation, a device, or nothing (try again).

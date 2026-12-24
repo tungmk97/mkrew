@@ -219,12 +219,34 @@ impl Shell {
         };
         if open.dialog.busy && open.dialog.is_loaded() {
             open.then = Some(then);
+            self.ask_if_keywords_save_hangs(window, cx);
         } else if open.dialog.is_dirty() {
             self.ask_discard_keywords(Some(then), window, cx);
         } else {
             return Some(then);
         }
         None
+    }
+
+    /// Requests have no time limit: a daemon that never answers must not keep Mkrew open.
+    fn ask_if_keywords_save_hangs(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(serial) = self.keywords.as_ref().map(|open| open.serial) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(theme::MEETING_CLOSE_WAIT)
+                .await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                let then = (shell.keywords.as_mut())
+                    .filter(|open| open.serial == serial && !window.has_active_prompt())
+                    .and_then(|open| open.then.take());
+                if let Some(then) = then {
+                    shell.ask_discard_keywords(Some(then), window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Asks before the changes go; `then` runs after they did (a quit, an update).
@@ -251,7 +273,7 @@ impl Shell {
                 if !discard {
                     window.focus(&shell.dialog_focus, cx);
                     // A quit or an update that waited is off.
-                    shell.meeting_outbox.stayed();
+                    shell.way_out_cancelled();
                     return;
                 }
                 shell.drop_keywords(window, cx);
@@ -354,7 +376,7 @@ impl Shell {
                     Err(error) => {
                         // A quit or an update that waited is off.
                         if then.is_some() {
-                            shell.meeting_outbox.stayed();
+                            shell.way_out_cancelled();
                         }
                         match shell.keywords.as_mut().filter(|_| shown) {
                             Some(open) => {
@@ -423,8 +445,10 @@ impl Shell {
         if self.dialog_nav(event, edge, window, cx, |shell, forward| {
             if let Some(open) = &mut shell.keywords {
                 open.dialog.enter(forward);
-                if let Some(row) = open.dialog.focus.row() {
-                    open.reveal(row);
+                match open.dialog.focus.row() {
+                    Some(row) => open.reveal(row),
+                    // The description: its caret is at the end, its scroll may not be.
+                    None => open.about_reveal.set(true),
                 }
             }
         }) {
@@ -434,7 +458,8 @@ impl Shell {
         // Alt+Delete removes the row with the caret.
         let m = event.keystroke.modifiers;
         if event.keystroke.key == "delete" && m.alt && !m.control && !m.shift && !m.platform {
-            let in_field = !self.dialog_control_focused(window);
+            // A held key would remove row after row, and there is no undo.
+            let in_field = !event.is_held && !self.dialog_control_focused(window);
             if let Some(open) = self.keywords.as_mut().filter(|_| in_field)
                 && !open.dialog.busy
                 && let Some(row) = open.dialog.focus.row()
@@ -815,10 +840,7 @@ impl Shell {
                 input.cursor(),
                 input.selection(),
                 // What an empty field means is read, not guessed.
-                div()
-                    .when(!english, |el| el.text_color(rgb(theme.text_muted)))
-                    .when(english, |el| el.text_color(rgb(theme.subtle)))
-                    .child(placeholder),
+                div().text_color(rgb(theme.text_muted)).child(placeholder),
                 focused,
                 theme,
             );
@@ -963,20 +985,20 @@ impl Shell {
                 label
             };
             if !ready {
-                // As wide as the button it stands for: nothing moves when it turns off.
+                // The same label, key and weight as the button it stands for: nothing moves
+                // when it turns off.
                 let content = div()
                     .flex()
                     .items_center()
                     .gap(px(space::S))
                     .child(label)
-                    .children(primary.then(|| kbd(key.to_owned(), theme, false)));
+                    .children(primary.then(|| {
+                        kbd(key.to_owned(), theme, true).text_color(rgb(theme.text_disabled))
+                    }));
                 return disabled_button(id, content, theme, primary)
+                    .font_weight(FontWeight(weight::MEDIUM))
                     .border(px(theme::BORDER_WIDTH))
-                    .border_color(if primary {
-                        gpui::transparent_black()
-                    } else {
-                        rgb(theme.divider).into()
-                    })
+                    .border_color(gpui::rgba(theme.layer[if primary { 2 } else { 1 }]))
                     .when(primary, |el| el.min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH)))
                     .justify_center();
             }

@@ -269,7 +269,7 @@ impl Shell {
             };
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 let Some(copy) = copy else {
-                    shell.meeting_outbox.stayed();
+                    shell.way_out_cancelled();
                     shell.back_to_notes(window, cx);
                     return;
                 };

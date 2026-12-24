@@ -743,7 +743,7 @@ impl Shell {
                         }
                         rest(shell, window, cx);
                     }
-                    None => shell.meeting_outbox.stayed(),
+                    None => shell.way_out_cancelled(),
                 }
             });
         })
@@ -788,8 +788,7 @@ impl Shell {
             }
             return false;
         }
-        let again: AfterSave = Box::new(|shell, window, cx| shell.close_when_saved(window, cx));
-        if self.ask_unsaved(again, window, cx) {
+        if self.ask_before_exit(Shell::close_when_saved, window, cx) {
             return false;
         }
         // Not hiding (Linux, a machine window, or `close_to_tray` off): closing this window ends
@@ -799,10 +798,9 @@ impl Shell {
         true
     }
 
-    /// Closes the window once no file change is unsaved, asking about the rest first.
+    /// Closes the window once the way out has no more questions.
     fn close_when_saved(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let again: AfterSave = Box::new(|shell, window, cx| shell.close_when_saved(window, cx));
-        if !self.ask_unsaved(again, window, cx) {
+        if !self.ask_before_exit(Shell::close_when_saved, window, cx) {
             self.save_before_exit(cx);
             window.remove_window();
         }

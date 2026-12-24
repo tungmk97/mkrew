@@ -86,11 +86,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// "Quit UI": unsaved Files changes are asked first (with the window shown, so the question
-    /// is seen), then the UI ends; the daemon and the agents keep running (SPEC §2.2).
+    /// "Quit UI": unsaved work and a live meeting are asked about first (with the window shown,
+    /// so the question is seen), then the UI ends; the daemon and the agents keep running
+    /// (SPEC §2.2).
     pub(crate) fn quit_ui(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let again: AfterSave = Box::new(|shell, window, cx| shell.quit_ui(window, cx));
-        if self.ask_unsaved(again, window, cx) {
+        if self.ask_before_exit(Shell::quit_ui, window, cx) {
             self.restore_window(window, cx);
             return;
         }
