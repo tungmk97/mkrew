@@ -210,13 +210,73 @@ fn composing_in_the_next_field_never_erases_the_one_before() {
             d.key(&dialog_key(&keystroke).unwrap(), false);
         }
     };
+    // What the dialog does after a key and before a frame.
+    let moved = |d: &KeywordsDialog| {
+        if d.field_changed() {
+            composing.forget();
+        }
+    };
+    moved(&d);
     ime(&mut d, "ho");
+    moved(&d);
     ime(&mut d, "họp");
+    moved(&d);
     d.step(true);
-    composing.forget();
+    moved(&d);
     ime(&mut d, "họ");
     ime(&mut d, "họp");
     let term = &d.glossary().terms[0];
     assert_eq!(term.source, "họp");
     assert_eq!(term.target.as_deref(), Some("họp"));
+}
+
+/// A row removed by its key: the next one takes its place, with other text in the same field.
+#[test]
+fn a_removed_row_changes_the_field_under_the_caret() {
+    let mut d = dialog(vec![term("a"), term("b")]);
+    d.focus = Focus::Source(0);
+    assert!(d.field_changed());
+    type_(&mut d, "x");
+    assert!(!d.field_changed(), "typing stays in the field");
+    d.remove(0);
+    assert_eq!(d.focus, Focus::Source(0));
+    assert!(d.field_changed());
+}
+
+#[test]
+fn the_edited_row_of_a_pair_is_marked_once_the_caret_leaves_it() {
+    let mut d = dialog(vec![term("API"), term("staging"), term("web")]);
+    d.focus = Focus::Source(0);
+    d.input_mut(Focus::Source(0)).select_all();
+    type_(&mut d, "web");
+    assert_eq!(d.flagged(), Some(0), "not the far row");
+    assert_eq!(d.marked(), None, "still being typed");
+    assert!(
+        d.reason().unwrap().contains("listed twice"),
+        "the foot says why"
+    );
+    d.step(true);
+    assert_eq!(d.marked(), None, "the same row");
+    press(&mut d, "enter", false);
+    assert_eq!(d.marked().unwrap().0, 0);
+}
+
+#[test]
+fn a_save_asked_for_marks_the_row_under_the_caret() {
+    let mut d = dialog(vec![term("API")]);
+    d.focus = Focus::Source(1);
+    type_(&mut d, "api");
+    assert_eq!(d.marked(), None);
+    d.tried();
+    assert_eq!(d.marked().unwrap().0, 1);
+    type_(&mut d, " gateway");
+    assert_eq!(d.marked(), None);
+}
+
+#[test]
+fn a_paste_without_a_term_goes_into_the_field() {
+    let mut d = dialog(vec![]);
+    assert!(!d.paste("="));
+    assert!(!d.paste("= nghĩa\n= khác"));
+    assert!(d.rows.is_empty());
 }

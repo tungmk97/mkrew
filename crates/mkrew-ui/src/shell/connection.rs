@@ -882,6 +882,7 @@ impl Shell {
         if !window.has_active_prompt()
             && self.task_dialog.is_none()
             && self.add_workspace.is_none()
+            && self.keywords.is_none()
             && !self.typing_meeting_notes(window)
         {
             window.focus(&self.focus_handle, cx);

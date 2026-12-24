@@ -1201,25 +1201,6 @@ fn what_waits_in_one_pane_reaches_the_other_before_it_writes() {
 }
 
 #[test]
-fn a_drag_selects_only_when_it_began_in_the_notes() {
-    let mut notes = Notes::default();
-    notes.loaded("one two".into());
-    notes.click(1, false, 1);
-    // A press in the transcript, dragged over the notes.
-    notes.click(5, true, 1);
-    assert_eq!(notes.field.input().selection(), None);
-    // A press here, dragged out and back.
-    notes.press();
-    notes.click(1, false, 1);
-    notes.click(3, true, 1);
-    notes.click(5, true, 1);
-    assert_eq!(notes.field.input().selection(), Some(1..5));
-    notes.release();
-    notes.click(7, true, 1);
-    assert_eq!(notes.field.input().selection(), Some(1..5));
-}
-
-#[test]
 fn the_times_in_the_notes_are_found() {
     let text = "[0:37] a [1:02:03] b\n[12:5] [x:00] [99] [30:00]";
     let found: Vec<&str> = stamp_ranges(text).into_iter().map(|r| &text[r]).collect();

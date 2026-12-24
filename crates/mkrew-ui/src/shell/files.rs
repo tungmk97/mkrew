@@ -830,10 +830,9 @@ impl Shell {
             return true;
         }
         // Unsaved keywords of the Keywords dialog are asked about too.
-        if (self.keywords.as_ref()).is_some_and(|open| open.dialog.is_dirty()) {
-            self.ask_discard_keywords(Some(then), window, cx);
+        let Some(then) = self.hold_for_keywords(then, window, cx) else {
             return true;
-        }
+        };
         let unsaved = (self.documents.iter()).find_map(|(project_id, docs)| {
             let files = docs.unsaved_files();
             (!files.is_empty()).then_some((*project_id, files))

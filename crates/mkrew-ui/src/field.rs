@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Entity, HighlightStyle, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, StyledText, TextLayout, TextRun, canvas, div,
-    fill, px, rgb, size,
+    AnyElement, App, Bounds, ClipboardItem, ElementId, Entity, Global, HighlightStyle, Hsla,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, StyledText,
+    TextLayout, TextRun, canvas, div, fill, px, rgb, size,
 };
 
 use crate::preview::closest_byte;
@@ -281,11 +281,46 @@ pub fn highlight_runs(runs: Vec<TextRun>, range: Range<usize>, bg: Hsla) -> Vec<
     out
 }
 
+/// A field: its view and its element id.
+type FieldId = (u64, ElementId);
+
+/// The field the left button went down on and has not come up from. A drag counts only there:
+/// one that began elsewhere passes over a field and leaves it alone.
+// ponytail: fields of one view with the same id (the cell of a row two panes show) count as
+// one; a key per pane if that ever matters.
+#[derive(Default)]
+pub struct Pressed(Option<FieldId>);
+
+impl Global for Pressed {}
+
+impl Pressed {
+    fn down(&mut self, field: FieldId) {
+        self.0 = Some(field);
+    }
+
+    fn up(&mut self, field: &FieldId) {
+        if self.drags(field) {
+            self.0 = None;
+        }
+    }
+
+    fn drags(&self, field: &FieldId) -> bool {
+        self.0.as_ref() == Some(field)
+    }
+}
+
+/// A press beside the field `id` of `view` that counts as one on it (the empty sheet under a
+/// text): a drag from there selects in the field.
+pub fn press_on<V: 'static>(view: &Entity<V>, id: impl Into<ElementId>, cx: &mut App) {
+    let field = (view.entity_id().as_u64(), id.into());
+    cx.default_global::<Pressed>().down(field);
+}
+
 /// Makes `field` put the caret under the pointer: a press calls `on_caret` with the byte
-/// under it (Shift extends, the click count picks word / line), a drag extends from there.
-/// `layout` is [`caret_text`]'s. Focusing the field stays the caller's.
+/// under it (Shift extends, the click count picks word / line), a drag that began here extends
+/// from there (a field without an element id takes every drag). `layout` is [`caret_text`]'s. Focusing the field stays the caller's.
 pub fn caret_mouse<V: 'static, E: InteractiveElement>(
-    field: E,
+    mut field: E,
     view: &Entity<V>,
     layout: Option<TextLayout>,
     on_caret: impl Fn(&mut V, Caret) + 'static,
@@ -296,6 +331,15 @@ pub fn caret_mouse<V: 'static, E: InteractiveElement>(
             .map_or(0, |layout| closest_byte(layout, position))
     });
     let on_caret = Rc::new(on_caret);
+    let id = (field.interactivity().element_id.clone()).map(|id| (view.entity_id().as_u64(), id));
+    let (down_id, move_id, up_id, out_id) = (id.clone(), id.clone(), id.clone(), id);
+    let release = |id: Option<FieldId>| {
+        move |_: &MouseUpEvent, _: &mut gpui::Window, cx: &mut App| {
+            if let Some(id) = &id {
+                cx.default_global::<Pressed>().up(id);
+            }
+        }
+    };
     let (down, down_at) = (Rc::clone(&on_caret), Rc::clone(&at));
     let down_view = view.clone();
     let move_view = view.clone();
@@ -303,6 +347,9 @@ pub fn caret_mouse<V: 'static, E: InteractiveElement>(
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, _, cx: &mut App| {
+                if let Some(id) = &down_id {
+                    cx.default_global::<Pressed>().down(id.clone());
+                }
                 down_view.update(cx, |view, cx| {
                     let caret = Caret {
                         at: down_at(event.position),
@@ -314,8 +361,14 @@ pub fn caret_mouse<V: 'static, E: InteractiveElement>(
                 });
             },
         )
+        .on_mouse_up(MouseButton::Left, release(up_id))
+        .on_mouse_up_out(MouseButton::Left, release(out_id))
         .on_mouse_move(move |event: &MouseMoveEvent, _, cx: &mut App| {
-            if event.dragging() {
+            let began_here = (move_id.as_ref()).is_none_or(|id| {
+                cx.try_global::<Pressed>()
+                    .is_some_and(|pressed| pressed.drags(id))
+            });
+            if event.dragging() && began_here {
                 move_view.update(cx, |view, cx| {
                     let caret = Caret {
                         at: at(event.position),
@@ -345,6 +398,20 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_drag_counts_only_in_the_field_where_the_press_began() {
+        let field = |name: &'static str| (1, ElementId::from(name));
+        let mut pressed = Pressed::default();
+        assert!(!pressed.drags(&field("a")), "a press elsewhere");
+        pressed.down(field("a"));
+        assert!(pressed.drags(&field("a")));
+        assert!(!pressed.drags(&field("b")), "dragged over the next field");
+        pressed.up(&field("b"));
+        assert!(pressed.drags(&field("a")));
+        pressed.up(&field("a"));
+        assert!(!pressed.drags(&field("a")));
     }
 
     #[test]

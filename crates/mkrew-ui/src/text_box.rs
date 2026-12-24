@@ -80,6 +80,9 @@ pub struct Input {
     /// The last edit typed or erased one char: the next one joins its undo step (a word,
     /// or an IME's erase-and-retype of a composing letter).
     typing: bool,
+    /// The word or line the last press selected, until an edit or another press: a drag
+    /// keeps it whole.
+    held: Option<(usize, usize)>,
 }
 
 /// The text, caret and selection one undo step goes back to.
@@ -133,6 +136,7 @@ impl Input {
         self.anchor = Some(0);
         self.cursor = self.text.len();
         self.typing = false;
+        self.held = None;
     }
 
     /// Empties the field and forgets its undo history (a fresh field).
@@ -153,6 +157,7 @@ impl Input {
         let now = self.snapshot();
         (self.text, self.cursor, self.anchor) = (to.text, to.cursor, to.anchor);
         self.typing = false;
+        self.held = None;
         now
     }
 
@@ -173,6 +178,7 @@ impl Input {
         }
         self.redo.clear();
         self.typing = typed;
+        self.held = None;
         self.cursor = range.start + text.len();
         self.text.replace_range(range, text);
         self.anchor = None;
@@ -308,6 +314,7 @@ impl Input {
         self.anchor = extend.then(|| self.anchor.unwrap_or(self.cursor));
         self.cursor = to;
         self.typing = false;
+        self.held = None;
     }
 
     /// A press (or drag, `extend`) at byte `at`: one click puts the caret there, `extend`
@@ -318,6 +325,17 @@ impl Input {
         let mut at = at.min(self.text.len());
         while !self.text.is_char_boundary(at) {
             at -= 1;
+        }
+        if !extend {
+            self.held = None;
+        } else if let Some((start, end)) = self.held {
+            // Inside the word nothing changes; past it the word stays and the rest is added.
+            (self.anchor, self.cursor) = match at {
+                _ if at < start => (Some(end), at),
+                _ if at > end => (Some(start), at),
+                _ => (Some(start), end),
+            };
+            return;
         }
         let text = self.text.as_str();
         let (start, end) = match clicks {
@@ -347,6 +365,7 @@ impl Input {
         };
         self.anchor = Some(start);
         self.cursor = end;
+        self.held = Some((start, end));
     }
 
     /// Where `motion` takes the caret. Home / End stay on the caret's line; ↑ / ↓ keep its
@@ -586,6 +605,25 @@ mod tests {
         let mut wide = Input::from("ví dụ");
         wide.click(2, false, 1);
         assert_eq!(wide.cursor(), 1, "a byte inside a char goes to its start");
+    }
+
+    /// A pointer that moves a little during the second press of a double click reports a drag.
+    #[test]
+    fn a_drag_after_a_double_click_keeps_the_word_until_it_leaves_it() {
+        let mut input = Input::from("one rollback plan");
+        input.click(6, false, 2);
+        input.click(7, true, 1);
+        assert_eq!(input.selected_text(), Some("rollback"));
+        input.click(15, true, 1);
+        assert_eq!(input.selected_text(), Some("rollback pl"));
+        input.click(1, true, 1);
+        assert_eq!(input.selected_text(), Some("ne rollback"), "the word stays");
+        input.click(9, true, 1);
+        assert_eq!(input.selected_text(), Some("rollback"));
+        // A single press forgets the word.
+        input.click(0, false, 1);
+        input.click(2, true, 1);
+        assert_eq!(input.selected_text(), Some("on"));
     }
 
     #[test]

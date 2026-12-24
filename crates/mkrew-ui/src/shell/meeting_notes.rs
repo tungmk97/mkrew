@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui::{ClipboardItem, KeyDownEvent, MouseButton, PromptLevel, TextLayout, relative};
 use mkrew_protocol::{ErrorCode, MeetingInfoParams};
 use mkrew_ui::db_view::{self, Failure};
-use mkrew_ui::field::{copy_selection, quiet_text};
+use mkrew_ui::field::{copy_selection, press_on, quiet_text};
 use mkrew_ui::meeting_view::{self, Closing, Focus, NotesWord, Page};
 use mkrew_ui::task_dialog::DialogKey;
 
@@ -425,15 +425,6 @@ impl Shell {
 
 /// Drawing.
 impl Shell {
-    fn press_meeting_notes(&mut self, pane: Ulid, down: bool) {
-        let open = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut());
-        match open {
-            Some(open) if down => open.notes.press(),
-            Some(open) => open.notes.release(),
-            None => {}
-        }
-    }
-
     /// The quiet word on the state of the notes; a failed save says why in its tooltip, with
     /// the way to try again beside it. Beside the transcript's tab only a failure is said,
     /// with what it is about.
@@ -650,7 +641,13 @@ impl Shell {
                     .child(text)
                     .children(hint),
             )
-            .child(reveal_caret(open, layout.clone(), input.cursor()))
+            .child(reveal_caret(
+                Rc::clone(&open.notes_reveal),
+                open.notes_scroll.clone(),
+                layout.clone(),
+                input.cursor(),
+                space::XL,
+            ))
             .when(focused, |el| {
                 el.child(self.typing(&ui.focus, Self::meeting_key_down, cx))
             })
@@ -663,7 +660,7 @@ impl Shell {
         let field = caret_mouse(field, &cx.entity(), layout, move |shell, caret| {
             let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
             if let Some(open) = open {
-                open.notes.click(caret.at, caret.extend, caret.clicks);
+                open.notes.field.click(caret.at, caret.extend, caret.clicks);
             }
         });
         // The rest of the sheet: a click there goes to the end of the text.
@@ -676,10 +673,12 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |shell, _, window, cx| {
+                    // A drag from here up into the text selects from its end.
+                    press_on(&cx.entity(), "meeting-notes", cx);
                     let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
                     if let Some(open) = open {
                         let end = open.notes.field.text().len();
-                        open.notes.click(end, false, 1);
+                        open.notes.field.click(end, false, 1);
                         open.notes_reveal.set(true);
                     }
                     shell.focus_meeting_notes(id, window, cx);
@@ -702,21 +701,6 @@ impl Shell {
                     } else {
                         gpui::transparent_black()
                     })
-                    // Where a drag over the text may select: it began here.
-                    .capture_any_mouse_down(cx.listener(move |shell, event, _, _| {
-                        let event: &gpui::MouseDownEvent = event;
-                        if event.button == MouseButton::Left {
-                            shell.press_meeting_notes(id, true);
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |shell, _, _, _| shell.press_meeting_notes(id, false)),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(move |shell, _, _, _| shell.press_meeting_notes(id, false)),
-                    )
                     .font_features(tabular_digits())
                     .text_size(font_size::BODY)
                     .line_height(relative(theme::doc::CHAT_LINE_HEIGHT))
@@ -734,8 +718,13 @@ impl Shell {
 
 /// After a key that moved or wrote: scrolls the sheet so that the caret is in sight. A layer of
 /// no size, painted once the text under it is laid out.
-fn reveal_caret(open: &OpenMeeting, layout: Option<TextLayout>, cursor: usize) -> impl IntoElement {
-    let (reveal, scroll) = (Rc::clone(&open.notes_reveal), open.notes_scroll.clone());
+pub(super) fn reveal_caret(
+    reveal: Rc<Cell<bool>>,
+    scroll: ScrollHandle,
+    layout: Option<TextLayout>,
+    cursor: usize,
+    room: f32,
+) -> impl IntoElement {
     canvas(
         move |_, window, _| {
             if !reveal.replace(false) {
@@ -748,7 +737,7 @@ fn reveal_caret(open: &OpenMeeting, layout: Option<TextLayout>, cursor: usize) -
                 return;
             };
             let view = scroll.bounds();
-            let room = px(space::XL);
+            let room = px(room);
             let past = at.y + layout.line_height() + room - view.bottom();
             let short = view.top() + room - at.y;
             let by = if past > px(0.) {

@@ -9,9 +9,11 @@ use mkrew_protocol::{
     GLOSSARY_CHARS_MAX, Glossary, GlossaryRef, GlossarySaveParams, MeetingSetParams,
 };
 use mkrew_ui::db_view;
+use mkrew_ui::field::{caret_mouse, caret_text};
 use mkrew_ui::meeting_keywords::{Focus, KeywordsDialog};
 
 use super::meeting::MeetingUi;
+use super::meeting_notes::reveal_caret;
 use crate::*;
 
 /// The open dialog, in `Shell.keywords`.
@@ -27,8 +29,13 @@ pub(crate) struct Keywords {
     /// The rows and the one to type in: only those on screen are built.
     list: gpui::ListState,
     drag: scrollbar::Drag,
-    /// The field the dialog was last drawn with: all fields share one focus handle.
-    typed_in: Cell<Focus>,
+    /// The long description scrolls by itself, and follows the caret after a key.
+    about_scroll: ScrollHandle,
+    about_reveal: Rc<Cell<bool>>,
+    /// `Save and apply now` was the save pressed: it says `Saving…`.
+    applying: bool,
+    /// A quit or an update that waits for the save that is out.
+    then: Option<AfterSave>,
 }
 
 impl Keywords {
@@ -103,7 +110,10 @@ impl Shell {
                 px(theme::MEETING_LIST_OVERDRAW),
             ),
             drag: scrollbar::Drag::default(),
-            typed_in: Cell::default(),
+            about_scroll: ScrollHandle::new(),
+            about_reveal: Rc::default(),
+            applying: false,
+            then: None,
         }));
         self.ime_marked.forget();
         window.focus(&self.dialog_focus, cx);
@@ -196,8 +206,29 @@ impl Shell {
         }
     }
 
+    /// Before Mkrew closes: a save that is out is waited for, unsaved changes are asked
+    /// about. `then` comes back when the dialog holds nothing that would be lost.
+    pub(crate) fn hold_for_keywords(
+        &mut self,
+        then: AfterSave,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AfterSave> {
+        let Some(open) = &mut self.keywords else {
+            return Some(then);
+        };
+        if open.dialog.busy && open.dialog.is_loaded() {
+            open.then = Some(then);
+        } else if open.dialog.is_dirty() {
+            self.ask_discard_keywords(Some(then), window, cx);
+        } else {
+            return Some(then);
+        }
+        None
+    }
+
     /// Asks before the changes go; `then` runs after they did (a quit, an update).
-    pub(crate) fn ask_discard_keywords(
+    fn ask_discard_keywords(
         &mut self,
         then: Option<AfterSave>,
         window: &mut Window,
@@ -279,6 +310,7 @@ impl Shell {
             return;
         }
         if open.dialog.problem().is_some() {
+            open.dialog.tried();
             if let Some(row) = open.dialog.flagged() {
                 open.reveal(row);
             }
@@ -287,6 +319,7 @@ impl Shell {
         }
         open.dialog.busy = true;
         open.dialog.error = None;
+        open.applying = apply;
         let (serial, pane, project_id) = (open.serial, open.pane, open.dialog.project);
         let call = connection.request(Request::GlossarySave(GlossarySaveParams {
             project_id,
@@ -296,6 +329,9 @@ impl Shell {
             let saved = db_view::reply_of::<Glossary>(call.await).map_err(|f| f.message);
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 let shown = shell.keywords.as_ref().is_some_and(|k| k.serial == serial);
+                let then = (shell.keywords.as_mut())
+                    .filter(|_| shown)
+                    .and_then(|open| open.then.take());
                 match saved {
                     Ok(glossary) => {
                         shell.set_keyword_count(project_id, &glossary, cx);
@@ -310,22 +346,30 @@ impl Shell {
                             shell.drop_keywords(window, cx);
                         }
                         if apply && live_here(shell, project_id) {
-                            shell.apply_keywords(cx);
+                            shell.apply_keywords(then, window, cx);
+                        } else if let Some(then) = then {
+                            then(shell, window, cx);
                         }
                     }
-                    Err(error) => match shell.keywords.as_mut().filter(|_| shown) {
-                        Some(open) => {
-                            open.dialog.busy = false;
-                            open.dialog.error = Some(error);
-                            if let Some(row) = open.dialog.flagged() {
-                                open.reveal(row);
+                    Err(error) => {
+                        // A quit or an update that waited is off.
+                        if then.is_some() {
+                            shell.meeting_outbox.stayed();
+                        }
+                        match shell.keywords.as_mut().filter(|_| shown) {
+                            Some(open) => {
+                                open.dialog.busy = false;
+                                open.dialog.error = Some(error);
+                                if let Some(row) = open.dialog.flagged() {
+                                    open.reveal(row);
+                                }
+                                cx.notify();
                             }
-                            cx.notify();
+                            None => {
+                                shell.toast_error(format!("Cannot save the keywords: {error}"), cx);
+                            }
                         }
-                        None => {
-                            shell.toast_error(format!("Cannot save the keywords: {error}"), cx);
-                        }
-                    },
+                    }
                 }
             });
         })
@@ -334,7 +378,12 @@ impl Shell {
     }
 
     /// Says that the meeting took them: the transcript shows nothing of it.
-    fn apply_keywords(&mut self, cx: &mut Context<'_, Self>) {
+    fn apply_keywords(
+        &mut self,
+        then: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(connection) = self.connected_or_toast(cx) else {
             return;
         };
@@ -342,14 +391,19 @@ impl Shell {
             apply_keywords: true,
             ..Default::default()
         }));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let applied = call.await;
-            let _ = this.update(cx, |shell, cx| match applied {
-                Ok(()) => shell.toast_info("The meeting uses the new keywords now.", cx),
-                Err(error) => shell.toast_error(
-                    format!("Saved, but the meeting did not take the keywords: {error:#}"),
-                    cx,
-                ),
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                match applied {
+                    Ok(()) => shell.toast_info("The meeting uses the new keywords now.", cx),
+                    Err(error) => shell.toast_error(
+                        format!("Saved, but the meeting did not take the keywords: {error:#}"),
+                        cx,
+                    ),
+                }
+                if let Some(then) = then {
+                    then(shell, window, cx);
+                }
             });
         })
         .detach();
@@ -369,11 +423,30 @@ impl Shell {
         if self.dialog_nav(event, edge, window, cx, |shell, forward| {
             if let Some(open) = &mut shell.keywords {
                 open.dialog.enter(forward);
+                if let Some(row) = open.dialog.focus.row() {
+                    open.reveal(row);
+                }
             }
         }) {
             return;
         }
         cx.stop_propagation();
+        // Alt+Delete removes the row with the caret.
+        let m = event.keystroke.modifiers;
+        if event.keystroke.key == "delete" && m.alt && !m.control && !m.shift && !m.platform {
+            let in_field = !self.dialog_control_focused(window);
+            if let Some(open) = self.keywords.as_mut().filter(|_| in_field)
+                && !open.dialog.busy
+                && let Some(row) = open.dialog.focus.row()
+            {
+                open.dialog.remove(row);
+                open.dialog.error = None;
+                open.reveal(row);
+                self.forget_moved_keyword();
+                cx.notify();
+            }
+            return;
+        }
         let Some(key) = task_dialog::dialog_key(&event.keystroke) else {
             return;
         };
@@ -423,90 +496,82 @@ impl Shell {
             }
             key => {
                 copy_selection(&key, dialog.input(dialog.focus), cx);
-                let rows = dialog.rows.len();
                 dialog.key(&key, event.is_held);
-                if dialog.rows.len() < rows {
-                    self.ime_marked.forget();
-                }
             }
         }
         if edits {
             dialog.error = None;
         }
-        if let Some(row) = open.dialog.focus.row() {
+        if dialog.focus == Focus::Description {
+            open.about_reveal.set(true);
+        } else if let Some(row) = dialog.focus.row() {
             open.reveal(row);
         }
+        self.forget_moved_keyword();
         cx.notify();
     }
 
-    /// `Keywords (N)` of a header of a pane of workspace `project`; `compact`, in a narrow
-    /// pane, an icon that says it on hover.
-    pub(crate) fn keywords_button(
-        &self,
-        pane: Ulid,
-        project: Ulid,
-        compact: bool,
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let count = self.keyword_counts.get(&project).copied().unwrap_or(0);
-        let label: SharedString = if count == 0 {
-            "Keywords".into()
-        } else {
-            format!("Keywords ({count})").into()
-        };
-        let button = if compact {
-            icon_button("meeting-keywords", Icon::Captions, theme)
-                .focus_stop(theme)
-                .tooltip(tooltip(theme, &label, ""))
-        } else {
-            secondary_button("meeting-keywords", label, theme)
-                .flex_none()
-                .whitespace_nowrap()
-                .focusable_bordered(theme)
-                .tooltip(tooltip(theme, "Words this project uses", ""))
-        };
-        button.on_press(
-            true,
-            cx.listener(move |shell, _, window, cx| {
-                shell.open_meeting_keywords(project, Some(pane), None, window, cx);
-            }),
-        )
+    /// The Telex rule of the dialog, after a key and before a frame.
+    fn forget_moved_keyword(&self) {
+        if (self.keywords.as_ref()).is_some_and(|open| open.dialog.field_changed()) {
+            self.ime_marked.forget();
+        }
     }
 
-    /// `Add keyword`, while words are picked in the English column of the transcript.
-    pub(crate) fn add_keyword_button(
+    /// `Keywords (N)` of a header of pane `pane`; `Add keyword` in its place while words are
+    /// picked in the English column of the transcript. `compact`, in a narrow pane, an icon
+    /// that says it on hover.
+    pub(crate) fn keywords_button(
         &self,
         pane: Ulid,
         ui: &MeetingUi,
         compact: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
-    ) -> Option<gpui::Stateful<gpui::Div>> {
-        let (_, vietnamese, input) = ui.open.as_ref()?.selecting.as_ref()?;
-        let picked = input.selected_text().map(str::trim).unwrap_or_default();
-        if *vietnamese || picked.is_empty() {
-            return None;
-        }
-        let (project, picked) = (ui.project, picked.to_owned());
-        let button = if compact {
-            icon_button("meeting-add-keyword", Icon::Plus, theme)
-                .focus_stop(theme)
-                .tooltip(tooltip(theme, "Add keyword", ""))
+    ) -> gpui::Stateful<gpui::Div> {
+        let project = ui.project;
+        let picked = (ui.open.as_ref())
+            .and_then(|open| open.selecting.as_ref())
+            .filter(|(_, vietnamese, _)| !vietnamese)
+            .and_then(|(.., input)| input.selected_text())
+            .map(str::trim)
+            .filter(|picked| !picked.is_empty())
+            .map(str::to_owned);
+        let count = self.keyword_counts.get(&project).copied().unwrap_or(0);
+        let (id, glyph, label): (_, _, SharedString) = if picked.is_some() {
+            ("meeting-add-keyword", Icon::Plus, "Add keyword".into())
+        } else if count == 0 {
+            ("meeting-keywords", Icon::WholeWord, "Keywords".into())
         } else {
-            let label = icon_text(Icon::Plus, "Add keyword", theme.text);
-            secondary_button("meeting-add-keyword", label, theme)
+            let label = format!("Keywords ({count})").into();
+            ("meeting-keywords", Icon::WholeWord, label)
+        };
+        let button = if compact {
+            icon_button(id, glyph, theme)
+                .focus_stop(theme)
+                .tooltip(tooltip(theme, &label, ""))
+        } else {
+            let content = if picked.is_some() {
+                icon_text(glyph, label, theme.text).into_any_element()
+            } else {
+                label.into_any_element()
+            };
+            let button = secondary_button(id, content, theme)
                 .flex_none()
                 .whitespace_nowrap()
-                .focusable_bordered(theme)
+                .focusable_bordered(theme);
+            if picked.is_some() {
+                button
+            } else {
+                button.tooltip(tooltip(theme, "Words this project uses", ""))
+            }
         };
-        Some(button.on_press(
+        button.on_press(
             true,
             cx.listener(move |shell, _, window, cx| {
-                let picked = Some(picked.clone());
-                shell.open_meeting_keywords(project, Some(pane), picked, window, cx);
+                shell.open_meeting_keywords(project, Some(pane), picked.clone(), window, cx);
             }),
-        ))
+        )
     }
 
     pub(crate) fn render_keywords_dialog(
@@ -517,9 +582,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let dialog = &open.dialog;
-        if open.typed_in.replace(dialog.focus) != dialog.focus {
-            self.ime_marked.forget();
-        }
+        self.forget_moved_keyword();
         let typing = self.dialog_focus.is_focused(window) && !dialog.busy;
         let mut body = dialog_body().gap(px(space::M));
         if !dialog.is_loaded() {
@@ -548,7 +611,7 @@ impl Shell {
             });
         } else {
             body = body
-                .child(self.keywords_description(dialog, typing, theme, cx))
+                .child(self.keywords_description(open, typing, theme, cx))
                 .child(self.keywords_table(open, typing, theme, cx))
                 .child(keywords_count(dialog, theme));
         }
@@ -574,7 +637,7 @@ impl Shell {
                 .relative()
                 .child(self.typing(&self.dialog_focus, Self::keywords_key_down, cx)),
             DialogHead {
-                icon: Icon::Captions,
+                icon: Icon::WholeWord,
                 tone: DialogTone::Normal,
                 title: "Keywords".into(),
                 sub: project.map(Into::into),
@@ -585,19 +648,73 @@ impl Shell {
                     .on_click(cx.listener(|shell, _, window, cx| shell.close_keywords(window, cx))),
             ),
             Some(body),
-            Some(self.keywords_foot(dialog, theme, cx)),
+            Some(self.keywords_foot(open, theme, cx)),
             theme,
         );
         Self::modal_shade("keywords-shade", panel, cx)
     }
 
+    /// A few lines high at most, so that the keywords keep their room.
     fn keywords_description(
         &self,
-        dialog: &KeywordsDialog,
+        open: &Keywords,
         typing: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
+        let input = open.dialog.description.input();
+        let focused = typing && open.dialog.focus == Focus::Description;
+        let (text, layout) = caret_text(
+            input.as_str(),
+            input.cursor(),
+            input.selection(),
+            "What is this project about?",
+            focused,
+            theme,
+        );
+        let reveal = reveal_caret(
+            Rc::clone(&open.about_reveal),
+            open.about_scroll.clone(),
+            layout.clone(),
+            input.cursor(),
+            0.0,
+        );
+        let field = div()
+            .id("keywords-description")
+            .relative()
+            .px(px(space::S))
+            .py(px(space::XS))
+            .min_h(theme::rems_px(theme::INPUT_HEIGHT))
+            .rounded(px(radius::MEDIUM))
+            .border(px(theme::BORDER_WIDTH))
+            .border_color(if focused {
+                rgb(theme.accent)
+            } else {
+                gpui::rgba(theme.layer[1])
+            })
+            .bg(gpui::rgba(theme.layer[0]))
+            .when(focused, |el| {
+                el.child(focus_ring(theme.accent, radius::MEDIUM))
+            })
+            .text_size(font_size::BODY)
+            .text_color(rgb(theme.text))
+            .cursor(CursorStyle::IBeam)
+            // The text scrolls inside the frame, which keeps its ring.
+            .child(
+                div()
+                    .id("keywords-description-scroll")
+                    .max_h(px(theme::PROMPT_FIELD_HEIGHT))
+                    .overflow_y_scroll()
+                    .track_scroll(&open.about_scroll)
+                    .child(text)
+                    .child(reveal),
+            );
+        let field = caret_mouse(field, &cx.entity(), layout, |shell, caret| {
+            if let Some(open) = &mut shell.keywords {
+                let dialog = &mut open.dialog;
+                dialog.click(Focus::Description, caret.at, caret.extend, caret.clicks);
+            }
+        });
         div()
             .flex_none()
             .flex()
@@ -610,20 +727,7 @@ impl Shell {
                     .text_color(rgb(theme.text_dim))
                     .child("About the project"),
             )
-            .child(caret_field(
-                "keywords-description",
-                dialog.description.input(),
-                "What is this project about?",
-                typing && dialog.focus == Focus::Description,
-                theme,
-                cx,
-                |shell, caret| {
-                    if let Some(open) = &mut shell.keywords {
-                        let dialog = &mut open.dialog;
-                        dialog.click(Focus::Description, caret.at, caret.extend, caret.clicks);
-                    }
-                },
-            ))
+            .child(field)
     }
 
     /// The column names over the rows, and the rows, which scroll.
@@ -636,8 +740,7 @@ impl Shell {
     ) -> gpui::Div {
         open.count_rows();
         let dialog = &open.dialog;
-        let flagged = dialog.flagged();
-        let said = flagged.and_then(|_| dialog.error.clone().or_else(|| dialog.problem()));
+        let marked = dialog.marked();
         let heads = keyword_cells(
             div().px(px(space::S)).child("English"),
             div().px(px(space::S)).child("Vietnamese"),
@@ -654,7 +757,9 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let row_theme = theme.clone();
         let rows = gpui::list(open.list.clone(), move |row, _, cx| {
-            let wrong = (flagged == Some(row)).then(|| said.clone()).flatten();
+            let wrong = (marked.as_ref())
+                .filter(|(at, _)| *at == row)
+                .map(|(_, why)| why.clone());
             shell
                 .update(cx, |shell, cx| {
                     shell.keyword_row(row, wrong, typing, &row_theme, cx)
@@ -675,7 +780,7 @@ impl Shell {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .py(px(space::XS))
+                    .pb(px(space::XS))
                     .border_b(px(theme::BORDER_WIDTH))
                     .border_color(rgb(theme.divider))
                     .child(rows)
@@ -702,13 +807,18 @@ impl Shell {
         let dialog = &open.dialog;
         let next = row == dialog.rows.len();
         let cell = |focus: Focus, placeholder: &'static str, cx: &mut Context<'_, Self>| {
+            let english = matches!(focus, Focus::Source(_));
             let input = dialog.input(focus);
             let focused = typing && dialog.focus == focus;
             let (text, layout) = caret_text(
                 input.as_str(),
                 input.cursor(),
                 input.selection(),
-                placeholder,
+                // What an empty field means is read, not guessed.
+                div()
+                    .when(!english, |el| el.text_color(rgb(theme.text_muted)))
+                    .when(english, |el| el.text_color(rgb(theme.subtle)))
+                    .child(placeholder),
                 focused,
                 theme,
             );
@@ -717,7 +827,8 @@ impl Shell {
                 _ => ("keyword-source", row),
             };
             // Every problem of a row is one of its English term.
-            let border = if wrong.is_some() && matches!(focus, Focus::Source(_)) {
+            let bad = wrong.is_some() && english;
+            let border = if bad {
                 rgb(theme.danger_text)
             } else if focused {
                 rgb(theme.accent)
@@ -739,9 +850,11 @@ impl Shell {
                 .rounded(px(radius::MEDIUM))
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(border)
-                .bg(gpui::rgba(theme.layer[0]))
+                // Stored words are text on the page; the fields in use are filled.
+                .when(focused || next, |el| el.bg(gpui::rgba(theme.layer[0])))
                 .when(focused, |el| {
-                    el.child(focus_ring(theme.accent, radius::MEDIUM))
+                    let ring = if bad { theme.danger_text } else { theme.accent };
+                    el.child(focus_ring(ring, radius::MEDIUM))
                 })
                 .cursor(CursorStyle::IBeam)
                 .child(text);
@@ -763,7 +876,11 @@ impl Shell {
                 el.invisible()
                     .group_hover(group.clone(), |style| style.visible())
             })
-            .tooltip(tooltip(theme, "Remove this keyword", ""))
+            .tooltip(tooltip(
+                theme,
+                "Remove this keyword",
+                mkrew_ui::keymap::keys_label("alt-delete"),
+            ))
             .on_press(
                 true,
                 cx.listener(move |shell, _, window, cx| {
@@ -779,9 +896,9 @@ impl Shell {
             )
         });
         let (source, target) = if next {
-            ("Add a keyword", "Keep the English word")
+            ("Add a keyword", "Vietnamese (optional)")
         } else {
-            ("English term", "Keep the English word")
+            ("English term", "Stays in English")
         };
         let hint = dialog.rows.is_empty().then(|| {
             div()
@@ -794,8 +911,8 @@ impl Shell {
         div()
             .group(group)
             .w_full()
-            .px(px(space::XS))
-            .pb(px(space::XS))
+            // Room for the focus halo: the list clips what leaves a row.
+            .p(px(space::XS))
             .text_size(font_size::BODY)
             .text_color(rgb(theme.text))
             .child(keyword_cells(
@@ -823,33 +940,63 @@ impl Shell {
 
     fn keywords_foot(
         &self,
-        dialog: &KeywordsDialog,
+        open: &Keywords,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
+        let dialog = &open.dialog;
         let live = live_here(self, dialog.project);
-        let problem = dialog.problem();
         let loaded = dialog.is_loaded();
         let saving = loaded && dialog.busy;
-        let ready = loaded && !dialog.busy && problem.is_none();
-        // Why Save is off, or why the daemon said no; a named row says it itself.
-        let why = (loaded)
-            .then(|| match (dialog.flagged(), &dialog.error) {
-                (Some(_), _) => Some("Fix the marked keyword to save.".to_owned()),
-                (None, Some(error)) => Some(error.clone()),
-                (None, None) => problem,
-            })
-            .flatten()
-            .unwrap_or_default();
-        let key = Some(mkrew_ui::os_text!("Ctrl ↵", "⌘ ↵").to_owned());
+        let ready = loaded && !dialog.busy && dialog.problem().is_none();
+        // Why Save is off, or why the daemon said no; else the keys.
+        let hint = match dialog.reason().filter(|_| loaded) {
+            Some(why) => dialog_hint(why, theme).text_color(rgb(theme.danger_text)),
+            None if loaded => dialog_hint("Tab Vietnamese · ↵ next keyword", theme),
+            None => dialog_hint("", theme),
+        };
+        let key = mkrew_ui::os_text!("Ctrl ↵", "⌘ ↵");
         let save = |id: &'static str, label: &'static str, apply: bool, primary: bool| {
+            let label = if saving && apply == open.applying {
+                "Saving…"
+            } else {
+                label
+            };
             if !ready {
-                return disabled_button(id, label, theme, primary);
+                // As wide as the button it stands for: nothing moves when it turns off.
+                let content = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S))
+                    .child(label)
+                    .children(primary.then(|| kbd(key.to_owned(), theme, false)));
+                return disabled_button(id, content, theme, primary)
+                    .border(px(theme::BORDER_WIDTH))
+                    .border_color(if primary {
+                        gpui::transparent_black()
+                    } else {
+                        rgb(theme.divider).into()
+                    })
+                    .when(primary, |el| el.min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH)))
+                    .justify_center();
             }
             let button = if primary {
-                primary_button(id, label, key.clone(), theme).focus_stop_filled(theme)
+                primary_button(id, label, Some(key.to_owned()), theme).focus_stop_filled(theme)
             } else {
                 secondary_button(id, label, theme).focusable_bordered(theme)
+            };
+            let button = match (live, apply) {
+                (true, true) => button.tooltip(tooltip(
+                    theme,
+                    "Used from now on. Speaker numbers may start again.",
+                    "",
+                )),
+                (true, false) => button.tooltip(tooltip(
+                    theme,
+                    "This meeting keeps its current keywords",
+                    "",
+                )),
+                (false, _) => button,
             };
             button.on_press(
                 true,
@@ -858,11 +1005,10 @@ impl Shell {
                 }),
             )
         };
-        let word = if saving { "Saving…" } else { "Save" };
-        let save_only = save("keywords-save", word, false, !live);
+        let save_only = save("keywords-save", "Save", false, !live);
         let save_apply = live.then(|| save("keywords-apply", "Save and apply now", true, true));
         dialog_foot(theme)
-            .child(dialog_hint(why, theme).text_color(rgb(theme.danger_text)))
+            .child(hint)
             .child(
                 secondary_button("keywords-cancel", "Cancel", theme)
                     .focusable_bordered(theme)
@@ -923,12 +1069,14 @@ fn keywords_count(dialog: &KeywordsDialog, theme: &Theme) -> gpui::Div {
         )
         .child(
             div()
+                .id("keywords-size")
+                .tooltip(tooltip(theme, "English terms count more than once", ""))
                 .flex_none()
                 .font_features(tabular_digits())
                 .text_color(rgb(color))
                 .when(dialog.near_full(), |el| {
                     el.font_weight(FontWeight(weight::SEMIBOLD))
                 })
-                .child(format!("{size} / {GLOSSARY_CHARS_MAX}")),
+                .child(format!("{size} / {GLOSSARY_CHARS_MAX} characters")),
         )
 }

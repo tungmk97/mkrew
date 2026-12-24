@@ -337,7 +337,7 @@ impl Shell {
                         .items_center()
                         .gap(px(space::S))
                         .child(new_meeting(Some("↵".into()), cx))
-                        .child(self.keywords_button(id, ui.project, false, theme, cx)),
+                        .child(self.keywords_button(id, ui, false, theme, cx)),
                 ),
             );
         }
@@ -380,7 +380,7 @@ impl Shell {
                 LIST_HEADER,
                 div()
                     .child(search)
-                    .child(self.keywords_button(id, ui.project, compact, theme, cx))
+                    .child(self.keywords_button(id, ui, compact, theme, cx))
                     .child(new_meeting(None, cx)),
             ),
         );
@@ -1540,8 +1540,7 @@ impl Shell {
                 // The room of the live dot: the title keeps its left edge.
                 .child(status_dot(theme.status_exited, false).invisible())
                 .child(title)
-                .children(self.add_keyword_button(id, ui, compact, theme, cx))
-                .child(self.keywords_button(id, ui.project, compact, theme, cx))
+                .child(self.keywords_button(id, ui, compact, theme, cx))
                 .children(delete),
         );
         div()
@@ -1779,11 +1778,10 @@ impl Shell {
             .child(div().flex_1());
         let meters = [meter(MeetingSource::Client), meter(MeetingSource::Me)];
         let header = div().flex().flex_col();
-        let add = self.add_keyword_button(id, ui, compact, theme, cx);
-        let keywords = self.keywords_button(id, ui.project, compact, theme, cx);
+        let keywords = self.keywords_button(id, ui, compact, theme, cx);
         // In a narrow pane the title keeps its room: Keywords goes down with the meters.
         let header = if layout.two_rows {
-            header.child(top.children(add).child(end)).child(
+            header.child(top.child(end)).child(
                 second_row()
                     .gap(px(space::M))
                     .children(meters)
@@ -1793,7 +1791,7 @@ impl Shell {
             )
         } else {
             header.child(
-                top.children(add).child(
+                top.child(
                     div()
                         .flex_none()
                         .flex()

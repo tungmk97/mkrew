@@ -1,5 +1,7 @@
 //! The Keywords dialog without its window (spec 2026-12-23 section 9.5).
 
+use std::cell::Cell;
+
 use mkrew_core::meeting::{clean_glossary, glossary_size, parse_terms};
 use mkrew_protocol::{GLOSSARY_CHARS_MAX, Glossary, Term};
 use ulid::Ulid;
@@ -39,6 +41,14 @@ pub struct KeywordsDialog {
     pub error: Option<String>,
     /// What the daemon holds; `None` until it answered, and nothing can be saved before.
     stored: Option<Glossary>,
+    /// The row last typed in: of a keyword listed twice it is the one to mark.
+    edited: Option<usize>,
+    /// Save was asked for with a problem, and nothing was typed since.
+    tried: bool,
+    /// Rows removed so far: the row that takes a removed one's place is another field.
+    removed: u32,
+    /// What [`Self::field_changed`] last saw.
+    seen: Cell<(Focus, u32)>,
 }
 
 impl KeywordsDialog {
@@ -52,6 +62,10 @@ impl KeywordsDialog {
             busy: true,
             error: None,
             stored: None,
+            edited: None,
+            tried: false,
+            removed: 0,
+            seen: Cell::default(),
         }
     }
 
@@ -119,15 +133,45 @@ impl KeywordsDialog {
             .position(|(s, t)| s.as_str().trim().is_empty() && !t.as_str().trim().is_empty())
     }
 
+    /// Why nothing can be saved, or why the daemon did not save: the foot says it.
+    pub fn reason(&self) -> Option<String> {
+        self.error.clone().or_else(|| self.problem())
+    }
+
+    /// The row to mark and what to say under it. The row under the caret waits until the caret
+    /// leaves it or Save is asked for: a word on its way is no mistake.
+    pub fn marked(&self) -> Option<(usize, String)> {
+        let row = self.flagged()?;
+        let typing = self.focus.row() == Some(row) && self.error.is_none() && !self.tried;
+        self.reason().filter(|_| !typing).map(|why| (row, why))
+    }
+
+    /// Ctrl+Enter or a Save button while there is a problem.
+    pub fn tried(&mut self) {
+        self.tried = true;
+    }
+
+    /// Whether the field under the caret is another one than the last time this was asked.
+    /// All fields share one keyboard: what the input method composes must be forgotten then.
+    pub fn field_changed(&self) -> bool {
+        let now = (self.focus, self.removed);
+        self.seen.replace(now) != now
+    }
+
     /// The row that `problem` or the daemon's refusal is about, if it names one.
     pub fn flagged(&self) -> Option<usize> {
         if let Some(orphan) = self.orphan() {
             return Some(orphan);
         }
-        let said = self.error.clone().or_else(|| self.problem())?;
+        let said = self.reason()?;
         let (from, to) = (said.find('"')? + 1, said.rfind('"')?);
         let named = said.get(from..to)?.to_lowercase();
-        (self.rows.iter()).rposition(|(s, _)| s.as_str().trim().to_lowercase() == named)
+        let is_named = |row: usize| {
+            (self.rows.get(row)).is_some_and(|(s, _)| s.as_str().trim().to_lowercase() == named)
+        };
+        (self.edited.into_iter().chain(self.focus.row()))
+            .find(|row| is_named(*row))
+            .or_else(|| (0..self.rows.len()).rev().find(|row| is_named(*row)))
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -138,6 +182,7 @@ impl KeywordsDialog {
     pub fn add(&mut self, source: &str) {
         self.rows
             .push((Input::from(source.trim()), Input::default()));
+        self.edited = Some(self.rows.len() - 1);
         self.focus = Focus::Target(self.rows.len() - 1);
     }
 
@@ -157,9 +202,14 @@ impl KeywordsDialog {
         if text.trim().lines().count() < 2 && !text.contains('=') {
             return false;
         }
+        let terms = parse_terms(text);
+        if terms.is_empty() {
+            return false;
+        }
         self.rows
             .retain(|(s, t)| !s.as_str().trim().is_empty() || !t.as_str().trim().is_empty());
-        self.rows.extend(parse_terms(text).iter().map(row));
+        self.rows.extend(terms.iter().map(row));
+        (self.edited, self.tried) = (None, false);
         self.focus = Focus::Source(self.rows.len());
         true
     }
@@ -170,6 +220,10 @@ impl KeywordsDialog {
             return;
         }
         self.rows.remove(index);
+        self.removed += 1;
+        self.edited = (self.edited)
+            .filter(|at| *at != index)
+            .map(|at| if at > index { at - 1 } else { at });
         self.focus = match self.focus {
             Focus::Source(at) if at > index => Focus::Source(at - 1),
             Focus::Target(at) if at > index => Focus::Target(at - 1),
@@ -196,8 +250,9 @@ impl KeywordsDialog {
         }
     }
 
-    /// The row to type in becomes a real one once it holds something.
+    /// After a key in a field: the row to type in becomes a real one once it holds something.
     fn settle(&mut self) {
+        (self.edited, self.tried) = (self.focus.row().or(self.edited), false);
         if !self.next.0.is_empty() || !self.next.1.is_empty() {
             self.rows.push(std::mem::take(&mut self.next));
         }
@@ -273,8 +328,10 @@ impl KeywordsDialog {
                 self.focus = row.checked_sub(1).map_or(Focus::Description, Focus::Target);
             }
             key => {
-                self.input_mut(focus).edit(key);
-                self.settle();
+                let changed = self.input_mut(focus).edit(key);
+                if changed {
+                    self.settle();
+                }
             }
         }
     }

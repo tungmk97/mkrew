@@ -752,8 +752,6 @@ pub struct Notes {
     pub field: TextBox,
     /// `None` until the meeting was read: a save before would erase the stored notes.
     saved: Option<String>,
-    /// The left button went down on the notes and is still down.
-    pressed: bool,
 }
 
 impl Notes {
@@ -782,22 +780,6 @@ impl Notes {
     fn show(&mut self, text: &str) {
         if self.field.text() != text {
             self.field = TextBox::from(text);
-        }
-    }
-
-    pub fn press(&mut self) {
-        self.pressed = true;
-    }
-
-    pub fn release(&mut self) {
-        self.pressed = false;
-    }
-
-    /// The pointer on the text at byte `at`. It `extend`s the selection only for a press that
-    /// began here: a drag out of the transcript passes over the notes and leaves them alone.
-    pub fn click(&mut self, at: usize, extend: bool, clicks: usize) {
-        if self.pressed || !extend {
-            self.field.click(at, extend, clicks);
         }
     }
 
