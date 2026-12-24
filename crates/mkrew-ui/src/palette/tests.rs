@@ -17,6 +17,7 @@ fn context(view: View) -> Context {
         db_pane: false,
         meetings: false,
         meeting_notes: false,
+        meeting_live: false,
         browser: true,
         file_pane: false,
         media_pane: false,

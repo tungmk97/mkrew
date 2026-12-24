@@ -58,8 +58,10 @@ pub struct Context {
     pub db_pane: bool,
     /// Meetings can run in this window (Windows, this computer).
     pub meetings: bool,
-    /// The focused pane is a meeting whose notes can be typed in.
+    /// The focused pane is a live meeting whose notes can be typed in.
     pub meeting_notes: bool,
+    /// A meeting is live: "Meeting: Start / end" says which of the two it does.
+    pub meeting_live: bool,
     /// A terminal pane had the keyboard (copy, paste, find… act on it).
     pub terminal: bool,
     /// The Git list's selected file can be discarded (unstaged or untracked).
@@ -1079,7 +1081,14 @@ pub fn entries(
     let mut entries: Vec<Entry> = Command::all()
         .into_iter()
         .filter(|command| available(*command, context))
-        .map(|command| Entry::new(Action::Run(command), title(command), keymap.label(command)))
+        .map(|command| {
+            let title = match command {
+                Command::MeetingToggle if context.meeting_live => "Meeting: End the meeting".into(),
+                Command::MeetingToggle => "Meeting: New meeting".into(),
+                command => title(command),
+            };
+            Entry::new(Action::Run(command), title, keymap.label(command))
+        })
         .collect();
     entries.extend(
         Extra::ALL
