@@ -347,23 +347,6 @@ fn a_silent_live_meeting_is_asked_about() {
     );
 }
 
-fn live_meeting() -> LiveMeeting {
-    LiveMeeting {
-        meeting: Meeting {
-            id: Ulid::nil(),
-            project_id: Ulid::nil(),
-            title: "Weekly".into(),
-            started_at: 0,
-            ended_at: None,
-            state: MeetingState::Live,
-        },
-        translate: true,
-        output: String::new(),
-        input: String::new(),
-        sources: Vec::new(),
-    }
-}
-
 #[test]
 fn labels_name_the_speaker_and_the_time() {
     let mut s = segment(0, 0, "x");
@@ -790,4 +773,179 @@ fn the_key_block_stays_while_the_key_is_saved() {
     setup.busy = None;
     assert!(setup.close_key_block());
     assert!(!setup.key_open);
+}
+
+fn live_meeting() -> LiveMeeting {
+    LiveMeeting {
+        meeting: Meeting {
+            id: Ulid::nil(),
+            project_id: Ulid::nil(),
+            title: "Weekly".into(),
+            started_at: 0,
+            ended_at: None,
+            state: MeetingState::Live,
+        },
+        translate: true,
+        output: String::new(),
+        input: String::new(),
+        sources: [MeetingSource::Client, MeetingSource::Me]
+            .map(|source| status_of(source, SourceState::Live, None))
+            .into(),
+    }
+}
+
+fn status_of(source: MeetingSource, state: SourceState, error: Option<&str>) -> SourceStatus {
+    SourceStatus {
+        source,
+        state,
+        error: error.map(Into::into),
+    }
+}
+
+#[test]
+fn a_status_says_which_meeting_ended() {
+    let now = Instant::now();
+    let mut live = LiveState::default();
+    let status = MeetingStatus {
+        live: Some(live_meeting()),
+    };
+    assert_eq!(live.status(status, now), None);
+    assert!(live.is_live(Ulid::nil()));
+    assert_eq!(
+        live.status(MeetingStatus::default(), now),
+        Some(Ulid::nil())
+    );
+    assert_eq!(live.status(MeetingStatus::default(), now), None);
+}
+
+#[test]
+fn a_live_meter_rests_without_its_source_and_says_no_sound_only_before_the_first() {
+    let now = Instant::now();
+    let mut live = LiveState::default();
+    let mut meeting = live_meeting();
+    meeting.sources[1] = status_of(MeetingSource::Me, SourceState::DeviceLost, None);
+    live.status(
+        MeetingStatus {
+            live: Some(meeting),
+        },
+        now,
+    );
+    assert_eq!(
+        live.meter(MeetingSource::Client, now),
+        (0.0, Some("No sound yet"))
+    );
+    live.level(
+        MeetingLevel {
+            client: 0.5,
+            me: 0.5,
+        },
+        now,
+    );
+    let (level, word) = live.meter(MeetingSource::Client, now);
+    assert!(level > 0.0);
+    assert_eq!(word, Some("Hearing sound"));
+    assert_eq!(live.meter(MeetingSource::Me, now), (0.0, None));
+    // A pause in the talk: no word comes and goes, and an old level is none.
+    let later = now + Duration::from_secs(3);
+    assert!(live.drop_stale(later));
+    assert_eq!(live.meter(MeetingSource::Client, later), (0.0, None));
+}
+
+#[test]
+fn a_problem_says_what_happened_and_what_can_be_done() {
+    let said = |source, state, error, named| {
+        problem(&status_of(source, state, error), named).map(|p| (p.text, p.fix))
+    };
+    let (client, me) = (MeetingSource::Client, MeetingSource::Me);
+    assert_eq!(said(client, SourceState::Live, None, false), None);
+    assert_eq!(said(me, SourceState::Connecting, None, false), None);
+    assert_eq!(
+        said(client, SourceState::Reconnecting, None, false),
+        Some((
+            "Client: Lost the speech service. Reconnecting…".into(),
+            Fix::Wait
+        ))
+    );
+    assert_eq!(
+        said(me, SourceState::DeviceLost, None, false),
+        Some(("Me: Microphone lost. Looking for it…".into(), Fix::Wait))
+    );
+    assert_eq!(
+        said(client, SourceState::DeviceLost, None, true),
+        Some((
+            "Client: Sound device lost. Looking for it…".into(),
+            Fix::PickDevice
+        ))
+    );
+    assert_eq!(
+        said(me, SourceState::Failed, Some("Out of credit."), false),
+        Some((
+            "Me: Out of credit.".into(),
+            Fix::Retry { change_key: false }
+        ))
+    );
+    assert_eq!(
+        said(
+            client,
+            SourceState::Failed,
+            Some("Soniox refused the API key."),
+            false
+        ),
+        Some((
+            "Client: Soniox refused the API key.".into(),
+            Fix::Retry { change_key: true }
+        ))
+    );
+}
+
+#[test]
+fn a_failed_read_is_tried_again_after_two_seconds_and_not_more_often() {
+    let now = Instant::now();
+    let soon = now + Duration::from_millis(1_900);
+    let due = now + Duration::from_secs(2);
+    let mut retry = Retry::default();
+    assert!(retry.allows(now) && !retry.due(now));
+    retry.failed(now);
+    assert!(!retry.allows(soon) && !retry.due(soon));
+    assert!(retry.allows(due) && retry.due(due));
+    // While the next read is out, none is due.
+    retry.started();
+    assert!(!retry.due(due));
+}
+
+#[test]
+fn a_narrow_live_header_takes_two_rows_and_a_wide_one_names_the_sound() {
+    let at = LiveHeader::for_width;
+    assert!(at(480.0).two_rows && !at(480.0).words);
+    assert!(!at(800.0).two_rows && !at(800.0).words);
+    assert!(!at(1300.0).two_rows && at(1300.0).words);
+}
+
+#[test]
+fn what_both_sources_say_is_said_once() {
+    let texts = |a, b| {
+        let sources = [
+            status_of(MeetingSource::Client, a, None),
+            status_of(MeetingSource::Me, b, None),
+        ];
+        problems(&sources, |_| false)
+            .into_iter()
+            .map(|(_, p)| p.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts(SourceState::Reconnecting, SourceState::Reconnecting),
+        ["Lost the speech service. Reconnecting…"]
+    );
+    assert_eq!(
+        texts(SourceState::Live, SourceState::Reconnecting),
+        ["Me: Lost the speech service. Reconnecting…"]
+    );
+    assert_eq!(
+        texts(SourceState::DeviceLost, SourceState::Failed),
+        [
+            "Client: Sound device lost. Looking for it…",
+            "Me: Transcription stopped."
+        ]
+    );
 }

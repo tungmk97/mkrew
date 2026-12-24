@@ -4,11 +4,11 @@
 use std::ops::Range;
 
 use gpui::{ClipboardItem, ElementId, KeyDownEvent, relative};
-use mkrew_protocol::{Meeting, MeetingSource, MeetingState};
+use mkrew_protocol::{LiveMeeting, Meeting, MeetingSetParams, MeetingSource, MeetingState};
 use mkrew_ui::db_connect::{mask, unmask_at};
 use mkrew_ui::dialog_focus::{self, Nav};
 use mkrew_ui::field::caret_text;
-use mkrew_ui::meeting_view::{self, Focus, ListEnter, Page, Setup, Work};
+use mkrew_ui::meeting_view::{self, Fix, Focus, ListEnter, LiveHeader, Page, Setup, Work};
 use mkrew_ui::task_dialog::DialogKey;
 use mkrew_ui::voice;
 
@@ -764,7 +764,11 @@ impl Shell {
 
     /// `Windows default`, then the devices; a chosen one that is gone stays, checked and off.
     pub(crate) fn meeting_menu_rows(&self, id: Ulid, source: MeetingSource) -> Rows {
-        let setup = self.meetings.get(&id).and_then(|ui| ui.setup.as_ref());
+        let ui = self.meetings.get(&id);
+        if ui.is_some_and(|ui| ui.setup.is_none()) {
+            return self.live_device_rows(ui.and_then(|ui| ui.open.as_ref()), source);
+        }
+        let setup = ui.and_then(|ui| ui.setup.as_ref());
         let Some((setup, names)) = setup.and_then(|s| Some((s, s.names(source)?))) else {
             return vec![MenuRow::Note("Checking the audio devices…".into())];
         };
@@ -786,6 +790,41 @@ impl Shell {
             gone.enabled = false;
             rows.push(gone.row());
         }
+        rows
+    }
+
+    /// `Windows default`, then the devices: what takes over from the live meeting's lost one.
+    fn live_device_rows(&self, open: Option<&OpenMeeting>, source: MeetingSource) -> Rows {
+        let Some(devices) = open.and_then(|open| open.devices.as_ref()) else {
+            return vec![MenuRow::Note("Checking the audio devices…".into())];
+        };
+        let (names, chosen) = match source {
+            MeetingSource::Client => (&devices.outputs, self.live.live().map(|l| &l.output)),
+            MeetingSource::Me => (&devices.inputs, self.live.live().map(|l| &l.input)),
+        };
+        let item = |label: &str, name: &str| {
+            let picked = name.to_owned();
+            MenuItem::new(
+                label.to_owned(),
+                act(move |shell, _, cx| {
+                    let name = Some(picked.clone());
+                    let params = match source {
+                        MeetingSource::Client => MeetingSetParams {
+                            output: name,
+                            ..Default::default()
+                        },
+                        MeetingSource::Me => MeetingSetParams {
+                            input: name,
+                            ..Default::default()
+                        },
+                    };
+                    shell.set_live_meeting(params, cx);
+                }),
+            )
+            .checked(chosen.is_some_and(|chosen| chosen == name))
+        };
+        let mut rows = vec![item("Windows default", "").row(), MenuRow::Separator];
+        rows.extend(names.iter().map(|name| item(name, name).row()));
         rows
     }
 
@@ -1133,12 +1172,18 @@ impl Shell {
             return page;
         };
         let ready = open.notes.is_ready();
-        // ponytail: a live meeting shows the columns once a translation came; its `translate`
-        // switch decides from the start when the live page reads it.
-        let two = open.transcript.has_translation();
+        let live = self.live.live().filter(|l| l.meeting.id == open.meeting.id);
+        // A live meeting has its columns from the start, so that nothing moves with the first
+        // translation; turned off later, the Vietnamese there is stays.
+        let two = live.is_some_and(|l| l.translate) || open.transcript.has_translation();
         // One width for every meeting, so that nothing moves when its translation arrives.
         let column = Column::new(theme::MEETING_TRANSCRIPT_WIDTH, width);
-        let page = page.child(self.meeting_header(id, ui, open, column, theme, window, cx));
+        let page = match live {
+            Some(live) => page
+                .child(self.live_header(id, ui, open, live, column, width, theme, window, cx))
+                .children(self.live_problems(id, live, column, width, theme, cx)),
+            None => page.child(self.meeting_header(id, ui, open, column, theme, window, cx)),
+        };
         if open.gone {
             return page.child(
                 filling(theme, "This meeting was deleted.").child(
@@ -1160,6 +1205,11 @@ impl Shell {
                 .on_press(
                     true,
                     cx.listener(move |shell, _, window, cx| {
+                        // Said again if it fails again.
+                        let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
+                        if let Some(open) = open {
+                            open.error = None;
+                        }
                         shell.load_meeting(id, meeting, window, cx);
                         shell.keep_meeting_keyboard(id, window, cx);
                     }),
@@ -1185,13 +1235,9 @@ impl Shell {
                 )
                 .flex_none()
         }));
-        if open.transcript.rows().is_empty() && open.transcript.pending().is_empty() {
-            let sentence = if open.meeting.state == MeetingState::Live {
-                "Listening. Words show up here as people speak."
-            } else {
-                "No words were transcribed."
-            };
-            return page.child(filling(theme, sentence));
+        let silent = open.transcript.rows().is_empty() && open.transcript.pending().is_empty();
+        if silent && live.is_none() {
+            return page.child(filling(theme, "No words were transcribed."));
         }
         let heads = column
             .wrap(
@@ -1208,8 +1254,15 @@ impl Shell {
             )
             .flex_none()
             .pt(px(space::S));
-        page.when(two, |el| el.child(heads))
-            .child(self.meeting_transcript(id, open, two, column, theme, cx))
+        // The column names stand before the first word: nothing moves when it comes.
+        let page = page.when(two, |el| el.child(heads));
+        if silent {
+            return page.child(filling(
+                theme,
+                "Listening. Words show up here as people speak.",
+            ));
+        }
+        page.child(self.meeting_transcript(id, open, two, column, theme, cx))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1226,76 +1279,22 @@ impl Shell {
         let ready = open.notes.is_ready() && !open.gone;
         let live = open.meeting.state == MeetingState::Live;
         let title = if let Some(input) = &open.title {
-            let focused = ui.focus.is_focused(window) && ui.field == Focus::Title;
-            caret_field(
-                "meeting-title-field",
-                input,
-                "Title",
-                focused,
-                theme,
-                cx,
-                move |shell, caret| {
-                    let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
-                    if let Some(input) = open.and_then(|open| open.title.as_mut()) {
-                        input.click(caret.at, caret.extend, caret.clicks);
-                    }
-                },
-            )
-            .flex_1()
-            .min_w_0()
-            // A long title wraps while edited: the caret never leaves the field.
-            .flex()
-            .flex_col()
-            .justify_center()
-            .text_size(font_size::CARD_TITLE)
-            .font_weight(FontWeight(weight::SEMIBOLD))
-            .when(focused, |el| {
-                el.child(self.typing(&ui.focus, Self::meeting_key_down, cx))
-            })
-            .on_mouse_down_out(cx.listener(move |shell, _, window, cx| {
-                shell.end_meeting_title(id, true, window, cx);
-            }))
-            .into_any_element()
+            self.meeting_title_field(id, ui, input, theme, window, cx)
+                .into_any_element()
         } else {
             // A meeting that came from the list says when at once.
             let meta = (open.meeting.started_at != 0).then(|| {
                 meeting_view::summary_line(&open.meeting, status::now_ms(), &chrono::Local)
             });
             let name = SharedString::from(open.meeting.title.clone());
-            let title = div()
-                .id("meeting-title")
-                .max_w_full()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .rounded(px(radius::SMALL))
-                .border(px(theme::BORDER_WIDTH))
-                .border_color(gpui::transparent_black())
-                .text_size(font_size::CARD_TITLE)
-                .font_weight(FontWeight(weight::SEMIBOLD))
-                .text_color(rgb(theme.text));
-            // Not ready, it is a plain title: a disabled look would fade it on every open.
-            let title = if ready {
-                title
-                    .focusable_bordered(theme)
-                    .pressable(Look::Text, true, theme)
-                    .tooltip(tooltip(theme, &format!("Rename \"{name}\""), ""))
-                    .on_press(
-                        true,
-                        cx.listener(move |shell, _, window, cx| {
-                            shell.edit_meeting_title(id, window, cx);
-                        }),
-                    )
-            } else {
-                title
-            };
+            let title = self.meeting_title_line(id, name, ready, theme, cx);
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .items_start()
-                .child(title.child(name))
+                .child(title)
                 .children(meta.map(|meta| {
                     div()
                         .flex()
@@ -1329,6 +1328,369 @@ impl Shell {
         )
     }
 
+    /// The title while it is edited.
+    fn meeting_title_field(
+        &self,
+        id: Ulid,
+        ui: &MeetingUi,
+        input: &Input,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let focused = ui.focus.is_focused(window) && ui.field == Focus::Title;
+        caret_field(
+            "meeting-title-field",
+            input,
+            "Title",
+            focused,
+            theme,
+            cx,
+            move |shell, caret| {
+                let open = (shell.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
+                if let Some(input) = open.and_then(|open| open.title.as_mut()) {
+                    input.click(caret.at, caret.extend, caret.clicks);
+                }
+            },
+        )
+        .flex_1()
+        .min_w_0()
+        // A long title wraps while edited: the caret never leaves the field.
+        .flex()
+        .flex_col()
+        .justify_center()
+        .text_size(font_size::CARD_TITLE)
+        .font_weight(FontWeight(weight::SEMIBOLD))
+        .when(focused, |el| {
+            el.child(self.typing(&ui.focus, Self::meeting_key_down, cx))
+        })
+        .on_mouse_down_out(cx.listener(move |shell, _, window, cx| {
+            shell.end_meeting_title(id, true, window, cx);
+        }))
+    }
+
+    /// The title, cut to one line; a click renames once the meeting was read.
+    fn meeting_title_line(
+        &self,
+        id: Ulid,
+        name: SharedString,
+        ready: bool,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let title = div()
+            .id("meeting-title")
+            .max_w_full()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .rounded(px(radius::SMALL))
+            .border(px(theme::BORDER_WIDTH))
+            .border_color(gpui::transparent_black())
+            .text_size(font_size::CARD_TITLE)
+            .font_weight(FontWeight(weight::SEMIBOLD))
+            .text_color(rgb(theme.text));
+        // Not ready, it is a plain title: a disabled look would fade it on every open.
+        if ready {
+            title
+                .focusable_bordered(theme)
+                .pressable(Look::Text, true, theme)
+                .tooltip(tooltip(theme, &format!("Rename \"{name}\""), ""))
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.edit_meeting_title(id, window, cx);
+                    }),
+                )
+                .child(name)
+        } else {
+            title.child(name)
+        }
+    }
+
+    /// The live meeting's one row: title and time, the two meters, the translate switch, End.
+    /// A narrow pane puts the meters and the switch on a second row.
+    #[allow(clippy::too_many_arguments)]
+    fn live_header(
+        &self,
+        id: Ulid,
+        ui: &MeetingUi,
+        open: &OpenMeeting,
+        live: &LiveMeeting,
+        column: Column,
+        width: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let layout = LiveHeader::for_width(width);
+        let ready = open.notes.is_ready() && !open.gone;
+        // The daemon's title until the meeting was read.
+        let name = if open.meeting.title.is_empty() {
+            &live.meeting.title
+        } else {
+            &open.meeting.title
+        };
+        let title = match &open.title {
+            Some(input) => self
+                .meeting_title_field(id, ui, input, theme, window, cx)
+                .into_any_element(),
+            None => div()
+                .min_w_0()
+                .child(self.meeting_title_line(id, name.clone().into(), ready, theme, cx))
+                .into_any_element(),
+        };
+        let time =
+            meeting_view::clock_label(meeting_view::length_ms(&live.meeting, status::now_ms()));
+        let now = std::time::Instant::now();
+        let meter = |source: MeetingSource| {
+            let (level, word) = self.live.meter(source, now);
+            let color = if level > 0.0 {
+                theme.accent
+            } else {
+                theme.text_disabled
+            };
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .child(
+                    div()
+                        .text_size(font_size::META)
+                        .text_color(rgb(theme.text_muted))
+                        .child(meeting_view::label(source, None)),
+                )
+                .child(voice_meter(&voice::bars(level, None), rgb(color)))
+                .when(layout.words, |el| {
+                    // Its width stays, whatever it says.
+                    el.child(
+                        div()
+                            .w(theme::rems_px(theme::MEETING_METER_WORD_WIDTH))
+                            .whitespace_nowrap()
+                            .text_size(font_size::META)
+                            .text_color(rgb(theme.text_subtle))
+                            .children(word),
+                    )
+                })
+        };
+        let translate = live.translate;
+        let ring = rgb(theme.focus_ring);
+        let switch = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .child(
+                div()
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.text_muted))
+                    .child("Translate"),
+            )
+            .child(
+                toggle("meeting-live-translate", translate, true, theme)
+                    .tab_index(0)
+                    .focus_visible(move |style| style.border_color(ring))
+                    .tooltip(tooltip(theme, "Translate to Vietnamese", ""))
+                    .on_press(
+                        true,
+                        cx.listener(move |shell, _, _, cx| {
+                            let params = MeetingSetParams {
+                                translate: Some(!translate),
+                                ..Default::default()
+                            };
+                            shell.set_live_meeting(params, cx);
+                        }),
+                    ),
+            );
+        let end = if self.meeting_ending {
+            disabled_button("meeting-end", "Ending…", theme, false).into_any_element()
+        } else {
+            danger_button("meeting-end", "End", theme)
+                .focusable_bordered(theme)
+                .tooltip(tooltip(
+                    theme,
+                    "End the meeting",
+                    self.keymap.label(Command::MeetingToggle),
+                ))
+                .on_press(
+                    true,
+                    cx.listener(|shell, _, window, cx| shell.ask_end_meeting(window, cx)),
+                )
+                .into_any_element()
+        };
+        let top = div()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .min_h(theme::rems_px(LIST_HEADER))
+            .child(self.meeting_back_button(id, theme, cx))
+            .child(status_dot(theme.status_exited, false))
+            .child(title)
+            .child(
+                // Digits of the system font are of one width: nothing shifts each second.
+                div()
+                    .flex_none()
+                    .text_size(font_size::BODY)
+                    .text_color(rgb(theme.text_muted))
+                    .child(time),
+            )
+            .child(div().flex_1());
+        let meters = [meter(MeetingSource::Client), meter(MeetingSource::Me)];
+        let header = div().flex().flex_col();
+        let header = if layout.two_rows {
+            header.child(top.child(end)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::L))
+                    .pb(px(space::S))
+                    .children(meters)
+                    .child(div().flex_1())
+                    .child(switch),
+            )
+        } else {
+            header.child(
+                top.gap(px(space::M))
+                    .children(meters)
+                    .child(switch)
+                    .child(end),
+            )
+        };
+        column.wrap(header).flex_none()
+    }
+
+    /// One line per source that has a problem, with what can be done beside it.
+    fn live_problems(
+        &self,
+        id: Ulid,
+        live: &LiveMeeting,
+        column: Column,
+        width: f32,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<gpui::Div> {
+        let named = |source| match source {
+            MeetingSource::Client => !live.output.is_empty(),
+            MeetingSource::Me => !live.input.is_empty(),
+        };
+        // A narrow pane puts the buttons under the words.
+        let stacked = LiveHeader::for_width(width).two_rows;
+        meeting_view::problems(&live.sources, named)
+            .into_iter()
+            .map(|(source, problem)| {
+                let ids = match source {
+                    MeetingSource::Client => [
+                        "meeting-retry-client",
+                        "meeting-key-client",
+                        "meeting-pick-client",
+                    ],
+                    MeetingSource::Me => ["meeting-retry-me", "meeting-key-me", "meeting-pick-me"],
+                };
+                let failed = matches!(problem.fix, Fix::Retry { .. });
+                let line = if failed {
+                    error_note(problem.text, theme)
+                } else {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(space::S))
+                        .px(px(space::M))
+                        .py(px(space::S))
+                        .rounded(px(radius::MEDIUM))
+                        .bg(rgb(theme.warning_bg))
+                        .text_size(font_size::META)
+                        .text_color(rgb(theme.text))
+                        .child(icon_svg(
+                            Icon::CircleAlert,
+                            theme::ICON_SIZE_SMALL,
+                            theme.status_needs_input,
+                        ))
+                        .child(div().flex_1().min_w_0().child(problem.text))
+                };
+                let mut actions = Vec::new();
+                match problem.fix {
+                    Fix::Wait => {}
+                    Fix::Retry { change_key } => {
+                        actions.push(
+                            secondary_button(ids[0], "Try again", theme)
+                                .focusable_bordered(theme)
+                                .on_press(
+                                    true,
+                                    cx.listener(move |shell, _, window, cx| {
+                                        shell.set_live_meeting(MeetingSetParams::default(), cx);
+                                        // The button goes with the problem.
+                                        shell.keep_meeting_keyboard(id, window, cx);
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                        if change_key {
+                            actions.push(
+                                secondary_button(ids[1], "Change key", theme)
+                                    .focusable_bordered(theme)
+                                    .on_press(
+                                        true,
+                                        cx.listener(move |shell, _, window, cx| {
+                                            shell.change_meeting_key(id, window, cx);
+                                        }),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    Fix::PickDevice => {
+                        let open = self.meeting_menu == Some((id, source));
+                        let trigger = dropdown_trigger(ids[2], "Choose another", open, true, theme)
+                            .tab_index(0)
+                            .on_press(
+                                true,
+                                cx.listener(move |shell, _, window, cx| {
+                                    shell.begin_menu(window, cx);
+                                    shell.meeting_menu = Some((id, source));
+                                    shell.finish_menu(window.last_input_was_keyboard(), window, cx);
+                                    shell.load_live_devices(id, window, cx);
+                                }),
+                            );
+                        let menu = open.then(|| {
+                            render_menu(
+                                self.menu_state(),
+                                "meeting-live-device-menu",
+                                self.meeting_menu_rows(id, source),
+                                None,
+                                Place::Dropdown,
+                                theme,
+                                cx,
+                            )
+                        });
+                        actions.push(
+                            div()
+                                .flex_none()
+                                .child(trigger)
+                                .children(menu)
+                                .into_any_element(),
+                        );
+                    }
+                }
+                let row = div().flex().gap(px(space::S)).pb(px(space::S));
+                let row = if stacked && !actions.is_empty() {
+                    row.flex_col().child(line).child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(space::S))
+                            .children(actions),
+                    )
+                } else {
+                    row.items_center()
+                        .child(line.flex_1().min_w_0())
+                        .children(actions)
+                };
+                column.wrap(row).flex_none()
+            })
+            .collect()
+    }
+
     fn meeting_transcript(
         &self,
         id: Ulid,
@@ -1352,7 +1714,7 @@ impl Shell {
                 cx.notify();
             });
             let at = div().absolute().left_0().right_0().bottom(px(space::S));
-            if open.meeting.state == MeetingState::Live {
+            if self.live.is_live(open.meeting.id) {
                 at.flex().justify_center().child(
                     secondary_button("meeting-back-to-live", "Back to live", theme)
                         .on_press(true, follow),

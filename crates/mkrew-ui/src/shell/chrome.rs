@@ -1,6 +1,7 @@
 //! Window chrome: the main area, title bar, branch-less workspace switcher.
 
 use crate::*;
+use mkrew_ui::meeting_view;
 use mkrew_ui::window_mode::Cover;
 
 impl Shell {
@@ -396,6 +397,7 @@ impl Shell {
         if !self.sidebar_drawn() {
             right.extend((self.voice_status(false, theme)).map(IntoElement::into_any_element));
         }
+        right.extend(self.render_meeting_chip(now, theme, cx));
         right.extend(self.render_need_you_chip(host, theme, cx));
         if main {
             right.extend(
@@ -517,6 +519,45 @@ impl Shell {
             );
         }
         bar
+    }
+
+    /// While a meeting is live, in every window and workspace: the red dot and its running
+    /// time. A click shows the meeting.
+    fn render_meeting_chip(
+        &self,
+        now: i64,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        let meeting = &self.live.live()?.meeting;
+        let time = meeting_view::clock_label(meeting_view::length_ms(meeting, now));
+        Some(
+            div()
+                .id("meeting-chip")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .h(theme::rems_px(theme::CONTROL_HEIGHT))
+                .px(px(space::S))
+                .rounded(px(radius::PILL))
+                .bg(rgb(theme.well))
+                .text_size(font_size::META)
+                .text_color(rgb(theme.text))
+                .pressable_on(Look::Chip, theme.well, theme)
+                .tooltip(tooltip(
+                    theme,
+                    &format!("Meeting \"{}\" is live. Click to open it.", meeting.title),
+                    "",
+                ))
+                .on_press(
+                    true,
+                    cx.listener(|shell, _, window, cx| shell.open_live_meeting(window, cx)),
+                )
+                .child(status_dot(theme.status_exited, false))
+                .child(time)
+                .into_any_element(),
+        )
     }
 
     /// In a machine window, right after the logo: the server icon, the machine's name and a

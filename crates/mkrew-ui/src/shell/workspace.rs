@@ -263,6 +263,10 @@ impl Shell {
         }
         self.fill_empty_tab(project_id, window, cx);
         self.sync_panes(window, cx);
+        if self.meeting_reveal == Some(project_id) {
+            self.meeting_reveal = None;
+            self.open_live_meeting(window, cx);
+        }
         self.restore_progress(window, cx);
         cx.notify();
     }

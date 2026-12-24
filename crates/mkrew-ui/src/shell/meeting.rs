@@ -5,12 +5,13 @@ use gpui::PromptLevel;
 use mkrew_core::settings::MeetingSettings;
 use mkrew_protocol::{
     AudioDevices, ErrorCode, Meeting, MeetingDetail, MeetingInfoParams, MeetingListParams,
-    MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingSource, MeetingStartParams,
-    MeetingState, MeetingStatus, Secret,
+    MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingSetParams, MeetingSource,
+    MeetingStartParams, MeetingState, MeetingStatus, Secret, SourceState,
 };
 use mkrew_ui::db_view::{self, Failure};
 use mkrew_ui::meeting_view::{
-    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Setup, Transcript, Work,
+    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup, Transcript,
+    Work,
 };
 use mkrew_ui::tsp::RowChange;
 
@@ -72,6 +73,10 @@ pub(crate) struct OpenMeeting {
     pub(crate) selecting: Option<(u32, bool, Input)>,
     /// Why the last read failed.
     pub(crate) error: Option<String>,
+    /// When a failed read is tried again.
+    pub(crate) retry: Retry,
+    /// The devices to pick from, when the live meeting's device is gone.
+    pub(crate) devices: Option<AudioDevices>,
     /// The meeting was deleted while the pane showed it.
     pub(crate) gone: bool,
 }
@@ -90,6 +95,8 @@ impl OpenMeeting {
             notes_tab: false,
             selecting: None,
             error: None,
+            retry: Retry::default(),
+            devices: None,
             gone: false,
         }
     }
@@ -110,7 +117,6 @@ impl OpenMeeting {
     }
 
     /// Tells the list what an update changed.
-    #[expect(dead_code, reason = "live updates")]
     pub(crate) fn tell_rows(&self, changes: Vec<RowChange>) {
         for change in changes {
             match change {
@@ -124,7 +130,12 @@ impl OpenMeeting {
 }
 
 fn new_rows(follow: bool) -> gpui::ListState {
-    let rows = gpui::ListState::new(1, gpui::ListAlignment::Top, px(theme::TSP_LIST_OVERDRAW));
+    // Every row is measured: with rows of unknown height the list takes itself to be at the
+    // end while a reader is above it (and follows again under them), and a page of scrolling
+    // jumps too far. Only rows without a height are laid out for it.
+    // ponytail: a new width lays out every row once; a height per row if hours of talk show it.
+    let rows = gpui::ListState::new(1, gpui::ListAlignment::Top, px(theme::TSP_LIST_OVERDRAW))
+        .measure_all();
     if follow {
         rows.set_follow_mode(gpui::FollowMode::Tail);
     }
@@ -161,17 +172,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.place_meeting_leaf(Leaf::meeting(meeting), at, window, cx);
+        self.place_meeting_leaf(Leaf::meeting(meeting), at, None, window, cx);
     }
 
     fn place_meeting_leaf(
         &mut self,
         leaf: Leaf,
         at: Option<(Ulid, PaneKey, Edge)>,
+        project: Option<Ulid>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(project_id) = (at.as_ref().map(|(project, ..)| *project))
+            .or(project)
             .or_else(|| self.tab_scope(window).map(|(project, _)| project))
             .or(self.workspace_in(window))
         else {
@@ -182,7 +195,7 @@ impl Shell {
             None => {
                 if !self.acts_here(project_id, window) {
                     return self.in_workspace(project_id, window, cx, move |shell, window, cx| {
-                        shell.place_meeting_leaf(leaf, None, window, cx);
+                        shell.place_meeting_leaf(leaf, None, Some(project_id), window, cx);
                     });
                 }
                 self.views.insert(project_id, View::Terminals);
@@ -207,7 +220,10 @@ impl Shell {
             return;
         }
         match command {
-            Command::MeetingOpen => self.new_meeting_pane(None, None, window, cx),
+            Command::MeetingOpen => self.open_meeting_pane(window, cx),
+            Command::MeetingToggle if self.live.live().is_some() => {
+                self.ask_end_meeting(window, cx);
+            }
             Command::MeetingToggle => match self.focused_meeting(window) {
                 Some(id) => self.show_meeting_setup(id, window, cx),
                 None => {
@@ -216,12 +232,94 @@ impl Shell {
                     if let PaneKey::Meeting(id) = leaf.key() {
                         self.meeting_setup = Some(id);
                     }
-                    self.place_meeting_leaf(leaf, None, window, cx);
+                    self.place_meeting_leaf(leaf, None, None, window, cx);
                 }
             },
             // The notes column types the stamp.
             _ => {}
         }
+    }
+
+    /// Brings a Meeting pane of the shown workspace forward, or opens one.
+    fn open_meeting_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let project = (self.tab_scope(window).map(|(project, _)| project))
+            .or_else(|| self.workspace_in(window));
+        let pane = (self.meetings.iter())
+            .filter(|(_, ui)| Some(ui.project) == project)
+            // The live one first, then the oldest pane: the same one every time.
+            .min_by_key(|(id, ui)| {
+                let live =
+                    (ui.open.as_ref()).is_some_and(|open| self.live.is_live(open.meeting.id));
+                (!live, **id)
+            })
+            .map(|(id, _)| *id);
+        match (project, pane) {
+            (Some(project), Some(pane)) => self.show_meeting_pane(project, pane, window, cx),
+            _ => self.new_meeting_pane(None, None, window, cx),
+        }
+    }
+
+    /// The title bar chip: the live meeting in its workspace, in the pane that shows it or a
+    /// new one.
+    pub(crate) fn open_live_meeting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(live) = self.live.live() else {
+            return;
+        };
+        let (meeting, project) = (live.meeting.id, live.meeting.project_id);
+        // Its layout may hold a pane of it already: wait for the tabs.
+        if !self.tabs.contains_key(&project) {
+            self.meeting_reveal = Some(project);
+            if !self.acts_here(project, window) {
+                return self.in_workspace(project, window, cx, |_, _, _| {});
+            }
+            self.views.insert(project, View::Terminals);
+            self.activate_workspace(self.space_host(window), project, window, cx);
+            return;
+        }
+        let pane = (self.meetings.iter())
+            .filter(|(_, ui)| {
+                ui.project == project
+                    && (ui.open.as_ref()).is_some_and(|open| open.meeting.id == meeting)
+            })
+            .map(|(id, _)| *id)
+            .min();
+        match pane {
+            Some(pane) => self.show_meeting_pane(project, pane, window, cx),
+            None => {
+                let leaf = Leaf::meeting(Some(meeting));
+                self.place_meeting_leaf(leaf, None, Some(project), window, cx);
+            }
+        }
+    }
+
+    /// Selects the workspace and the tab of `pane` and gives it the keyboard.
+    fn show_meeting_pane(
+        &mut self,
+        project: Ulid,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = PaneKey::Meeting(pane);
+        let detached = (self.tabs.get(&project))
+            .and_then(|tabs| tabs.tab_with(&key))
+            .is_some_and(|tab| self.is_detached_tab(project, tab.id));
+        if !detached {
+            if !self.acts_here(project, window) {
+                return self.in_workspace(project, window, cx, move |shell, window, cx| {
+                    shell.show_meeting_pane(project, pane, window, cx);
+                });
+            }
+            self.views.insert(project, View::Terminals);
+            if self.workspace_in(window) != Some(project) {
+                self.activate_workspace(self.space_host(window), project, window, cx);
+            }
+        }
+        self.show_pane(project, &key, window, cx);
+        if !detached && let Some(ui) = self.meetings.get(&pane) {
+            window.focus(&ui.focus, cx);
+        }
+        cx.notify();
     }
 
     /// Every Meeting leaf of every layout has its state, and only those. A new pane reads the
@@ -423,7 +521,7 @@ impl Shell {
         let Some(open) = (self.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut()) else {
             return;
         };
-        open.error = None;
+        open.retry.started();
         let serial = open.transcript.start_load();
         let call = connection.request(Request::MeetingGet(MeetingRef { id: meeting }));
         cx.spawn_in(window, async move |this, cx| {
@@ -456,6 +554,7 @@ impl Shell {
                             open.gone = true;
                         } else {
                             open.error = Some(message);
+                            open.retry.failed(Instant::now());
                         }
                     }
                 }
@@ -469,8 +568,28 @@ impl Shell {
     /// Redraws the Meeting panes only: levels come 5 times per second, and a notify of `Shell`
     /// would paint every terminal with them (ADR 0118).
     pub(crate) fn notify_meeting_panes(&self, cx: &mut Context<'_, Self>) {
+        self.notify_meeting_panes_where(cx, |_| true);
+    }
+
+    /// The panes with a meter that a level moves: the live meeting's, or the forms' while
+    /// none is live (a probe).
+    fn notify_meter_panes(&self, cx: &mut Context<'_, Self>) {
+        let live = self.live.live().map(|live| live.meeting.id);
+        self.notify_meeting_panes_where(cx, |ui| match live {
+            Some(live) => (ui.open.as_ref()).is_some_and(|open| open.meeting.id == live),
+            None => ui.setup.is_some(),
+        });
+    }
+
+    fn notify_meeting_panes_where(
+        &self,
+        cx: &mut Context<'_, Self>,
+        wanted: impl Fn(&MeetingUi) -> bool,
+    ) {
         let views: Vec<_> = (self.pane_views.borrow().iter())
-            .filter(|(slot, _)| matches!(slot.key, PaneKey::Meeting(_)))
+            .filter(|(slot, _)| {
+                matches!(slot.key, PaneKey::Meeting(id) if self.meetings.get(&id).is_some_and(&wanted))
+            })
             .map(|(_, view)| view.clone())
             .collect();
         for view in views {
@@ -1011,7 +1130,7 @@ impl Shell {
                     waited += theme::MEETING_STALE_TICK;
                     let _ = Shell::answer(&this, cx, |shell, _, cx| {
                         if shell.live.drop_stale(Instant::now()) {
-                            shell.notify_meeting_panes(cx);
+                            shell.notify_meter_panes(cx);
                         }
                     });
                 }
@@ -1209,7 +1328,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(connection) = self.connection.clone() else {
+        // Nowhere to show it: no chip in a remote machine's window either.
+        let Some(connection) = self
+            .connection
+            .clone()
+            .filter(|_| self.meetings_available())
+        else {
             return;
         };
         let call = connection.request(Request::MeetingStatus);
@@ -1223,19 +1347,45 @@ impl Shell {
         .detach();
     }
 
-    /// `meeting.*` events. A level repaints the Meeting panes only.
+    /// `meeting.*` events, painted with the next frame: nothing waits. Only the Meeting panes
+    /// are drawn again; the title bar chip's time is drawn by the 500 ms tick.
     pub(crate) fn meeting_event(
         &mut self,
         event: &Event,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.meetings_available() {
+            return;
+        }
         match event {
             Event::MeetingLevel(level) => {
                 self.live.level(*level, Instant::now());
-                self.notify_meeting_panes(cx);
+                self.notify_meter_panes(cx);
             }
             Event::MeetingStatus(status) => self.set_meeting_status(status.clone(), window, cx),
+            Event::MeetingUpdate(update) => {
+                let now = Instant::now();
+                let mut again = Vec::new();
+                for (pane, ui) in &mut self.meetings {
+                    let Some(open) = (ui.open.as_mut()).filter(|open| open.meeting.id == update.id)
+                    else {
+                        continue;
+                    };
+                    let applied = open.transcript.apply(update.clone());
+                    open.tell_rows(applied.changes);
+                    if applied.gap && open.retry.allows(now) {
+                        again.push(*pane);
+                    }
+                }
+                for pane in again {
+                    self.load_meeting(pane, update.id, window, cx);
+                }
+                let id = update.id;
+                self.notify_meeting_panes_where(cx, |ui| {
+                    (ui.open.as_ref()).is_some_and(|open| open.meeting.id == id)
+                });
+            }
             _ => {}
         }
     }
@@ -1246,9 +1396,197 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.live.status(status, Instant::now());
+        let before = self.live.live().map(|live| live.meeting.id);
+        let ended = self.live.status(status, Instant::now());
+        if let Some(ended) = ended {
+            let mut panes = Vec::new();
+            for (pane, ui) in &mut self.meetings {
+                let Some(open) = ui.open.as_mut().filter(|open| open.meeting.id == ended) else {
+                    continue;
+                };
+                open.transcript.settle();
+                // Until the read says how it ended.
+                open.meeting.state = MeetingState::Ended;
+                open.meeting.ended_at.get_or_insert_with(status::now_ms);
+                open.tell_rows(Vec::new());
+                panes.push(*pane);
+            }
+            // The last updates may be lost, and no later one would show it.
+            for pane in panes {
+                self.load_meeting(pane, ended, window, cx);
+            }
+        }
+        if before != self.live.live().map(|live| live.meeting.id) {
+            let lists: Vec<Ulid> = (self.meetings.iter())
+                .filter(|(_, ui)| ui.page == Page::List)
+                .map(|(pane, _)| *pane)
+                .collect();
+            for pane in lists {
+                self.load_meeting_list(pane, window, cx);
+            }
+        }
+        // The menu of a lost device goes with the problem.
+        if let Some((pane, source)) = self.meeting_menu
+            && (self.meetings.get(&pane)).is_some_and(|ui| ui.setup.is_none())
+            && !(self.live.live().into_iter().flat_map(|live| &live.sources))
+                .any(|s| s.source == source && s.state == SourceState::DeviceLost)
+        {
+            self.dismiss_menus(window, cx);
+        }
         self.sync_meeting_probes(window, cx);
+        // The chip and the panes of every window.
         cx.notify();
+    }
+
+    /// The 500 ms tick: old levels go, a silent meeting is asked about, and a meeting that
+    /// could not be read is read again while it is on screen.
+    pub(crate) fn meeting_tick(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let now = Instant::now();
+        if self.live.live().is_some() {
+            if self.live.drop_stale(now) {
+                self.notify_meter_panes(cx);
+            }
+            if self.live.ask_again(now) {
+                self.refresh_meeting_status(window, cx);
+            }
+        }
+        if self.connection.is_none() {
+            return;
+        }
+        let due: Vec<(Ulid, Ulid)> = (self.meetings.iter())
+            .filter_map(|(pane, ui)| {
+                let open = ui.open.as_ref().filter(|open| open.retry.due(now))?;
+                Some((*pane, open.meeting.id))
+            })
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let shown = self.meetings_on_screen();
+        for (pane, meeting) in due {
+            if shown.contains(&pane) {
+                self.load_meeting(pane, meeting, window, cx);
+            }
+        }
+    }
+
+    /// Asks first: a meeting cannot be resumed. The meeting goes on while the question stands.
+    pub(crate) fn ask_end_meeting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(meeting) = self.live.live().map(|live| live.meeting.id) else {
+            return;
+        };
+        if self.meeting_ending {
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "End the meeting?",
+            Some("It cannot be resumed."),
+            &["End meeting", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                shell.end_meeting(meeting, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Sends due notes, then stops; the daemon takes up to 12 s to get the last words.
+    fn end_meeting(&mut self, meeting: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // It may have ended while the question stood.
+        if self.meeting_ending || !self.live.is_live(meeting) {
+            return;
+        }
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let panes: Vec<Ulid> = self.meetings.keys().copied().collect();
+        for pane in panes {
+            self.send_meeting_notes(pane, cx);
+        }
+        self.meeting_ending = true;
+        let call = connection.request(Request::MeetingStop);
+        cx.spawn_in(window, async move |this, cx| {
+            let stopped = db_view::reply_of::<Meeting>(call.await);
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                shell.meeting_ending = false;
+                if let Err(Failure { message, .. }) = stopped {
+                    shell.toast_error(format!("Cannot end the meeting: {message}"), cx);
+                }
+                // An error does not say whether the meeting ended.
+                shell.refresh_meeting_status(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Changes the live meeting: translation, a device, or nothing (try again).
+    pub(crate) fn set_live_meeting(
+        &mut self,
+        params: MeetingSetParams,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let call = connection.call::<()>(Request::MeetingSet(params));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = call.await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.toast_error(format!("Cannot change the meeting: {error:#}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the device names for the menu of a lost device.
+    pub(crate) fn load_live_devices(
+        &mut self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let call = connection.request(Request::MeetingDevices);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(devices) = db_view::reply_of::<AudioDevices>(call.await) {
+                let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                    let open = (shell.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut());
+                    if let Some(open) = open {
+                        open.devices = Some(devices);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The way from a refused key to the key block: the New meeting form, with it open.
+    pub(crate) fn change_meeting_key(
+        &mut self,
+        pane: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.show_meeting_setup(pane, window, cx);
+        if let Some(ui) = self.meetings.get_mut(&pane)
+            && let Some(setup) = &mut ui.setup
+        {
+            setup.key_open = true;
+            window.focus(&ui.key_focus, cx);
+            cx.notify();
+        }
     }
 }
 

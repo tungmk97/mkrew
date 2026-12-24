@@ -153,6 +153,7 @@ impl Shell {
                     shell.sync_thread(cx);
                     shell.sync_tsps(cx);
                     shell.poll_machines(cx);
+                    shell.meeting_tick(window, cx);
                     // Clicks of this window's own notifications where they come back on a
                     // channel (not Windows: there the toast's link starts `mkrew`).
                     let clicked = (shell.machine_notices.as_mut())
@@ -183,7 +184,10 @@ impl Shell {
                     let minute_due = now / 60_000 != last / 60_000
                         && (shell.spaces_shown())
                             .any(|(key, _)| shell.schedules_shown(HostId::Space(key)));
+                    // The live meeting's running time, in the pane and the title bar.
+                    let meeting_due = now / 1_000 != last / 1_000 && shell.live.live().is_some();
                     let due = board_due
+                        || meeting_due
                         || minute_due
                         || shell.starting_pane.is_some()
                         || transcribing
@@ -454,6 +458,8 @@ impl Shell {
             db_flushes: Vec::new(),
             meetings: HashMap::new(),
             meeting_setup: None,
+            meeting_ending: false,
+            meeting_reveal: None,
             meeting_menu: None,
             live: Default::default(),
             db_connections: None,
@@ -890,6 +896,8 @@ impl Shell {
         self.run_setup = None;
         self.restart_db_panes();
         self.restart_meetings();
+        self.meeting_reveal = None;
+        self.meeting_ending = false;
         self.db_picker = None;
         self.db_dialog = None;
         self.db_dialog_then = None;
@@ -1049,6 +1057,7 @@ impl Shell {
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);
+                        shell.refresh_meeting_status(window, cx);
                         shell.load_usage(window, cx);
                         shell.load_ports(window, cx);
                         shell.load_plans(window, cx);

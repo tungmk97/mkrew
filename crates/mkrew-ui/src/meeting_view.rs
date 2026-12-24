@@ -7,7 +7,7 @@ use chrono::{Datelike, TimeZone};
 
 use mkrew_protocol::{
     AudioDevices, LiveMeeting, Meeting, MeetingLevel, MeetingSource, MeetingState, MeetingStatus,
-    MeetingUpdate, PendingText, Segment, SegmentKind,
+    MeetingUpdate, PendingText, Segment, SegmentKind, SourceState, SourceStatus,
 };
 use ulid::Ulid;
 
@@ -226,6 +226,8 @@ pub struct LiveState {
     level_at: Option<Instant>,
     /// When the client's and the user's sound last moved a meter.
     sound_at: [Option<Instant>; 2],
+    /// Whether each made a sound since this meeting went live.
+    ever: [bool; 2],
 }
 
 impl LiveState {
@@ -250,20 +252,22 @@ impl LiveState {
         self.live = status.live;
         self.heard = Some(now);
         let after = self.live.as_ref().map(|l| l.meeting.id);
-        let gone = before.filter(|_| before != after);
-        if gone.is_some() {
+        if before != after {
             self.clear_level();
+            self.ever = [false; 2];
         }
-        gone
+        before.filter(|_| before != after)
     }
 
     pub fn level(&mut self, level: MeetingLevel, now: Instant) {
         self.level = Some(level);
         self.level_at = Some(now);
         self.heard = Some(now);
-        for (at, rms) in self.sound_at.iter_mut().zip([level.client, level.me]) {
+        let sounds = [level.client, level.me];
+        for ((at, ever), rms) in (self.sound_at.iter_mut().zip(&mut self.ever)).zip(sounds) {
             if voice::meter(rms) > 0.0 {
                 *at = Some(now);
+                *ever = true;
             }
         }
     }
@@ -291,6 +295,29 @@ impl LiveState {
         at.is_some_and(|at| now.saturating_duration_since(at) < LEVEL_HOLD)
     }
 
+    /// The meter of `source` in the live header: its level and the word beside it. A source
+    /// without a device or with sending stopped rests. "No sound yet" is said only until the
+    /// first sound, so that a pause in the talk makes no word come and go.
+    pub fn meter(&self, source: MeetingSource, now: Instant) -> (f32, Option<&'static str>) {
+        let paused = (self.live.iter().flat_map(|live| &live.sources)).any(|s| {
+            s.source == source && matches!(s.state, SourceState::DeviceLost | SourceState::Failed)
+        });
+        if paused {
+            return (0.0, None);
+        }
+        let levels = self.levels();
+        let (rms, ever) = match source {
+            MeetingSource::Client => (levels.client, self.ever[0]),
+            MeetingSource::Me => (levels.me, self.ever[1]),
+        };
+        let word = if self.sounding(source, now) {
+            Some("Hearing sound")
+        } else {
+            (!ever).then_some("No sound yet")
+        };
+        (voice::meter(rms), word)
+    }
+
     /// Whether to send `meeting.status`: the final event may be lost. Counts as asked.
     pub fn ask_again(&mut self, now: Instant) -> bool {
         let silent = self.live.is_some()
@@ -299,6 +326,122 @@ impl LiveState {
             self.heard = Some(now);
         }
         silent
+    }
+}
+
+/// What can be done about a [`Problem`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fix {
+    /// Mkrew goes on trying by itself.
+    Wait,
+    /// Sending stopped: the user asks to try again, and for a refused key may change it.
+    Retry { change_key: bool },
+    /// The chosen device is gone: another one can be picked.
+    PickDevice,
+}
+
+/// The line under the live header about one source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub text: String,
+    pub fix: Fix,
+}
+
+/// `None` while there is nothing to say: connecting takes a moment and is no problem.
+/// `named` is whether a device was chosen by name, not the Windows default.
+pub fn problem(status: &SourceStatus, named: bool) -> Option<Problem> {
+    let who = label(status.source, None);
+    let (said, fix) = match status.state {
+        SourceState::Connecting | SourceState::Live => return None,
+        SourceState::Reconnecting => ("Lost the speech service. Reconnecting…", Fix::Wait),
+        SourceState::DeviceLost => (
+            match status.source {
+                MeetingSource::Me => "Microphone lost. Looking for it…",
+                MeetingSource::Client => "Sound device lost. Looking for it…",
+            },
+            if named { Fix::PickDevice } else { Fix::Wait },
+        ),
+        SourceState::Failed => {
+            let said = status.error.as_deref().unwrap_or("Transcription stopped.");
+            // ponytail: the daemon sends words, not a kind; every refusal of a key names it.
+            let change_key = said.to_ascii_lowercase().contains("api key");
+            (said, Fix::Retry { change_key })
+        }
+    };
+    Some(Problem {
+        text: format!("{who}: {said}"),
+        fix,
+    })
+}
+
+/// The lines under the live header. What both sources say (the service is away, the key is
+/// refused) is said once, without a name.
+pub fn problems(
+    sources: &[SourceStatus],
+    named: impl Fn(MeetingSource) -> bool,
+) -> Vec<(MeetingSource, Problem)> {
+    let mut lines: Vec<(MeetingSource, Problem)> = (sources.iter())
+        .filter_map(|s| Some((s.source, problem(s, named(s.source))?)))
+        .collect();
+    let said = |p: &Problem| p.text.split_once(": ").map(|(_, said)| said.to_owned());
+    if let [(_, first), (_, second)] = lines.as_slice()
+        && first.fix == second.fix
+        && first.fix != Fix::PickDevice
+        && said(first) == said(second)
+        && let Some(text) = said(first)
+    {
+        lines.truncate(1);
+        lines[0].1.text = text;
+    }
+    lines
+}
+
+/// How the live header lays itself out in a pane this wide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveHeader {
+    /// The meters and the switch get a row of their own.
+    pub two_rows: bool,
+    /// Room for words beside the meters.
+    pub words: bool,
+}
+
+impl LiveHeader {
+    pub fn for_width(pane_width: f32) -> Self {
+        Self {
+            two_rows: pane_width < crate::theme::MEETING_ONE_ROW_MIN,
+            words: pane_width >= crate::theme::MEETING_METER_WORDS_MIN,
+        }
+    }
+}
+
+/// A read that failed is tried again this long after, and not more often.
+const RELOAD_AFTER: Duration = Duration::from_secs(2);
+
+/// When a meeting that could not be read is read again.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Retry(Option<Instant>);
+
+impl Retry {
+    pub fn started(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn failed(&mut self, now: Instant) {
+        self.0 = Some(now);
+    }
+
+    fn waited(at: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(at) >= RELOAD_AFTER
+    }
+
+    /// The last read failed and it is time for the next.
+    pub fn due(self, now: Instant) -> bool {
+        self.0.is_some_and(|at| Self::waited(at, now))
+    }
+
+    /// Whether a gap in the updates may start a read now.
+    pub fn allows(self, now: Instant) -> bool {
+        self.0.is_none_or(|at| Self::waited(at, now))
     }
 }
 

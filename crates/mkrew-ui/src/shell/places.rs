@@ -140,7 +140,7 @@ impl Shell {
 
     /// Brings the pane of `key` forward: its tab is selected (in a detached window, that
     /// window is raised, as `open_session` does), the pane focused.
-    fn show_pane(
+    pub(crate) fn show_pane(
         &mut self,
         project_id: Ulid,
         key: &PaneKey,

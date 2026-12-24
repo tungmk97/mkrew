@@ -850,8 +850,12 @@ struct Shell {
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
     /// A new Meeting pane that opens on the New meeting form.
     meeting_setup: Option<Ulid>,
-    /// The device menu of a New meeting form, open.
+    /// The device menu of a Meeting pane (the form's, or of a lost device), open.
     meeting_menu: Option<(Ulid, mkrew_protocol::MeetingSource)>,
+    /// `meeting.stop` is out: End waits.
+    meeting_ending: bool,
+    /// The workspace whose live meeting is shown once its tabs load (a click on the chip).
+    meeting_reveal: Option<Ulid>,
     /// What the daemon says about the one live meeting.
     live: mkrew_ui::meeting_view::LiveState,
     /// Every saved connection of every workspace, as `db.list` last said (`set_db_connections`,
