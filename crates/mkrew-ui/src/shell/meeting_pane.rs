@@ -995,8 +995,8 @@ impl Shell {
                 .justify_center()
         };
         // Where no reason has to stand: a thing done perhaps once a year.
-        let has_key = matches!(&setup.devices, Some(Ok(d)) if d.has_key);
-        let replace = (reason.is_none() && !setup.key_open && has_key).then(|| {
+        let title = live.map(|live| live.meeting.title.as_str());
+        let replace = setup.replace_offered(title).then(|| {
             div().flex().child(
                 quiet_button("meeting-key-replace", "Replace API key", theme)
                     // The words, not the box, stand on the text edge.
@@ -1043,11 +1043,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let live = self.live.live().map(|live| live.meeting.title.as_str());
         if let Some(ui) = self.meetings.get_mut(&id)
             && let Some(setup) = &mut ui.setup
+            && setup.close_key_block()
         {
-            setup.close_key_block();
-            window.focus(&ui.replace_focus, cx);
+            // "Replace API key" is not there while a reason is: the title takes the keyboard.
+            let back = if setup.replace_offered(live) {
+                &ui.replace_focus
+            } else {
+                &ui.title_focus
+            };
+            window.focus(back, cx);
             cx.notify();
         }
     }
@@ -1065,8 +1072,10 @@ impl Shell {
         };
         let keystroke = &event.keystroke;
         let in_key = ui.key_focus.is_focused(window);
+        // Also while a first key is saved: Esc must not leave the form under it.
         let closable = (ui.setup.as_ref()).is_some_and(|setup| {
-            setup.key_open && matches!(&setup.devices, Some(Ok(d)) if d.has_key)
+            let has_key = matches!(&setup.devices, Some(Ok(d)) if d.has_key);
+            setup.key_open && (has_key || setup.busy == Some(Work::SaveKey))
         });
         match keystroke.key.as_str() {
             // One step back: the key block first, then the form.

@@ -743,3 +743,51 @@ fn start_waits_for_the_key_field_and_says_why() {
     setup.close_key_block();
     assert_eq!((setup.key_open, setup.key.as_str()), (false, ""));
 }
+
+#[test]
+fn replace_is_offered_only_where_it_is_drawn() {
+    let mut setup = Setup::new("Weekly".into(), &Default::default());
+    setup.answered(devices(true, &[]));
+    assert!(setup.replace_offered(None));
+    assert!(
+        !setup.replace_offered(Some("Daily")),
+        "a reason stands there"
+    );
+    setup.title.clear();
+    assert!(!setup.replace_offered(None));
+    setup.title.insert("Weekly");
+    setup.key_open = true;
+    assert!(!setup.replace_offered(None), "the block is open");
+}
+
+#[test]
+fn only_a_read_list_asks_for_another_probe() {
+    let choices = Choices {
+        output: "Headset".into(),
+        ..Default::default()
+    };
+    let mut setup = Setup::new("Weekly".into(), &choices);
+    assert!(
+        !setup.answered(devices(true, &["Speakers"])),
+        "defaults both times"
+    );
+    assert!(setup.answered(devices(true, &["Headset"])));
+    assert!(
+        !setup.answered(Err("no list".into())),
+        "the probe stops instead"
+    );
+}
+
+#[test]
+fn the_key_block_stays_while_the_key_is_saved() {
+    let mut setup = Setup::new("Weekly".into(), &Default::default());
+    setup.answered(devices(true, &[]));
+    setup.key_open = true;
+    setup.key.insert("abc");
+    setup.busy = Some(Work::SaveKey);
+    assert!(!setup.close_key_block());
+    assert_eq!((setup.key_open, setup.key.as_str()), (true, "abc"));
+    setup.busy = None;
+    assert!(setup.close_key_block());
+    assert!(!setup.key_open);
+}

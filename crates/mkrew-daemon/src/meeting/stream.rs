@@ -529,13 +529,19 @@ async fn dial(request: &Request) -> Result<TcpStream, WsError> {
     Ok(tcp)
 }
 
-/// The library's text can quote a message, or a URL with its query.
+/// What the user reads. The library's words stay in the log: they mean nothing to the user, and
+/// some can quote a message, or a URL with its query.
 fn describe(error: &WsError) -> String {
-    match error {
-        WsError::Utf8(_) => "the provider sent text that is not UTF-8".into(),
-        WsError::Url(_) => "the speech provider's address cannot be used".into(),
-        e => e.to_string(),
-    }
+    let said = match error {
+        WsError::Utf8(_) => return "the provider sent text that is not UTF-8".into(),
+        WsError::Url(_) => return "the speech provider's address cannot be used".into(),
+        WsError::ConnectionClosed | WsError::AlreadyClosed | WsError::Protocol(_) => {
+            "the connection closed"
+        }
+        _ => "the connection failed",
+    };
+    tracing::info!("speech provider connection: {error}");
+    said.into()
 }
 
 /// A dead connection can block a send, so it has a limit.

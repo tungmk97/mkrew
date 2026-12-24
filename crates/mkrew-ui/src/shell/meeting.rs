@@ -904,10 +904,7 @@ impl Shell {
                 let Some((setup, _)) = shell.meeting_form(pane) else {
                     return;
                 };
-                let owned = |(a, b): (&str, &str)| (a.to_owned(), b.to_owned());
-                let before = owned(setup.probed());
-                setup.answered(result);
-                if before != owned(setup.probed()) {
+                if setup.answered(result) {
                     shell.restart_meeting_probe(pane, window, cx);
                 } else {
                     shell.sync_meeting_probes(window, cx);

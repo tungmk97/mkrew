@@ -5,6 +5,9 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::error::ProtocolError;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{WebSocketStream, accept_async};
 
 use super::*;
@@ -642,4 +645,49 @@ async fn a_refused_reconnect_is_never_the_end_of_the_meeting_source() {
         Output::Lost { reason, .. } => assert_eq!(reason, "invalid_request"),
         other => panic!("{other:?}"),
     }
+}
+
+/// What Soniox answers to a wrong key, before it closes with code 1000.
+const WRONG_KEY: &str = r#"{"tokens":[],"final_audio_proc_ms":0,"total_audio_proc_ms":0,"error_code":401,"error_type":"unauthenticated","error_message":"Incorrect API key provided. You can get an API key at https://console.soniox.com","more_info":"https://soniox.com/docs/api-reference/errors#unauthenticated","request_id":"957e9779-043b-4972-9440-fc014504b230"}"#;
+
+#[tokio::test]
+async fn a_wrong_key_is_named_even_when_the_provider_closes_at_once() {
+    let (listener, url) = listen().await;
+    tokio::spawn(async move {
+        loop {
+            let mut socket = accept(&listener).await;
+            text(&mut socket).await;
+            say(&mut socket, WRONG_KEY.into()).await;
+            let _ = socket
+                .close(Some(CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: "".into(),
+                }))
+                .await;
+        }
+    });
+    let key = Secret("wrong".into());
+    for turn in 0..50 {
+        assert_eq!(
+            test_key(&url, &key).await,
+            Err(
+                "Incorrect API key provided. You can get an API key at https://console.soniox.com"
+                    .to_owned()
+            ),
+            "turn {turn}"
+        );
+    }
+}
+
+#[test]
+fn the_librarys_words_never_reach_the_user() {
+    for error in [
+        WsError::ConnectionClosed,
+        WsError::AlreadyClosed,
+        WsError::Protocol(ProtocolError::SendAfterClosing),
+    ] {
+        assert_eq!(describe(&error), "the connection closed");
+    }
+    let io = WsError::Io(std::io::Error::other("os words"));
+    assert_eq!(describe(&io), "the connection failed");
 }

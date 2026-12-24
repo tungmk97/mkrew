@@ -384,17 +384,33 @@ impl Setup {
         }
     }
 
-    pub fn answered(&mut self, devices: Result<AudioDevices, String>) {
+    /// `true` when the meters must be probed again: a read list changed what there is to hear.
+    /// A failed read asks for none, so that the running probe is stopped.
+    pub fn answered(&mut self, devices: Result<AudioDevices, String>) -> bool {
+        let owned = |(output, input): (&str, &str)| (output.to_owned(), input.to_owned());
+        let before = owned(self.probed());
+        let read = devices.is_ok();
         self.key_open |= devices.as_ref().is_ok_and(|d| !d.has_key);
         self.devices = Some(devices);
+        read && before != owned(self.probed())
     }
 
-    /// Closes the key block and forgets what was typed in it.
-    pub fn close_key_block(&mut self) {
+    /// Whether "Replace API key" is drawn: beside Start, where no reason has to stand.
+    pub fn replace_offered(&self, live: Option<&str>) -> bool {
+        !self.key_open && self.refusal(live).is_none()
+    }
+
+    /// Closes the key block and forgets what was typed in it; `false`, and nothing happens,
+    /// while that key is being saved.
+    pub fn close_key_block(&mut self) -> bool {
+        if self.busy == Some(Work::SaveKey) {
+            return false;
+        }
         self.key_open = false;
         self.key = Input::default();
         self.key_saved = false;
         self.tested = None;
+        true
     }
 
     /// The word above the meter of `source`; `None` when nothing is known.
