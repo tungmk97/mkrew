@@ -74,17 +74,19 @@ fn source_text(source: MeetingSource) -> &'static str {
 }
 
 impl Store {
-    pub fn add_meeting(&self, m: &Meeting) -> Result<()> {
+    /// `recording` is where the audio of the meeting is saved.
+    pub fn add_meeting(&self, m: &Meeting, recording: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO meeting (id, project_id, title, started_at, ended_at, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO meeting (id, project_id, title, started_at, ended_at, state, recording)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 m.id.to_string(),
                 m.project_id.to_string(),
                 m.title,
                 m.started_at,
                 m.ended_at,
-                state_text(m.state)
+                state_text(m.state),
+                recording
             ],
         )?;
         Ok(())
@@ -99,8 +101,8 @@ impl Store {
         into_meeting(found.ok_or(StoreError::MeetingNotFound(id))?)
     }
 
-    /// Newest first; `query` is plain text looked for, ignoring case, in the title, notes, text and
-    /// translation.
+    /// Newest first; `query` is plain text looked for, ignoring case, in the title, notes,
+    /// summary, text and translation.
     // ponytail: this scans every segment of the workspace; add FTS5 if the search gets slow.
     pub fn meetings(&self, project: Ulid, query: Option<&str>) -> Result<Vec<Meeting>> {
         let needle = query
@@ -111,6 +113,7 @@ impl Store {
             "SELECT {COLUMNS} FROM meeting m
              WHERE project_id = ?1 AND (?2 IS NULL
                 OR instr(unicode_lower(title), ?2) > 0 OR instr(unicode_lower(notes), ?2) > 0
+                OR instr(unicode_lower(summary), ?2) > 0
                 OR EXISTS (SELECT 1 FROM meeting_segment s WHERE s.meeting_id = m.id
                     AND (instr(unicode_lower(s.text), ?2) > 0
                         OR instr(unicode_lower(s.translation), ?2) > 0)))
@@ -124,10 +127,11 @@ impl Store {
     pub fn meeting_detail(&self, id: Ulid) -> Result<MeetingDetail> {
         let meeting = self.meeting(id)?;
         let key = id.to_string();
-        let notes =
-            (self.conn).query_row("SELECT notes FROM meeting WHERE id = ?1", [&key], |r| {
-                r.get(0)
-            })?;
+        let (notes, summary, recording) = self.conn.query_row(
+            "SELECT notes, summary, recording FROM meeting WHERE id = ?1",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
         let mut stmt = self.conn.prepare(
             "SELECT seq, kind, source, speaker, start_ms, end_ms, text, translation
              FROM meeting_segment WHERE meeting_id = ?1 ORDER BY start_ms, seq",
@@ -168,7 +172,32 @@ impl Store {
             meeting,
             notes,
             segments,
+            summary,
+            summarizing: false,
+            recording,
         })
+    }
+
+    pub fn set_meeting_summary(&self, id: Ulid, summary: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE meeting SET summary = ?2 WHERE id = ?1",
+            params![id.to_string(), summary],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::MeetingNotFound(id));
+        }
+        Ok(())
+    }
+
+    pub fn meeting_recording(&self, id: Ulid) -> Result<Option<String>> {
+        let found = (self.conn)
+            .query_row(
+                "SELECT recording FROM meeting WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        found.ok_or(StoreError::MeetingNotFound(id))
     }
 
     /// Adds rows. For an existing `seq` only the end time, text and translation are updated.

@@ -45,6 +45,11 @@ pub struct MeetingSettings {
     pub output_device: String,
     pub input_device: String,
     pub translate: bool,
+    /// Save the audio (ADR 0133).
+    pub record: bool,
+    /// Where the audio goes: a full path; empty = `<data>/recordings`. Set in Settings, not by
+    /// the form.
+    pub recording_folder: String,
 }
 
 impl Default for MeetingSettings {
@@ -53,6 +58,8 @@ impl Default for MeetingSettings {
             output_device: String::new(),
             input_device: String::new(),
             translate: true,
+            record: false,
+            recording_folder: String::new(),
         }
     }
 }
@@ -717,7 +724,7 @@ pub fn write_jira_layout(path: &Path, layout: JiraLayout) -> Result<(), Settings
     write_value(path, "jira", "layout", &format!("\"{}\"", layout.name()))
 }
 
-/// Saves `[meeting]`; see [`write_value`].
+/// Saves the form's choices in `[meeting]`, not `recording_folder`; see [`write_value`].
 pub fn write_meeting(path: &Path, meeting: &MeetingSettings) -> Result<(), SettingsError> {
     let text = |value: &str| toml::Value::from(value).to_string();
     write_values(
@@ -727,6 +734,7 @@ pub fn write_meeting(path: &Path, meeting: &MeetingSettings) -> Result<(), Setti
             ("output_device", &text(&meeting.output_device)),
             ("input_device", &text(&meeting.input_device)),
             ("translate", &meeting.translate.to_string()),
+            ("record", &meeting.record.to_string()),
         ],
     )
 }
@@ -872,10 +880,14 @@ pub fn template() -> &'static str {
      \n\
      # The New meeting form's last choices; the form writes them. A device is its Windows name,\n\
      # empty is the Windows default. The speech service key is kept in the OS keyring, not here.\n\
+     # recording_folder: where the audio of a recorded meeting goes, a full path; empty is\n\
+     # Mkrew's data folder.\n\
      [meeting]\n\
      # output_device = \"\"\n\
      # input_device = \"\"\n\
-     # translate = true\n"
+     # translate = true\n\
+     # record = false\n\
+     # recording_folder = \"\"\n"
 }
 
 /// A settings file that could not be loaded. Displays as `file[:line:column]: message`.
@@ -1244,6 +1256,8 @@ push = true
             output_device: "Headphones \"WF\"".into(),
             input_device: String::new(),
             translate: false,
+            record: true,
+            recording_folder: String::new(),
         };
         write_meeting(&path, &wanted).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

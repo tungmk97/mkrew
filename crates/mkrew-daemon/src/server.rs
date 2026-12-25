@@ -585,10 +585,7 @@ impl Daemon {
             Request::MeetingStatus => (ok(&self.meetings.status()), After::Continue),
             Request::MeetingSet(p) => (self.meeting_set(p), After::Continue),
             Request::MeetingUpdateInfo(p) => (self.meeting_update_info(p), After::Continue),
-            Request::MeetingRemove(p) => (
-                store_outcome(self.store().remove_meeting(p.id)),
-                After::Continue,
-            ),
+            Request::MeetingSummarize(p) => (self.meeting_summarize(p), After::Continue),
             Request::GlossaryGet(p) => (
                 store_outcome(self.store().glossary(p.project_id)),
                 After::Continue,

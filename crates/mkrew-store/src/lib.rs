@@ -45,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_db.sql"),
     include_str!("../migrations/0025_schedule.sql"),
     include_str!("../migrations/0026_meeting.sql"),
+    include_str!("../migrations/0027_meeting_summary_recording.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.

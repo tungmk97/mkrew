@@ -63,7 +63,7 @@ struct Setup {
     gate: Arc<Gate>,
     secrets: Arc<MemoryStore>,
     project: Ulid,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn setup(url: &str) -> Setup {
@@ -84,11 +84,15 @@ fn setup(url: &str) -> Setup {
         gate,
         secrets,
         project,
-        _dir: dir,
+        dir,
     }
 }
 
 impl Setup {
+    fn recordings(&self) -> std::path::PathBuf {
+        self.dir.path().join("recordings")
+    }
+
     fn start(&self) -> JoinHandle<Result<Meeting, MeetingError>> {
         let meetings = Arc::clone(&self.meetings);
         let params = MeetingStartParams {
@@ -97,8 +101,10 @@ impl Setup {
             output: String::new(),
             input: String::new(),
             translate: false,
+            record: true,
         };
-        tokio::spawn(async move { meetings.start(params).await })
+        let folder = self.recordings();
+        tokio::spawn(async move { meetings.start(params, &folder).await })
     }
 
     fn probe(&self, on: bool) -> JoinHandle<Result<(), MeetingError>> {
@@ -147,6 +153,8 @@ async fn a_daemon_stop_refuses_a_start_that_is_opening_devices() {
     assert!(start.await.unwrap().is_err());
     let rows = setup.meetings.hub.store().meetings(setup.project, None);
     assert_eq!(rows.unwrap(), []);
+    let left = setup.recordings().read_dir().unwrap().count();
+    assert_eq!(left, 0, "no audio file of a meeting that never was");
     assert!(setup.start().await.unwrap().is_err());
 }
 

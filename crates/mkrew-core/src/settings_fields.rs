@@ -211,6 +211,15 @@ pub const SETTINGS: &[Setting] = &[
     ),
     row(
         General,
+        "Meetings",
+        "meeting",
+        "recording_folder",
+        Text,
+        "Recordings folder",
+        "Where the audio of a recorded meeting is saved: a full path (not ~); empty is Mkrew's data folder.",
+    ),
+    row(
+        General,
         "Terminal",
         "terminal",
         "option_as_meta",
@@ -318,6 +327,10 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         kind: Kind::Bool,
         ..hidden("meeting", "translate")
+    },
+    Setting {
+        kind: Kind::Bool,
+        ..hidden("meeting", "record")
     },
     row(
         Notifications,

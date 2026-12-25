@@ -665,6 +665,7 @@ impl Sidebar {
                     | Event::MeetingUpdate(_)
                     | Event::MeetingStatus(_)
                     | Event::MeetingLevel(_)
+                    | Event::MeetingSummary(_)
             )
         {
             since_load.push(event.clone());
@@ -714,6 +715,7 @@ impl Sidebar {
             | Event::MeetingUpdate(_)
             | Event::MeetingStatus(_)
             | Event::MeetingLevel(_)
+            | Event::MeetingSummary(_)
             | Event::ProjectCloned(_) => Change::None,
         }
     }

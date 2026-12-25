@@ -13,8 +13,8 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_view::{self, Failure};
 use mkrew_ui::meeting_view::{
-    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup, Transcript,
-    Work,
+    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup, Summary,
+    Transcript, Work,
 };
 use mkrew_ui::tsp::RowChange;
 
@@ -82,6 +82,13 @@ pub(crate) struct OpenMeeting {
     pub(crate) title: Option<Input>,
     /// A narrow pane shows the notes tab.
     pub(crate) notes_tab: bool,
+    /// A finished meeting shows its summary in place of the transcript.
+    pub(crate) summary_tab: bool,
+    pub(crate) summary: Summary,
+    pub(crate) summary_scroll: ScrollHandle,
+    pub(crate) summary_drag: scrollbar::Drag,
+    /// The audio file.
+    pub(crate) recording: Option<String>,
     /// The cell with a text selection: row `seq`, the Vietnamese column, the cell's text.
     pub(crate) selecting: Option<(u32, bool, Input)>,
     /// Why the last read failed.
@@ -113,6 +120,11 @@ impl OpenMeeting {
             rows_drag: scrollbar::Drag::default(),
             title: None,
             notes_tab: false,
+            summary_tab: false,
+            summary: Summary::default(),
+            summary_scroll: ScrollHandle::new(),
+            summary_drag: scrollbar::Drag::default(),
+            recording: None,
             selecting: None,
             error: None,
             retry: Retry::default(),
@@ -590,6 +602,7 @@ impl Shell {
         };
         open.retry.started();
         let serial = open.transcript.start_load();
+        let summary_serial = open.summary.serial();
         let call = connection.request(Request::MeetingGet(MeetingRef { id: meeting }));
         cx.spawn_in(window, async move |this, cx| {
             let detail = db_view::reply_of::<MeetingDetail>(call.await);
@@ -614,6 +627,8 @@ impl Shell {
                         }
                         open.error = None;
                         open.meeting = detail.meeting;
+                        open.recording = detail.recording;
+                        (open.summary).loaded(summary_serial, detail.summary, detail.summarizing);
                         open.notes.loaded(held.unwrap_or(detail.notes));
                         open.reset_rows();
                         // A live meeting opens at its end, a finished one at its start;
@@ -670,7 +685,7 @@ impl Shell {
         });
     }
 
-    fn notify_meeting_panes_where(
+    pub(super) fn notify_meeting_panes_where(
         &self,
         cx: &mut Context<'_, Self>,
         wanted: impl Fn(&MeetingUi) -> bool,
@@ -944,7 +959,10 @@ impl Shell {
         let answer = window.prompt(
             PromptLevel::Critical,
             &format!("Delete the meeting \"{title}\"?"),
-            Some("Its transcript and notes go with it. Daily backups keep a copy for a while."),
+            Some(
+                "Its transcript, summary, notes and audio file go with it. Daily backups keep a \
+                 copy of the text for a while.",
+            ),
             &task_dialog::DELETE_ANSWERS,
             cx,
         );
@@ -1051,6 +1069,7 @@ impl Shell {
             output: saved.output_device,
             input: saved.input_device,
             translate: saved.translate,
+            record: saved.record,
         };
         let title = chrono::Local::now().format("Meeting %H:%M").to_string();
         let mut setup = Setup::new(title, &choices);
@@ -1428,11 +1447,15 @@ impl Shell {
             output: choices.output.clone(),
             input: choices.input.clone(),
             translate: choices.translate,
+            record: choices.record,
         };
         let saved = MeetingSettings {
             output_device: choices.output,
             input_device: choices.input,
             translate: choices.translate,
+            record: choices.record,
+            // The form does not write it.
+            recording_folder: String::new(),
         };
         if let Err(error) = mkrew_core::settings::write_meeting(&self.settings_file, &saved) {
             self.settings_write_failed("the meeting's devices", error, cx);
@@ -1499,6 +1522,7 @@ impl Shell {
                 self.notify_meter_panes(cx);
             }
             Event::MeetingStatus(status) => self.set_meeting_status(status.clone(), window, cx),
+            Event::MeetingSummary(event) => self.meeting_summary_event(event, cx),
             Event::MeetingUpdate(update) => {
                 let now = Instant::now();
                 let mut again = Vec::new();
@@ -1616,10 +1640,11 @@ impl Shell {
         if self.connection.is_none() {
             return;
         }
-        let due: Vec<(Ulid, Ulid)> = (self.meetings.iter())
+        let due: Vec<(Ulid, Ulid)> = (self.meetings.iter_mut())
             .filter_map(|(pane, ui)| {
-                let open = ui.open.as_ref().filter(|open| open.retry.due(now))?;
-                Some((*pane, open.meeting.id))
+                let open = ui.open.as_mut()?;
+                let due = open.summary.ask_again(now) || open.retry.due(now);
+                due.then_some((*pane, open.meeting.id))
             })
             .collect();
         if due.is_empty() {

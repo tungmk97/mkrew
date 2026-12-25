@@ -135,7 +135,7 @@ impl Daemon {
 
 /// The agent's program as a plain child process (no PTY) in `dir`, pipes for all three
 /// streams, no console window. `None` if the command line is empty.
-fn child_command(
+pub(super) fn child_command(
     builder: &portable_pty::CommandBuilder,
     dir: &Path,
 ) -> Option<std::process::Command> {
@@ -229,7 +229,7 @@ fn truncated(text: &str, max: usize) -> Cow<'_, str> {
 
 /// The answer without blank edges and, if `unfence`, a surrounding ``` fence; `None` if
 /// nothing is left.
-fn clean_output(stdout: &str, unfence: bool) -> Option<String> {
+pub(super) fn clean_output(stdout: &str, unfence: bool) -> Option<String> {
     let text = stdout.trim();
     let text = text
         .strip_prefix("```")
@@ -241,7 +241,7 @@ fn clean_output(stdout: &str, unfence: bool) -> Option<String> {
 }
 
 /// Runs `command` with `prompt` on stdin; its stdout is the answer. Killed after `timeout`.
-async fn run(
+pub(super) async fn run(
     command: std::process::Command,
     prompt: &str,
     timeout: Duration,

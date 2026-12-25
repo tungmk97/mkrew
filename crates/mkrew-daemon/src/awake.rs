@@ -523,6 +523,8 @@ mod tests {
                 state: MeetingState::Live,
             },
             translate: false,
+            recording: false,
+            recording_error: None,
             output: String::new(),
             input: String::new(),
             sources: Vec::new(),

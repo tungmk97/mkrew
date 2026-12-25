@@ -13,6 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use super::audio::{Audio, BLOCK_MS, Block, Devices, rms};
+use super::recorder::Recorder;
 use super::stream::{self, Input, Output, Spec};
 use lane::{Backlog, Feed, Lane, RETRY_FIRST, has_sound};
 
@@ -54,6 +55,8 @@ pub struct Setup {
     pub devices: Arc<dyn Devices>,
     pub url: String,
     pub key: Secret,
+    /// `None`: the audio is not saved.
+    pub recorder: Option<Recorder>,
 }
 
 pub enum Command {
@@ -84,6 +87,9 @@ struct Live<S> {
     key: Secret,
     sink: S,
     lanes: [Lane; 2],
+    recorder: Option<Recorder>,
+    /// Why the audio is no longer saved.
+    recording_error: Option<String>,
     feeds: HashMap<u32, Feed>,
     next_stream: u32,
     next_seq: u32,
@@ -189,6 +195,8 @@ impl<S: Sink> Live<S> {
                 Lane::new(MeetingSource::Client, setup.output, setup.client, started),
                 Lane::new(MeetingSource::Me, setup.input, setup.me, started),
             ],
+            recorder: setup.recorder,
+            recording_error: None,
             feeds: HashMap::new(),
             next_stream: 0,
             next_seq: 0,
@@ -215,6 +223,7 @@ impl<S: Sink> Live<S> {
             let fresh = self.lane(source).take(now);
             self.feed(source, now, &fresh);
         }
+        self.write_recording();
         self.reopen(now);
     }
 
@@ -232,6 +241,9 @@ impl<S: Sink> Live<S> {
             self.slept(source, before, first, now);
         }
         for block in blocks {
+            if let Some(recorder) = &mut self.recorder {
+                recorder.add(&block);
+            }
             self.send(source, block);
         }
         let lane = self.lane(source);
@@ -251,6 +263,21 @@ impl<S: Sink> Live<S> {
             && now >= lane.retry_at
         {
             self.open_stream(source);
+        }
+    }
+
+    /// Saves the sound that both sources have given, however far one was fed before the other
+    /// (after a stall it is seconds). A disk that takes no more ends the recording, not the
+    /// meeting.
+    fn write_recording(&mut self) {
+        let [client, me] = &self.lanes;
+        let both = client.track.next_ms().min(me.track.next_ms());
+        if let Some(recorder) = &mut self.recorder
+            && let Err(e) = recorder.write_until(both)
+        {
+            tracing::error!("a meeting's audio is not saved any more: {e}");
+            self.recorder = None;
+            self.recording_error = Some(e.to_string());
         }
     }
 
@@ -754,6 +781,8 @@ impl<S: Sink> Live<S> {
             }
             self.mark_failed(source);
         }
+        // Dropped, the file is complete before the stop is answered.
+        self.recorder = None;
     }
 
     /// Marks what the streams that are still busy did not finish.
@@ -771,6 +800,8 @@ impl<S: Sink> Live<S> {
             output: self.lanes[0].device.clone(),
             input: self.lanes[1].device.clone(),
             sources: self.lanes.iter().map(Lane::status).collect(),
+            recording: self.recorder.is_some(),
+            recording_error: self.recording_error.clone(),
         };
         if self.shown.as_ref() != Some(&now) {
             self.shown = Some(now.clone());

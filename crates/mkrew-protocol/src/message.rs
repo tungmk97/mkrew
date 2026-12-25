@@ -30,7 +30,7 @@ use crate::files::{
 use crate::meeting::{
     GlossaryRef, GlossarySaveParams, MeetingInfoParams, MeetingLevel, MeetingListParams,
     MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingSetParams, MeetingStartParams,
-    MeetingStatus, MeetingUpdate,
+    MeetingStatus, MeetingSummaryEvent, MeetingUpdate,
 };
 use crate::schedule::{
     ScheduleChangedEvent, ScheduleCreateParams, ScheduleListParams, ScheduleRef,
@@ -459,8 +459,13 @@ pub enum Request {
     MeetingStop,
     #[serde(rename = "meeting.update_info")]
     MeetingUpdateInfo(MeetingInfoParams),
+    /// Its audio file goes too.
     #[serde(rename = "meeting.remove")]
     MeetingRemove(MeetingRef),
+    /// Has the user's agent write the summary of a finished meeting (ADR 0133). Returns nothing
+    /// (`null`) once the agent runs, also when it already did; `meeting.summary` events follow.
+    #[serde(rename = "meeting.summarize")]
+    MeetingSummarize(MeetingRef),
     #[serde(rename = "glossary.get")]
     GlossaryGet(GlossaryRef),
     #[serde(rename = "glossary.save")]
@@ -504,6 +509,7 @@ impl Request {
                 | Request::MeetingStop
                 | Request::MeetingUpdateInfo(_)
                 | Request::MeetingRemove(_)
+                | Request::MeetingSummarize(_)
                 | Request::GlossaryGet(_)
                 | Request::GlossarySave(_)
         )
@@ -665,6 +671,8 @@ pub enum Event {
     MeetingStatus(MeetingStatus),
     #[serde(rename = "meeting.level")]
     MeetingLevel(MeetingLevel),
+    #[serde(rename = "meeting.summary")]
+    MeetingSummary(MeetingSummaryEvent),
 }
 
 impl Event {
@@ -672,7 +680,10 @@ impl Event {
     pub fn is_meeting(&self) -> bool {
         matches!(
             self,
-            Event::MeetingUpdate(_) | Event::MeetingStatus(_) | Event::MeetingLevel(_)
+            Event::MeetingUpdate(_)
+                | Event::MeetingStatus(_)
+                | Event::MeetingLevel(_)
+                | Event::MeetingSummary(_)
         )
     }
 }

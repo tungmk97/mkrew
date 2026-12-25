@@ -96,6 +96,11 @@ impl Paths {
         self.data_dir.join("scratch")
     }
 
+    /// Audio of meetings, unless `[meeting] recording_folder` names another place (ADR 0133).
+    pub fn recordings_dir(&self) -> PathBuf {
+        self.data_dir.join("recordings")
+    }
+
     pub fn agents_dir(&self) -> PathBuf {
         self.config_dir.join("agents")
     }

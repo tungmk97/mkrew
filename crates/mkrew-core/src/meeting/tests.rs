@@ -325,6 +325,43 @@ fn pasted_lines_become_terms() {
 }
 
 #[test]
+fn a_transcript_is_one_line_per_row_with_its_translation_when_asked() {
+    let row = |kind, source, start_ms, text: &str, translation: Option<&str>| Segment {
+        seq: 0,
+        kind,
+        source,
+        speaker: (source == MeetingSource::Client).then(|| "1".into()),
+        start_ms,
+        end_ms: start_ms,
+        text: text.into(),
+        translation: translation.map(Into::into),
+    };
+    let rows = [
+        row(
+            SegmentKind::Speech,
+            MeetingSource::Client,
+            12_000,
+            " Hello.",
+            Some("Xin chào."),
+        ),
+        row(SegmentKind::Gap, MeetingSource::Client, 60_000, "", None),
+        row(
+            SegmentKind::Speech,
+            MeetingSource::Me,
+            3_661_000,
+            "Hi",
+            None,
+        ),
+    ];
+    assert_eq!(
+        transcript_text(&rows, true),
+        "[0:12] Client 1: Hello.\n    Xin chào.\n\
+         [1:00] (Some speech was not transcribed)\n[1:01:01] Me: Hi\n"
+    );
+    assert!(!transcript_text(&rows, false).contains("Xin"));
+}
+
+#[test]
 fn a_glossary_is_trimmed_and_checked() {
     let term = |s: &str, t: Option<&str>| Term {
         source: s.into(),

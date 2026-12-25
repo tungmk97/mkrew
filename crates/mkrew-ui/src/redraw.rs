@@ -118,7 +118,10 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
             in_workspace(e.project_id) && shown.panel == Some(PanelTab::Schedules)
         }
         // `Shell::meeting_event` draws what changed: the Meeting panes, or all of it.
-        Event::MeetingUpdate(_) | Event::MeetingStatus(_) | Event::MeetingLevel(_) => false,
+        Event::MeetingUpdate(_)
+        | Event::MeetingStatus(_)
+        | Event::MeetingLevel(_)
+        | Event::MeetingSummary(_) => false,
     }
 }
 

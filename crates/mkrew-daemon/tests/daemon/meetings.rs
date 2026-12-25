@@ -6,7 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use mkrew_protocol::{
     AudioDevices, Glossary, GlossarySaveParams, Meeting, MeetingDetail, MeetingInfoParams,
     MeetingListParams, MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingStartParams,
-    MeetingState, MeetingStatus, ProjectRef, Secret, Term,
+    MeetingState, MeetingStatus, ProjectRef, Secret, SummaryState, Term,
 };
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message as Ws;
@@ -97,7 +97,123 @@ fn start_params(project: &Project) -> MeetingStartParams {
         output: String::new(),
         input: String::new(),
         translate: true,
+        record: false,
     }
+}
+
+/// The state that ends the summary of `id`.
+fn summary_end(client: &mut Client, id: Ulid) -> SummaryState {
+    let event = client.wait_event_where(
+        |e| matches!(e, Event::MeetingSummary(s) if s.id == id && s.state != SummaryState::Writing),
+    );
+    let Event::MeetingSummary(done) = event else {
+        unreachable!()
+    };
+    done.state
+}
+
+#[test]
+fn a_recorded_meeting_leaves_a_wav_that_goes_with_it() {
+    let env = Env::new();
+    let folder = env.dir.path().join("my recordings");
+    env.write_settings(&format!(
+        "[meeting]\nrecording_folder = '{}'\n",
+        folder.display()
+    ));
+    let (_daemon, mut client) = start(&env, &provider(), "debug");
+    let project = client.add_project(&env.repo());
+    set_key(&mut client);
+    let params = MeetingStartParams {
+        record: true,
+        ..start_params(&project)
+    };
+    let meeting: Meeting = ask(&mut client, Request::MeetingStart(params));
+    let status: MeetingStatus = ask(&mut client, Request::MeetingStatus);
+    assert!(status.live.unwrap().recording);
+    wait_text(&mut client);
+    let _: Meeting = ask(&mut client, Request::MeetingStop);
+    let recording = detail(&mut client, meeting.id).recording.unwrap();
+    let recording = Path::new(&recording);
+    assert_eq!(recording.parent(), Some(folder.as_path()));
+    let bytes = std::fs::read(recording).unwrap();
+    let size = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+    assert_eq!(size, bytes.len() - 44, "the file is complete");
+    // Both fake devices give 0.1: the mix holds both.
+    let loudest = (bytes[44..].chunks(2)).map(|b| i16::from_le_bytes([b[0], b[1]]));
+    assert!(loudest.max().unwrap() > 6_000);
+
+    // The folder is away, as on an unplugged drive: the meeting still names its file.
+    let away = env.dir.path().join("away");
+    std::fs::rename(&folder, &away).unwrap();
+    let remove = Request::MeetingRemove(MeetingRef { id: meeting.id });
+    let refused = client.call(remove.clone()).into_result::<()>();
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("folder is not there"), "{error}");
+    std::fs::rename(&away, &folder).unwrap();
+    let _: () = ask(&mut client, remove);
+    assert!(!recording.exists());
+    // Not asked for: no file.
+    let plain = begin(&mut client, &project);
+    let _: Meeting = ask(&mut client, Request::MeetingStop);
+    assert_eq!(detail(&mut client, plain.id).recording, None);
+    assert_eq!(folder.read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn an_agent_writes_the_summary_of_a_finished_meeting() {
+    let env = Env::new();
+    let scenario = env.dir.path().join("minutes.toml");
+    let steps = [
+        "## Summary",
+        "Agreed.",
+        "## Next actions",
+        "- [ ] **Me**: ship",
+    ]
+    .map(|text| format!("[[step]]\naction = \"print\"\ntext = \"{text}\"\n"))
+    .join("\n");
+    std::fs::write(&scenario, steps).unwrap();
+    let (_daemon, mut client) = start(&env, &provider(), "trace");
+    // The daemon seeds its sample profiles: only this one may answer here.
+    let project = client.add_project(&env.repo());
+    let meeting = begin(&mut client, &project);
+    let summarize = Request::MeetingSummarize(MeetingRef { id: meeting.id });
+    let refused = client.call(summarize.clone()).into_result::<()>();
+    assert!(refused.unwrap_err().to_string().contains("End the meeting"));
+    wait_text(&mut client);
+    let _: Meeting = ask(&mut client, Request::MeetingStop);
+
+    let agents = env.dir.path().join("config").join("agents");
+    for file in agents.read_dir().unwrap() {
+        std::fs::remove_file(file.unwrap().path()).unwrap();
+    }
+    let refused = client.call(summarize.clone()).into_result::<()>();
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("No installed agent")
+    );
+
+    env.write_oneshot_profile("minutes", &scenario);
+    let _: () = ask(&mut client, summarize.clone());
+    let SummaryState::Done(text) = summary_end(&mut client, meeting.id) else {
+        panic!("the summary failed");
+    };
+    assert!(text.starts_with("## Summary") && text.contains("- [ ] **Me**: ship"));
+    let kept = detail(&mut client, meeting.id);
+    assert_eq!(kept.summary.as_deref(), Some(text.as_str()));
+    assert!(!kept.summarizing);
+
+    // A failure is said and keeps the summary there is.
+    std::fs::write(&scenario, "[[step]]\naction = \"exit\"\ncode = 3\n").unwrap();
+    // The client keeps every event: the first summary's end is not this one's.
+    client.events.clear();
+    let _: () = ask(&mut client, summarize);
+    assert!(matches!(
+        summary_end(&mut client, meeting.id),
+        SummaryState::Failed(_)
+    ));
+    assert_eq!(detail(&mut client, meeting.id).summary, Some(text));
 }
 
 fn detail(client: &mut Client, id: Ulid) -> MeetingDetail {

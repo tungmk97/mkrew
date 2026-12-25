@@ -74,6 +74,29 @@ pub struct MeetingDetail {
     pub notes: String,
     /// By `start_ms`, then `seq`.
     pub segments: Vec<Segment>,
+    /// The agent's minutes, Markdown.
+    pub summary: Option<String>,
+    /// An agent is writing the summary now.
+    pub summarizing: bool,
+    /// Full path of the audio file on the daemon's computer.
+    pub recording: Option<String>,
+}
+
+/// The summary of a meeting is being written, is there, or failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryState {
+    Writing,
+    /// The Markdown, saved already.
+    Done(String),
+    /// Why; an older summary stays.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeetingSummaryEvent {
+    pub id: Ulid,
+    pub state: SummaryState,
 }
 
 /// Text the provider may still change.
@@ -136,6 +159,10 @@ pub struct LiveMeeting {
     pub output: String,
     pub input: String,
     pub sources: Vec<SourceStatus>,
+    /// The audio is being saved.
+    pub recording: bool,
+    /// Why saving the audio stopped; the meeting goes on.
+    pub recording_error: Option<String>,
 }
 
 /// Result of `meeting.status` and content of its event.
@@ -196,6 +223,9 @@ pub struct MeetingStartParams {
     pub output: String,
     pub input: String,
     pub translate: bool,
+    /// Save the audio of both sources in one file.
+    #[serde(default)]
+    pub record: bool,
 }
 
 /// Changes to the live meeting. Any of them also restarts a source that failed.

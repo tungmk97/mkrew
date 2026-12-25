@@ -2322,7 +2322,7 @@ fn segment(seq: u32, start_ms: i64, text: &str, translation: Option<&str>) -> Se
 fn a_meeting_keeps_its_segments_in_spoken_order() {
     let (_dir, store, project) = store_with_project();
     let m = meeting(project, "Weekly", 1_000);
-    store.add_meeting(&m).unwrap();
+    store.add_meeting(&m, None).unwrap();
     store
         .save_segments(
             m.id,
@@ -2351,7 +2351,7 @@ fn a_meeting_keeps_its_segments_in_spoken_order() {
 fn segments_and_title_read_back_as_saved() {
     let (_dir, store, project) = store_with_project();
     let m = meeting(project, "A", 0);
-    store.add_meeting(&m).unwrap();
+    store.add_meeting(&m, None).unwrap();
     let gap = Segment {
         kind: SegmentKind::Gap,
         source: MeetingSource::Me,
@@ -2381,9 +2381,9 @@ fn segments_and_title_read_back_as_saved() {
 fn ending_a_meeting_again_keeps_its_first_end() {
     let (_dir, store, project) = store_with_project();
     let (a, b) = (meeting(project, "A", 0), meeting(project, "B", 0));
-    store.add_meeting(&a).unwrap();
+    store.add_meeting(&a, None).unwrap();
     store.end_meeting(a.id, 5).unwrap();
-    store.add_meeting(&b).unwrap();
+    store.add_meeting(&b, None).unwrap();
     store.interrupt_live_meetings().unwrap();
     let (a, b) = (
         store.end_meeting(a.id, 9).unwrap(),
@@ -2400,8 +2400,8 @@ fn meetings_are_found_by_title_text_translation_and_notes() {
         meeting(project, "Budget 100%", 1),
         meeting(project, "Weekly", 2),
     );
-    store.add_meeting(&a).unwrap();
-    store.add_meeting(&b).unwrap();
+    store.add_meeting(&a, None).unwrap();
+    store.add_meeting(&b, None).unwrap();
     store
         .save_segments(
             b.id,
@@ -2435,7 +2435,7 @@ fn meetings_are_found_by_title_text_translation_and_notes() {
     assert_eq!(found("anna"), [b.id]);
     assert_eq!(found("KHÔI PHỤC"), [b.id], "upper case query");
     let c = meeting(project, "Đầu tiên", 0);
-    store.add_meeting(&c).unwrap();
+    store.add_meeting(&c, None).unwrap();
     assert_eq!(found("đầu"), [c.id], "upper case title");
     assert!(
         found("%").contains(&a.id) && !found("%").contains(&b.id),
@@ -2447,8 +2447,8 @@ fn meetings_are_found_by_title_text_translation_and_notes() {
 fn a_live_meeting_is_interrupted_at_its_last_segment() {
     let (_dir, store, project) = store_with_project();
     let (a, b) = (meeting(project, "A", 10_000), meeting(project, "B", 20_000));
-    store.add_meeting(&a).unwrap();
-    store.add_meeting(&b).unwrap();
+    store.add_meeting(&a, None).unwrap();
+    store.add_meeting(&b, None).unwrap();
     store
         .save_segments(a.id, &[segment(0, 1_000, "x", None)])
         .unwrap();
@@ -2468,7 +2468,7 @@ fn a_live_meeting_is_interrupted_at_its_last_segment() {
 fn a_live_meeting_is_not_removed_and_an_ended_one_goes_with_its_rows() {
     let (_dir, store, project) = store_with_project();
     let m = meeting(project, "A", 0);
-    store.add_meeting(&m).unwrap();
+    store.add_meeting(&m, None).unwrap();
     store
         .save_segments(m.id, &[segment(0, 0, "x", None)])
         .unwrap();
@@ -2487,6 +2487,29 @@ fn a_live_meeting_is_not_removed_and_an_ended_one_goes_with_its_rows() {
         .query_row("SELECT COUNT(*) FROM meeting_segment", [], |r| r.get(0))
         .unwrap();
     assert_eq!(left, 0);
+}
+
+#[test]
+fn a_summary_and_a_recording_are_kept_and_the_summary_is_searched() {
+    let (_dir, store, project) = store_with_project();
+    let (m, plain) = (meeting(project, "A", 0), meeting(project, "B", 0));
+    store.add_meeting(&m, Some("/r/a.wav")).unwrap();
+    store.add_meeting(&plain, None).unwrap();
+    let detail = store.meeting_detail(plain.id).unwrap();
+    assert_eq!((detail.summary, detail.recording), (None, None));
+    assert_eq!(store.meeting_recording(plain.id).unwrap(), None);
+    store
+        .set_meeting_summary(m.id, "## Summary\nGửi báo giá")
+        .unwrap();
+    let detail = store.meeting_detail(m.id).unwrap();
+    assert_eq!(detail.summary.as_deref(), Some("## Summary\nGửi báo giá"));
+    assert_eq!(detail.recording.as_deref(), Some("/r/a.wav"));
+    assert_eq!(store.meetings(project, Some("BÁO GIÁ")).unwrap().len(), 1);
+    // A meeting deleted while its summary was written.
+    assert!(matches!(
+        store.set_meeting_summary(Ulid::new(), "x"),
+        Err(StoreError::MeetingNotFound(_))
+    ));
 }
 
 #[test]

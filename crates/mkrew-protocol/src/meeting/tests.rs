@@ -55,6 +55,7 @@ fn requests_have_their_wire_names_and_are_meeting_requests() {
                 output: String::new(),
                 input: String::new(),
                 translate: true,
+                record: true,
             }),
         ),
         (
@@ -73,6 +74,10 @@ fn requests_have_their_wire_names_and_are_meeting_requests() {
         (
             "meeting.remove",
             Request::MeetingRemove(MeetingRef { id: id(2) }),
+        ),
+        (
+            "meeting.summarize",
+            Request::MeetingSummarize(MeetingRef { id: id(2) }),
         ),
         (
             "glossary.get",
@@ -153,6 +158,13 @@ fn every_meeting_event_has_its_wire_name() {
             Event::MeetingStatus(MeetingStatus::default()),
         ),
         ("meeting.level", Event::MeetingLevel(level)),
+        (
+            "meeting.summary",
+            Event::MeetingSummary(MeetingSummaryEvent {
+                id: id(2),
+                state: SummaryState::Done("## Summary".into()),
+            }),
+        ),
     ];
     for (name, event) in all {
         assert!(event.is_meeting(), "{name}");

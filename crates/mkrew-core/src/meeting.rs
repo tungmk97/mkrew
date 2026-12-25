@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use mkrew_protocol::{GLOSSARY_CHARS_MAX, Glossary, Term};
+use mkrew_protocol::{GLOSSARY_CHARS_MAX, Glossary, MeetingSource, Segment, SegmentKind, Term};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -340,6 +340,56 @@ pub fn clean_glossary(glossary: Glossary) -> Result<Glossary, String> {
         ));
     }
     Ok(clean)
+}
+
+/// Who speaks, as every view and text names them.
+pub fn label(source: MeetingSource, speaker: Option<&str>) -> String {
+    match (source, speaker) {
+        (MeetingSource::Me, _) => "Me".into(),
+        (MeetingSource::Client, Some(n)) => format!("Client {n}"),
+        (MeetingSource::Client, None) => "Client".into(),
+    }
+}
+
+/// What a row that is not speech says.
+pub fn mark_text(kind: SegmentKind) -> Option<&'static str> {
+    match kind {
+        SegmentKind::Speech => None,
+        SegmentKind::Gap => Some("Some speech was not transcribed"),
+        SegmentKind::SpeakersReset => Some("Speaker numbers start again"),
+    }
+}
+
+/// `12:20`, or `1:01:01` from one hour on.
+pub fn clock_label(ms: i64) -> String {
+    let s = ms.max(0) / 1_000;
+    let (h, m, s) = (s / 3_600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// The transcript as plain text, one line per row: `[12:20] Client 1: words`. With
+/// `translated`, a row's translation is on a line of its own under it.
+pub fn transcript_text(rows: &[Segment], translated: bool) -> String {
+    let mut text = String::new();
+    for row in rows {
+        let time = clock_label(row.start_ms);
+        match mark_text(row.kind) {
+            Some(mark) => text.push_str(&format!("[{time}] ({mark})\n")),
+            None => {
+                let who = label(row.source, row.speaker.as_deref());
+                text.push_str(&format!("[{time}] {who}: {}\n", row.text.trim()));
+            }
+        }
+        let translation = row.translation.as_deref().map(str::trim);
+        if let Some(translation) = translation.filter(|t| translated && !t.is_empty()) {
+            text.push_str(&format!("    {translation}\n"));
+        }
+    }
+    text
 }
 
 /// One term per line: `term = meaning`, or `term` alone to keep it in English.

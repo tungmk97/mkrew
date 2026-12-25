@@ -164,6 +164,7 @@ fn setup(url: &str, devices: &FakeDevices) -> Setup {
         devices: Arc::new(devices.clone()),
         url: url.into(),
         key: Secret("k".into()),
+        recorder: None,
     }
 }
 
@@ -231,6 +232,34 @@ async fn speech_is_saved_with_its_translation() {
             .iter()
             .any(|e| matches!(e, Event::MeetingLevel(l) if l.client > 0.05))
     );
+}
+
+#[tokio::test]
+async fn a_recording_keeps_both_sides_after_a_stall() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Recorder::create(dir.path(), "a.wav").unwrap();
+    let path = recorder.path().to_owned();
+    let devices = FakeDevices::default();
+    let setup = Setup {
+        recorder: Some(recorder),
+        ..setup("ws://127.0.0.1:1", &devices)
+    };
+    let started = setup.started;
+    let (mut live, _opened, _streams) = Live::new(setup, Log::default());
+    // Nothing was read for 4 s: each source then hands over 4 s at once, the client first.
+    let now = started + Duration::from_secs(4);
+    for source in [MeetingSource::Client, MeetingSource::Me] {
+        live.feed(source, now, &vec![0.1; 64_000]);
+    }
+    live.write_recording();
+    drop(live);
+    let bytes = std::fs::read(path).unwrap();
+    let samples: Vec<i16> = (bytes[44..].chunks(2))
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    assert_eq!(samples.len(), 64_000);
+    // 0.1 of each side.
+    assert!(samples.iter().all(|s| *s > 6_000), "a side is missing");
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use gpui::{ClipboardItem, KeyDownEvent, MouseButton, PromptLevel, TextLayout, re
 use mkrew_protocol::{ErrorCode, MeetingInfoParams};
 use mkrew_ui::db_view::{self, Failure};
 use mkrew_ui::field::{copy_selection, press_on, quiet_text};
-use mkrew_ui::meeting_view::{self, Closing, Focus, NotesWord, Page};
+use mkrew_ui::meeting_view::{self, Closing, Focus, NotesWord, Page, Tab};
 use mkrew_ui::task_dialog::DialogKey;
 
 use super::meeting::{MeetingUi, OpenMeeting};
@@ -470,11 +470,10 @@ impl Shell {
         self.meeting_notes_edited(pane, cx);
     }
 
-    /// The `Transcript | Notes` tabs of a narrow pane.
     fn show_meeting_tab(
         &mut self,
         pane: Ulid,
-        notes: bool,
+        tab: Tab,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -484,10 +483,11 @@ impl Shell {
         let Some(open) = &mut ui.open else {
             return;
         };
-        open.notes_tab = notes;
-        if notes {
+        open.notes_tab = tab == Tab::Notes;
+        if tab == Tab::Notes {
             self.focus_meeting_notes(pane, window, cx);
         } else {
+            open.summary_tab = tab == Tab::Summary;
             ui.field = Focus::None;
         }
         self.notify_meeting_panes(cx);
@@ -599,24 +599,31 @@ impl Shell {
             .child(self.meeting_notes_sheet(id, ui, open, space::L, false, theme, window, cx))
     }
 
-    /// The `Transcript | Notes` row of a narrow pane, with the word at its end.
-    pub(crate) fn meeting_notes_tabs(
+    /// The tabs of a meeting: `Summary` once it is `finished`, `Notes` in a `narrow` pane, with
+    /// the word on the notes at the row's end there.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn meeting_tabs(
         &self,
         id: Ulid,
         open: &OpenMeeting,
-        notes: bool,
+        shown: Tab,
+        finished: bool,
+        narrow: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let tab =
-            |name: &'static str, label: &'static str, picked: bool, cx: &mut Context<'_, Self>| {
-                segment(name, picked == notes, theme)
+            |name: &'static str, label: &'static str, tab: Tab, cx: &mut Context<'_, Self>| {
+                segment(name, tab == shown, theme)
                     .focusable_bordered(theme)
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.show_meeting_tab(id, picked, window, cx);
+                        shell.show_meeting_tab(id, tab, window, cx);
                     }))
                     .child(label)
             };
+        let word = narrow
+            .then(|| self.meeting_notes_word(open, shown != Tab::Notes, theme, cx))
+            .flatten();
         div()
             .flex()
             .items_center()
@@ -625,10 +632,18 @@ impl Shell {
             .pb(px(space::S))
             .child(
                 segmented(theme)
-                    .child(tab("meeting-tab-transcript", "Transcript", false, cx))
-                    .child(tab("meeting-tab-notes", "Notes", true, cx)),
+                    .child(tab(
+                        "meeting-tab-transcript",
+                        "Transcript",
+                        Tab::Transcript,
+                        cx,
+                    ))
+                    .children(
+                        finished.then(|| tab("meeting-tab-summary", "Summary", Tab::Summary, cx)),
+                    )
+                    .children(narrow.then(|| tab("meeting-tab-notes", "Notes", Tab::Notes, cx))),
             )
-            .children(self.meeting_notes_word(open, !notes, theme, cx))
+            .children(word)
     }
 
     /// The text, `pad` from the sides: it wraps, scrolls, and takes a click anywhere below it.

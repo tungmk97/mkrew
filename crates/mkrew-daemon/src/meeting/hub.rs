@@ -1,5 +1,7 @@
 //! The one live meeting of this daemon, the loudness probe and the provider key.
 
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,6 +19,7 @@ use ulid::Ulid;
 
 use super::audio::{self, Audio, Devices};
 use super::live::{self, Command, Setup, Sink};
+use super::recorder::Recorder;
 use super::stream;
 use crate::db::secret::{SONIOX, SecretStore};
 use crate::session::Hub;
@@ -67,6 +70,8 @@ struct State {
     /// Raised by every probe call that does not only renew: an older one that is still opening
     /// its devices drops them.
     probes: u64,
+    /// Finished meetings whose summary an agent is writing.
+    summaries: HashSet<Ulid>,
     /// The daemon is stopping: no meeting starts any more.
     closing: bool,
 }
@@ -226,7 +231,25 @@ impl Meetings {
         .await
     }
 
-    pub async fn start(&self, params: MeetingStartParams) -> Result<Meeting, MeetingError> {
+    /// `false`: an agent writes the summary of meeting `id` already.
+    pub fn begin_summary(&self, id: Ulid) -> bool {
+        lock(&self.state).summaries.insert(id)
+    }
+
+    pub fn end_summary(&self, id: Ulid) {
+        lock(&self.state).summaries.remove(&id);
+    }
+
+    pub fn is_summarizing(&self, id: Ulid) -> bool {
+        lock(&self.state).summaries.contains(&id)
+    }
+
+    /// With `params.record` the audio is saved in a new file in `recordings`.
+    pub async fn start(
+        &self,
+        params: MeetingStartParams,
+        recordings: &Path,
+    ) -> Result<Meeting, MeetingError> {
         if !self.devices.available() {
             return Err(refused("Meetings work on Windows only."));
         }
@@ -264,6 +287,37 @@ impl Meetings {
             ended_at: None,
             state: MeetingState::Live,
         };
+        let recorder = if params.record {
+            let now = chrono::Local::now().format("%Y-%m-%d %H%M%S");
+            let recorder = Recorder::create(recordings, &format!("Meeting {now}.wav"));
+            Some(recorder.map_err(|e| {
+                MeetingError::State(format!(
+                    "Cannot save the audio in {}: {e}",
+                    recordings.display()
+                ))
+            })?)
+        } else {
+            None
+        };
+        // Held over the row and the spawn: a daemon stop comes before both or after both, and
+        // the task's first status comes after this one.
+        let mut state = lock(&self.state);
+        if let Err(e) = self.add_row(&state, &meeting, recorder.as_ref()) {
+            drop(state);
+            if let Some(recorder) = recorder {
+                recorder.discard();
+            }
+            return Err(e);
+        }
+        let live = LiveMeeting {
+            meeting: meeting.clone(),
+            translate: params.translate,
+            output: params.output.clone(),
+            input: params.input.clone(),
+            sources: Vec::new(),
+            recording: recorder.is_some(),
+            recording_error: None,
+        };
         let (commands, commands_rx) = unbounded_channel();
         let out = Out {
             hub: Arc::clone(&self.hub),
@@ -275,31 +329,14 @@ impl Meetings {
             meeting: meeting.clone(),
             started: Instant::now(),
             translate: params.translate,
-            output: params.output.clone(),
-            input: params.input.clone(),
+            output: params.output,
+            input: params.input,
             client,
             me,
             devices: Arc::clone(&self.devices),
             url: self.url.clone(),
             key,
-        };
-        // Held over the row and the spawn: a daemon stop comes before both or after both, and
-        // the task's first status comes after this one.
-        let mut state = lock(&self.state);
-        if state.closing {
-            return Err(refused(CLOSING));
-        }
-        // Under the same lock as [`Meetings::unless_live`]: removed while the devices opened.
-        if self.hub.store().get_project(meeting.project_id)?.archived {
-            return Err(refused("The workspace was removed."));
-        }
-        self.hub.store().add_meeting(&meeting)?;
-        let live = LiveMeeting {
-            meeting: meeting.clone(),
-            translate: params.translate,
-            output: params.output,
-            input: params.input,
-            sources: Vec::new(),
+            recorder,
         };
         set_status(&self.hub, &mut state, MeetingStatus { live: Some(live) });
         state.running = Some(Running {
@@ -308,6 +345,26 @@ impl Meetings {
             task: tokio::spawn(live::run(setup, out, commands_rx)),
         });
         Ok(meeting)
+    }
+
+    /// The row of a meeting that starts, unless it may not start any more.
+    fn add_row(
+        &self,
+        state: &State,
+        meeting: &Meeting,
+        recorder: Option<&Recorder>,
+    ) -> Result<(), MeetingError> {
+        if state.closing {
+            return Err(refused(CLOSING));
+        }
+        let store = self.hub.store();
+        // Under the same lock as [`Meetings::unless_live`]: removed while the devices opened.
+        if store.get_project(meeting.project_id)?.archived {
+            return Err(refused("The workspace was removed."));
+        }
+        let recording = recorder.map(|r| r.path().to_string_lossy());
+        store.add_meeting(meeting, recording.as_deref())?;
+        Ok(())
     }
 
     /// Runs `remove` unless the live meeting is one of `project`'s; no meeting of it starts

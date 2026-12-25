@@ -10,7 +10,7 @@ use mkrew_protocol::{
 use mkrew_ui::db_connect::{mask, unmask_at};
 use mkrew_ui::dialog_focus::{self, Nav};
 use mkrew_ui::field::selection_bg;
-use mkrew_ui::meeting_view::{self, Fix, Focus, ListEnter, LiveHeader, Page, Setup, Work};
+use mkrew_ui::meeting_view::{self, Fix, Focus, ListEnter, LiveHeader, Page, Setup, Tab, Work};
 use mkrew_ui::task_dialog::DialogKey;
 use mkrew_ui::voice;
 
@@ -141,7 +141,7 @@ fn columns(left: gpui::AnyElement, right: Option<gpui::AnyElement>) -> gpui::Div
 
 /// The pane's centered column: every header, row and message of a page has the same edges.
 #[derive(Clone, Copy)]
-struct Column {
+pub(super) struct Column {
     max: f32,
     pad: f32,
 }
@@ -157,7 +157,7 @@ impl Column {
         Self { max, pad }
     }
 
-    fn wrap(self, el: impl IntoElement) -> gpui::Div {
+    pub(super) fn wrap(self, el: impl IntoElement) -> gpui::Div {
         div().w_full().flex().justify_center().child(
             div()
                 .w_full()
@@ -221,7 +221,7 @@ fn make_room(rows: &gpui::ListState, room: &Cell<gpui::Pixels>, height: gpui::Pi
 }
 
 /// A centered message that fills what the header leaves.
-fn filling(theme: &Theme, sentence: impl Into<SharedString>) -> gpui::Div {
+pub(super) fn filling(theme: &Theme, sentence: impl Into<SharedString>) -> gpui::Div {
     message(theme, None, sentence.into(), None).flex_1()
 }
 
@@ -698,33 +698,60 @@ impl Shell {
             let focus = if on_root { &ui.focus } else { &ui.title_focus };
             el.child(self.typing(focus, Self::meeting_key_down, cx))
         });
-        let translate = setup.choices.translate;
         let ring = rgb(theme.focus_ring);
-        let translate_row = div()
+        let switch_row = |name: &'static str,
+                          label: &'static str,
+                          on: bool,
+                          flip: fn(&mut Setup),
+                          cx: &mut Context<'_, Self>| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::M))
+                .child(
+                    div()
+                        .text_size(font_size::BODY)
+                        .text_color(rgb(theme.text))
+                        .child(label),
+                )
+                .child(
+                    toggle(name, on, true, theme)
+                        .tab_index(0)
+                        .focus_visible(move |style| style.border_color(ring))
+                        .on_press(
+                            true,
+                            cx.listener(move |shell, _, _, cx| {
+                                if let Some(setup) = shell.meeting_setup_mut(id) {
+                                    flip(setup);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                )
+        };
+        let translate_row = switch_row(
+            "meeting-translate",
+            "Translate to Vietnamese",
+            setup.choices.translate,
+            |setup| setup.choices.translate = !setup.choices.translate,
+            cx,
+        );
+        let record_row = div()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(space::M))
-            .child(
-                div()
-                    .text_size(font_size::BODY)
-                    .text_color(rgb(theme.text))
-                    .child("Translate to Vietnamese"),
-            )
-            .child(
-                toggle("meeting-translate", translate, true, theme)
-                    .tab_index(0)
-                    .focus_visible(move |style| style.border_color(ring))
-                    .on_press(
-                        true,
-                        cx.listener(move |shell, _, _, cx| {
-                            if let Some(setup) = shell.meeting_setup_mut(id) {
-                                setup.choices.translate = !translate;
-                                cx.notify();
-                            }
-                        }),
-                    ),
-            );
+            .flex_col()
+            .gap(px(space::XS))
+            .child(switch_row(
+                "meeting-record",
+                "Save the audio",
+                setup.choices.record,
+                |setup| setup.choices.record = !setup.choices.record,
+                cx,
+            ))
+            .child(hint(
+                "One WAV file with both sides, about 115 MB per hour. Ask the others first.",
+                theme,
+            ));
         let devices_failed = matches!(&setup.devices, Some(Err(_)));
         let device_error = match &setup.devices {
             Some(Err(error)) => Some(error.clone()),
@@ -791,6 +818,7 @@ impl Shell {
             ))
             .children(device_error)
             .child(translate_row)
+            .child(record_row)
             .children(
                 setup
                     .key_open
@@ -1435,13 +1463,23 @@ impl Shell {
                     }),
                 )
         };
+        let finished = ready && live.is_none() && open.meeting.state != MeetingState::Live;
         // The keyboard in the notes keeps them in sight when the pane turns narrow.
-        let notes_tab = tabbed && (open.notes_tab || ui.field == Focus::Notes);
-        let page = page.when(tabbed, |el| {
-            let tabs = self.meeting_notes_tabs(id, open, notes_tab, theme, cx);
+        let tab = if tabbed && (open.notes_tab || ui.field == Focus::Notes) {
+            Tab::Notes
+        } else if finished && open.summary_tab {
+            Tab::Summary
+        } else {
+            Tab::Transcript
+        };
+        let page = page.when(tabbed || finished, |el| {
+            let tabs = self.meeting_tabs(id, open, tab, finished, tabbed, theme, cx);
             el.child(column.wrap(tabs).flex_none())
         });
-        if notes_tab {
+        if tab == Tab::Summary {
+            return page.child(self.meeting_summary_page(id, open, column, theme, cx));
+        }
+        if tab == Tab::Notes {
             // What is wrong with the transcript shows here too.
             let lines = live.map_or_else(Vec::new, |live| {
                 self.live_problems(id, live, column, width, theme, cx)
@@ -1607,6 +1645,11 @@ impl Shell {
                 .py(px(space::XS))
                 .child(self.meeting_back_button(id, theme, cx))
                 .child(title)
+                .children(ready.then(|| self.meeting_copy_button(id, open, theme, cx)))
+                .children(
+                    (open.recording.clone().filter(|_| ready && !live))
+                        .map(|path| self.meeting_recording_button(path, theme, cx)),
+                )
                 .child(self.keywords_button(id, ui, compact, theme, cx))
                 .children(delete),
         );
@@ -1845,10 +1888,20 @@ impl Shell {
                     }))
                     .child(time),
             )
+            .children(live.recording.then(|| {
+                div()
+                    .id("meeting-recording")
+                    .flex_none()
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.text_muted))
+                    .tooltip(tooltip(theme, "The audio is being saved", ""))
+                    .child("Recording")
+            }))
             .child(div().flex_1());
         let meters = [meter(MeetingSource::Client), meter(MeetingSource::Me)];
         let header = div().flex().flex_col();
         let keywords = self.keywords_button(id, ui, compact, theme, cx);
+        let copy = self.meeting_copy_button(id, open, theme, cx);
         // In a narrow pane the title keeps its room: Keywords goes down with the meters.
         let header = if layout.two_rows {
             header.child(top.child(end)).child(
@@ -1857,6 +1910,7 @@ impl Shell {
                     .children(meters)
                     .child(div().flex_1())
                     .child(switch)
+                    .child(copy)
                     .child(keywords),
             )
         } else {
@@ -1869,6 +1923,7 @@ impl Shell {
                         .gap(px(space::M))
                         .children(meters)
                         .child(switch)
+                        .child(copy)
                         .child(keywords)
                         .child(end),
                 ),
@@ -1893,7 +1948,13 @@ impl Shell {
         };
         // A narrow pane puts the buttons under the words.
         let stacked = LiveHeader::for_width(width).two_rows;
-        meeting_view::problems(&live.sources, named)
+        let recording = live.recording_error.as_ref().map(|error| {
+            let error = error.trim_end_matches('.');
+            let said = format!("The audio is not saved any more: {error}. The transcript goes on.");
+            let row = div().pb(px(space::S)).child(error_note(said, theme));
+            column.wrap(row).flex_none()
+        });
+        let sources = meeting_view::problems(&live.sources, named)
             .into_iter()
             .map(|(source, problem)| {
                 let ids = match source {
@@ -2005,8 +2066,8 @@ impl Shell {
                         .children(actions)
                 };
                 column.wrap(row).flex_none()
-            })
-            .collect()
+            });
+        recording.into_iter().chain(sources).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2496,9 +2557,15 @@ impl Shell {
             return true;
         }
         let line = px(theme::CHAT_SCROLL_STEP);
-        // With the notes tab open the transcript is not on screen: the keys move the notes.
-        if open.notes_tab && meeting_view::notes_width(open.drawn_width.get()).is_none() {
-            let sheet = &open.notes_scroll;
+        // With another tab open the transcript is not on screen: the keys move that one.
+        let narrow = meeting_view::notes_width(open.drawn_width.get()).is_none();
+        let sheet = if open.notes_tab && narrow {
+            Some(&open.notes_scroll)
+        } else {
+            (open.summary_tab && open.meeting.state != MeetingState::Live)
+                .then_some(&open.summary_scroll)
+        };
+        if let Some(sheet) = sheet {
             let page = sheet.bounds().size.height;
             let end = sheet.max_offset().y;
             let by = match keystroke.key.as_str() {
@@ -2510,7 +2577,7 @@ impl Shell {
                 "end" => Some(-end),
                 _ => None,
             };
-            // Used also when the notes fit and there is nothing to scroll.
+            // Used also when the text fits and there is nothing to scroll.
             if let Some(by) = by {
                 let offset = sheet.offset();
                 let y = (offset.y + by).clamp(-end, px(0.));

@@ -711,7 +711,7 @@ fn a_saved_device_that_is_gone_stays_chosen_but_refuses_start() {
     let choices = Choices {
         output: "Headset".into(),
         input: "Mic".into(),
-        translate: true,
+        ..Default::default()
     };
     let mut setup = Setup::new("Weekly".into(), &choices);
     assert_eq!(setup.probed(), ("", ""), "nothing is known yet");
@@ -925,8 +925,71 @@ fn the_key_block_stays_while_the_key_is_saved() {
     assert!(!setup.key_open);
 }
 
+#[test]
+fn an_event_about_the_summary_counts_over_an_older_read() {
+    let mut summary = Summary::default();
+    let read = summary.serial();
+    summary.apply(SummaryState::Writing);
+    assert!(summary.is_writing());
+    summary.apply(SummaryState::Done("## Summary\nA".into()));
+    // Sent before the agent began: it knows nothing of all this.
+    summary.loaded(read, None, true);
+    assert_eq!(summary.text(), Some("## Summary\nA"));
+    assert!(!summary.is_writing());
+    // A failed second try keeps the first summary and says why, until the next try.
+    summary.apply(SummaryState::Failed("exit 3".into()));
+    assert_eq!(
+        (summary.text(), summary.error()),
+        (Some("## Summary\nA"), Some("exit 3"))
+    );
+    summary.apply(SummaryState::Writing);
+    assert_eq!(summary.error(), None);
+    // The event that ends it is lost: the meeting is read again after a while.
+    let now = Instant::now();
+    assert!(!summary.ask_again(now));
+    assert!(!summary.ask_again(now + Duration::from_secs(9)));
+    assert!(summary.ask_again(now + Duration::from_secs(10)));
+    assert!(!summary.ask_again(now + Duration::from_secs(11)));
+    // The daemon restarted meanwhile: no agent writes any more.
+    summary.loaded(summary.serial(), Some("## Summary\nA".into()), false);
+    assert!(!summary.is_writing() && !summary.ask_again(now + Duration::from_secs(60)));
+    // Another pane asks for a new one while this pane still reads the old one.
+    let mut opened = Summary::default();
+    let read = opened.serial();
+    opened.apply(SummaryState::Writing);
+    opened.loaded(read, Some("old".into()), false);
+    assert_eq!((opened.text(), opened.is_writing()), (Some("old"), true));
+}
+
+#[test]
+fn a_copied_conversation_names_the_meeting_and_holds_both_languages() {
+    let meeting = Meeting {
+        state: MeetingState::Ended,
+        ended_at: Some(60_000),
+        ..live_meeting().meeting
+    };
+    let row = Segment {
+        seq: 0,
+        kind: SegmentKind::Speech,
+        source: MeetingSource::Client,
+        speaker: Some("2".into()),
+        start_ms: 5_000,
+        end_ms: 6_000,
+        text: "Hello".into(),
+        translation: Some("Xin chào".into()),
+    };
+    let text = conversation_text(&meeting, &[row], 60_000, &chrono::Utc);
+    assert!(text.starts_with("Weekly\nThu 1 Jan, 00:00"), "{text}");
+    assert!(
+        text.ends_with("\n\n[0:05] Client 2: Hello\n    Xin chào\n"),
+        "{text}"
+    );
+}
+
 fn live_meeting() -> LiveMeeting {
     LiveMeeting {
+        recording: false,
+        recording_error: None,
         meeting: Meeting {
             id: Ulid::nil(),
             project_id: Ulid::nil(),

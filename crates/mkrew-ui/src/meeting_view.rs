@@ -4,17 +4,21 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, TimeZone};
 
+pub use mkrew_core::meeting::{clock_label, label, mark_text};
 use mkrew_protocol::{
     API_KEY_WORDS, AudioDevices, LiveMeeting, Meeting, MeetingLevel, MeetingSource, MeetingState,
     MeetingStatus, MeetingUpdate, PendingText, Segment, SegmentKind, SourceState, SourceStatus,
+    SummaryState,
 };
 use ulid::Ulid;
 
 use crate::chat::format_elapsed;
+use crate::docs::Shown;
 use crate::text_box::{Input, TextBox};
 use crate::tsp::RowChange;
 use crate::voice;
@@ -615,6 +619,104 @@ pub enum Page {
     Meeting(Ulid),
 }
 
+/// What the page of a meeting shows: Summary once the meeting is over, Notes as a tab only in a
+/// narrow pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Transcript,
+    Summary,
+    Notes,
+}
+
+/// The summary of a finished meeting, as far as this pane knows.
+#[derive(Default)]
+pub struct Summary {
+    /// The Markdown and what is drawn of it.
+    written: Option<(String, Rc<Shown>)>,
+    writing: bool,
+    error: Option<String>,
+    /// Counts the events: a `meeting.get` sent before one is older than it.
+    serial: u32,
+    /// While an agent writes: since when, or when the meeting was last read for it.
+    asked: Option<Instant>,
+}
+
+/// The event that ends a summary may be lost: a meeting still being summarized is read this
+/// often.
+const SUMMARY_ASK_AGAIN: Duration = Duration::from_secs(10);
+
+impl Summary {
+    pub fn text(&self) -> Option<&str> {
+        self.written.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    pub fn shown(&self) -> Option<&Shown> {
+        self.written.as_ref().map(|(_, shown)| &**shown)
+    }
+
+    pub fn is_writing(&self) -> bool {
+        self.writing
+    }
+
+    /// Why the last try failed.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// To hand to [`Self::loaded`] with the answer of a read that goes out now.
+    pub fn serial(&self) -> u32 {
+        self.serial
+    }
+
+    pub fn loaded(&mut self, serial: u32, text: Option<String>, writing: bool) {
+        if serial != self.serial {
+            // Older than an event, but the summary there was is still worth showing.
+            if let (None, Some(text)) = (&self.written, text) {
+                self.show(text);
+            }
+            return;
+        }
+        self.writing = writing;
+        match text {
+            Some(text) => self.show(text),
+            None => self.written = None,
+        }
+    }
+
+    /// Whether to read the meeting again. Counts as asked.
+    pub fn ask_again(&mut self, now: Instant) -> bool {
+        if !self.writing {
+            self.asked = None;
+            return false;
+        }
+        let since = *self.asked.get_or_insert(now);
+        let due = now.saturating_duration_since(since) >= SUMMARY_ASK_AGAIN;
+        if due {
+            self.asked = Some(now);
+        }
+        due
+    }
+
+    /// An event, or the daemon's refusal to start.
+    pub fn apply(&mut self, state: SummaryState) {
+        self.serial = self.serial.wrapping_add(1);
+        self.writing = state == SummaryState::Writing;
+        self.error = None;
+        match state {
+            SummaryState::Writing => {}
+            SummaryState::Done(text) => self.show(text),
+            SummaryState::Failed(error) => self.error = Some(error),
+        }
+    }
+
+    fn show(&mut self, text: String) {
+        if self.text() != Some(text.as_str()) {
+            let shown = Rc::new(Shown::from_text(&text));
+            self.written = Some((text, shown));
+        }
+    }
+}
+
 /// Which field of the pane has the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Focus {
@@ -631,6 +733,8 @@ pub struct Choices {
     pub output: String,
     pub input: String,
     pub translate: bool,
+    /// Save the audio.
+    pub record: bool,
 }
 
 impl Default for Choices {
@@ -639,6 +743,7 @@ impl Default for Choices {
             output: String::new(),
             input: String::new(),
             translate: true,
+            record: false,
         }
     }
 }
@@ -1141,21 +1246,23 @@ pub fn speaker_label(segment: &Segment) -> String {
     label(segment.source, segment.speaker.as_deref())
 }
 
-pub fn label(source: MeetingSource, speaker: Option<&str>) -> String {
-    match (source, speaker) {
-        (MeetingSource::Me, _) => "Me".into(),
-        (MeetingSource::Client, Some(n)) => format!("Client {n}"),
-        (MeetingSource::Client, None) => "Client".into(),
-    }
-}
-
-/// What a row that is not speech says.
-pub fn mark_text(kind: SegmentKind) -> Option<&'static str> {
-    match kind {
-        SegmentKind::Speech => None,
-        SegmentKind::Gap => Some("Some speech was not transcribed"),
-        SegmentKind::SpeakersReset => Some("Speaker numbers start again"),
-    }
+/// The whole conversation for the clipboard: title, when, then every final row with its
+/// translation.
+pub fn conversation_text<Z: TimeZone>(
+    meeting: &Meeting,
+    rows: &[Segment],
+    now: i64,
+    zone: &Z,
+) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    format!(
+        "{}\n{}\n\n{}",
+        meeting.title,
+        summary_line(meeting, now, zone),
+        mkrew_core::meeting::transcript_text(rows, true)
+    )
 }
 
 /// Whether row `ix` is a mark that looks like the row above it, so it is not drawn again.
@@ -1167,17 +1274,6 @@ pub fn repeats_mark(rows: &[Segment], ix: usize) -> bool {
     row.kind != SegmentKind::Speech
         && above.kind == row.kind
         && above.start_ms / 1_000 == row.start_ms / 1_000
-}
-
-/// `12:20`, or `1:01:01` from one hour on.
-pub fn clock_label(ms: i64) -> String {
-    let s = ms.max(0) / 1_000;
-    let (h, m, s) = (s / 3_600, s / 60 % 60, s % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
 }
 
 /// What `Ctrl+;` types into the notes.
