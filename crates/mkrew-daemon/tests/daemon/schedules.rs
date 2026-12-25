@@ -281,8 +281,11 @@ fn a_once_schedule_spawns_the_agent_in_the_scheduled_tab_with_its_prompt() {
         client.session(session_id).title.as_deref(),
         Some("⏰ hello")
     );
-    client.attach(session_id);
-    client.wait_output(session_id, "scheduled hello");
+    // The typed prompt answers the fake's question, so the run ends on its own. Read from the log:
+    // output frames start at an attach, which can come after the prompt.
+    client.wait_state(session_id, SessionState::Exited);
+    let log = session_log(&env, session_id);
+    assert!(log.contains("scheduled hello"), "{log}");
     let after: Vec<Schedule> = client
         .call(Request::ScheduleList(ScheduleListParams {
             project_id: Some(project.id),

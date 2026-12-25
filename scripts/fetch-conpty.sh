@@ -65,12 +65,13 @@ else
   mv -f "$nupkg.part" "$nupkg"
 fi
 
-command -v unzip >/dev/null || { echo "fetch-conpty: unzip not found (needed to read the package)" >&2; exit 1; }
+# Windows' own bsdtar reads zip files; Git Bash has no unzip on every machine (GitHub's runners).
+tar="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 for f in "${FILES[@]}"; do
   IFS='|' read -r name entry want <<<"$f"
-  unzip -p "$nupkg" "$entry" >"$tmp/$name"
+  "$tar" -xOf "$(cygpath -w "$nupkg")" "$entry" >"$tmp/$name"
   if [ "$(sha "$tmp/$name")" != "$want" ]; then
     echo "fetch-conpty: $entry in the package has an unexpected SHA-256" >&2
     exit 1

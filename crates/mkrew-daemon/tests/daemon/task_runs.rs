@@ -853,7 +853,7 @@ fn an_omp_pane_relaunches_with_tsp_off_and_back_on_in_the_same_pane() {
     std::fs::write(
         &scenario,
         "[[step]]\naction = \"hook\"\nevent = \"busy\"\nsession_id = \"native-5\"\n\
-         [[step]]\naction = \"sleep\"\nms = 1500\n\
+         [[step]]\naction = \"sleep\"\nms = 5000\n\
          [[step]]\naction = \"ask\"\n",
     )
     .unwrap();
@@ -879,11 +879,12 @@ fn an_omp_pane_relaunches_with_tsp_off_and_back_on_in_the_same_pane() {
 
     let (_daemon, mut client) = env.start();
     let project = client.add_project(&env.repo());
-    let first: SessionSpawnResult = client.spawn(&project, "omp").into_result().unwrap();
+    // Before the spawn: the agent works for a few seconds only.
     let tab: TerminalTab = client
         .call(create_tab(&project, "omp"))
         .into_result()
         .unwrap();
+    let first: SessionSpawnResult = client.spawn(&project, "omp").into_result().unwrap();
     client
         .call(Request::TabSetLayout(TabSetLayoutParams {
             tab_id: tab.id,
