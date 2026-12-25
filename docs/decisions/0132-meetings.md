@@ -1,7 +1,7 @@
 # 0132 - Meetings
 
 - Date: 2026-12-23
-- Status: accepted (SPEC §1, §4, §5, §7, §8, §10, §13, §14, §20.0, §20O)
+- Status: accepted, amended by ADR 0133 (audio file, summary) (SPEC §1, §4, §5, §7, §8, §10, §13, §14, §20.0, §20O)
 - Protocol: 68 to 69. Migration: 0026.
 
 ## Context

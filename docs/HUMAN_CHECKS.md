@@ -21,6 +21,17 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-26 Meeting summary, audio file and copy (ADR 0133)
+
+Defaults chosen while you were away: the summary starts with a button (not by itself), it is in English, the audio is off by default and saved as WAV.
+Restart the daemon and the UI together after installing (protocol 70).
+
+- [ ] **Summary with a real agent:** after a real call press Summarize; the owners and dates in Next actions are ones that were really said.
+- [ ] **A long meeting:** the summary of a call over one hour arrives within 5 minutes.
+- [ ] **Audio:** record a real call with headphones; both sides are heard at a good level, and the times match the transcript.
+- [ ] **Recordings folder:** set one on another drive in Settings (General, Meetings); a folder that is not there is made, and a full or removed drive shows the line and the meeting goes on.
+- [ ] **Copy:** paste a conversation into Teams, Word and a chat.
+
 ### To verify - 2026-12-23 Meetings engine (ADR 0132, plan docs/superpowers/plans/2026-12-23-meetings-engine.md)
 
 The pane is built (plan docs/superpowers/plans/2026-12-24-meetings-ui.md).

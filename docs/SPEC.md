@@ -348,6 +348,8 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 `0025_schedule.sql` adds tables `schedule(id, project_id, name, enabled, action, agent_profile, prompt, command, target, worktree, run_at, cron, grace_min, next_run_at, created_at, updated_at)`, one row per schedule of a workspace (`action` = `agent` or `command`, `target` = `session` or `task`, exactly one of `run_at` (unix ms) and `cron` (5 fields, local time) set, `next_run_at` NULL = no further run, index on `project_id`), and `schedule_run(id, schedule_id, due_at, at, status, manual, session_id, task_id, error)`, one row per handled occurrence (`status` = `started`, `missed`, `skipped_busy` or `failed`; `session_id` and `task_id` carry no foreign key; the newest 50 per schedule are kept; §8, ADR 0127).
 `0026_meeting.sql` adds tables `meeting(id, project_id, title, started_at, ended_at, state, notes)` (`state` = `live`, `ended` or `interrupted`), `meeting_segment(meeting_id, seq, kind, source, speaker, start_ms, end_ms, text, translation)` (`kind` = `speech`, `gap` or `speakers_reset`, `source` = `client` or `me`, times in ms from the start of the meeting, deleted with its meeting), and `glossary(project_id, description)` with `glossary_term(project_id, position, source, target)`, the keywords of a workspace (§20O, ADR 0132).
 
+`0027_meeting_summary_recording.sql` adds `meeting.summary` (Markdown, null = none) and `meeting.recording` (full path of the audio file, null = not recorded) (§20O, ADR 0133).
+
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
@@ -649,18 +651,19 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `db.pane` | `pane` | the saved `DbPaneState` (the default when none) |
 | `db.pane_save` | `pane`, `connection`, `state` | `null` |
 | `db.close` | `pane`, `forget?` | `null` - closes the pane's engine; `forget` also deletes its saved state |
-| `meeting.list` | `project_id`, `query?` | `Meeting[]`, newest first; `query` is looked for in the title, notes, transcript and translation, ignoring case; runs beside the read loop (ADR 0132) |
-| `meeting.get` | `id` | `MeetingDetail {meeting, notes, segments}`; for the live meeting it holds every row that an event has shown, and it is `invalid_state` when those rows cannot be saved |
+| `meeting.list` | `project_id`, `query?` | `Meeting[]`, newest first; `query` is looked for in the title, notes, summary, transcript and translation, ignoring case; runs beside the read loop (ADR 0132) |
+| `meeting.get` | `id` | `MeetingDetail {meeting, notes, segments, summary?, summarizing, recording?}`; for the live meeting it holds every row that an event has shown, and it is `invalid_state` when those rows cannot be saved |
 | `meeting.status` | - | `MeetingStatus {live?}` |
 | `meeting.devices` | - | `{available, outputs, inputs, has_key}`; `available` is false outside Windows; runs beside the read loop |
 | `meeting.probe` | `output`, `input`, `on` | `null` - loudness events for 10 s, sends nothing; `on` again renews, `false` ends it; runs beside the read loop |
 | `meeting.set_key` | `key` | `null` - stores the provider key in the OS keyring; an empty key deletes it; a live meeting takes a new key over; runs beside the read loop |
 | `meeting.test_key` | - | `null` or the reason; runs beside the read loop |
-| `meeting.start` | `project_id`, `title`, `output`, `input`, `translate` | the live `Meeting`; `invalid_state` naming the live one, without a key, or outside Windows; runs beside the read loop |
+| `meeting.start` | `project_id`, `title`, `output`, `input`, `translate`, `record?` | the live `Meeting`; `invalid_state` naming the live one, without a key, outside Windows, or when the audio file cannot be made; runs beside the read loop |
 | `meeting.set` | `translate?`, `output?`, `input?`, `apply_keywords?` | `null` - the live meeting only; also tries a failed source again |
 | `meeting.stop` | - | the ended `Meeting`, after the last text is saved; `invalid_state` when the meeting ended but that text could not be saved; runs beside the read loop |
 | `meeting.update_info` | `id`, `title?`, `notes?` | `null` |
-| `meeting.remove` | `id` | `null`; `invalid_state` for the live meeting |
+| `meeting.remove` | `id` | `null`, its audio file goes too; `invalid_state` for the live meeting or while that file cannot be deleted |
+| `meeting.summarize` | `id` | `null` once the agent runs (also when it already did), then `meeting.summary {id, state}` events: `writing`, `{done: markdown}` or `{failed: why}`; `invalid_state` for the live meeting, an empty one, or without an agent that has `ask` or `oneshot` (ADR 0133) |
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
 | `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
@@ -708,8 +711,9 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `ai.generated` | answer to an `ai.generate` (`generation_id`, `project_id?` = the request's, `text?` trimmed and, except for `ask`, unfenced, `error?`) |
 | `project.cloned` | end of a `project.clone` (`clone_id`, `project?` the added workspace, `error?` git's message) |
 | `meeting.update {id, rev, segments, pending}` | rows of the live meeting are new or changed, or its unfinished text changed; `rev` grows by one; each unfinished text has `start_ms` and `row`, the `seq` of the segment it continues, if any |
-| `meeting.status {live?}` | something shown about the live meeting changed (state per source, error, devices, translation), or it ended |
+| `meeting.status {live?}` | something shown about the live meeting changed (state per source, error, devices, translation, `recording` and `recording_error`), or it ended |
 | `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
+| `meeting.summary {id, state}` | an agent began (`writing`) or ended (`{done: markdown}`, saved already, or `{failed: why}`) the summary of a finished meeting |
 
 **Framing.** Every frame = `u32` big-endian length + `u8` kind + payload. Kind `0x01` = JSON
 (requests, responses, events). Kind `0x02` = terminal output: 16-byte binary ULID of the session
@@ -779,6 +783,8 @@ Protocol 68 (ADR 0131): request `session.fork`, event `session.forked`.
 
 Protocol 69 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.update`, `meeting.status` and `meeting.level`.
 `mk web` refuses these requests and does not forward these events.
+
+Protocol 70 (ADR 0133): request `meeting.summarize`, event `meeting.summary`, `meeting.start` takes `record`, and `MeetingDetail` and `LiveMeeting` have new fields.
 
 Protocol 41: `session.move` and `Session.position`.
 
@@ -2685,6 +2691,8 @@ max_seconds = 120           # 1–600; a recording stops by itself after this
 output_device = ""          # "" = the Windows default
 input_device = ""           # "" = the Windows default
 translate = true
+record = false              # ADR 0133; save the audio
+recording_folder = ""       # a full path; "" = <data>/recordings (set in Settings, not by the form)
 [features]                  # ADR 0046; optional modules, off by default
 docs = false                # §12 Docs view, "Review in Docs"; applies live
 turns = false               # §20C.1–2 turn snapshots + "Turns…"; read when a session starts
@@ -3448,17 +3456,18 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
 6. **Privacy.**
    The key lives in the OS keyring (service `mkrew`, user `soniox`).
    The key and the text of a meeting never reach a log; the log filter keeps the WebSocket library at `info` also with `MKREW_LOG=trace`.
-   No audio is written to disk.
+   Audio is written to disk only when the user turned on "Save the audio" for that meeting (item 11).
+   What an agent answers or prints for a summary is not logged either.
 7. **Tests.**
    `MKREW_MEETING_AUDIO=fake` gives a fake audio device, `MKREW_MEETING_URL` a provider on `ws://127.0.0.1:<port>` (no other address is accepted), and `MKREW_SECRETS=memory` keeps secrets out of the keyring.
 8. **Pane.**
    A Meeting pane is offered on Windows, outside machine windows: the `+` row, its `▾` menu and the palette.
    It shows one of three pages; the tab's title is the meeting's title, else "Meeting".
-   - **List:** the workspace's meetings, newest first (the live one says "Live"), with a search over title, transcript, translation and notes, Keywords and New meeting.
+   - **List:** the workspace's meetings, newest first (the live one says "Live"), with a search over title, transcript, translation, notes and summary, Keywords and New meeting.
      With no search and no row picked, Enter opens the New meeting form.
      A meeting opened from a search shows its first matching row, with the matches of text and translation marked until Esc.
      Delete shows on hover and focus of an ended meeting and asks first.
-   - **New meeting:** title ("Meeting 15:34", selected), client sound and microphone with a loudness meter each, the translate switch and Start; the reason stands beside a disabled Start.
+   - **New meeting:** title ("Meeting 15:34", selected), client sound and microphone with a loudness meter each, the translate switch, the "Save the audio" switch (off by default, remembered) and Start; the reason stands beside a disabled Start.
      The API key block shows while there is no key, or after "Replace API key"; "Get a key" opens https://console.soniox.com, and without a key the caret starts in the key field.
      A saved key is tested at once, and Start is refused while the last test found the key refused (a network failure does not count).
    - **A meeting:** English left and Vietnamese right, one row per segment; the Vietnamese column is hidden while translation is off and no row has a translation.
@@ -3468,7 +3477,8 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
      While Mkrew has no daemon, the time is faded and End and the translate switch are off.
      "Change key" on a refused key shows the key field alone ("Change API key") with "Back to the meeting".
      The page follows new text; scrolling up stops that and shows "Back to live".
-     Finished: the date and length, title editing by a click, Delete.
+     Finished: the date and length, title editing by a click, Delete, "Show the audio file" for a recorded one, and the tabs Transcript and Summary (a narrow pane adds Notes).
+     A copy button in both headers copies the whole conversation: title, date, and each final row as `[12:20] Client 1: words` with its translation under it.
    Notes are one plain text field per meeting beside the transcript, saved after typing stops, when the pane closes or shows something else, and on End; `Ctrl+;` writes the time of a live meeting (`[12:20] `).
    After a reconnect the notes that were being typed get the keyboard back before any other pane; keys of a detached window meanwhile are dropped.
    Text that the daemon has not confirmed outlives the pane and is sent again after a reconnect.
@@ -3489,5 +3499,13 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
     Removing a workspace with a live meeting is refused.
     While the daemon is away, the title bar chip says "Not connected"; a meeting that comes back `interrupted` is said in a toast.
     A Windows log-off or shutdown cannot ask; it ends the daemon too, so the next start marks the meeting `interrupted`.
-11. **Not done.**
-   Summaries and questions about a meeting, names for speakers, a floating window, audio recording, macOS and Linux, echo cancellation.
+11. **Audio file (ADR 0133).**
+    With `record`, both sources are mixed into one WAV file (16 kHz, mono, 16-bit, about 115 MB per hour) named `Meeting <date> <time>.wav` in `[meeting] recording_folder`, else `<data>/recordings`.
+    The live header says "Recording"; a disk error ends the recording, shows one line, and the meeting goes on.
+    A crash leaves a file that plays up to the last second.
+12. **Summary (ADR 0133).**
+    "Summarize" on a finished meeting has the workspace's default agent, or the first installed one with an `ask` or `oneshot` command, write minutes in English from the transcript and the notes: Summary, Key points, Decisions, Next actions (owner, due date), Questions and answers, Open questions.
+    The daemon runs it in the scratch folder for at most 5 minutes and saves the Markdown; closing the UI does not stop it.
+    A failed try says why and keeps the summary there is; "Write again" replaces it.
+13. **Not done.**
+    Free questions about a meeting, names for speakers, a floating window, macOS and Linux, echo cancellation.
