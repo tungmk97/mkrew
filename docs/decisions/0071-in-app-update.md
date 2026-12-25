@@ -50,3 +50,15 @@ on Windows, and the agents keep their conversations.
   (macOS 15); in-app downloads carry no quarantine flag.
 - No checksum: a compromised GitHub account or release could ship anything. Add a `SHA256SUMS`
   asset and check it when the app has other users.
+
+## Addendum 2026-12-25: a leftover process no longer cancels the update
+
+On Windows an update could close Mkrew, install nothing and never reopen it.
+A console process left over in the install folder (reproduced with `OpenConsole.exe`) ignores Restart Manager's polite close.
+`/SUPPRESSMSGBOXES` then answered Inno's "unable to close all applications" with Abort, and `[Run]` never ran.
+
+- `CloseApplications=force`: setup ends such processes. The daemon has already stopped by then, so no live session is lost.
+- `SetupLogging=yes`: every setup leaves a log in `%TEMP%`.
+- `DeinitializeSetup`: an in-app update that fails after stopping the daemon reopens the installed Mkrew and shows where the log is.
+
+All three live in the installer, so they also work for updates started by older versions.

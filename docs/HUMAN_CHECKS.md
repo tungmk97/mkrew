@@ -124,6 +124,10 @@ Written without a build or tests, at the user's request (drive C: was full).
 - [ ] **Consistency:** clickable rows and check rows have the same corner radius; Board, Docs, the panel button and the ignored-files eye look the same while on; the Git "Viewed" box is the same check box as in dialogs; a refused setting, machine name and prompt name show in the same red.
 - [ ] **Composer states:** sending, "Improving the prompt…", an error and a queued text show an icon on the line of the text, in the terminal composer and the Chat card.
 
+### To verify - 2026-12-25 Windows update with leftover processes (ADR 0071 addendum)
+
+- [ ] **In-app update on Windows with many agent panes open:** Mkrew closes, reopens as the new version, and the agents resume. If a message says it could not be updated, send the log file it names.
+
 ### To verify - 2026-12-04 update leaves no old daemon (ADR 0125)
 
 - [ ] **In-app update on a Mac with a running agent:** the new window connects without "client speaks protocol ..."; the agent resumes in its conversation. Try it twice, once with Files edits left unsaved (the old window asks before it quits).

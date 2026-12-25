@@ -22,7 +22,11 @@ PrivilegesRequiredOverridesAllowed=dialog commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ChangesEnvironment=yes
-CloseApplications=yes
+; force: an OpenConsole.exe left over from a pane ignores a polite close, and the silent update then
+; aborted without a word (ADR 0071). The daemon is already stopped by PrepareToInstall.
+CloseApplications=force
+; %TEMP%\Setup Log <date> #<n>.txt: a silent update has no other trace.
+SetupLogging=yes
 UninstallDisplayIcon={app}\bin\mkrew.exe
 UninstallDisplayName=Mkrew
 OutputDir={#OutDir}
@@ -68,6 +72,10 @@ Filename: "{app}\bin\mkrew.exe"; Flags: nowait runasoriginaluser; Check: LaunchA
 const
   SystemEnvKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
   UserEnvKey = 'Environment';
+
+var
+  { An in-app update got as far as stopping the daemon / installed everything. }
+  UpdateStarted, UpdateDone: Boolean;
 
 function EnvRoot: Integer;
 begin
@@ -148,13 +156,30 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  UpdateStarted := LaunchAfterUpdate;
   StopDaemon;
   Result := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then AddToPath;
+  if CurStep = ssPostInstall then
+  begin
+    UpdateDone := True;
+    AddToPath;
+  end;
+end;
+
+{ An in-app update that failed: the UI has quit and [Run] never ran, so reopen what is installed
+  and say so. MsgBox shows despite /SUPPRESSMSGBOXES. }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if not UpdateStarted or UpdateDone then
+    Exit;
+  ExecAsOriginalUser(BinDir + '\mkrew.exe', '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  MsgBox('Mkrew could not be updated to {#MyVersion}.' + #13#10#13#10 + 'Details: ' + ExpandConstant('{log}'), mbError, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

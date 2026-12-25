@@ -3242,7 +3242,10 @@ A tag push publishes a release; a running Mkrew offers it and installs it in pla
    `<temp>/mkrew-update/` (its name must be a plain file name, its length the release's `size`).
    Windows: the setup runs detached with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1` +
    `/CURRENTUSER` or `/ALLUSERS` (UAC only then), the UI quits; setup stops the daemon, installs
-   and reopens Mkrew as the logged-in user (`runasoriginaluser`). macOS: `ditto` unpacks beside
+   and reopens Mkrew as the logged-in user (`runasoriginaluser`). Setup force-closes whatever still
+   runs from the install folder (`CloseApplications=force`) and always writes
+   `%TEMP%\Setup Log <date> #<n>.txt`; when it fails after stopping the daemon, it reopens the
+   installed Mkrew and shows a message with the log's path. macOS: `ditto` unpacks beside
    the bundle, the bundle's `mk daemon stop`, the bundle is renamed `.old` (put back on failure),
    the new one moved in, its `mkrew` started directly (keeps the environment, so `PATH`), the UI
    quits; `.old` and the unpack folder are removed at the next start. Editor edits made while it
