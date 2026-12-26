@@ -1,0 +1,139 @@
+rules:
+- id: mkrew-open-redirect
+  mode: taint
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: >-
+    Data from a request or the page address chooses where the browser goes, so a link to this site can lead to another one.
+    Redirect only to fixed paths or to a list of allowed addresses.
+  metadata:
+    cwe: CWE-601
+    security-severity: Medium
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_indexes: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.url
+      - pattern: $REQ.originalUrl
+      - pattern: $REQ.get(...)
+      - pattern: $REQ.header(...)
+      - pattern: $REQ.param(...)
+      - pattern: $REQ.json()
+      - pattern: $REQ.text()
+      - pattern: $REQ.formData()
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern: $FORM.get(...)
+    - metavariable-regex:
+        metavariable: $FORM
+        regex: ^(formData|searchParams|form)$
+  - pattern: location.hash
+  - pattern: location.search
+  - pattern: location.href
+  - pattern: window.location.hash
+  - pattern: window.location.search
+  - pattern: window.location.href
+  - pattern: document.location.hash
+  - pattern: document.location.search
+  - pattern: document.URL
+  - pattern: document.referrer
+  - pattern: useSearchParams()
+  - pattern: $ROUTER.query
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: $RES.redirect($X)
+      - pattern: $RES.redirect($CODE, $X)
+      - pattern: redirect($X, ...)
+      - pattern: permanentRedirect($X, ...)
+      - pattern: '$RES.writeHead($CODE, {..., Location: $X, ...})'
+      - pattern: $RES.setHeader("Location", $X)
+      - pattern: window.location = $X
+      - pattern: document.location = $X
+      - pattern: location = $X
+      - pattern: window.location.href = $X
+      - pattern: document.location.href = $X
+      - pattern: location.href = $X
+      - pattern: window.location.assign($X)
+      - pattern: window.location.replace($X)
+      - pattern: location.assign($X)
+      - pattern: location.replace($X)
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: Number(...)
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number.parseInt(...)
+  - pattern: BigInt(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $LIST.includes($X)
+      - pattern: $LIST.has($X)
+      - pattern: $LIST.hasOwn($MAP, $X)
+      - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (<... $LIST.includes($X.hostname) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.includes($X.host) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.includes($X.origin) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.has($X.hostname) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.has($X.host) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.has($X.origin) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.hostname === $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.hostname !== $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.host === $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.host !== $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.origin === $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.origin !== $V ...>) $THEN
+          ...
+    - pattern: $X
+  - pattern: encodeURIComponent(...)
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (<... $X.startsWith("//") ...>) $THEN
+          ...
+    - pattern: $X
+  - patterns:
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^(`https?://[^/$`]+/|"https?://[^/"]+/[^"]*"\s*\+|'https?://[^/']+/[^']*'\s*\+|`\$\{(process\.env\.)?[A-Z][A-Z0-9_]+\}/|(process\.env\.)?[A-Z][A-Z0-9_]+\s*\+|[`"']/[A-Za-z0-9])

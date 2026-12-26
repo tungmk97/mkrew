@@ -1,0 +1,130 @@
+rules:
+- id: mkrew-server-side-request-forgery
+  mode: taint
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: >-
+    Data from a request chooses the address this server calls, so a caller can reach internal systems.
+    Keep the host fixed, or check it against a list of allowed hosts.
+  metadata:
+    cwe: CWE-918
+    security-severity: High
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_indexes: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.url
+      - pattern: $REQ.originalUrl
+      - pattern: $REQ.get(...)
+      - pattern: $REQ.header(...)
+      - pattern: $REQ.param(...)
+      - pattern: $REQ.json()
+      - pattern: $REQ.text()
+      - pattern: $REQ.formData()
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern: $FORM.get(...)
+    - metavariable-regex:
+        metavariable: $FORM
+        regex: ^(formData|searchParams|form)$
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: 'fetch($X, ...)'
+      - pattern: 'axios($X, ...)'
+      - pattern: 'got($X, ...)'
+      - pattern: 'needle($M, $X, ...)'
+      - pattern: 'axios({..., url: $X, ...})'
+      - pattern: '$H.request({..., url: $X, ...})'
+      - pattern: 'axios({..., baseURL: $X, ...})'
+      - pattern: '$H.request({..., hostname: $X, ...}, ...)'
+      - pattern: '$H.request({..., host: $X, ...}, ...)'
+      - pattern: '$H.get({..., hostname: $X, ...}, ...)'
+      - pattern: '$H.get({..., host: $X, ...}, ...)'
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$H.get($X, ...)'
+      - pattern: '$H.post($X, ...)'
+      - pattern: '$H.put($X, ...)'
+      - pattern: '$H.patch($X, ...)'
+      - pattern: '$H.delete($X, ...)'
+      - pattern: '$H.head($X, ...)'
+      - pattern: '$H.request($X, ...)'
+    - pattern-not: '$H.$M({...}, ...)'
+    - metavariable-regex:
+        metavariable: $H
+        regex: ^(axios|got|http|https|superagent|needle|undici|ky)$
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: Number(...)
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number.parseInt(...)
+  - pattern: BigInt(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $LIST.includes($X)
+      - pattern: $LIST.has($X)
+      - pattern: $LIST.hasOwn($MAP, $X)
+      - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (<... $LIST.includes($X.hostname) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.includes($X.host) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.includes($X.origin) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.has($X.hostname) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.has($X.host) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.has($X.origin) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.hostname === $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.hostname !== $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.host === $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.host !== $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.origin === $V ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.origin !== $V ...>) $THEN
+          ...
+    - pattern: $X
+  - pattern: encodeURIComponent(...)
+  - patterns:
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^(`https?://[^/$`]+/|"https?://[^/"]+/[^"]*"\s*\+|'https?://[^/']+/[^']*'\s*\+|`\$\{(process\.env\.)?[A-Z][A-Z0-9_]+\}/|(process\.env\.)?[A-Z][A-Z0-9_]+\s*\+|[`"']/[A-Za-z0-9])

@@ -1,0 +1,119 @@
+rules:
+- id: mkrew-cross-site-scripting
+  mode: taint
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: >-
+    Data from a request or the page address is written as HTML, so a link can run script in the page.
+    Write it as text, or clean it with a sanitizer such as DOMPurify.
+  metadata:
+    cwe: CWE-79
+    security-severity: High
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_indexes: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.url
+      - pattern: $REQ.originalUrl
+      - pattern: $REQ.get(...)
+      - pattern: $REQ.header(...)
+      - pattern: $REQ.param(...)
+      - pattern: $REQ.json()
+      - pattern: $REQ.text()
+      - pattern: $REQ.formData()
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern: $FORM.get(...)
+    - metavariable-regex:
+        metavariable: $FORM
+        regex: ^(formData|searchParams|form)$
+  - pattern: location.hash
+  - pattern: location.search
+  - pattern: location.href
+  - pattern: window.location.hash
+  - pattern: window.location.search
+  - pattern: window.location.href
+  - pattern: document.location.hash
+  - pattern: document.location.search
+  - pattern: document.URL
+  - pattern: document.referrer
+  - pattern: useSearchParams()
+  - pattern: $ROUTER.query
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: $E.innerHTML = $X
+      - pattern: $E.innerHTML += $X
+      - pattern: $E.outerHTML = $X
+      - pattern: $E.insertAdjacentHTML($POS, $X)
+      - pattern: document.write($X)
+      - pattern: document.writeln($X)
+      - pattern: '{__html: $X}'
+      - pattern: $E.html($X)
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: $RES.send($X)
+      - pattern: $RES.end($X)
+      - pattern: $RES.write($X)
+    - pattern-not: '$RES.send({...})'
+    - pattern-not: '$RES.type("=~/^(text|txt|json|text.plain|application.json)$/").send(...)'
+    - metavariable-regex:
+        metavariable: $RES
+        regex: ^(res|response|reply)\b
+    - focus-metavariable: $X
+  - patterns:
+    - pattern: $CTX.body = $X
+    - pattern-not: '$CTX.body = {...}'
+    - metavariable-regex:
+        metavariable: $CTX
+        regex: ^(ctx|context)$
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: 'new Response($X, {..., headers: {..., "$H": "=~/text.html/", ...}, ...})'
+      - pattern: 'new NextResponse($X, {..., headers: {..., "$H": "=~/text.html/", ...}, ...})'
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: Number(...)
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number.parseInt(...)
+  - pattern: BigInt(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $LIST.includes($X)
+      - pattern: $LIST.has($X)
+      - pattern: $LIST.hasOwn($MAP, $X)
+      - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - pattern: $P.sanitize(...)
+  - pattern: sanitizeHtml(...)
+  - pattern: escapeHtml(...)
+  - pattern: escapeHTML(...)
+  - pattern: escape(...)
+  - pattern: $V.escape(...)
+  - pattern: $HE.encode(...)
+  - pattern: encodeURIComponent(...)
+  - pattern: JSON.stringify(...)
+  - pattern: $FS.readFileSync(...)
+  - pattern: readFileSync(...)
+  - patterns:
+    - pattern: await $CALL
+    - pattern-not: await $R.json()
+    - pattern-not: await $R.text()
+    - pattern-not: await $R.formData()
