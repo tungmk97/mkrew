@@ -1144,7 +1144,11 @@ pub(crate) fn typing_input_for(
             window.handle_input(&focus, typing, cx);
         },
     )
+    // At the top: at its place after the text it would double a scrolling field's content, and
+    // scrolling to the end would show blank.
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 

@@ -4,6 +4,7 @@ use crate::*;
 use mkrew_protocol::{
     E2eRun, E2eRunParams, E2eRunRow, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted, E2eTarget,
 };
+use mkrew_ui::composer;
 use mkrew_ui::db_view;
 use mkrew_ui::e2e_view::{E2ePane, shot_key};
 use mkrew_ui::media;
@@ -46,22 +47,191 @@ pub(crate) enum E2eMenu {
     Agent(Ulid),
 }
 
+/// What the draft is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum E2eFix {
+    Case,
+    All,
+}
+
 impl Shell {
-    /// "Fix with agent". Menu only until Task 9.
+    /// The live agents that work in the pane's folder, the last active first.
+    fn e2e_agents(&self, ui: &E2eUi) -> Vec<(Ulid, String)> {
+        let mut agents: Vec<&Session> = (self.sidebar.sessions().iter())
+            .filter(|s| s.project_id == ui.project && s.kind == SessionKind::Agent)
+            .filter(|s| s.state != SessionState::Exited)
+            .filter(|s| (self.link_scope(s.id)).is_some_and(|(_, task, _)| task == ui.task))
+            .collect();
+        agents.sort_by_key(|s| std::cmp::Reverse(s.state_changed_at));
+        (agents.into_iter())
+            .map(|s| (s.id, mkrew_ui::history::label(s)))
+            .collect()
+    }
+
+    /// The draft for the shown run, without the control characters a report may carry.
+    fn e2e_prompt(&self, id: Ulid, fix: E2eFix) -> Option<String> {
+        let model = &self.e2es.get(&id)?.model;
+        let run = model.report()?;
+        Some(composer::plain(match fix {
+            E2eFix::Case => mkrew_core::e2e::fix_prompt(
+                run,
+                model.case()?,
+                model.viewport().unwrap_or("default"),
+            ),
+            E2eFix::All => mkrew_core::e2e::fix_all_prompt(run),
+        }))
+    }
+
+    /// Puts the prompt in `session`'s draft; the user sends it.
+    fn e2e_draft(
+        &mut self,
+        id: Ulid,
+        fix: E2eFix,
+        session: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (Some(project), Some(text)) = (
+            self.e2es.get(&id).map(|ui| ui.project),
+            self.e2e_prompt(id, fix),
+        ) else {
+            return;
+        };
+        // The menu or button was drawn before: the session may have ended or been removed.
+        let live = (self.sidebar.sessions().iter())
+            .any(|s| s.id == session && s.state != SessionState::Exited);
+        if !live {
+            self.toast_error("That agent session has ended", cx);
+            return self.open_e2e_menu(E2eMenu::Agent(id), window, cx);
+        }
+        self.open_session_of(project, session, window, cx);
+        // Into omp's own field while Mkrew edits it, else into the composer; never into a
+        // terminal, where a line break would send it.
+        if self.composers.shown(session).is_none() {
+            self.tsp_end_selection(session);
+            if self.tsp_type_in_field(session, &text, cx) {
+                return cx.notify();
+            }
+        }
+        self.e2e_compose(session, &text, window, cx);
+    }
+
+    /// Adds `text` to `session`'s composer draft, and gives the composer the keyboard in the
+    /// window that shows the session's pane.
+    fn e2e_compose(
+        &mut self,
+        session: Ulid,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.composers.append(session, text);
+        self.composer_scroll.scroll_to_bottom();
+        self.handed_off = Some(session);
+        let host = (self.tab_of_session(session))
+            .and_then(|(project, tab)| self.terminal_host(project, tab));
+        if let Some(host) = host {
+            self.in_host(host, window, cx, move |shell, window, cx| {
+                if shell.focused_session(window) == Some(session) && !shell.modal_open() {
+                    window.focus(&shell.composer_focus, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// Starts the workspace's default agent beside the pane and leaves it the draft.
+    fn e2e_new_agent(
+        &mut self,
+        id: Ulid,
+        fix: E2eFix,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = PaneKey::E2e(id);
+        let Some(project) = self.e2es.get(&id).map(|ui| ui.project) else {
+            return;
+        };
+        let (Some(text), Some(tab)) = (self.e2e_prompt(id, fix), self.tab_holding(project, &key))
+        else {
+            return;
+        };
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        if self.still_starting(cx) || self.ask_for_default(project, SessionKind::Agent, window, cx)
+        {
+            return;
+        }
+        self.starting_pane = Some(SessionKind::Agent);
+        let params = lifecycle::spawn_params(project, Some(tab), SessionKind::Agent, None);
+        let call = connection.call::<SessionSpawnResult>(Request::SessionSpawn(params));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let spawned = call.await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                shell.starting_pane = None;
+                match spawned {
+                    Ok(spawned) => {
+                        let session = spawned.session_id;
+                        shell.place_session_at(
+                            (project, tab),
+                            session,
+                            &key,
+                            Edge::Right,
+                            window,
+                            cx,
+                        );
+                        shell.sync_panes(window, cx);
+                        // The agent is still starting: the draft waits in the composer.
+                        shell.e2e_compose(session, &text, window, cx);
+                    }
+                    Err(error) => shell.toast_error(format!("Cannot start agent: {error:#}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// With one agent the button uses it and the arrow, which names it, opens the menu. Not a
+    /// primary button ("Run smoke" is the view's one): a border sets it apart as the case's
+    /// main action.
     pub(crate) fn e2e_fix_button(
         &self,
         id: Ulid,
-        _ui: &E2eUi,
+        ui: &E2eUi,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        self.e2e_dropdown(
-            "e2e-fix",
-            "Fix with agent".into(),
-            E2eMenu::Agent(id),
-            theme,
-            cx,
-        )
+        let mut agents = self.e2e_agents(ui);
+        let framed = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded(px(radius::MEDIUM))
+            .border_1()
+            .border_color(rgb(theme.border));
+        let (Some((session, name)), true) = (agents.pop(), agents.is_empty()) else {
+            return framed.child(self.e2e_dropdown(
+                "e2e-fix",
+                "Fix with agent".into(),
+                E2eMenu::Agent(id),
+                theme,
+                cx,
+            ));
+        };
+        let tip = format!("Put the failure in the composer of {name}");
+        framed
+            .child(
+                button("e2e-fix-one", "Fix with agent", theme, false)
+                    .focus_stop(theme)
+                    .tooltip(tooltip(theme, &tip, ""))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.e2e_draft(id, E2eFix::Case, session, window, cx);
+                    })),
+            )
+            .child(self.e2e_dropdown("e2e-fix", name, E2eMenu::Agent(id), theme, cx))
     }
 
     /// Opens the E2E pane of a target: on an edge of a pane, else a new tab.
@@ -646,8 +816,47 @@ impl Shell {
                 );
                 rows
             }
-            // Task 9 lists the agent sessions.
-            E2eMenu::Agent(_) => vec![MenuRow::Note("No agent sessions".into())],
+            E2eMenu::Agent(_) => {
+                let agents = self.e2e_agents(ui);
+                // A new session starts in the project folder, so not for a worktree.
+                if ui.task.is_some() && agents.is_empty() {
+                    return vec![MenuRow::Note("No agent works in this worktree".into())];
+                }
+                let mut rows: Rows = Vec::new();
+                for (heading, fix) in [("THIS CASE", E2eFix::Case), ("FIX ALL FAILED", E2eFix::All)]
+                {
+                    if fix == E2eFix::All && ui.model.failed() < 2 {
+                        continue;
+                    }
+                    if !rows.is_empty() {
+                        rows.push(MenuRow::Separator);
+                    }
+                    rows.push(MenuRow::Heading(heading.into()));
+                    rows.extend(agents.iter().map(|(session, name)| {
+                        let session = *session;
+                        MenuItem::new(
+                            name.clone(),
+                            act(move |shell, window, cx| {
+                                shell.e2e_draft(id, fix, session, window, cx);
+                            }),
+                        )
+                        .row()
+                    }));
+                    if ui.task.is_none() {
+                        rows.push(
+                            MenuItem::new(
+                                "New agent session",
+                                act(move |shell, window, cx| {
+                                    shell.e2e_new_agent(id, fix, window, cx);
+                                }),
+                            )
+                            .lead(Lead::Icon(Icon::Plus))
+                            .row(),
+                        );
+                    }
+                }
+                rows
+            }
         }
     }
 

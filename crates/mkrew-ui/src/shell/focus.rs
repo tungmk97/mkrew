@@ -596,8 +596,10 @@ impl Shell {
             return;
         }
         // A pane in Chat mode keeps its terminal out of the tree: the keys go to its composer.
+        // So does a composer that just got a draft from outside (`handed_off`).
         if let Some(session) = self.focused_session(window)
-            && self.chat_session(session)
+            && (self.chat_session(session)
+                || (self.handed_off == Some(session) && self.composer_focus.is_focused(window)))
             && self.composers.shown(session).is_some()
         {
             window.focus(&self.composer_focus, cx);
