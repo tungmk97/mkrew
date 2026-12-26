@@ -860,8 +860,8 @@ struct Shell {
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
     /// E2E panes' state, by leaf id; follows the layouts (`sync_e2es`).
     e2es: HashMap<Ulid, shell::e2e::E2eUi>,
-    /// Whether a workspace has an E2E harness, once asked.
-    e2e_harness: HashMap<Ulid, bool>,
+    /// Whether a workspace has an E2E harness, once asked; `None` while the answer is out.
+    e2e_harness: HashMap<Ulid, Option<bool>>,
     /// The popover of an E2E pane, open.
     e2e_menu: Option<shell::e2e::E2eMenu>,
     /// A new Meeting pane that opens on the New meeting form.

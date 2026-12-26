@@ -35,6 +35,14 @@ pub struct E2ePane {
 }
 
 impl E2ePane {
+    /// The model of another target: empty, but no answer still out for this one matches it.
+    pub fn retargeted(&self) -> E2ePane {
+        E2ePane {
+            serial: self.serial,
+            ..E2ePane::default()
+        }
+    }
+
     /// A new `e2e.runs`; only its answer counts from now on.
     pub fn ask(&mut self) -> u64 {
         self.serial += 1;
@@ -223,8 +231,26 @@ impl E2ePane {
             .count()
     }
 
-    pub fn rerun(&self) -> Vec<String> {
-        self.report().map(rerun_scope).unwrap_or_default()
+    /// The scope that runs the shown run's failed cases again, or why there is none.
+    pub fn rerun_or_why(&self) -> Result<Vec<String>, &'static str> {
+        const NONE: &str = "No failed cases in this run";
+        const CANNOT: &str = "Cannot rerun these cases";
+        match &self.report {
+            Some(Ok(run)) => {
+                let scope = rerun_scope(run);
+                match self.failed() {
+                    _ if !scope.is_empty() => Ok(scope),
+                    0 => Err(NONE),
+                    // Too many failures without a feature to name leave nothing to ask for.
+                    _ => Err(CANNOT),
+                }
+            }
+            Some(Err(_)) => Err(CANNOT),
+            None if self.run.is_some() || (self.runs.is_none() && self.error.is_none()) => {
+                Err("The results are still loading")
+            }
+            None => Err(NONE),
+        }
     }
 
     pub fn running(&self) -> Option<&E2eActive> {
@@ -339,7 +365,7 @@ mod tests {
         assert_eq!(ids, ["A-002", "A-003", "A-001"]);
         assert_eq!(pane.case().unwrap().id, "A-002");
         assert_eq!(
-            (pane.failed(), pane.rerun()),
+            (pane.failed(), pane.rerun_or_why().unwrap_or_default()),
             (2, vec!["A-002".to_owned(), "A-003".to_owned()])
         );
     }
@@ -652,5 +678,40 @@ mod tests {
         pane.set_all_branches(true);
         pane.pick_run("r3");
         assert_eq!(pane.set_all_branches(false).as_deref(), Some("r2"));
+    }
+
+    #[test]
+    fn a_new_target_does_not_take_an_answer_of_the_old_one() {
+        let mut old = E2ePane::default();
+        let late = old.ask();
+        // A to B to A: two new models.
+        let mut pane = old.retargeted().retargeted();
+        pane.ask();
+        assert_eq!(
+            pane.runs_loaded(late, Ok(runs(vec![row("r1", "main")]))),
+            None
+        );
+        assert!(pane.runs.is_none());
+    }
+
+    #[test]
+    fn rerun_says_why_it_cannot() {
+        let loading = Err("The results are still loading");
+        let mut pane = E2ePane::default();
+        assert_eq!(pane.rerun_or_why(), loading);
+        load(&mut pane, vec![row("r1", "main")]);
+        assert_eq!(pane.rerun_or_why(), loading);
+        pane.run_loaded("r1", Err("broken".into()));
+        assert_eq!(pane.rerun_or_why(), Err("Cannot rerun these cases"));
+        load(&mut pane, Vec::new());
+        assert_eq!(pane.rerun_or_why(), Err("No failed cases in this run"));
+        assert_eq!(
+            shown(vec![case("A-1", "PASS")]).rerun_or_why(),
+            Err("No failed cases in this run")
+        );
+        assert_eq!(
+            shown(vec![case("A-1", "FAIL")]).rerun_or_why(),
+            Ok(vec!["A-1".to_owned()])
+        );
     }
 }

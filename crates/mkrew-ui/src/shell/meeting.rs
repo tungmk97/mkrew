@@ -279,7 +279,9 @@ impl Shell {
             })
             .map(|(id, _)| *id);
         match (project, pane) {
-            (Some(project), Some(pane)) => self.show_meeting_pane(project, pane, window, cx),
+            (Some(project), Some(pane)) => {
+                self.show_pane_in_workspace(project, PaneKey::Meeting(pane), window, cx)
+            }
             _ => self.new_meeting_pane(None, None, window, cx),
         }
     }
@@ -309,42 +311,12 @@ impl Shell {
             .map(|(id, _)| *id)
             .min();
         match pane {
-            Some(pane) => self.show_meeting_pane(project, pane, window, cx),
+            Some(pane) => self.show_pane_in_workspace(project, PaneKey::Meeting(pane), window, cx),
             None => {
                 let leaf = Leaf::meeting(Some(meeting));
                 self.place_new_leaf(leaf, None, Some(project), window, cx);
             }
         }
-    }
-
-    /// Selects the workspace and the tab of `pane` and gives it the keyboard.
-    fn show_meeting_pane(
-        &mut self,
-        project: Ulid,
-        pane: Ulid,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let key = PaneKey::Meeting(pane);
-        let detached = (self.tabs.get(&project))
-            .and_then(|tabs| tabs.tab_with(&key))
-            .is_some_and(|tab| self.is_detached_tab(project, tab.id));
-        if !detached {
-            if !self.acts_here(project, window) {
-                return self.in_workspace(project, window, cx, move |shell, window, cx| {
-                    shell.show_meeting_pane(project, pane, window, cx);
-                });
-            }
-            self.views.insert(project, View::Terminals);
-            if self.workspace_in(window) != Some(project) {
-                self.activate_workspace(self.space_host(window), project, window, cx);
-            }
-        }
-        self.show_pane(project, &key, window, cx);
-        if !detached && let Some(ui) = self.meetings.get(&pane) {
-            window.focus(&ui.focus, cx);
-        }
-        cx.notify();
     }
 
     /// Every Meeting leaf of every layout has its state, and only those. A new pane reads the

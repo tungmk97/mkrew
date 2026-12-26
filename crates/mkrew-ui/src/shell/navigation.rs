@@ -369,7 +369,7 @@ impl Shell {
                 self.meeting_notes_typable(id) && self.shows_live_meeting(&PaneKey::Meeting(id))
             }),
             meeting_live: self.live.live().is_some(),
-            e2e: workspace.is_some_and(|id| self.e2e_harness.get(&id) == Some(&true)),
+            e2e: workspace.is_some_and(|id| self.has_harness(id)),
             terminal: terminal.is_some(),
             discard,
             git: self.git_shown(self.space_host(window)),
