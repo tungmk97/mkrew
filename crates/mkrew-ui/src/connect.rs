@@ -185,9 +185,18 @@ fn older_daemon(error: &anyhow::Error) -> Option<u32> {
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Stops the daemon that speaks `protocol` and returns once it released its instance lock,
-/// so the next start never races the exiting daemon (like `mk daemon stop`).
-fn stop_older(paths: &Paths, protocol: u32) -> anyhow::Result<()> {
-    crate::client::stop_daemon(&paths.socket, protocol).context("stop the older daemon")?;
+/// so the next start never races the exiting daemon (like `mk daemon stop`). `Ok` when none
+/// runs.
+pub fn stop(paths: &Paths, protocol: u32) -> anyhow::Result<()> {
+    if let Err(error) = crate::client::stop_daemon(&paths.socket, protocol) {
+        // Nothing listens: no daemon, or one that is already on its way out.
+        let absent = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+        });
+        if !absent {
+            return Err(error.context("stop the daemon"));
+        }
+    }
     let deadline = Instant::now() + STOP_TIMEOUT;
     while let Err(error) = InstanceLock::acquire(&paths.lock_file()) {
         if !matches!(error, LockError::AlreadyRunning(_)) {

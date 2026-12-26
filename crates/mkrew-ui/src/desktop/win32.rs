@@ -372,6 +372,9 @@ impl State {
                 CMD_QUIT as usize,
                 w!("Quit UI (agents keep running)"),
             );
+            let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(popup, MF_STRING, CMD_RESTART as usize, w!("Restart Mkrew"));
+            let _ = AppendMenuW(popup, MF_STRING, CMD_QUIT_ALL as usize, w!("Quit Mkrew"));
             let mut at = POINT::default();
             let _ = GetCursorPos(&mut at);
             // A tray menu only closes when its owner is the foreground window; the WM_NULL
