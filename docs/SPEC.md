@@ -509,7 +509,7 @@ Patterns above are starting points only. They must be refined by recording real 
 | starting | spawned, no output yet | daemon |
 | working | the visible screen text changed in the last `idle_after_ms`, or hook says busy | hook / screen |
 | needs_input | waiting for the user to answer/approve | hook / pattern |
-| idle | the visible screen text unchanged for `idle_after_ms` (cursor, title, color or identical-redraw output does not count), no pattern match | screen |
+| idle | the visible screen text unchanged for `idle_after_ms` (cursor, title, color or identical-redraw output does not count, nor a ticking `HH:MM[:SS]` clock), no pattern match | screen |
 | done | hook says the turn finished | hook |
 | exited | process exited | daemon |
 | unknown | cannot tell | default |

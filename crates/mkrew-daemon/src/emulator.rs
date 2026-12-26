@@ -156,14 +156,28 @@ impl Emulator {
     /// Hash of the visible screen's characters (no colors, no cursor): unchanged when output
     /// only moved the cursor, set a title or repainted the same text. The whole screen, not
     /// [`Self::lines_to_cursor`]: spinners and status rows can sit below the cursor.
+    /// The digits of a clock ([`clock_len`]) do not count: omp's status line shows one that
+    /// ticks every second while omp rests (ADR 0015).
     pub fn text_fingerprint(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let grid = self.term.grid();
         let mut hasher = DefaultHasher::new();
         for row in 0..self.term.screen_lines() {
             let line = &grid[Line(i32::try_from(row).unwrap_or(i32::MAX))];
-            for column in 0..self.term.columns() {
-                line[Column(column)].c.hash(&mut hasher);
+            let columns = self.term.columns();
+            let char_at = |column: usize| (column < columns).then(|| line[Column(column)].c);
+            let mut clock_end = 0;
+            for column in 0..columns {
+                let c = line[Column(column)].c;
+                if column >= clock_end && c.is_ascii_digit() {
+                    clock_end = column + clock_len(char_at, column);
+                }
+                let c = if column < clock_end && c != ':' {
+                    '0'
+                } else {
+                    c
+                };
+                c.hash(&mut hasher);
             }
         }
         hasher.finish()
@@ -332,6 +346,27 @@ fn trim_trailing_blanks(runs: &mut Vec<CellRun>) {
     }
 }
 
+/// The length of the `HH:MM` or `HH:MM:SS` that starts at column `at`, else 0. Part of a longer
+/// run of digits and colons (`file:10:20`, `1:10:20`) is not a clock.
+// ponytail: an elapsed `MM:SS` looks the same; an agent that changes only that while it works
+// would read as idle. Compare with the local time if one ever does.
+fn clock_len(char_at: impl Fn(usize) -> Option<char>, at: usize) -> usize {
+    let digit = |column| char_at(column).is_some_and(|c| c.is_ascii_digit());
+    let colon = |column| char_at(column) == Some(':');
+    let pair = |column| digit(column) && digit(column + 1);
+    if at > 0 && (digit(at - 1) || colon(at - 1)) {
+        return 0;
+    }
+    if !(pair(at) && colon(at + 2) && pair(at + 3)) {
+        return 0;
+    }
+    let len = if colon(at + 5) && pair(at + 6) { 8 } else { 5 };
+    if digit(at + len) || colon(at + len) {
+        return 0;
+    }
+    len
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +451,29 @@ mod tests {
         assert_eq!(emu.text_fingerprint(), print, "nothing visible changed");
         emu.advance(b"!");
         assert_ne!(emu.text_fingerprint(), print);
+    }
+
+    #[test]
+    fn a_ticking_clock_is_not_a_visible_change_but_other_digits_are() {
+        let same = |a: &str, b: &str| {
+            let print = |text: &str| {
+                let mut emu = Emulator::new(20, 2);
+                emu.advance(text.as_bytes());
+                emu.text_fingerprint()
+            };
+            print(a) == print(b)
+        };
+        assert!(same("\u{f017} 11:48:20 x", "\u{f017} 11:48:21 x"));
+        assert!(same("09:59", "10:00"));
+        // Up to the last column.
+        assert!(same("            11:48:20", "            11:48:21"));
+        assert!(!same("11:48:20 a", "11:48:21 b"), "the text beside it");
+        assert!(!same("11:48:20", " 11:48:20"), "a clock that moved");
+        assert!(!same("11:48:20", ""), "a clock that went away");
+        assert!(!same("12s", "13s"));
+        assert!(!same("1:10:20", "1:10:21"));
+        assert!(!same("a.rs:10:20", "a.rs:10:21"));
+        assert!(!same("11:48:201", "11:48:202"));
     }
 
     #[test]

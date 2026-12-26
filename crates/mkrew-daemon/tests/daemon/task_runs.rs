@@ -840,6 +840,35 @@ fn an_exited_agent_session_resumes_on_request() {
     client.stop();
 }
 
+/// ADR 0015: a clock ticking in the agent's status line is not work (omp shows one while it
+/// rests), so the session still turns `idle` while the clock runs.
+#[test]
+fn a_ticking_clock_does_not_keep_a_session_working() {
+    let env = Env::new();
+    let scenario = env.dir.path().join("clock.toml");
+    let mut steps = String::from("[[step]]\naction = \"print\"\ntext = \"ready\"\n");
+    for second in 10..40 {
+        // Always the same row: only the clock's digits change.
+        steps.push_str(&format!(
+            "[[step]]\naction = \"print\"\ntext = \"\\u001b[5;1H main | 11:48:{second} \"\n\
+             [[step]]\naction = \"sleep\"\nms = 500\n"
+        ));
+    }
+    // Resting after the last tick would be `idle` too: exit instead.
+    steps.push_str("[[step]]\naction = \"exit\"\ncode = 0\n");
+    std::fs::write(&scenario, steps).unwrap();
+    env.write_fake_profile_as(
+        "clock",
+        &format!("['--scenario', '{}']", scenario.display()),
+    );
+
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let spawned: SessionSpawnResult = client.spawn(&project, "clock").into_result().unwrap();
+    client.wait_state(spawned.session_id, SessionState::Idle);
+    client.stop();
+}
+
 /// ADR 0121: `session.relaunch` stops a live omp session and resumes its conversation in the
 /// same pane with TSP off, then on again; the pane keeps the choice on its leaf. Refused while
 /// the agent works, before anything stops.

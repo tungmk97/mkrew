@@ -34,4 +34,16 @@ The send queue still sees every byte.
 - SPEC §6 "Session states": `working` / `idle` are defined by visible text changes.
 - Typing at a prompt echoes, so a session shows `working` for up to `idle_after_ms`.
 - A frozen screen during a long silent tool call shows `idle`, as true silence already did.
-- A status-line clock that ticks once a minute causes a short `working` blip.
+- ~~A status-line clock that ticks once a minute causes a short `working` blip.~~ See the amendment.
+
+## Amendment 2026-12-26: a clock is not activity
+
+omp's status line can show a clock with seconds.
+It changed the visible text every second, so four resting sessions stayed `working` for 47 minutes, a `done` from a hook would turn `working` again after the 10 s hook window, and queued sends waited.
+
+- `text_fingerprint` counts the digits of `HH:MM` and `HH:MM:SS` as one fixed digit, for every agent.
+  A clock that appears, moves or goes away is still a change.
+- Rejected: letting only hooks set `working` for an agent that has hooks.
+  Work the hooks do not report would not show.
+- Limit: an elapsed time written as `MM:SS` looks the same.
+  An agent that changes nothing else on the screen while it works shows `idle`.
