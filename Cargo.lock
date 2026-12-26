@@ -4669,6 +4669,7 @@ dependencies = [
  "notify-rust",
  "nucleo-matcher",
  "portable-pty",
+ "ring",
  "rusqlite",
  "rustix",
  "rustls",

@@ -9,7 +9,7 @@ use ulid::Ulid;
 
 use super::http::{Http, Intent, encode, reason, spent};
 use super::{
-    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, time, unreadable,
+    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, later, nodes, time,
 };
 
 /// ponytail: pages read at most (200 pull requests, 1000 threads); what was read is returned.
@@ -71,15 +71,6 @@ impl GitHub {
             ));
         }
         Ok(reply.body)
-    }
-
-    /// `value[path]`, borrowed, when it is a list.
-    fn nodes<'a>(&self, value: &'a Value, path: &str) -> Result<&'a [Value]> {
-        path.split('.')
-            .fold(value, |v, key| &v[key])
-            .as_array()
-            .map(Vec::as_slice)
-            .ok_or_else(|| unreadable(&self.http.host(), path))
     }
 
     /// The cursor of the next page of `connection`.
@@ -172,8 +163,7 @@ impl GitHub {
             }
             _ => end,
         };
-        let comments = self
-            .nodes(node, "comments.nodes")?
+        let comments = nodes(&host, node, "comments.nodes")?
             .iter()
             .filter(|c| !pending(c))
             .map(|c| self.comment_of(c, field(&host, c, "fullDatabaseId")?, viewer))
@@ -197,7 +187,7 @@ impl GitHub {
     fn general(&self, pull: &Value, viewer: &str, threads: &mut Vec<PrThread>) -> Result<()> {
         let host = self.http.host();
         for path in ["comments.nodes", "reviews.nodes"] {
-            for node in self.nodes(pull, path)? {
+            for node in nodes(&host, pull, path)? {
                 if node["body"].as_str() == Some("") || pending(node) {
                     continue;
                 }
@@ -216,8 +206,9 @@ impl GitHub {
     }
 
     fn reviewers(&self, pull: &Value) -> Result<Vec<PrReviewer>> {
+        let host = self.http.host();
         let mut reviewers = Vec::new();
-        for node in self.nodes(pull, "reviewRequests.nodes")? {
+        for node in nodes(&host, pull, "reviewRequests.nodes")? {
             let asked = &node["requestedReviewer"];
             // A team has a name; one the token may not see is null.
             if let Some(login) = asked["login"].as_str().or_else(|| asked["name"].as_str()) {
@@ -227,7 +218,7 @@ impl GitHub {
                 });
             }
         }
-        for node in self.nodes(pull, "latestReviews.nodes")? {
+        for node in nodes(&host, pull, "latestReviews.nodes")? {
             if pending(node) {
                 continue;
             }
@@ -252,7 +243,7 @@ impl GitHub {
     /// ponytail: the first 100 commits; page them when a longer pull request matters.
     fn commits(&self, pull: &Value) -> Result<Vec<PrCommit>> {
         let host = self.http.host();
-        self.nodes(pull, "allCommits.nodes")?
+        nodes(&host, pull, "allCommits.nodes")?
             .iter()
             .map(|node| {
                 let commit = &node["commit"];
@@ -371,10 +362,6 @@ fn repo_url(path: &str) -> Result<String> {
     Ok(format!("/repos/{}/{}", encode(owner), encode(name)))
 }
 
-fn later() -> ForgeError {
-    ForgeError::Refused("not available yet".into())
-}
-
 impl Forge for GitHub {
     fn identity(&self) -> Result<Identity> {
         let reply = self.http.get("/user")?;
@@ -414,7 +401,7 @@ impl Forge for GitHub {
             let data = &body["data"];
             let viewer: String = field(&host, data, "viewer.login")?;
             let connection = &data["repository"]["pullRequests"];
-            for node in self.nodes(connection, "nodes")? {
+            for node in nodes(&host, connection, "nodes")? {
                 let mut summary = self.summary(node, account, path, &viewer)?;
                 summary.needs_me = asks(data, summary.pr.number);
                 prs.push(summary);
@@ -452,7 +439,7 @@ impl Forge for GitHub {
         let mut connection = &pull["reviewThreads"];
         let mut more;
         for read in 1..=THREAD_PAGES {
-            for node in self.nodes(connection, "nodes")? {
+            for node in nodes(&host, connection, "nodes")? {
                 let thread = self.thread(node, &viewer)?;
                 // Nothing but the viewer's unsent words.
                 if !thread.comments.is_empty() {

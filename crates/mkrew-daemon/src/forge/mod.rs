@@ -3,6 +3,7 @@
 #[cfg(test)]
 pub mod fake;
 pub mod github;
+pub mod gitlab;
 pub mod http;
 
 use mkrew_protocol::{
@@ -132,6 +133,20 @@ pub(super) fn unreadable(host: &str, field: &str) -> ForgeError {
         host: host.into(),
         field: field.into(),
     }
+}
+
+/// `value[path]`, borrowed, when it is a list.
+pub(super) fn nodes<'a>(host: &str, value: &'a Value, path: &str) -> Result<&'a [Value]> {
+    path.split('.')
+        .fold(value, |v, key| &v[key])
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| unreadable(host, path))
+}
+
+/// What a client answers for what it cannot do yet.
+pub(super) fn later() -> ForgeError {
+    ForgeError::Refused("not available yet".into())
 }
 
 /// RFC 3339 to Unix ms; 0 when it does not parse.
