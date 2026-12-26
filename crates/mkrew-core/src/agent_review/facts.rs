@@ -7,7 +7,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{phrases, shell};
+use super::phrases;
+use super::shell::{self, Verify};
 use crate::profile::UsageFormat;
 use crate::thread::{self, Format, Line};
 
@@ -157,8 +158,10 @@ impl<'a> FactsReader<'a> {
         if self.format == Format::Omp && value["customType"] == "job_result" {
             return self.job(&value["data"]);
         }
-        // An omp command that went to the background answers now and gives its result later.
-        let background = value["message"]["details"]["async"]["state"] == "running";
+        // A command that went to the background answers now and ends later: this is no result.
+        // omp gives the end as a `job_result`; in Claude Code and Codex it is not read.
+        let background = value["message"]["details"]["async"]["state"] == "running"
+            || value["toolUseResult"]["backgroundTaskId"].is_string();
         for line in thread::decode(self.format, &value, true) {
             match line {
                 Line::Prompt(prompt) if !sidechain => {
@@ -179,7 +182,10 @@ impl<'a> FactsReader<'a> {
                         self.calls.insert(call.id, (kind, hit));
                     }
                 }
-                Line::Result { id, result, .. } if !background => {
+                Line::Result { id, result, .. }
+                    if !background
+                        && !(self.format == Format::Codex && still_runs(&result.text)) =>
+                {
                     self.result(&id, &result.text, result.is_error, at);
                 }
                 _ => {}
@@ -234,7 +240,10 @@ impl<'a> FactsReader<'a> {
         match name {
             "bash" | "Bash" | "PowerShell" | "shell" | "shell_command" | "exec_command" => {
                 let input: Value = serde_json::from_str(input).ok()?;
-                let command = shell::read(&command_text(&input)?, self.verify);
+                let mut command = shell::read(&command_text(&input)?, self.verify);
+                if input["run_in_background"] == true {
+                    command.verify = Verify::No;
+                }
                 (command != shell::Command::default()).then_some(Call::Shell(command))
             }
             "eval" => {
@@ -298,7 +307,12 @@ impl<'a> FactsReader<'a> {
                         suspect: !is_error && shell::looks_failed(text),
                     });
                 }
-                if command.verify && !is_error && !shell::looks_failed(text) {
+                let passed = match command.verify {
+                    Verify::No => false,
+                    Verify::Returned => !is_error,
+                    Verify::Printed => !is_error && shell::prints_success(text),
+                };
+                if passed && !shell::looks_failed(text) {
                     // The code it proved is the code at its start: keep the call's time.
                     work(WorkKind::Verified, hit);
                 }
@@ -339,6 +353,14 @@ fn command_text(input: &Value) -> Option<String> {
         [_, flag, text] if matches!(*flag, "-c" | "-lc" | "-Command") => Some((*text).to_owned()),
         words => Some(words.join(" ")),
     }
+}
+
+/// A Codex answer that says the command still runs. Only the lines before `Output:` are
+/// Codex's own.
+fn still_runs(text: &str) -> bool {
+    text.lines()
+        .take_while(|line| *line != "Output:")
+        .any(|line| line.starts_with("Process running with session ID"))
 }
 
 /// The files an edit call names.
@@ -509,6 +531,62 @@ mod tests {
             kinds(&omp(&[verify, start, done("test result: FAILED")])),
             []
         );
+    }
+
+    #[test]
+    fn a_printed_exit_code_decides_a_verify() {
+        let run = |output: &str| {
+            let command = "sh scripts/verify.sh > v.log 2>&1; echo \"exit $?\"";
+            kinds(&omp(&[
+                call("1", "bash", serde_json::json!({ "command": command })),
+                result("1", output, false),
+            ]))
+        };
+        assert_eq!(run("exit 0"), [WorkKind::Verified]);
+        assert_eq!(run("exit 1"), []);
+    }
+
+    /// The start of a background command answers without an error; its end is not in the call's
+    /// result, so it proves nothing.
+    #[test]
+    fn a_background_start_is_no_success_in_claude_and_codex() {
+        let claude = |input: Value, extra: Value| {
+            let call = serde_json::json!({"type": "assistant", "cwd": "C:\\repo", "message": {
+                "content": [{"type": "tool_use", "id": "1", "name": "Bash", "input": input}]}});
+            let answer = serde_json::json!({"type": "user", "toolUseResult": extra, "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "1", "content": "started"}]}});
+            kinds(&read(
+                &UsageFormat::ClaudeJsonl,
+                false,
+                &format!("{call}\n{answer}"),
+            ))
+        };
+        let command = "sh scripts/verify.sh";
+        let plain = serde_json::json!({ "command": command });
+        assert_eq!(claude(plain.clone(), Value::Null), [WorkKind::Verified]);
+        assert_eq!(
+            claude(plain, serde_json::json!({"backgroundTaskId": "b1"})),
+            []
+        );
+        let asked = serde_json::json!({"command": command, "run_in_background": true});
+        assert_eq!(claude(asked, Value::Null), []);
+
+        let codex = |status: &str| {
+            let meta = serde_json::json!({"type": "session_meta", "payload": {"cwd": "C:\\repo"}});
+            let call = serde_json::json!({"type": "response_item", "payload": {
+                "type": "function_call", "call_id": "1", "name": "exec_command",
+                "arguments": format!("{{\"cmd\":\"{command}\"}}")}});
+            let answer = serde_json::json!({"type": "response_item", "payload": {
+                "type": "function_call_output", "call_id": "1",
+                "output": format!("Wall time: 1 s\n{status}\nOutput:\nProcess running with session ID 1")}});
+            kinds(&read(
+                &UsageFormat::CodexJsonl,
+                false,
+                &format!("{meta}\n{call}\n{answer}"),
+            ))
+        };
+        assert_eq!(codex("Process exited with code 0"), [WorkKind::Verified]);
+        assert_eq!(codex("Process running with session ID 7"), []);
     }
 
     #[test]

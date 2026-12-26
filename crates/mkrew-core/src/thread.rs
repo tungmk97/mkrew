@@ -656,7 +656,7 @@ impl Turn {
                 continue;
             }
             let call = &mut calls[old];
-            call.input.clear();
+            call.input = String::new();
             if let Some(result) = &mut call.result {
                 result.text = CUT.to_owned();
             }
@@ -817,6 +817,7 @@ fn clip(mut text: String, max: usize) -> String {
         .unwrap_or(0);
     text.truncate(end);
     text.push_str(CUT);
+    text.shrink_to_fit();
     text
 }
 
@@ -1660,8 +1661,15 @@ mod tests {
             "content": [{"type": "toolCall", "id": "a", "name": "bash", "arguments": {}}]}});
         bytes.extend_from_slice(format!("{call}\n{line}\n").as_bytes());
         let reader = read(UsageFormat::OmpJsonl, &bytes);
-        let kept = calls(&reader.turns()[0])[0].result.clone().unwrap().text;
+        let kept = &calls(&reader.turns()[0])[0].result.as_ref().unwrap().text;
         assert_eq!(kept.len(), RESULT_MAX + CUT.len());
+    }
+
+    /// A cut text must not keep the memory of the whole one while the chat is open.
+    #[test]
+    fn a_cut_text_gives_its_memory_back() {
+        let cut = clip("x".repeat(1_000_000), INPUT_MAX);
+        assert!(cut.capacity() < 2 * INPUT_MAX, "{}", cut.capacity());
     }
 
     #[test]

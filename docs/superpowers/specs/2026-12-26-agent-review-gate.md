@@ -60,8 +60,18 @@ The number of hidden checks stays as it is.
 The trial before the spec said that 6 of 11 sessions ran the verify script.
 That number was wrong: it counted commands that only mention the script.
 
+## After the final review
+
+The review tightened when a verify counts as successful: a lost exit code, or the start of a background command, no longer counts.
+A second run gave the same 45 commits, 3 long sessions and 1 heavy file.
+Hidden checks went from 163 to 169 and suspects from 69 to 72, with two more transcript files in the period.
+The tables above describe the first run.
+
 ## Notes for plan 2
 
+- Heavy files have no session list yet, and two projects with the same file name cannot be told apart. Add both before the facts are stored.
+- A changed verify setting must make the stored facts of that project invalid; the cache key in spec section 5 does not cover it.
+- The end of a background verify is read for omp only. In Claude Code and Codex it does not count, so the commit after it can be a false alarm.
 - 40 of the 69 suspects were background jobs. Without reading job results the rule would miss them.
 - All hits of a subagent are in turn 0, so the pane must show the time of a hit too.
 - A first scan of a long period can take minutes, so progress and cancel matter.
