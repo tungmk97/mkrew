@@ -1,0 +1,94 @@
+rules:
+- id: mkrew-command-injection
+  mode: taint
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: >-
+    Data from a request reaches a shell command, so a caller can run their own commands.
+    Pass the program and its arguments as a list, without a shell.
+  metadata:
+    cwe: CWE-78
+    security-severity: Critical
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_indexes: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.url
+      - pattern: $REQ.originalUrl
+      - pattern: $REQ.get(...)
+      - pattern: $REQ.header(...)
+      - pattern: $REQ.param(...)
+      - pattern: $REQ.json()
+      - pattern: $REQ.text()
+      - pattern: $REQ.formData()
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern: $FORM.get(...)
+    - metavariable-regex:
+        metavariable: $FORM
+        regex: ^(formData|searchParams|form)$
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: 'exec($X, ...)'
+      - pattern: 'execSync($X, ...)'
+      - pattern: 'execAsync($X, ...)'
+      - pattern: 'execPromise($X, ...)'
+      - pattern: 'execaCommand($X, ...)'
+      - pattern: 'execaCommandSync($X, ...)'
+      - pattern: 'spawn($X, ...)'
+      - pattern: 'spawnSync($X, ...)'
+      - pattern: 'execFile($X, ...)'
+      - pattern: 'execFileSync($X, ...)'
+      - pattern: 'execa($X, ...)'
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$CP.exec($X, ...)'
+      - pattern: '$CP.execSync($X, ...)'
+      - pattern: '$CP.spawn($X, ...)'
+      - pattern: '$CP.spawnSync($X, ...)'
+      - pattern: '$CP.execFile($X, ...)'
+      - pattern: '$CP.execFileSync($X, ...)'
+    - metavariable-regex:
+        metavariable: $CP
+        regex: (?i)(.*\.)?(cp|child|child_?process|proc|shell|shelljs|sh)$
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$RUN($CMD, $X, {..., shell: true, ...}, ...)'
+      - pattern: '$RUN("=~/^(sh|bash|zsh|cmd|cmd.exe|powershell|pwsh|/bin/sh|/bin/bash)$/", $X, ...)'
+    - metavariable-regex:
+        metavariable: $RUN
+        regex: (.*\.)?(spawn|spawnSync|execFile|execFileSync|execa)$
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: Number(...)
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number.parseInt(...)
+  - pattern: BigInt(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $LIST.includes($X)
+      - pattern: $LIST.has($X)
+      - pattern: $LIST.hasOwn($MAP, $X)
+      - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - pattern: quote(...)
+  - pattern: $Q.quote(...)
+  - pattern: shellescape(...)
