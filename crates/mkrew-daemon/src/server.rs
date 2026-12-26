@@ -35,6 +35,7 @@ use crate::session::{Command, Hub, INPUT_CHUNK_BYTES, SpawnError, SpawnSpec};
 use crate::settings::{self, SettingsHolder};
 use crate::{awake, backup, plan, session_log, undo, web, worktree};
 
+mod agent_review;
 mod ai;
 mod attachment;
 mod clone;
@@ -79,6 +80,8 @@ pub struct Daemon {
     meetings: Arc<crate::meeting::hub::Meetings>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
+    /// Agent Review's scan and assessments (spec 2026-12-26).
+    reviews: Arc<agent_review::Reviews>,
 }
 
 /// Where and to what `task.undo` resets (ADR 0005).
@@ -105,6 +108,7 @@ impl Daemon {
     pub fn new(store: Store, paths: Paths) -> Arc<Self> {
         let hub = Arc::new(Hub::new(store));
         let secrets = crate::db::secret::open();
+        let reviews = agent_review::Reviews::new(Arc::clone(&hub), paths.clone());
         let meetings = crate::meeting::hub::Meetings::new(Arc::clone(&hub), Arc::clone(&secrets));
         Arc::new(Self {
             git: Arc::clone(&hub.git),
@@ -119,6 +123,7 @@ impl Daemon {
             db: Arc::new(crate::db::DbHub::new(secrets)),
             meetings: Arc::new(meetings),
             schedule_wake: tokio::sync::Notify::new(),
+            reviews: Arc::new(reviews),
         })
     }
 
@@ -266,6 +271,10 @@ impl Daemon {
                     // Not `or_else`: clippy objects to a closure whose `Err` is a whole request.
                     let job = match self.db_job(request) {
                         Err(request) => self.meeting_job(request),
+                        job => job,
+                    };
+                    let job = match job {
+                        Err(request) => self.agent_review_job(request),
                         job => job,
                     };
                     match job {

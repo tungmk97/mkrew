@@ -48,6 +48,7 @@ use mkrew_store::Store;
 use serde_json::{Value, json};
 use ulid::Ulid;
 
+mod agent_review;
 mod basics;
 mod comments;
 mod db;
@@ -213,6 +214,7 @@ impl Env {
             // Transcripts for token usage (SPEC §20E.3): never the user's real ones.
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))
             .env("CODEX_HOME", self.dir.path().join("codex"))
+            .env("PI_CODING_AGENT_DIR", self.dir.path().join("omp"))
             .envs(vars.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())

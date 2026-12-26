@@ -3,6 +3,7 @@
 //! The binary is a thin wrapper around [`run`]; the library also exposes [`ipc::name`] so
 //! clients and tests resolve the endpoint exactly like the daemon does.
 
+mod agent_review;
 mod attach;
 mod attachment;
 mod awake;

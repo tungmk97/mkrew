@@ -1,0 +1,226 @@
+//! Agent Review over the socket (spec 2026-12-26), with made-up omp transcripts.
+
+use mkrew_protocol::agent_review::{
+    ChangedEvent, GetParams, Group, Item, Overview, ScanParams, Scope,
+};
+
+use super::*;
+
+/// A word of the transcripts that must stay in them.
+const MARKER: &str = "ZEBRA-MARKER";
+
+/// The project folder as Agent Review names it.
+fn folder(project: &Project) -> String {
+    project.path.replace('\\', "/")
+}
+
+fn stamp(minutes_ago: i64) -> String {
+    let at = chrono::Utc::now() - chrono::Duration::minutes(minutes_ago);
+    at.format("%Y-%m-%dT%H:%M:%S.000Z").to_string()
+}
+
+/// Writes an omp session that asks for three reviews, reads `AGENTS.md`, and commits after a
+/// test failure that `tail` hid.
+fn write_session(env: &Env, project: &Project, name: &str) -> PathBuf {
+    let dir = env.dir.path().join("omp/sessions/-repo");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut minutes = 60;
+    let mut message = |message: Value| {
+        minutes -= 1;
+        json!({"type": "message", "timestamp": stamp(minutes), "message": message}).to_string()
+    };
+    let mut lines =
+        vec![json!({"type": "session", "cwd": project.path, "timestamp": stamp(60)}).to_string()];
+    for n in 0..3 {
+        lines.push(message(
+            json!({"role": "user", "attribution": "user", "content":
+            [{"type": "text", "text": format!("review again {n} {MARKER} me@client.example")}]}),
+        ));
+    }
+    let calls = [
+        ("read", json!({"path": "AGENTS.md"}), "rules".to_owned()),
+        (
+            "write",
+            json!({"path": "src/a.rs", "content": MARKER}),
+            "ok".to_owned(),
+        ),
+        (
+            "bash",
+            json!({"command": format!("cargo test {MARKER} | tail")}),
+            format!("{MARKER}\ntest result: FAILED"),
+        ),
+        (
+            "bash",
+            json!({"command": "git commit -m x"}),
+            "ok".to_owned(),
+        ),
+    ];
+    for (n, (tool, arguments, output)) in calls.into_iter().enumerate() {
+        let id = format!("{name}-{n}");
+        lines.push(message(json!({"role": "assistant", "content":
+            [{"type": "toolCall", "id": id, "name": tool, "arguments": arguments}]})));
+        lines.push(message(
+            json!({"role": "toolResult", "toolCallId": id, "isError": false,
+            "content": [{"type": "text", "text": output}]}),
+        ));
+    }
+    let path = dir.join(format!("{name}.jsonl"));
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    path
+}
+
+fn get(client: &mut Client) -> Overview {
+    client
+        .call(Request::AgentReviewGet(GetParams::default()))
+        .into_result()
+        .unwrap()
+}
+
+/// Scans and waits for the end.
+fn scan(client: &mut Client) -> Overview {
+    client
+        .call(Request::AgentReviewScan(ScanParams { days: 14 }))
+        .into_result::<()>()
+        .unwrap();
+    let done = wait_scan(client);
+    let failed = client
+        .events
+        .iter()
+        .find(|e| matches!(e, Event::AgentReviewChanged(changed) if changed.error.is_some()));
+    assert_eq!(failed, None);
+    done
+}
+
+/// Waits until no scan runs. Asks instead of waiting for an event: one from an earlier request
+/// can still come in.
+fn wait_scan(client: &mut Client) -> Overview {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let overview = get(client);
+        if overview.running.is_none() {
+            return overview;
+        }
+        assert!(Instant::now() < deadline, "the scan did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn item(overview: &Overview, group: Group) -> Item {
+    let found = overview.items.iter().find(|item| item.group == group);
+    found
+        .unwrap_or_else(|| panic!("no {group:?} in {:?}", overview.items))
+        .clone()
+}
+
+fn judges_commits(overview: &Overview) -> bool {
+    let mut items = overview.items.iter();
+    items.any(|item| item.group == Group::CommitWithoutVerify)
+}
+
+#[test]
+fn a_scan_finds_reads_only_changes_and_stores_no_text() {
+    let env = Env::new();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let never = get(&mut client);
+    assert_eq!((never.scan, never.items.len()), (None, 0));
+    assert_eq!(never.folders.len(), 3);
+
+    let path = write_session(&env, &project, "one");
+    let first = scan(&mut client);
+    client.wait_event(&Event::AgentReviewChanged(ChangedEvent::default()));
+    let info = first.scan.unwrap();
+    assert_eq!((info.files, info.read, info.unreadable), (1, 1, 0));
+    assert_eq!(first.sessions_read, 1);
+    let hidden = item(&first, Group::HiddenFailures);
+    assert_eq!(hidden.scope, Scope::Project(folder(&project)));
+    let finding = hidden.finding.unwrap();
+    assert_eq!((finding.count, finding.suspects), (1, 1));
+    assert_eq!(finding.evidence[0].session, "one");
+    assert_eq!(
+        item(&first, Group::RepeatedReview).finding.unwrap().count,
+        3
+    );
+    assert_eq!(first.projects[0].project_id, Some(project.id));
+    // No verify command is set: commits are not judged.
+    assert!(!judges_commits(&first));
+
+    assert_eq!(scan(&mut client).scan.unwrap().read, 0);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("{}\n");
+    std::fs::write(&path, text).unwrap();
+    assert_eq!(scan(&mut client).scan.unwrap().read, 1);
+
+    client.stop();
+    assert_no_text(&env, &client);
+}
+
+/// No transcript text is in the database, the logs or an event. The daemon must be stopped.
+fn assert_no_text(env: &Env, client: &Client) {
+    let marker = MARKER.as_bytes();
+    let files = walk(&env.data_dir());
+    assert!(!files.is_empty());
+    for file in files {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        assert!(
+            !bytes.windows(marker.len()).any(|part| part == marker),
+            "transcript text in {}",
+            file.display()
+        );
+    }
+    assert!(!format!("{:?}", client.events).contains(MARKER));
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn wrong_requests_are_refused() {
+    let env = Env::new();
+    let (_daemon, mut client) = env.start();
+    let refused = client.call(Request::AgentReviewScan(ScanParams { days: 5 }));
+    assert_eq!(error_code(refused), ErrorCode::InvalidRequest);
+    client
+        .call(Request::AgentReviewCancel)
+        .into_result::<()>()
+        .unwrap();
+    client.stop();
+}
+
+#[test]
+fn a_running_scan_refuses_another_and_can_be_cancelled() {
+    let env = Env::new();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let path = write_session(&env, &project, "one");
+    let before = scan(&mut client);
+
+    // Long enough that the scan still runs when the next requests come.
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&"{\"type\":\"message\",\"message\":{}}\n".repeat(1_000_000));
+    std::fs::write(&path, text).unwrap();
+    client
+        .call(Request::AgentReviewScan(ScanParams { days: 7 }))
+        .into_result::<()>()
+        .unwrap();
+    let again = client.call(Request::AgentReviewScan(ScanParams { days: 7 }));
+    assert_eq!(error_code(again), ErrorCode::InvalidState);
+    client
+        .call(Request::AgentReviewCancel)
+        .into_result::<()>()
+        .unwrap();
+    let after = wait_scan(&mut client);
+    assert_eq!((after.scan, after.items), (before.scan, before.items));
+    client.stop();
+}
