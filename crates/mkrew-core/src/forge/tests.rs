@@ -120,6 +120,8 @@ fn draft(start: LineRef, end: LineRef, quote: &str) -> PrDraft {
             new_path: "src/pay.rs".into(),
             start,
             end,
+            start_at: None,
+            end_at: None,
         }),
         quote: quote.into(),
         head: "old".into(),
@@ -417,4 +419,44 @@ fn answers_in_my_threads_and_requested_changes_are_news() {
         vec![],
     );
     assert!(detail_news(Some(&old), &quiet, "lan").is_empty());
+}
+
+#[test]
+fn counters_are_those_before_the_line_is_counted() {
+    let at = |old, new| counters(&diff(20), LineRef { old, new });
+    // A context line, a removed one, the added one after it, and the context after both.
+    assert_eq!(at(Some(10), Some(20)), Some((10, 20)));
+    assert_eq!(at(Some(11), None), Some((11, 21)));
+    assert_eq!(at(None, Some(21)), Some((12, 21)));
+    assert_eq!(at(Some(12), Some(22)), Some((12, 22)));
+    assert_eq!(at(None, Some(99)), None);
+}
+
+#[test]
+fn a_new_file_counts_its_old_side_from_zero() {
+    let mut new = diff(1);
+    new.hunks[0].old_start = 0;
+    new.hunks[0].lines = vec![
+        line(DiffLineKind::Add, "a", None, Some(1)),
+        line(DiffLineKind::Add, "b", None, Some(2)),
+    ];
+    let second = LineRef {
+        old: None,
+        new: Some(2),
+    };
+    assert_eq!(counters(&new, second), Some((0, 2)));
+}
+
+#[test]
+fn a_draft_that_is_not_outdated_has_the_counters_of_its_lines() {
+    let before = draft(ADDED, ADDED, "    retry();");
+    // Moved, and left where it is by an unchanged diff.
+    for (at, hash, wanted) in [(30, "h2", (12, 31)), (10, "h1", (12, 11))] {
+        let after = reanchor(&before, &diff(at), Some(hash), "new");
+        let anchor = after.anchor.unwrap();
+        assert_eq!(
+            (anchor.start_at, anchor.end_at),
+            (Some(wanted), Some(wanted))
+        );
+    }
 }

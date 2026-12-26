@@ -82,6 +82,12 @@ impl GitLab {
         })
     }
 
+    /// Whether the merge request itself names the user as a reviewer.
+    fn named(&self, mr: &Value) -> bool {
+        let all = mr["reviewers"].as_array();
+        all.is_some_and(|all| all.iter().any(|user| user["username"] == *self.login))
+    }
+
     fn summary(&self, mr: &Value, account: Ulid, path: &str) -> Result<PrSummary> {
         let host = self.http.host();
         let needed = |key| field::<String>(&host, mr, key);
@@ -100,8 +106,7 @@ impl GitLab {
                 // `opened`, and `locked` while it is being merged.
                 _ => PrState::Open,
             },
-            // Before GitLab 14 it was only `work_in_progress`.
-            draft: mr["draft"] == true || mr["work_in_progress"] == true,
+            draft: is_draft(mr),
             source_branch: needed("source_branch")?,
             target_branch: needed("target_branch")?,
             head: text(&mr["sha"]),
@@ -277,17 +282,32 @@ fn ci(status: Option<&str>) -> CiState {
     }
 }
 
+fn is_draft(mr: &Value) -> bool {
+    // Before GitLab 14 it was only `work_in_progress`.
+    mr["draft"] == true || mr["work_in_progress"] == true
+}
+
 fn merge_refusal(mr: &Value) -> Option<&'static str> {
+    if mr["state"] != "opened" {
+        return Some("It is not open.");
+    }
+    if is_draft(mr) {
+        return Some("It is a draft.");
+    }
     if mr["user"]["can_merge"] == false {
         return Some("You cannot merge in this project.");
     }
     let status = mr["detailed_merge_status"].as_str().or_else(|| {
         // Before GitLab 15.6.
-        match mr["merge_status"].as_str()? {
-            "can_be_merged" => Some("mergeable"),
-            "cannot_be_merged" => Some("conflict"),
-            _ => None,
+        if mr["blocking_discussions_resolved"] == false {
+            return Some("discussions_not_resolved");
         }
+        mr["merge_status"].as_str().map(|old| match old {
+            "can_be_merged" => "mergeable",
+            "cannot_be_merged" => "conflict",
+            "cannot_be_merged_recheck" => "checking",
+            other => other,
+        })
     });
     Some(match status {
         Some("mergeable") => return None,
@@ -298,7 +318,12 @@ fn merge_refusal(mr: &Value) -> Option<&'static str> {
         Some("draft_status") => "It is a draft.",
         Some("need_rebase") => "It must be rebased first.",
         Some("requested_changes") => "A reviewer requested changes.",
-        _ => "GitLab is still checking it.",
+        Some("not_open") => "It is not open.",
+        Some("merge_request_blocked") => "Another merge request blocks it.",
+        None | Some("checking" | "unchecked" | "preparing" | "approvals_syncing") => {
+            "GitLab is still checking it."
+        }
+        Some(_) => "GitLab does not allow this merge yet.",
     })
 }
 
@@ -328,21 +353,21 @@ fn anchor(position: &Value) -> Option<PrAnchor> {
             start
         },
         end,
+        start_at: None,
+        end_at: None,
     })
 }
 
-/// GitLab's name of a diff line: `<sha1 of the path>_<old>_<new>`, a missing number is 0.
-// ponytail: GitLab counts on for the missing side of an added or removed line; versions that
-// check it are older than the ones that ignore the code. Take the numbers from the diff if a
-// server refuses a range.
-fn line_code(path: &str, line: LineRef) -> String {
+/// GitLab's name of a diff line: `<sha1 of the path>_<old>_<new>`, the diff's two counters at
+/// that line, also for the side an added or removed line is not on.
+fn line_code(path: &str, (old, new): (u32, u32)) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, path.as_bytes());
     let mut code = String::new();
     for byte in digest.as_ref() {
         // Writing to a `String` cannot fail.
         let _ = write!(code, "{byte:02x}");
     }
-    let _ = write!(code, "_{}_{}", line.old.unwrap_or(0), line.new.unwrap_or(0));
+    let _ = write!(code, "_{old}_{new}");
     code
 }
 
@@ -363,8 +388,13 @@ pub fn position(anchor: &PrAnchor, base: &str, start: &str, head: &str) -> Value
     });
     put_line(&mut at, anchor.end);
     if anchor.start != anchor.end {
-        let end_of = |line: LineRef| {
-            let mut end = json!({ "line_code": line_code(&anchor.new_path, line) });
+        // A code for one end only is of no use to GitLab.
+        let counted = anchor.start_at.zip(anchor.end_at);
+        let end_of = |line: LineRef, counters: Option<(u32, u32)>| {
+            let mut end = json!({});
+            if let Some(counters) = counters {
+                end["line_code"] = line_code(&anchor.new_path, counters).into();
+            }
             put_line(&mut end, line);
             match (line.old, line.new) {
                 (None, _) => end["type"] = "new".into(),
@@ -373,7 +403,10 @@ pub fn position(anchor: &PrAnchor, base: &str, start: &str, head: &str) -> Value
             }
             end
         };
-        at["line_range"] = json!({ "start": end_of(anchor.start), "end": end_of(anchor.end) });
+        at["line_range"] = json!({
+            "start": end_of(anchor.start, counted.map(|c| c.0)),
+            "end": end_of(anchor.end, counted.map(|c| c.1)),
+        });
     }
     at
 }
@@ -393,11 +426,16 @@ impl Forge for GitLab {
         let login = field(&self.http.host(), &user, "username")?;
         let version = if_served(self.get("/api/v4/version"))?
             .and_then(|body| body["version"].as_str().map(Into::into));
-        // Another kind of token has no such answer: the first write tells.
-        if let Some(token) = if_served(self.get("/api/v4/personal_access_tokens/self"))?
-            && !token["scopes"]
-                .as_array()
-                .is_some_and(|all| all.iter().any(|scope| scope == "api"))
+        // `/user` accepted the token. Another kind of token has no list of its scopes to show:
+        // the first write tells.
+        let token = match self.get("/api/v4/personal_access_tokens/self") {
+            Ok(token) => token,
+            Err(ForgeError::Refused(_) | ForgeError::SignedOut(_)) => Value::Null,
+            Err(error) => return Err(error),
+        };
+        if token["scopes"]
+            .as_array()
+            .is_some_and(|all| !all.iter().any(|scope| scope == "api"))
         {
             return Err(ForgeError::Refused("The token needs the scope api.".into()));
         }
@@ -423,7 +461,9 @@ impl Forge for GitLab {
                 let mut summary = self.summary(mr, account, path)?;
                 if !summary.draft && asked.iter().any(|a| a["iid"] == summary.pr.number) {
                     let states = self.reviewers(&mr_url(&summary.pr))?;
-                    summary.needs_me = states.is_none_or(|all| self.waits(&all));
+                    // An older server may also ignore `reviewer_username`.
+                    summary.needs_me =
+                        states.map_or_else(|| self.named(mr), |all| self.waits(&all));
                 }
                 Ok(summary)
             })
@@ -454,8 +494,6 @@ impl Forge for GitLab {
         let approvals = if_served(self.get(&format!("{url}/approvals")))?.unwrap_or_default();
 
         let states = self.reviewers(&url)?;
-        let asked = mr["reviewers"].as_array().map(Vec::as_slice);
-        let asked = asked.unwrap_or_default();
         let (needs_me, reviewers) = match &states {
             Some(states) => (
                 self.waits(states),
@@ -466,8 +504,13 @@ impl Forge for GitLab {
             ),
             // An older server: the merge request names the reviewers, without their state.
             None => (
-                asked.iter().any(|user| user["username"] == *self.login),
-                asked.iter().filter_map(|u| reviewer(u, None)).collect(),
+                self.named(&mr),
+                mr["reviewers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|user| reviewer(user, None))
+                    .collect(),
             ),
         };
         summary.needs_me = needs_me && !summary.draft;
@@ -802,6 +845,8 @@ mod tests {
         listed["reviewers"] = json!([{"username": "lan"}]);
         let mut draft = listed.clone();
         draft["draft"] = json!(true);
+        let mut other = listed.clone();
+        other["reviewers"] = json!([{"username": "hoa"}]);
         let mine = |state: &str| Some(json!([{"user": {"username": "lan"}, "state": state}]));
         for (mr, reviewers, wanted) in [
             (&listed, mine("unreviewed"), true),
@@ -811,6 +856,8 @@ mod tests {
             (&draft, mine("unreviewed"), false),
             // An older server has no list of review states.
             (&listed, None, true),
+            // And one that ignores `reviewer_username` answers every merge request.
+            (&other, None, false),
         ] {
             let got = needs_me(mr.clone(), reviewers.clone());
             assert_eq!(got, (wanted, wanted), "{reviewers:?}");
@@ -880,6 +927,10 @@ mod tests {
             // Another kind of token, or a server without this address.
             (404, json!(null), true),
             (400, json!(null), true),
+            (401, json!(null), true),
+            (403, json!(null), true),
+            // An answer without the list.
+            (200, json!(null), true),
         ] {
             let host = Host::start(move |asked| match asked.path.as_str() {
                 "/api/v4/user" => Say::Json(200, json!({"username": "lan"})),
@@ -898,33 +949,141 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_position_names_both_numbers_only_for_an_unchanged_line() {
-        let anchor = |start, end| PrAnchor {
+    fn anchor(start: LineRef, end: LineRef) -> PrAnchor {
+        PrAnchor {
             old_path: "a.rs".into(),
             new_path: "b.rs".into(),
             start,
             end,
-        };
-        let same = LineRef {
-            old: Some(4),
-            new: Some(6),
-        };
-        let one = position(&anchor(same, same), "b", "s", "h");
+            start_at: None,
+            end_at: None,
+        }
+    }
+
+    const SAME: LineRef = LineRef {
+        old: Some(4),
+        new: Some(6),
+    };
+    const ADDED: LineRef = LineRef {
+        old: None,
+        new: Some(10),
+    };
+    const REMOVED: LineRef = LineRef {
+        old: Some(9),
+        new: None,
+    };
+    /// `printf b.rs | sha1sum`
+    const B_RS: &str = "019c2094bcd5462e2662e98beb9d754ad0fe6026";
+
+    #[test]
+    fn a_position_names_both_numbers_only_for_an_unchanged_line() {
+        let one = position(&anchor(SAME, SAME), "b", "s", "h");
         assert_eq!((&one["old_line"], &one["new_line"]), (&json!(4), &json!(6)));
         assert_eq!(one.get("line_range"), None);
-        let added = LineRef {
-            old: None,
-            new: Some(7),
-        };
-        let range = position(&anchor(same, added), "b", "s", "h");
-        assert_eq!(range.get("old_line"), None);
-        assert_eq!(range["line_range"]["end"]["type"], "new");
-        assert_eq!(range["line_range"]["start"].get("type"), None);
-        // `printf b.rs | sha1sum`
+        let removed = position(&anchor(REMOVED, REMOVED), "b", "s", "h");
+        assert_eq!(removed["old_line"], 9);
+        assert_eq!(removed.get("new_line"), None);
+    }
+
+    #[test]
+    fn a_range_names_its_lines_by_both_counters() {
+        let mut range = anchor(REMOVED, ADDED);
+        range.start_at = Some((9, 10));
+        range.end_at = Some((10, 10));
+        let at = position(&range, "b", "s", "h");
+        assert_eq!(at.get("old_line"), None);
+        // The documented shape: an added line, `old_line: null`, a code ending in `_10_10`.
         assert_eq!(
-            range["line_range"]["end"]["line_code"],
-            "019c2094bcd5462e2662e98beb9d754ad0fe6026_0_7"
+            at["line_range"],
+            json!({
+                "start": {"line_code": format!("{B_RS}_9_10"), "type": "old", "old_line": 9},
+                "end": {"line_code": format!("{B_RS}_10_10"), "type": "new", "new_line": 10},
+            })
         );
+    }
+
+    #[test]
+    fn a_range_without_both_counters_has_no_line_code() {
+        let mut range = anchor(SAME, ADDED);
+        range.end_at = Some((10, 10));
+        assert_eq!(
+            position(&range, "b", "s", "h")["line_range"],
+            json!({
+                "start": {"old_line": 4, "new_line": 6},
+                "end": {"type": "new", "new_line": 10},
+            })
+        );
+    }
+
+    #[test]
+    fn each_merge_status_has_its_sentence() {
+        const CHECKING: &str = "GitLab is still checking it.";
+        const OTHER: &str = "GitLab does not allow this merge yet.";
+        let mr = |extra: Value| {
+            let mut mr = json!({"state": "opened"});
+            for (key, value) in extra.as_object().unwrap() {
+                mr[key] = value.clone();
+            }
+            mr
+        };
+        let detailed = |status: &str| mr(json!({"detailed_merge_status": status}));
+        for (status, wanted) in [
+            ("not_approved", "It needs more approvals."),
+            ("ci_must_pass", "Its pipeline has not passed."),
+            ("ci_still_running", "Its pipeline has not passed."),
+            ("conflict", "It has conflicts with its target."),
+            ("broken_status", "It has conflicts with its target."),
+            ("discussions_not_resolved", "It has open threads."),
+            ("draft_status", "It is a draft."),
+            ("need_rebase", "It must be rebased first."),
+            ("requested_changes", "A reviewer requested changes."),
+            ("not_open", "It is not open."),
+            ("merge_request_blocked", "Another merge request blocks it."),
+            ("checking", CHECKING),
+            ("unchecked", CHECKING),
+            ("preparing", CHECKING),
+            ("approvals_syncing", CHECKING),
+            ("status_checks_must_pass", OTHER),
+            ("something_new", OTHER),
+        ] {
+            assert_eq!(merge_refusal(&detailed(status)), Some(wanted), "{status}");
+        }
+        assert_eq!(merge_refusal(&detailed("mergeable")), None);
+        for (extra, wanted) in [
+            (json!({}), Some(CHECKING)),
+            (json!({"merge_status": "can_be_merged"}), None),
+            (
+                json!({"merge_status": "cannot_be_merged"}),
+                Some("It has conflicts with its target."),
+            ),
+            (json!({"merge_status": "unchecked"}), Some(CHECKING)),
+            (json!({"merge_status": "checking"}), Some(CHECKING)),
+            (
+                json!({"merge_status": "cannot_be_merged_recheck"}),
+                Some(CHECKING),
+            ),
+            (
+                json!({"merge_status": "can_be_merged", "blocking_discussions_resolved": false}),
+                Some("It has open threads."),
+            ),
+            (
+                json!({"merge_status": "can_be_merged", "work_in_progress": true}),
+                Some("It is a draft."),
+            ),
+            (
+                json!({"merge_status": "can_be_merged", "state": "closed"}),
+                Some("It is not open."),
+            ),
+            (
+                json!({"detailed_merge_status": "mergeable", "draft": true}),
+                Some("It is a draft."),
+            ),
+            (
+                json!({"detailed_merge_status": "mergeable", "user": {"can_merge": false}}),
+                Some("You cannot merge in this project."),
+            ),
+        ] {
+            assert_eq!(merge_refusal(&mr(extra.clone())), wanted, "{extra}");
+        }
     }
 }

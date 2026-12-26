@@ -120,6 +120,22 @@ pub fn quote_of(diff: &FileDiff, start: LineRef, end: LineRef) -> Option<String>
     })
 }
 
+/// The old and new line counters of `diff` where it shows `line`, before that line is counted:
+/// GitLab names a diff line by them.
+pub fn counters(diff: &FileDiff, line: LineRef) -> Option<(u32, u32)> {
+    diff.hunks.iter().find_map(|hunk| {
+        let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+        for shown in &hunk.lines {
+            if (shown.old_line, shown.new_line) == (line.old, line.new) {
+                return Some((old, new));
+            }
+            old += u32::from(shown.old_line.is_some());
+            new += u32::from(shown.new_line.is_some());
+        }
+        None
+    })
+}
+
 /// `draft` at `head`: unmoved when its file's diff is the same text, moved when its quote is in
 /// the new diff exactly once, ending on the same side, else outdated at its old place.
 pub fn reanchor(draft: &PrDraft, diff: &FileDiff, diff_hash: Option<&str>, head: &str) -> PrDraft {
@@ -151,6 +167,8 @@ pub fn reanchor(draft: &PrDraft, diff: &FileDiff, diff_hash: Option<&str>, head:
         anchor.end = end;
         next.outdated = false;
     }
+    anchor.start_at = counters(diff, anchor.start);
+    anchor.end_at = counters(diff, anchor.end);
     head.clone_into(&mut next.head);
     next.diff_hash = diff_hash.map(str::to_owned);
     next

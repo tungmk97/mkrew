@@ -175,6 +175,8 @@ impl GitHub {
                 new_path: path,
                 start,
                 end,
+                start_at: None,
+                end_at: None,
             }),
             outdated: line.is_none() || field(&host, node, "isOutdated")?,
             resolvable: true,

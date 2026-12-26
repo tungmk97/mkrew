@@ -223,6 +223,12 @@ pub struct PrAnchor {
     pub new_path: String,
     pub start: LineRef,
     pub end: LineRef,
+    /// The old and new line counters of the diff at `start`; filled by the daemon.
+    #[serde(default)]
+    pub start_at: Option<(u32, u32)>,
+    /// The same at `end`.
+    #[serde(default)]
+    pub end_at: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
