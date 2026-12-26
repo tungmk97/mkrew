@@ -267,12 +267,15 @@ They missed every path, request forgery, scripting and redirect problem.
 
 - One agent writes the rules with its own practice samples. Another agent, which never sees the rules, writes the test samples from the table above.
 - Rounds 1 and 2 used 4 vulnerable and 4 safe files per category for JavaScript and TypeScript, and both failed. See `2026-12-26-security-rules-gate.md`.
-- Round 3 is the last one. It has 8 vulnerable and 8 safe files per category for each of Python, JavaScript and TypeScript: 56 vulnerable and 56 safe per language, 336 in all.
+- Round 3 has 8 vulnerable and 8 safe files per category for each of Python, JavaScript and TypeScript: 56 vulnerable and 56 safe per language, 336 in all.
 - Python samples use FastAPI. At least 6 of 8 JavaScript and TypeScript samples of each kind use React or Next.js.
 - In each category at least 3 vulnerable files hold a check that is weak or unrelated, and at least 2 safe files hold ordinary code that looks similar, such as an API client with a fixed host.
 - To pass, each language needs at least 80% of the vulnerable files found, at least 4 of 8 in every category, and at most 10% of the safe files flagged.
 - The rules are committed before the samples are written, and the samples before the first score.
-- A language that fails round 3 is left out of the source scan, and the app says that its source is not scanned. Secrets and dependencies are still scanned.
+- Round 3: JavaScript passed, Python and TypeScript failed. The user approved a round 4 with the same limits and new samples.
+- Round 4 scores all three languages again, because JavaScript and TypeScript share their rules and a repair for one changes the other.
+- NestJS is not supported: its decorators are not a known source, round 4 has no NestJS samples, and the app says so when a project uses it.
+- A language that fails round 4 is left out of the source scan, and the app says that its source is not scanned. Secrets and dependencies are still scanned.
 - The numbers count for these samples only. The app never shows them as a detection rate.
 - The samples stay in the repo as a regression test.
 
