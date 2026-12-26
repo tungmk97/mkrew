@@ -1,0 +1,465 @@
+//! The E2E pane's state (spec 2026-12-26 §9): which run and case show, and what can run. Pure.
+
+use mkrew_core::e2e::{Kind, rerun_scope};
+use mkrew_protocol::{E2eActive, E2eCase, E2eRun, E2eRunRow, E2eRuns, E2eShot};
+use ulid::Ulid;
+
+use crate::split::FileKey;
+use crate::text_box::Input;
+
+/// Marks a screenshot in the media cache; no workspace path starts like this.
+const SHOT: &str = "e2e-run://";
+
+#[derive(Debug, Default)]
+pub struct E2ePane {
+    pub runs: Option<E2eRuns>,
+    /// Why the last request failed; the results stay.
+    pub error: Option<String>,
+    pub all_branches: bool,
+    /// The selected run's name.
+    pub run: Option<String>,
+    /// The user picked `run` although a newer one existed.
+    pinned: bool,
+    /// A newer run arrived while `pinned`.
+    pub fresh: bool,
+    pub report: Option<Result<E2eRun, String>>,
+    case: Option<String>,
+    pub picked_viewport: Option<String>,
+    pub failed_only: bool,
+    pub filter: Input,
+    /// A narrow pane shows the case instead of the list.
+    pub in_case: bool,
+    /// Unix ms of the last change in the target's folder, seen while the pane is open.
+    pub edited_at: Option<i64>,
+    serial: u64,
+}
+
+impl E2ePane {
+    /// A new `e2e.runs`; only its answer counts from now on.
+    pub fn ask(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    /// The answer of request `serial`. Returns the run whose report has to be loaded.
+    pub fn runs_loaded(&mut self, serial: u64, got: Result<E2eRuns, String>) -> Option<String> {
+        if serial != self.serial {
+            return None;
+        }
+        match got {
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+            Ok(runs) => {
+                self.error = None;
+                self.runs = Some(runs);
+                self.follow()
+            }
+        }
+    }
+
+    /// Selects the newest run unless the user holds an older one that still exists.
+    fn follow(&mut self) -> Option<String> {
+        let newest = self.rows().first().map(|row| row.run.clone());
+        let held =
+            self.pinned && (self.rows().iter()).any(|row| Some(&row.run) == self.run.as_ref());
+        if held {
+            self.fresh |= newest != self.run;
+            return None;
+        }
+        self.pinned = false;
+        self.fresh = false;
+        if newest == self.run {
+            return None;
+        }
+        self.select(newest.clone());
+        newest
+    }
+
+    fn select(&mut self, run: Option<String>) {
+        self.run = run;
+        self.report = None;
+        self.picked_viewport = None;
+    }
+
+    pub fn pick_run(&mut self, run: &str) {
+        let newest = self.rows().first().is_some_and(|row| row.run == run);
+        self.pinned = !newest;
+        self.fresh = false;
+        self.select(Some(run.to_owned()));
+    }
+
+    /// "New results": returns the run to load.
+    pub fn show_newest(&mut self) -> Option<String> {
+        self.pinned = false;
+        self.follow()
+    }
+
+    /// The report of `run`; the selected case stays when it failed there too.
+    pub fn run_loaded(&mut self, run: &str, got: Result<E2eRun, String>) {
+        if self.run.as_deref() != Some(run) {
+            return;
+        }
+        self.report = Some(got);
+        let kept = self
+            .case()
+            .is_some_and(|case| Kind::of(&case.result).fails());
+        if !kept {
+            self.case = self.cases().first().map(|case| case.id.clone());
+        }
+    }
+
+    /// The runs of the target's branch, or all.
+    pub fn rows(&self) -> Vec<&E2eRunRow> {
+        let Some(runs) = &self.runs else {
+            return Vec::new();
+        };
+        let all = self.all_branches || runs.branch.is_none();
+        (runs.runs.iter())
+            .filter(|row| all || row.branch == runs.branch)
+            .collect()
+    }
+
+    pub fn report(&self) -> Option<&E2eRun> {
+        self.report.as_ref()?.as_ref().ok()
+    }
+
+    /// Failures first, then the report's order, under the filters.
+    pub fn cases(&self) -> Vec<&E2eCase> {
+        let words = self.filter.as_str().trim().to_lowercase();
+        let mut cases: Vec<&E2eCase> = (self.report().into_iter())
+            .flat_map(|run| &run.cases)
+            .filter(|case| !self.failed_only || Kind::of(&case.result).fails())
+            .filter(|case| {
+                words.is_empty()
+                    || [&case.id, &case.title, &case.feature]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&words))
+            })
+            .collect();
+        cases.sort_by_key(|case| !Kind::of(&case.result).fails());
+        cases
+    }
+
+    pub fn case(&self) -> Option<&E2eCase> {
+        let id = self.case.as_deref()?;
+        self.report()?.cases.iter().find(|case| case.id == id)
+    }
+
+    pub fn pick_case(&mut self, id: &str) {
+        self.case = Some(id.to_owned());
+        self.picked_viewport = None;
+    }
+
+    /// ↑ / ↓ in the shown list.
+    pub fn step(&mut self, by: isize) {
+        let ids: Vec<String> = self.cases().iter().map(|case| case.id.clone()).collect();
+        let Some(last) = ids.len().checked_sub(1) else {
+            return;
+        };
+        let to = match ids.iter().position(|id| Some(id) == self.case.as_ref()) {
+            Some(at) => at.saturating_add_signed(by).min(last),
+            None => 0,
+        };
+        self.pick_case(&ids[to]);
+    }
+
+    /// The viewport of the shown case: the picked one, the one its marks are about, or a
+    /// failed one.
+    pub fn viewport(&self) -> Option<&str> {
+        let case = self.case()?;
+        (self.picked_viewport.as_deref())
+            .or(case.marks_viewport.as_deref())
+            .or_else(|| {
+                let failed = (case.viewports.iter()).find(|(_, word)| Kind::of(word).fails());
+                Some(failed.or(case.viewports.first())?.0.as_str())
+            })
+    }
+
+    pub fn shots(&self) -> Vec<&E2eShot> {
+        let (Some(case), Some(viewport)) = (self.case(), self.viewport()) else {
+            return Vec::new();
+        };
+        (case.shots.iter())
+            .filter(|shot| shot.viewport == viewport)
+            .collect()
+    }
+
+    pub fn failed(&self) -> usize {
+        (self.report().into_iter())
+            .flat_map(|run| &run.cases)
+            .filter(|case| Kind::of(&case.result).fails())
+            .count()
+    }
+
+    pub fn rerun(&self) -> Vec<String> {
+        self.report().map(rerun_scope).unwrap_or_default()
+    }
+
+    pub fn running(&self) -> Option<&E2eActive> {
+        (self.runs.as_ref()?.active.as_ref()).filter(|active| active.ended.is_none())
+    }
+
+    pub fn can_run(&self) -> bool {
+        self.runs
+            .as_ref()
+            .is_some_and(|runs| runs.harness && runs.installed)
+            && self.running().is_none()
+    }
+
+    /// The target has another commit than the shown run, or was edited after it ended.
+    pub fn code_changed(&self) -> bool {
+        let (Some(runs), Some(run)) = (&self.runs, self.report()) else {
+            return false;
+        };
+        let ended = run
+            .row
+            .started_at
+            .saturating_add_unsigned(run.row.duration_ms);
+        let other = matches!((&runs.head, &run.row.sha), (Some(head), Some(sha)) if head != sha);
+        other || self.edited_at.is_some_and(|at| at > ended)
+    }
+}
+
+/// The media cache's name of a screenshot.
+pub fn shot_key(run: &str, path: &str, task: Option<Ulid>) -> FileKey {
+    FileKey::new(format!("{SHOT}{run}/{path}"), task)
+}
+
+/// The run and path of a [`shot_key`]; `None` for a file of the workspace.
+pub fn shot_of(file: &FileKey) -> Option<(&str, &str)> {
+    file.path.strip_prefix(SHOT)?.split_once('/')
+}
+
+/// The shot before or after `path`; `None` at the ends.
+pub fn next_shot(shots: &[&E2eShot], path: &str, forward: bool) -> Option<String> {
+    let at = shots.iter().position(|shot| shot.path == path)?;
+    let to = if forward { at + 1 } else { at.checked_sub(1)? };
+    shots.get(to).map(|shot| shot.path.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(run: &str, branch: &str) -> E2eRunRow {
+        E2eRunRow {
+            run: run.into(),
+            branch: Some(branch.into()),
+            sha: Some("aaaaaaa".into()),
+            started_at: 1_000,
+            duration_ms: 500,
+            ..E2eRunRow::default()
+        }
+    }
+
+    fn runs(rows: Vec<E2eRunRow>) -> E2eRuns {
+        E2eRuns {
+            harness: true,
+            installed: true,
+            branch: Some("main".into()),
+            head: Some("aaaaaaa".into()),
+            runs: rows,
+            ..E2eRuns::default()
+        }
+    }
+
+    fn case(id: &str, result: &str) -> E2eCase {
+        E2eCase {
+            id: id.into(),
+            title: format!("Title of {id}"),
+            result: result.into(),
+            ..E2eCase::default()
+        }
+    }
+
+    fn load(pane: &mut E2ePane, rows: Vec<E2eRunRow>) -> Option<String> {
+        let serial = pane.ask();
+        pane.runs_loaded(serial, Ok(runs(rows)))
+    }
+
+    fn shown(cases: Vec<E2eCase>) -> E2ePane {
+        let mut pane = E2ePane::default();
+        assert_eq!(
+            load(&mut pane, vec![row("r1", "main")]).as_deref(),
+            Some("r1")
+        );
+        pane.run_loaded(
+            "r1",
+            Ok(E2eRun {
+                row: row("r1", "main"),
+                cases,
+                ..E2eRun::default()
+            }),
+        );
+        pane
+    }
+
+    #[test]
+    fn the_newest_run_opens_on_its_first_failure() {
+        let pane = shown(vec![
+            case("A-001", "PASS"),
+            case("A-002", "FAIL"),
+            case("A-003", "NOT RUN"),
+        ]);
+        let ids: Vec<&str> = pane.cases().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["A-002", "A-003", "A-001"]);
+        assert_eq!(pane.case().unwrap().id, "A-002");
+        assert_eq!(
+            (pane.failed(), pane.rerun()),
+            (2, vec!["A-002".to_owned(), "A-003".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_new_run_replaces_the_newest_one() {
+        let mut pane = shown(vec![case("A-001", "PASS")]);
+        let next = load(&mut pane, vec![row("r2", "main"), row("r1", "main")]);
+        assert_eq!(next.as_deref(), Some("r2"));
+        assert!(!pane.fresh);
+    }
+
+    #[test]
+    fn a_picked_run_stays_when_a_new_one_arrives() {
+        let mut pane = E2ePane::default();
+        load(&mut pane, vec![row("r2", "main"), row("r1", "main")]);
+        pane.pick_run("r1");
+        pane.run_loaded("r1", Ok(E2eRun::default()));
+        assert_eq!(
+            load(
+                &mut pane,
+                vec![row("r3", "main"), row("r2", "main"), row("r1", "main")]
+            ),
+            None
+        );
+        assert_eq!((pane.run.as_deref(), pane.fresh), (Some("r1"), true));
+        assert_eq!(pane.show_newest().as_deref(), Some("r3"));
+        assert!(!pane.fresh);
+        // A deleted run gives way to the newest.
+        pane.pick_run("r1");
+        assert_eq!(
+            load(&mut pane, vec![row("r3", "main")]).as_deref(),
+            Some("r3")
+        );
+    }
+
+    #[test]
+    fn an_answer_of_an_older_request_is_dropped() {
+        let mut pane = shown(vec![case("A-001", "PASS")]);
+        let old = pane.ask();
+        let new = pane.ask();
+        assert_eq!(pane.runs_loaded(old, Ok(runs(vec![]))), None);
+        assert_eq!(pane.rows().len(), 1);
+        // A failure keeps what is shown and says why.
+        pane.runs_loaded(new, Err("gone".into()));
+        assert_eq!(
+            (pane.rows().len(), pane.error.as_deref()),
+            (1, Some("gone"))
+        );
+        // A report of a run that is no longer selected.
+        pane.run_loaded("r0", Ok(E2eRun::default()));
+        assert_eq!(pane.cases().len(), 1);
+    }
+
+    #[test]
+    fn other_branches_show_on_request_or_without_a_branch() {
+        let mut pane = E2ePane::default();
+        load(&mut pane, vec![row("r2", "other"), row("r1", "main")]);
+        assert_eq!(pane.rows().len(), 1);
+        assert_eq!(pane.run.as_deref(), Some("r1"));
+        pane.all_branches = true;
+        assert_eq!(pane.rows().len(), 2);
+        pane.all_branches = false;
+        pane.runs.as_mut().unwrap().branch = None;
+        assert_eq!(pane.rows().len(), 2);
+    }
+
+    #[test]
+    fn filters_and_arrows_agree_on_the_list() {
+        let mut pane = shown(vec![
+            case("A-001", "PASS"),
+            case("A-002", "FAIL"),
+            case("B-001", "PASS"),
+        ]);
+        pane.step(1);
+        assert_eq!(pane.case().unwrap().id, "A-001");
+        pane.step(5);
+        assert_eq!(pane.case().unwrap().id, "B-001");
+        pane.filter.insert("a-0");
+        assert_eq!(pane.cases().len(), 2);
+        // The selected case is filtered out: an arrow starts at the top.
+        pane.step(1);
+        assert_eq!(pane.case().unwrap().id, "A-002");
+        pane.failed_only = true;
+        assert_eq!(pane.cases().len(), 1);
+    }
+
+    #[test]
+    fn the_failed_viewport_shows_first() {
+        let mut failed = case("A-001", "FAIL");
+        failed.viewports = vec![
+            ("390x844".into(), "FAIL".into()),
+            ("1440x900".into(), "PASS".into()),
+        ];
+        failed.marks_viewport = Some("390x844".into());
+        let shot = |viewport: &str, name: &str| E2eShot {
+            viewport: viewport.into(),
+            line: Some(1),
+            path: format!("shots/A-001/{viewport}/{name}.png"),
+        };
+        failed.shots = vec![
+            shot("1440x900", "01"),
+            shot("390x844", "01"),
+            shot("390x844", "02"),
+        ];
+        let mut pane = shown(vec![failed]);
+        assert_eq!(pane.viewport(), Some("390x844"));
+        let shots = pane.shots();
+        assert_eq!(shots.len(), 2);
+        let next = next_shot(&shots, "shots/A-001/390x844/01.png", true);
+        assert_eq!(next.as_deref(), Some("shots/A-001/390x844/02.png"));
+        assert_eq!(next_shot(&shots, "shots/A-001/390x844/01.png", false), None);
+        pane.picked_viewport = Some("1440x900".into());
+        assert_eq!(pane.shots().len(), 1);
+    }
+
+    #[test]
+    fn changed_code_is_a_new_commit_or_a_later_edit() {
+        let mut pane = shown(vec![]);
+        assert!(!pane.code_changed());
+        pane.edited_at = Some(1_400);
+        assert!(!pane.code_changed(), "edited while it ran");
+        pane.edited_at = Some(1_600);
+        assert!(pane.code_changed());
+        pane.edited_at = None;
+        pane.runs.as_mut().unwrap().head = Some("bbbbbbb".into());
+        assert!(pane.code_changed());
+    }
+
+    #[test]
+    fn a_run_goes_on_until_it_ended() {
+        let mut pane = shown(vec![]);
+        assert!(pane.can_run());
+        let mut active = E2eActive {
+            session_id: ulid::Ulid::new(),
+            scope: vec!["smoke".into()],
+            started_at: 0,
+            ended: None,
+        };
+        pane.runs.as_mut().unwrap().active = Some(active.clone());
+        assert!(!pane.can_run());
+        active.ended = Some(vec!["port busy".into()]);
+        pane.runs.as_mut().unwrap().active = Some(active);
+        assert!(pane.can_run());
+        pane.runs.as_mut().unwrap().installed = false;
+        assert!(!pane.can_run());
+    }
+
+    #[test]
+    fn a_shot_key_is_no_file_of_the_workspace() {
+        let key = shot_key("r1", "shots/A/v/01.png", None);
+        assert_eq!(shot_of(&key), Some(("r1", "shots/A/v/01.png")));
+        assert_eq!(shot_of(&FileKey::new("shots/A/v/01.png", None)), None);
+    }
+}
