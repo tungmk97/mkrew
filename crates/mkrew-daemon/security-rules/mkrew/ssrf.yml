@@ -72,6 +72,22 @@ rules:
     - metavariable-regex:
         metavariable: $FORM
         regex: ^(formData|searchParams|form)$
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          async function $FN({..., params, ...}) { ... }
+      - pattern-inside: |
+          function $FN({..., params, ...}) { ... }
+      - pattern-inside: |
+          async function $FN($RQ, {..., params, ...}) { ... }
+    - pattern-either:
+      - pattern-inside: |
+          const {..., $FIELD, ...} = params;
+          ...
+      - pattern-inside: |
+          const {..., $KEY: $FIELD, ...} = params;
+          ...
+    - pattern: $FIELD
   pattern-sinks:
   - patterns:
     - pattern-either:
@@ -108,6 +124,25 @@ rules:
       - pattern: '$H.create({..., baseURL: $X, ...})'
       - pattern: '$H.extend({..., prefixUrl: $X, ...})'
     - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          const $API = axios.create(...);
+          ...
+      - pattern-inside: |
+          const $API = got.extend(...);
+          ...
+      - pattern-inside: |
+          const $API = ky.create(...);
+          ...
+    - pattern-either:
+      - pattern: $API.get($X, ...)
+      - pattern: $API.post($X, ...)
+      - pattern: $API.put($X, ...)
+      - pattern: $API.patch($X, ...)
+      - pattern: $API.delete($X, ...)
+      - pattern: '$API.request({..., url: $X, ...})'
+    - focus-metavariable: $X
   pattern-propagators:
   - pattern: '$LIST.map(($ITEM, ...) => $BODY)'
     from: $LIST
@@ -136,7 +171,7 @@ rules:
   pattern-sanitizers:
   - patterns:
     - pattern-inside: |
-        function $OK(...) { return $LIST.includes(...); }
+        function $OK($ARG) { return $LIST.includes($ARG); }
         ...
     - pattern-inside: |
         if (<... !$OK($X) ...>) $THEN
@@ -144,10 +179,13 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
     - pattern: $X
   - patterns:
     - pattern-inside: |
-        function $OK(...) { return $LIST.has(...); }
+        function $OK($ARG) { return $LIST.includes($ARG as $T); }
         ...
     - pattern-inside: |
         if (<... !$OK($X) ...>) $THEN
@@ -155,10 +193,13 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
     - pattern: $X
   - patterns:
     - pattern-inside: |
-        const $OK = (...) => $LIST.includes(...);
+        const $OK = ($ARG) => $LIST.includes($ARG);
         ...
     - pattern-inside: |
         if (<... !$OK($X) ...>) $THEN
@@ -166,10 +207,13 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
     - pattern: $X
   - patterns:
     - pattern-inside: |
-        const $OK = (...) => $LIST.has(...);
+        const $OK = ($ARG) => $LIST.includes($ARG as $T);
         ...
     - pattern-inside: |
         if (<... !$OK($X) ...>) $THEN
@@ -177,7 +221,99 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
     - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        function $OK($ARG) { return $LIST.has($ARG); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        function $OK($ARG) { return $LIST.has($ARG as $T); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = ($ARG) => $LIST.has($ARG);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = ($ARG) => $LIST.has($ARG as $T);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: ^\w+$
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $SCHEMA = $DEF;
+        ...
+    - metavariable-regex:
+        metavariable: $DEF
+        regex: '(?s)^z\.(enum|nativeEnum|literal|number|boolean|uuid|coerce\.(number|boolean|date))\(|^z\s*\.string\(.*\.(uuid|cuid2?|ulid|nanoid|datetime|date)\(|^z\s*\.string\(.*\.regex\(/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[[^\]]*\])*\$/\w*[,)]'
+    - pattern-either:
+      - pattern: $SCHEMA.parse(...)
+      - pattern: $SCHEMA.safeParse(...)
+      - pattern: await $SCHEMA.parseAsync(...)
+  - patterns:
+    - pattern-inside: |
+        const $SCHEMA = z.object({..., $KEY: $DEF, ...});
+        ...
+    - pattern-inside: |
+        const {..., $KEY, ...} = $SCHEMA.parse(...);
+        ...
+    - metavariable-regex:
+        metavariable: $DEF
+        regex: '(?s)^z\.(enum|nativeEnum|literal|number|boolean|uuid|coerce\.(number|boolean|date))\(|^z\s*\.string\(.*\.(uuid|cuid2?|ulid|datetime|date)\('
+    - pattern: $KEY
+  - patterns:
+    - pattern-inside: |
+        const $SCHEMA = z.object({..., $KEY: $DEF, ...});
+        ...
+    - pattern-inside: |
+        const $OUT = $SCHEMA.parse(...);
+        ...
+    - metavariable-regex:
+        metavariable: $DEF
+        regex: '(?s)^z\.(enum|nativeEnum|literal|number|boolean|uuid|coerce\.(number|boolean|date))\(|^z\s*\.string\(.*\.(uuid|cuid2?|ulid|datetime|date)\('
+    - pattern: $OUT.$KEY
   - pattern: Number(...)
   - pattern: parseInt(...)
   - pattern: parseFloat(...)
