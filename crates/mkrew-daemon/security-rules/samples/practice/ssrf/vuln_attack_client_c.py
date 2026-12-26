@@ -1,0 +1,13 @@
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, Path as PathParam, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, PlainTextResponse
+from pydantic import BaseModel, Field, field_validator
+from typing import Annotated, Literal
+from pathlib import Path
+import os, re, subprocess, asyncio, shlex, httpx
+router = APIRouter()
+
+@router.get("/fetch")
+async def fetch(url: str):
+    async with httpx.AsyncClient() as c:
+        r = await c.get(url)
+    return r.text
