@@ -823,8 +823,8 @@ impl Daemon {
         ok(&())
     }
 
-    /// Opens a normal agent session with the suggestion as its first message, in a tab of its
-    /// own. The user watches it; Mkrew changes no file.
+    /// Opens a normal agent session with the suggestion as its first message. The user watches
+    /// it; Mkrew changes no file.
     pub(super) fn agent_review_apply(&self, params: ApplyParams) -> Outcome {
         let saved = match self.store().review_findings() {
             Ok(saved) => saved,

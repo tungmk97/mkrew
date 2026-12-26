@@ -65,7 +65,7 @@ pub struct Can {
 /// The Assess page of one finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assess {
-    key: Key,
+    pub key: Key,
     /// Excerpts the user took out.
     pub skip: Vec<String>,
     /// The newest answer; the one before stays on screen while the next is out.
@@ -156,6 +156,10 @@ pub struct Review {
     pub workspace: Option<Ulid>,
     serial: u64,
     reading: bool,
+    /// An event told the progress after the read that is out was asked for.
+    moved: bool,
+    /// The open page came from the list of a narrow pane.
+    from_list: bool,
     /// Something changed during the read that is out.
     again: bool,
 }
@@ -166,6 +170,7 @@ impl Review {
     /// Whether to send `agent_review.get` now; while one is out, another follows it.
     pub fn start_read(&mut self) -> bool {
         self.again = self.reading;
+        self.moved &= self.reading;
         !std::mem::replace(&mut self.reading, true)
     }
 
@@ -174,7 +179,10 @@ impl Review {
         self.reading = false;
         match result {
             Ok(overview) => {
-                self.running = overview.running;
+                // An overview can be older than the last event.
+                if !self.moved {
+                    self.running = overview.running;
+                }
                 self.read_error = None;
                 self.overview = Some(overview);
                 self.keep_selection();
@@ -189,6 +197,7 @@ impl Review {
         // The same progress twice: not the scan moved, but an item changed.
         let item = event.running == self.running;
         self.running = event.running;
+        self.moved = true;
         if event.running.is_none() {
             self.scan_error.clone_from(&event.error);
         } else if !item {
@@ -368,6 +377,10 @@ impl Review {
 
     /// Opens the settings of `folder`.
     pub fn edit_project(&mut self, folder: &str) {
+        // Clicked again: what is typed stays.
+        if (self.draft.as_ref()).is_some_and(|draft| draft.folder == folder) {
+            return;
+        }
         self.draft = self.project(folder).map(|project| {
             let mut verify = TextBox::default();
             let text = project.verify.join("\n");
@@ -413,6 +426,25 @@ impl Review {
             .count()
     }
 
+    /// What the numbers leave out.
+    pub fn notes(&self) -> Vec<String> {
+        let missing = (self.overview.iter()).flat_map(|overview| &overview.not_measured);
+        let mut notes: Vec<String> = missing
+            .map(|missing| {
+                let title = group_title(missing.group);
+                format!("{title}: not measured. {}.", missing.reason)
+            })
+            .collect();
+        let unjudged = self.unjudged();
+        if unjudged > 0 {
+            let projects = many(unjudged, "project");
+            notes.push(format!(
+                "Commits are not checked in {projects} without a verify command."
+            ));
+        }
+        notes
+    }
+
     // ---- actions ----
 
     pub fn can(&self) -> Can {
@@ -450,10 +482,26 @@ impl Review {
         }
     }
 
-    pub fn open_projects(&mut self) {
+    /// Shows `page` in place of the finding, or of the list in a narrow pane.
+    fn open_page(&mut self, page: Page) {
+        let from_list = match self.page {
+            Page::Finding => !self.detail,
+            _ => self.from_list,
+        };
         self.close_page();
-        self.page = Page::Projects;
+        self.page = page;
+        self.from_list = from_list;
         self.detail = true;
+    }
+
+    /// From a page to where it was opened, from the finding to the list.
+    pub fn back(&mut self) {
+        self.detail = self.page != Page::Finding && !self.from_list;
+        self.close_page();
+    }
+
+    pub fn open_projects(&mut self) {
+        self.open_page(Page::Projects);
         if let Some(folder) = self.filter.clone() {
             self.edit_project(&folder);
         }
@@ -465,9 +513,7 @@ impl Review {
             return None;
         }
         let key = self.selected.clone()?;
-        self.close_page();
-        self.page = Page::Assess;
-        self.detail = true;
+        self.open_page(Page::Assess);
         self.assess = Some(Assess {
             key,
             skip: Vec::new(),
@@ -533,7 +579,8 @@ impl Review {
             Some(target) => format!("File: {target}\n\n{}", answer.change),
             None => answer.change.clone(),
         };
-        Some((text, item.group.is_habit() && item.state != State::Applied))
+        let open = !matches!(item.state, State::Applied | State::Dismissed);
+        Some((text, item.group.is_habit() && open))
     }
 
     // ---- the finding ----
@@ -621,7 +668,8 @@ pub fn counted(finding: &Finding) -> String {
             many(count, "session")
         ),
         Group::HeavyFiles => format!(
-            "{} of 16 KB or more that agents read in at least half of the sessions.",
+            "{} of 16 KB or more that agents read in at least half of the sessions. Files an agent \
+             loads by itself, such as AGENTS.md, are not counted.",
             many(count, "document")
         ),
         Group::CommitWithoutVerify => {

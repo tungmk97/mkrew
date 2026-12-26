@@ -8,6 +8,7 @@ use mkrew_protocol::agent_review::{
 use mkrew_protocol::{AgentProfileInfo, SessionSpawnResult};
 use mkrew_ui::dialog_focus::{self, Nav};
 use mkrew_ui::review_view::{Page, Review, Turn};
+use mkrew_ui::thread_view::{self, Seek};
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use crate::*;
@@ -24,8 +25,16 @@ pub(crate) struct ReviewUi {
     fresh: bool,
     /// Counts the connections: an answer of an older one says nothing.
     epoch: u64,
-    /// The moment a Chat pane scrolls to once it has read its transcript.
-    pub(crate) wanted: Rc<Cell<Option<(Ulid, i64)>>>,
+    pub(crate) wanted: Rc<Cell<Option<Wanted>>>,
+}
+
+/// The turn a Chat pane scrolls to once it is there and has read its transcript.
+#[derive(Clone, Copy)]
+pub(crate) struct Wanted {
+    session: Ulid,
+    /// When the turn ran (epoch ms).
+    at: i64,
+    since: Instant,
 }
 
 impl ReviewUi {
@@ -82,6 +91,7 @@ impl Shell {
 
     /// Reads the findings once a Review leaf is there. Called by `sync_panes`.
     pub(crate) fn sync_review(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync_wanted_turn(window, cx);
         let open = (self.tabs.values()).any(|tabs| tabs.tab_with(&PaneKey::Review).is_some());
         if !open {
             self.review.fresh = false;
@@ -93,6 +103,13 @@ impl Shell {
 
     pub(crate) fn review_focused(&self, window: &Window) -> bool {
         self.focused_key(window) == Some(PaneKey::Review)
+    }
+
+    /// The verify commands have the keyboard: shortcuts are typed there.
+    pub(crate) fn review_typing(&self, window: &Window) -> bool {
+        self.review.verify_focus.is_focused(window)
+            && self.review.state.draft.is_some()
+            && self.review_focused(window)
     }
 
     pub(crate) fn review_event(
@@ -281,11 +298,13 @@ impl Shell {
         let Some(params) = params else {
             return;
         };
+        let key = (params.group, params.scope.clone());
         self.review_request(
             Request::AgentReviewAssess(params),
-            |shell, answer: Result<IgnoredAny, String>, window, cx| match answer {
+            move |shell, answer: Result<IgnoredAny, String>, window, cx| match answer {
                 Ok(_) => {
-                    if shell.review.state.page == Page::Assess {
+                    let assess = shell.review.state.assess.as_ref();
+                    if assess.is_some_and(|assess| assess.key == key) {
                         shell.review_back(window, cx);
                     }
                 }
@@ -452,27 +471,67 @@ impl Shell {
             cx.write_to_clipboard(ClipboardItem::new_string(reference));
             return self.toast_info("Copied: this session is not in Mkrew", cx);
         };
-        let chat = self.chat_available(&info);
+        let place = mkrew_ui::review_view::turn_label(turn.n);
+        if !self.chat_available(&info) {
+            self.toast_info(format!("{place}: no Chat view to scroll to it"), cx);
+        } else if let Some(at) = turn.at {
+            // The pane can come later: another workspace loads its tabs first.
+            self.review.wanted.set(Some(Wanted {
+                session: info.id,
+                at,
+                since: Instant::now(),
+            }));
+        } else {
+            self.toast_info(format!("{place}: its time is not known"), cx);
+        }
         self.open_session(info.id, window, cx);
-        if !chat || self.tab_of_session(info.id).is_none() {
-            let place = mkrew_ui::review_view::turn_label(turn.n);
-            return self.toast_info(format!("{place}: no Chat view to scroll to it"), cx);
-        }
-        self.review.wanted.set(turn.at.map(|at| (info.id, at)));
-        if !self.chat_on(&info) {
-            self.set_chat(info.id, true, window, cx);
-        }
+        self.sync_wanted_turn(window, cx);
         cx.notify();
+    }
+
+    /// The session of the wanted turn, and what its Chat pane does about it now.
+    pub(crate) fn wanted_turn(&self) -> Option<(Ulid, Seek)> {
+        let wanted = self.review.wanted.get()?;
+        let read = self.reads.get(&wanted.session);
+        let page = read.and_then(|read| read.page.as_deref());
+        let whole = read.is_some_and(|read| read.reach.whole());
+        let seek = thread_view::seek(page, whole, wanted.at, wanted.since.elapsed());
+        Some((wanted.session, seek))
+    }
+
+    /// Shows the pane of the wanted turn as Chat, once the tab in `window` has it.
+    fn sync_wanted_turn(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(session) = self.review.wanted.get().map(|wanted| wanted.session) else {
+            return;
+        };
+        let here = self.tab_scope(window);
+        if here.is_none() || here != self.tab_of_session(session) {
+            return;
+        }
+        let terminal = (self.sidebar.sessions().iter())
+            .find(|listed| listed.id == session)
+            .is_some_and(|info| self.chat_available(info) && !self.chat_on(info));
+        if terminal {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell.set_chat(session, true, window, cx);
+            });
+        }
+    }
+
+    /// Says so when the wanted turn cannot be shown (status tick).
+    pub(crate) fn give_up_wanted_turn(&mut self, cx: &mut Context<'_, Self>) {
+        let text = match self.wanted_turn() {
+            Some((_, Seek::Older)) => "That turn is older than the Chat view shows",
+            Some((_, Seek::GiveUp)) => "Cannot read the transcript of that session",
+            _ => return,
+        };
+        self.review.wanted.set(None);
+        self.toast_info(text, cx);
     }
 
     /// Back from a page to the finding, from the finding to the list of a narrow pane.
     pub(crate) fn review_back(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let state = &mut self.review.state;
-        if state.page == Page::Finding {
-            state.detail = false;
-        } else {
-            state.close_page();
-        }
+        self.review.state.back();
         self.review.page_scroll = ScrollHandle::new();
         if self.review_focused(window) {
             window.focus(&self.review.focus, cx);

@@ -263,6 +263,11 @@ impl Shell {
             }
             window.focus(&self.git_focus, cx);
         }
+        // Same for Agent Review's verify commands.
+        if self.review_typing(window) {
+            cx.propagate();
+            return;
+        }
         // Same for a file pane's find / replace fields while they have the keyboard (Esc gives
         // it back), except the editor commands (Ctrl+S, Ctrl+F, Ctrl+H act from there).
         let field = (self.focused_doc(window)).filter(|(project_id, path)| {

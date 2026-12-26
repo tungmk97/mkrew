@@ -4,7 +4,7 @@
 
 use mkrew_core::thread::{CHAT_TURNS, THREAD_TURNS};
 use mkrew_ui::chat;
-use mkrew_ui::thread_view::{self, PageItem, ThreadFile};
+use mkrew_ui::thread_view::{self, PageItem, Reach, ThreadFile};
 
 use crate::*;
 
@@ -19,9 +19,7 @@ pub(crate) struct ThreadRead {
     pub(crate) page: Option<Rc<thread_view::Page>>,
     /// Only a Chat pane off screen wants it: the poll waits (no read) and the page stays, so
     /// the pane comes back on screen with its page and scroll, then reads on from where it was.
-    parked: bool,
-    /// The page reaches the end of the file: a turn missing from it is older than it.
-    pub(crate) whole: bool,
+    pub(crate) reach: Reach,
     /// omp's newest recap of the session, as the last `session.transcript` reply said (ADR
     /// 0105); `None` for the other agents.
     pub(crate) recap: Option<mkrew_protocol::Recap>,
@@ -45,6 +43,7 @@ impl Shell {
     /// of each Space window's panel (mode 2 has several Thread sections), and the Chat panes.
     /// No work unless something shows a session with a native id.
     pub(crate) fn sync_thread(&mut self, cx: &mut Context<'_, Self>) {
+        self.give_up_wanted_turn(cx);
         let mut panels: Vec<(Ulid, String)> = Vec::new();
         for (key, _) in self.spaces_shown() {
             let host = HostId::Space(key);
@@ -64,7 +63,7 @@ impl Shell {
         let kept_chats = &self.chats;
         self.reads.retain(|id, read| {
             let parked = chat::read_parked(&read.key, &keys, kept_chats.contains_key(id));
-            read.parked = parked == Some(true);
+            read.reach.park(parked == Some(true));
             parked.is_some()
         });
         let mut changed = self.reads.len() != before;
@@ -78,8 +77,7 @@ impl Shell {
                         key,
                         _poll: poll,
                         page: None,
-                        parked: false,
-                        whole: false,
+                        reach: Reach::default(),
                         recap: None,
                     },
                 );
@@ -143,7 +141,10 @@ impl Shell {
             loop {
                 let offset = file.as_ref().map_or(0, ThreadFile::offset);
                 let state = this.update(cx, |shell, _| {
-                    let parked = shell.reads.get(&key.0).is_some_and(|read| read.parked);
+                    let parked = shell
+                        .reads
+                        .get(&key.0)
+                        .is_some_and(|read| read.reach.parked());
                     (shell.connection.clone(), parked)
                 });
                 let Ok((connection, parked)) = state else {
@@ -211,9 +212,8 @@ impl Shell {
                     }
                     if let Some(read) = shell.reads.get_mut(&key.0).filter(|r| r.key == key)
                         && file.is_some()
-                        && read.whole == more
+                        && read.reach.read(more)
                     {
-                        read.whole = !more;
                         cx.notify();
                     }
                     let arrived = match (page, shell.reads.get_mut(&key.0).filter(|r| r.key == key))
@@ -236,7 +236,13 @@ impl Shell {
                         cx.notify();
                     }
                     // The read above comes first: one last read after the exit.
-                    shell.reads.get(&key.0).is_some_and(|r| r.key == key) && !shell.is_exited(key.0)
+                    let exited = shell.is_exited(key.0);
+                    let read = shell.reads.get_mut(&key.0).filter(|r| r.key == key);
+                    if exited && let Some(read) = read {
+                        read.reach.end();
+                        return false;
+                    }
+                    shell.reads.get(&key.0).is_some_and(|r| r.key == key)
                 });
                 if !keep_going.unwrap_or(false) {
                     return;

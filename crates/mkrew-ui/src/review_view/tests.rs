@@ -1,4 +1,4 @@
-use mkrew_protocol::agent_review::{Answer, Evidence, Hit, SessionInfo};
+use mkrew_protocol::agent_review::{Answer, Evidence, Hit, NotMeasured, SessionInfo};
 
 use super::*;
 
@@ -283,7 +283,7 @@ fn actions_follow_the_state() {
 }
 
 #[test]
-fn copying_again_keeps_the_date() {
+fn copying_sets_the_date_only_while_the_finding_is_open() {
     let mut item = item_of(Group::RepeatedReview, project("a"));
     item.answer = Some(Answer {
         target: None,
@@ -294,11 +294,13 @@ fn copying_again_keeps_the_date() {
         review(vec![item.clone()]).copied(),
         Some(("- [ ] one".into(), true))
     );
-    item.state = State::Applied;
-    assert_eq!(
-        review(vec![item]).copied(),
-        Some(("- [ ] one".into(), false))
-    );
+    for state in [State::Applied, State::Dismissed] {
+        item.state = state;
+        assert_eq!(
+            review(vec![item.clone()]).copied(),
+            Some(("- [ ] one".into(), false))
+        );
+    }
     // A change of a file is not made by copying it.
     let mut item = item_of(HIDDEN, project("a"));
     item.answer = Some(answer("+x"));
@@ -462,6 +464,68 @@ fn the_projects_page_stays_while_the_findings_change() {
     review.open_assess();
     review.loaded(Ok(overview(vec![item_of(HIDDEN, project("a"))])));
     assert_eq!((review.page, &review.assess), (Page::Finding, &None));
+}
+
+#[test]
+fn an_older_overview_does_not_turn_the_progress_back() {
+    let progress = |done| Some(Progress { done, total: 9 });
+    let event = |done| ChangedEvent {
+        running: progress(done),
+        error: None,
+    };
+    let mut review = Review::default();
+    review.start_read();
+    review.changed(&event(2));
+    let mut old = overview(Vec::new());
+    old.running = progress(1);
+    review.loaded(Ok(old.clone()));
+    assert_eq!(review.running, progress(2));
+    assert!(review.changed(&event(2)), "an item changed: read again");
+    // Without an event since the question, the answer is the newest.
+    review.start_read();
+    old.running = progress(5);
+    review.loaded(Ok(old));
+    assert_eq!(review.running, progress(5));
+}
+
+#[test]
+fn back_returns_to_where_the_page_was_opened() {
+    let mut review = review(vec![item_of(HIDDEN, project("a"))]);
+    review.open_projects();
+    assert!(review.detail);
+    review.back();
+    assert_eq!((review.page, review.detail), (Page::Finding, false));
+    review.detail = true;
+    review.open_assess();
+    review.back();
+    assert_eq!((review.page, review.detail), (Page::Finding, true));
+    review.back();
+    assert!(!review.detail);
+}
+
+#[test]
+fn a_click_on_the_edited_project_keeps_what_is_typed() {
+    let mut review = review(Vec::new());
+    review.open_projects();
+    review.edit_project("C:/a");
+    review.draft.as_mut().unwrap().excerpts = true;
+    review.edit_project("C:/a");
+    assert!(review.draft.as_ref().unwrap().excerpts);
+}
+
+#[test]
+fn a_group_that_was_not_measured_says_so() {
+    let mut overview = overview(Vec::new());
+    overview.not_measured = vec![NotMeasured {
+        group: Group::HeavyFiles,
+        reason: "Codex reads files through shell commands".into(),
+    }];
+    let mut review = Review::default();
+    review.loaded(Ok(overview));
+    assert_eq!(
+        review.notes(),
+        ["Heavy files: not measured. Codex reads files through shell commands."]
+    );
 }
 
 #[test]

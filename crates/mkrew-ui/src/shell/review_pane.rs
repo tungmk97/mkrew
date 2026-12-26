@@ -88,7 +88,12 @@ impl Shell {
         };
         button.on_press(
             true,
-            cx.listener(move |shell, _, window, cx| {
+            cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                // The second click of a double click: Scan is Cancel by then, and a second
+                // session of the same change helps nobody.
+                if event.click_count() > 1 {
+                    return;
+                }
                 // The button can go away with its action, and the keyboard with it.
                 window.focus(&shell.review.focus, cx);
                 act(shell, window, cx);
@@ -139,6 +144,7 @@ impl Shell {
                 })
                 .when(side, |el| el.child(self.review_side(theme, window, cx)))
         };
+        let back = state.page != Page::Finding || (!wide && side);
         div()
             .size_full()
             .flex()
@@ -148,7 +154,7 @@ impl Shell {
             .bg(rgb(theme.surface))
             .track_focus(&self.review.focus)
             .on_key_down(cx.listener(Self::review_key_down))
-            .child(self.review_header(width, !wide && side, theme, cx))
+            .child(self.review_header(width, back, theme, cx))
             .children(self.review_notes(listed, theme))
             .child(body)
             .into_any_element()
@@ -392,7 +398,9 @@ impl Shell {
                 Some(format!("Searched: {}", folders.join(", "))),
             ),
             Shows::Nothing(sentence) => {
-                page("Nothing stands out", sentence, self.review_unjudged_text()).when(
+                let notes = self.review.state.notes().join(" ");
+                let notes = Some(notes).filter(|notes| !notes.is_empty());
+                page("Nothing stands out", sentence, notes).when(
                     self.review.state.unjudged() > 0,
                     |el| {
                         el.child(Self::review_button(
@@ -407,14 +415,6 @@ impl Shell {
                 )
             }
         }
-    }
-
-    fn review_unjudged_text(&self) -> Option<String> {
-        let count = self.review.state.unjudged();
-        (count > 0).then(|| {
-            let projects = view::many(count, "project");
-            format!("Commits are not checked in {projects} without a verify command.")
-        })
     }
 
     // ---- list ----
@@ -440,16 +440,7 @@ impl Shell {
                 })
             })
             .collect();
-        let missing = state
-            .overview
-            .iter()
-            .flat_map(|overview| &overview.not_measured)
-            .map(|missing| {
-                let title = view::group_title(missing.group);
-                format!("{title}: {}", missing.reason)
-            });
-        let notes: Vec<_> = missing
-            .chain(self.review_unjudged_text())
+        let notes: Vec<_> = (state.notes().into_iter())
             .map(|note| meta(note, theme).px(px(space::M)))
             .collect();
         div()
@@ -626,7 +617,7 @@ impl Shell {
                 theme,
             ))
             .child(counted)
-            .children(self.review_suggestion(item, theme, window))
+            .children(self.review_suggestion(item, theme))
             .children(
                 (item.comparison.as_ref())
                     .map(|comparison| self.review_comparison(item, comparison, theme)),
@@ -662,15 +653,11 @@ impl Shell {
             .children(files)
     }
 
-    fn review_suggestion(&self, item: &Item, theme: &Theme, window: &Window) -> Option<gpui::Div> {
+    fn review_suggestion(&self, item: &Item, theme: &Theme) -> Option<gpui::Div> {
         let part = || section("Suggestion", theme);
         if item.assessing {
-            let agent = self.review_agent(window);
-            let name = (self.agent_profiles.iter())
-                .find(|p| Some(&p.id) == agent.as_ref())
-                .map_or("The agent", |p| p.name.as_str());
             return Some(part().child(meta(
-                format!("{name} is reading the finding. This takes up to 5 minutes."),
+                "The agent is reading the finding. This takes up to 5 minutes.",
                 theme,
             )));
         }
@@ -806,10 +793,10 @@ impl Shell {
             },
             habit && item.state == State::Suggested,
             Self::review_copy,
-            if habit {
-                "Copy it and compare the sessions before and after now"
-            } else {
-                "Copy the file name and the change"
+            match (habit, can.applied) {
+                (true, true) => "Copy it and compare the sessions before and after now",
+                (true, false) => "Copy the checklist",
+                (false, _) => "Copy the file name and the change",
             },
         );
         add(
@@ -1288,8 +1275,9 @@ impl Shell {
                 section("Stored data", theme)
                     .items_start()
                     .child(meta(
-                        "Mkrew stores counts, times and file names, and the agents' suggestions. \
-                         It stores no text of a session.",
+                        "Mkrew stores counts, times and file names of sessions, never their text. A \
+                         suggestion is stored as the agent wrote it, so it can repeat words of an \
+                         excerpt; \"Delete suggestion\" removes it.",
                         theme,
                     ))
                     .child(

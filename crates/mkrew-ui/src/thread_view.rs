@@ -3,6 +3,8 @@
 //! `session.transcript`, as the [`Page`] the panel renders. Feeding runs off the UI thread; the
 //! caller polls about once a second.
 
+use std::time::Duration;
+
 use mkrew_core::UsageFormat;
 use mkrew_core::thread::{Item, PlanStep, Question, SessionMeta, Subagent, ThreadReader, ToolCall};
 
@@ -58,6 +60,66 @@ impl Page {
         let index = (self.turns.iter())
             .rposition(|turn| turn.started_at.is_some_and(|started| started <= at))?;
         Some(self.first_turn + index as u64)
+    }
+}
+
+/// Whether a page reaches the end of its transcript, so that a turn missing from it is older.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reach {
+    parked: bool,
+    whole: bool,
+    ended: bool,
+}
+
+impl Reach {
+    /// The pane is out of sight: nothing is read, and the file can grow.
+    pub fn park(&mut self, parked: bool) {
+        self.parked = parked;
+        self.whole &= !parked || self.ended;
+    }
+
+    pub fn parked(&self) -> bool {
+        self.parked
+    }
+
+    /// A read came back; `more`: it stopped before the end. Returns whether the reach changed.
+    pub fn read(&mut self, more: bool) -> bool {
+        let whole = !more && !self.parked;
+        std::mem::replace(&mut self.whole, whole) != whole
+    }
+
+    /// The last read of an exited session.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    pub fn whole(&self) -> bool {
+        self.whole
+    }
+}
+
+/// How long a Chat pane looks for a turn it was asked to show.
+pub const SEEK_FOR: Duration = Duration::from_secs(10);
+
+/// What a Chat pane does about the turn it was asked to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seek {
+    /// Its pane or its transcript is not there yet.
+    Wait,
+    /// Scroll to the turn with this key.
+    Show(u64),
+    /// The page starts after it.
+    Older,
+    /// The transcript did not come.
+    GiveUp,
+}
+
+/// Looks for the turn that ran at `at`; `whole`: `page` reaches the end of the transcript.
+pub fn seek(page: Option<&Page>, whole: bool, at: i64, waited: Duration) -> Seek {
+    match page.filter(|_| whole) {
+        Some(page) => page.turn_at(at).map_or(Seek::Older, Seek::Show),
+        None if waited >= SEEK_FOR => Seek::GiveUp,
+        None => Seek::Wait,
     }
 }
 
@@ -184,6 +246,49 @@ mod tests {
 
     fn prompts(file: &ThreadFile) -> Vec<String> {
         file.page().turns.into_iter().map(|t| t.prompt).collect()
+    }
+
+    #[test]
+    fn a_parked_read_does_not_reach_the_end_until_it_read_again() {
+        let mut reach = Reach::default();
+        assert!(!reach.whole());
+        assert!(reach.read(false), "it changed");
+        assert!(reach.whole() && !reach.read(false));
+        reach.park(true);
+        assert!(!reach.whole(), "the file can grow meanwhile");
+        // A read that was out when the pane went away.
+        reach.read(false);
+        assert!(!reach.whole());
+        reach.park(false);
+        assert!(!reach.whole());
+        reach.read(true);
+        assert!(!reach.whole(), "more to read");
+        reach.read(false);
+        assert!(reach.whole());
+        // The session exited: the file does not grow and nothing reads it again.
+        reach.end();
+        reach.park(true);
+        reach.park(false);
+        assert!(reach.whole());
+    }
+
+    #[test]
+    fn a_wanted_turn_is_shown_or_given_up() {
+        let page = Page {
+            turns: vec![PageTurn {
+                started_at: Some(10),
+                ..PageTurn::default()
+            }],
+            first_turn: 7,
+            ..Page::default()
+        };
+        let soon = Duration::from_secs(1);
+        assert_eq!(seek(None, false, 10, soon), Seek::Wait);
+        assert_eq!(seek(Some(&page), false, 10, soon), Seek::Wait);
+        assert_eq!(seek(Some(&page), true, 10, soon), Seek::Show(7));
+        assert_eq!(seek(Some(&page), true, 9, soon), Seek::Older);
+        assert_eq!(seek(None, false, 10, SEEK_FOR), Seek::GiveUp);
+        assert_eq!(seek(Some(&page), true, 10, SEEK_FOR), Seek::Show(7));
     }
 
     #[test]

@@ -4,8 +4,9 @@
 
 use mkrew_core::thread::ToolCall;
 use mkrew_ui::chat;
-use mkrew_ui::thread_view::{Page, PageItem};
+use mkrew_ui::thread_view::{Page, PageItem, Seek};
 
+use super::review::Wanted;
 use crate::*;
 
 /// A keyboard stop of the chat page (Tab reaches it, Enter / Space press it).
@@ -412,20 +413,10 @@ impl Shell {
             )
         });
         // A turn asked for by Agent Review: shown once the transcript is read to its end.
-        let wanted = &self.review.wanted;
-        let target = (wanted.get())
-            .filter(|(id, _)| *id == session && self.reads.get(&session).is_some_and(|r| r.whole))
-            .map(|(_, at)| page.and_then(|page| page.turn_at(at)));
-        if target == Some(None) {
-            wanted.set(None);
-            let shell = cx.entity();
-            cx.defer(move |cx| {
-                shell.update(cx, |shell, cx| {
-                    shell.toast_info("That turn is older than the Chat view shows", cx);
-                });
-            });
-        }
-        let target = target.flatten();
+        let target = match self.wanted_turn() {
+            Some((id, Seek::Show(key))) if id == session => Some(key),
+            _ => None,
+        };
         let turns: Vec<_> = view
             .turns
             .iter()
@@ -438,7 +429,7 @@ impl Shell {
                     div()
                         .relative()
                         .when(target == Some(key), |el| {
-                            el.child(scroll_here(&ui.scroll, wanted))
+                            el.child(scroll_here(&ui.scroll, &self.review.wanted))
                         })
                         .child(self.chat_turn(session, page, index, turn, theme, cx)),
                 )
@@ -453,7 +444,7 @@ impl Shell {
         // key hint appearing): `at_bottom` reads the last frame, the jump uses this frame's size.
         // Scrolled up from the end, a quiet chevron button jumps back down.
         let at_end = super::thread_panel::at_bottom(&ui.scroll);
-        if at_end {
+        if at_end && target.is_none() {
             ui.scroll.scroll_to_bottom();
         }
         div()
@@ -1166,7 +1157,7 @@ fn chat_question(
 }
 
 /// Scrolls the list so that the turn this is in starts at the top, once.
-fn scroll_here(scroll: &ScrollHandle, wanted: &Rc<Cell<Option<(Ulid, i64)>>>) -> impl IntoElement {
+fn scroll_here(scroll: &ScrollHandle, wanted: &Rc<Cell<Option<Wanted>>>) -> impl IntoElement {
     let (scroll, wanted) = (scroll.clone(), wanted.clone());
     gpui::canvas(
         move |bounds, window, _| {

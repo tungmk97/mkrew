@@ -3582,8 +3582,8 @@ One Agent Review pane per workspace (leaf `{"review": true}`) shows it; all of t
    The header has the period of the next scan, the project filter, what the results cover, and Scan or Cancel.
    The list groups the findings, each with its number and state; under it stand the groups that were not measured and the number of projects without a verify command.
    The right side shows the finding: what was counted, the suggestion, before and after, the actions, then the sessions and turns (at most 20 sessions with 12 turns each, and how many more).
-   Under 760 px the pane shows the list or the right side, with a back button.
-   A turn of a session Mkrew knows opens that session, in the Chat view at that turn when it has one; else its name goes to the clipboard.
+   Under 760 px the pane shows the list or the right side; every page and the narrow right side have a back button.
+   A turn of a session Mkrew knows opens that session, in the Chat view at that turn when it has one, and says why when it cannot; the name of any other session goes to the clipboard.
    The Assess page shows the agents, each excerpt with a check box, and the whole prompt; only "Send to agent" sends it.
    The Projects page filters the list and has per project "Allow excerpts" and the verify commands, and "Clear all data" with a question.
    Saving other verify commands scans again, because the old facts are gone.
