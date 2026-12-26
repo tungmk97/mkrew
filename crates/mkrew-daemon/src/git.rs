@@ -118,7 +118,7 @@ pub trait GitBackend: Send + Sync {
     fn fetch_refs(&self, dir: &Path, remote: &str, refspecs: &[String]) -> io::Result<()>;
 
     /// Commit `old` is `new` or one of its ancestors. A missing `old` (e.g. gone after a force
-    /// push) is `false`, not an error.
+    /// push) is `false`; any other git failure (e.g. an unknown `new`) is an error.
     #[cfg_attr(not(test), expect(dead_code, reason = "for the pull request engine"))]
     fn is_ancestor(&self, dir: &Path, old: &str, new: &str) -> io::Result<bool>;
 
@@ -630,6 +630,8 @@ impl GitBackend for GitCli {
         }
         command
             .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
+            // A gc would pack refs and expire reflogs in the user's repository.
+            .arg("--no-auto-gc")
             // The empty refmap stops `remote.<name>.fetch` from also moving remote-tracking
             // refs for what is fetched.
             .args(["--no-recurse-submodules", "--refmap=", "--"])
@@ -641,9 +643,14 @@ impl GitBackend for GitCli {
     fn is_ancestor(&self, dir: &Path, old: &str, new: &str) -> io::Result<bool> {
         let output = view_git(dir)
             .args(["merge-base", "--is-ancestor", old, new])
+            .stderr(Stdio::piped())
             .output()?;
-        // 1 = no; anything else also means the old commit is gone.
-        Ok(output.status.success())
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ if self.commit_of(dir, old)?.is_none() => Ok(false),
+            _ => failed_unless_success(output).map(|_| false),
+        }
     }
 
     fn push(&self, dir: &Path, branch: &str, upstream: &Upstream) -> io::Result<()> {
@@ -1197,7 +1204,14 @@ mod tests {
     fn fetching_a_pr_changes_nothing_the_user_sees() {
         let origin = tempfile::tempdir().unwrap();
         let up = origin.path();
-        run(up, &["init", "-q", "-b", "main"]);
+        // The user's global hooks and template must not run or land in these repositories.
+        let empty = tempfile::tempdir().unwrap();
+        let hooks = format!("core.hooksPath={}", empty.path().display());
+        run(up, &["init", "-q", "--template=", "-b", "main"]);
+        run(
+            up,
+            &["config", "core.hooksPath", &empty.path().to_string_lossy()],
+        );
         run(up, &["config", "core.autocrlf", "false"]);
         std::fs::write(up.join("a.txt"), "a\n").unwrap();
         run(up, &["add", "."]);
@@ -1218,6 +1232,9 @@ mod tests {
             &[
                 "clone",
                 "-q",
+                "--template=",
+                "-c",
+                &hooks,
                 "-o",
                 "origin",
                 "-c",
@@ -1229,6 +1246,12 @@ mod tests {
         // A common recipe: fetched PR heads and branches must still not move these.
         let pulls = "+refs/pull/*/head:refs/remotes/origin/pr/*";
         run(repo, &["config", "--add", "remote.origin.fetch", pulls]);
+        // Settings that would bring in the origin's new tag or prune the local one.
+        run(up, &["tag", "--no-sign", "upstream-tag", "feature"]);
+        run(repo, &["tag", "--no-sign", "local-only"]);
+        run(repo, &["config", "fetch.prune", "true"]);
+        run(repo, &["config", "fetch.pruneTags", "true"]);
+        run(repo, &["config", "remote.origin.tagOpt", "--tags"]);
         let seen = || {
             let index = std::fs::read(repo.join(".git/index")).unwrap();
             let visible = [
@@ -1255,7 +1278,10 @@ mod tests {
         assert_eq!(got.as_deref(), Some(head.as_str()));
         assert!(GitCli.is_ancestor(repo, "HEAD", &head).unwrap());
         assert!(!GitCli.is_ancestor(repo, &head, "HEAD").unwrap());
-        assert!(!GitCli.is_ancestor(repo, &"1".repeat(40), "HEAD").unwrap());
+        let unknown = "1".repeat(40);
+        assert!(!GitCli.is_ancestor(repo, &unknown, "HEAD").unwrap());
+        // Not a rewritten branch: git could not answer.
+        assert!(GitCli.is_ancestor(repo, "HEAD", &unknown).is_err());
 
         // A force push replaces the ref; a moved base branch leaves origin/main alone.
         run(up, &["commit", "-q", "--allow-empty", "-m", "two"]);

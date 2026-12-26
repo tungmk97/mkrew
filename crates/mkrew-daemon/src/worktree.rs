@@ -67,8 +67,8 @@ pub fn parse_include(text: &str) -> Vec<String> {
 }
 
 /// Adds the worktree of `branch` at `dest` from commit `start` of the repo containing
-/// `project_dir`, then copies the `.worktreeinclude` entries into it. Returns one warning per entry that was
-/// skipped (not a path inside the repo, missing, not ignored, copy failed).
+/// `project_dir`, then copies the `.worktreeinclude` entries into it. Returns one warning per
+/// entry that was skipped (not a path inside the repo, missing, not ignored, copy failed).
 pub fn create(
     git: &dyn GitBackend,
     project_dir: &Path,
