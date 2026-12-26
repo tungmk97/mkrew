@@ -293,6 +293,9 @@ pub fn daemon_request(text: &str) -> FromBrowser {
         Ok(Message::Request { request, .. }) if request.is_meeting() => {
             refuse("the web client has no meetings".into())
         }
+        Ok(Message::Request { request, .. }) if request.is_forge() => {
+            refuse("the web client has no pull requests".into())
+        }
         Ok(message @ Message::Request { .. }) => {
             let tail = match &message {
                 Message::Request {
@@ -325,7 +328,7 @@ pub fn browser_message(frame: Frame) -> serde_json::Result<WsMessage> {
 /// False for what the page cannot use: `tsp.update` (omp's surface, ADR 0107) is a frame per redraw and the page never draws it.
 fn for_browser(frame: &Frame) -> bool {
     !matches!(frame, Frame::Message(Message::Event(e))
-        if e.is_meeting() || matches!(e, Event::TspUpdate(_)))
+        if e.is_meeting() || e.is_forge() || matches!(e, Event::TspUpdate(_)))
 }
 
 /// The (id, session, log files) of a reply to a browser `session.history` request. Any reply
@@ -588,6 +591,19 @@ mod tests {
         assert!(matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no meetings")));
         let status = Event::MeetingStatus(mkrew_protocol::MeetingStatus::default());
         assert!(!for_browser(&Frame::Message(Message::Event(status))));
+    }
+
+    #[test]
+    fn pull_requests_stay_off_the_phone_page() {
+        let text = r#"{"type":"request","id":4,"method":"forge.accounts"}"#;
+        assert!(
+            matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no pull requests"))
+        );
+        let changed = Event::ForgeChanged(mkrew_protocol::ForgeChangedEvent {
+            account_id: Ulid::new(),
+            pr: None,
+        });
+        assert!(!for_browser(&Frame::Message(Message::Event(changed))));
     }
 
     #[test]

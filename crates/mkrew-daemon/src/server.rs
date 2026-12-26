@@ -601,6 +601,13 @@ impl Daemon {
             },
             Request::TspSnapshot(params) => (self.tsp_snapshot(params).await, After::Continue),
             Request::TspEvent(params) => (self.tsp_event(params).await, After::Continue),
+            request if request.is_forge() => {
+                let outcome = Outcome::error(
+                    ErrorCode::InvalidRequest,
+                    "pull requests are not available yet",
+                );
+                (outcome, After::Continue)
+            }
             other => {
                 let message = format!("{} is not implemented yet", method_name(&other));
                 (
