@@ -72,7 +72,12 @@ impl Shell {
         let agents = self.e2e_agents(ui);
         // A new session starts in the project folder, so not for a worktree.
         if ui.task.is_some() && agents.is_empty() {
-            return vec![MenuRow::Note("No agent works in this worktree".into())];
+            let note = MenuRow::Note("No agent works in this worktree".into());
+            // "More" has other rows below: the note needs to say what it is about.
+            return match fixes {
+                [(heading, _)] => vec![MenuRow::Heading((*heading).into()), note],
+                _ => vec![note],
+            };
         }
         let names: Vec<String> = (agents.iter())
             .map(|s| mkrew_ui::history::label(s))
@@ -90,9 +95,15 @@ impl Shell {
             rows.extend(agents.iter().zip(&names).map(|(agent, name)| {
                 let session = agent.id;
                 let label = if names.iter().filter(|other| *other == name).count() > 1 {
-                    // The age, not the state: two waiting agents have the same state.
+                    // Numbered by start, so a number stays with its agent; two can be of one
+                    // age. The age, not the state: two waiting agents have the same state.
+                    let since = (agent.started_at, agent.id);
+                    let nth = 1
+                        + (agents.iter().zip(&names))
+                            .filter(|(a, other)| *other == name && (a.started_at, a.id) < since)
+                            .count();
                     let age = status::format_duration(now - agent.started_at);
-                    format!("{name} · started {age} ago")
+                    format!("{name} ({nth}) · {age} old")
                 } else {
                     name.clone()
                 };
@@ -226,6 +237,10 @@ impl Shell {
         let call = connection.call::<SessionSpawnResult>(Request::SessionSpawn(params));
         // Where the keyboard is now: it follows the new pane only if it is still there.
         let at_click = (window.focused(cx), self.focused_key(window));
+        // The filter shares the pane's focus handle: typing there shows only in `typing`.
+        if let Some(ui) = self.e2es.get_mut(&id) {
+            ui.typing = false;
+        }
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let spawned = call.await;
@@ -235,7 +250,8 @@ impl Shell {
                     Ok(spawned) => {
                         let session = spawned.session_id;
                         let now = (window.focused(cx), shell.focused_key(window));
-                        let moved = now != at_click;
+                        let typing = shell.e2es.get(&id).is_some_and(|ui| ui.typing);
+                        let moved = keyboard_moved(&at_click, &now, typing);
                         shell.place_session_at(
                             (project, tab),
                             session,
@@ -937,6 +953,11 @@ impl Shell {
     }
 }
 
+/// The user went elsewhere since the click, or into the pane's filter.
+fn keyboard_moved<T: PartialEq>(at_click: &T, now: &T, typing: bool) -> bool {
+    typing || at_click != now
+}
+
 fn e2e_shot_keys(ui: &E2eUi) -> Vec<media::Key> {
     let Some(run) = ui.model.run.as_deref() else {
         return Vec::new();
@@ -969,6 +990,13 @@ pub(crate) fn e2e_run_label(row: &E2eRunRow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_filter_keeps_the_keyboard_from_a_new_agent() {
+        assert!(!keyboard_moved(&1, &1, false));
+        assert!(keyboard_moved(&1, &1, true), "same focus, in the filter");
+        assert!(keyboard_moved(&1, &2, false));
+    }
 
     #[test]
     fn a_run_label_is_its_day_time_and_scope() {
