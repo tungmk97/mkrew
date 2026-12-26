@@ -340,3 +340,47 @@ pub struct ChangedEvent {
     #[serde(default)]
     pub error: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{Event, Request};
+
+    #[test]
+    fn requests_have_stable_names_and_defaults() {
+        let request = Request::AgentReviewSetState(SetStateParams {
+            group: Group::CommitWithoutVerify,
+            scope: Scope::Project("C:/repo".into()),
+            action: Action::DeleteAnswer,
+        });
+        let value = json!({
+            "method": "agent_review.set_state",
+            "params": {
+                "group": "commit_without_verify",
+                "scope": {"project": "C:/repo"},
+                "action": "delete_answer",
+            },
+        });
+        assert_eq!(serde_json::to_value(&request).unwrap(), value);
+        assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
+
+        let get = json!({"method": "agent_review.get", "params": {}});
+        assert_eq!(
+            serde_json::from_value::<Request>(get).unwrap(),
+            Request::AgentReviewGet(GetParams::default())
+        );
+        assert_eq!(serde_json::to_value(Scope::All).unwrap(), json!("all"));
+    }
+
+    #[test]
+    fn a_changed_event_comes_back() {
+        let event = Event::AgentReviewChanged(ChangedEvent {
+            running: Some(Progress { done: 1, total: 2 }),
+            error: None,
+        });
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(serde_json::from_value::<Event>(value).unwrap(), event);
+    }
+}

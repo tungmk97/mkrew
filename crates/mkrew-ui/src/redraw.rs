@@ -117,6 +117,8 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         Event::ScheduleChanged(e) => {
             in_workspace(e.project_id) && shown.panel == Some(PanelTab::Schedules)
         }
+        // Nothing draws it yet: the Agent Review pane comes with plan 3.
+        Event::AgentReviewChanged(_) => false,
         // `Shell::meeting_event` draws what changed: the Meeting panes, or all of it.
         Event::MeetingUpdate(_)
         | Event::MeetingStatus(_)

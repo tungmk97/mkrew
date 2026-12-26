@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+use crate::agent_review;
 use crate::db::{
     DbCancelParams, DbCloseParams, DbListParams, DbPageParams, DbPaneParams, DbPaneSaveParams,
     DbQueryParams, DbRemoveParams, DbSaveParams, DbTablesParams, DbTestParams, DbWriteParams,
@@ -327,6 +328,30 @@ pub enum Request {
     /// Closes the pane's engine (`forget`: and deletes its saved state); returns `null`.
     #[serde(rename = "db.close")]
     DbClose(DbCloseParams),
+    /// Starts reading the transcripts; `agent_review.changed` tells the progress.
+    #[serde(rename = "agent_review.scan")]
+    AgentReviewScan(agent_review::ScanParams),
+    #[serde(rename = "agent_review.cancel")]
+    AgentReviewCancel,
+    /// Returns the `Overview`.
+    #[serde(rename = "agent_review.get")]
+    AgentReviewGet(agent_review::GetParams),
+    /// Returns the `Preview`: what an assessment would send.
+    #[serde(rename = "agent_review.preview")]
+    AgentReviewPreview(agent_review::PreviewParams),
+    /// Asks an agent; the answer comes with `agent_review.changed`.
+    #[serde(rename = "agent_review.assess")]
+    AgentReviewAssess(agent_review::AssessParams),
+    /// Returns the `SessionSpawnResult` of the session that makes the change.
+    #[serde(rename = "agent_review.apply")]
+    AgentReviewApply(agent_review::ApplyParams),
+    #[serde(rename = "agent_review.set_state")]
+    AgentReviewSetState(agent_review::SetStateParams),
+    #[serde(rename = "agent_review.set_project")]
+    AgentReviewSetProject(agent_review::SetProjectParams),
+    /// Deletes everything Agent Review stored; the transcripts stay.
+    #[serde(rename = "agent_review.clear")]
+    AgentReviewClear,
     /// Returns `Schedule[]` (SPEC §7, ADR 0127).
     #[serde(rename = "schedule.list")]
     ScheduleList(ScheduleListParams),
@@ -514,6 +539,22 @@ impl Request {
                 | Request::GlossarySave(_)
         )
     }
+
+    /// An `agent_review.*` request. `mk web` refuses them: a preview holds transcript text.
+    pub fn is_agent_review(&self) -> bool {
+        matches!(
+            self,
+            Request::AgentReviewScan(_)
+                | Request::AgentReviewCancel
+                | Request::AgentReviewGet(_)
+                | Request::AgentReviewPreview(_)
+                | Request::AgentReviewAssess(_)
+                | Request::AgentReviewApply(_)
+                | Request::AgentReviewSetState(_)
+                | Request::AgentReviewSetProject(_)
+                | Request::AgentReviewClear
+        )
+    }
 }
 
 /// Body of a response: `"result"` on success, `"error"` on failure.
@@ -622,6 +663,8 @@ pub enum Event {
     /// first change, 5 s while an agent session of the project is working; SPEC §12B).
     #[serde(rename = "git.changed")]
     GitChanged(GitChangedEvent),
+    #[serde(rename = "agent_review.changed")]
+    AgentReviewChanged(agent_review::ChangedEvent),
     /// A workspace's schedules or runs changed (ADR 0127).
     #[serde(rename = "schedule.changed")]
     ScheduleChanged(ScheduleChangedEvent),
