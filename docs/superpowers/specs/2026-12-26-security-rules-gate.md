@@ -91,7 +91,7 @@ Together both sets flag 15 of 56 safe Python files, 7 JavaScript and 5 TypeScrip
 
 ### On the user's own projects
 
-Before the freeze the rules ran on 34 projects with 4836 files and gave 46 findings; 21 projects had none.
+Before the freeze the rules ran on 34 projects with 4836 files and gave 46 findings; 20 projects had none.
 Only counts and call shapes were printed, so it is not known which of them are real.
 The run showed 19 likely false alarms, a key lookup taken for SQL and a `const location` taken for a redirect, and both were repaired.
 61 projects were not reached and 2 ran out of time. Files over 300 KB caused that, so they are now left out.
