@@ -214,6 +214,16 @@ pub struct Batch {
     pub git: bool,
 }
 
+impl Batch {
+    /// Whether this is news for `git.changed`. An e2e-kit run writes `.md` reports, which are
+    /// reported although git ignores them; they must not read as a change of the tested code.
+    pub fn changes_code(&self) -> bool {
+        let report =
+            |file: &String| file.starts_with("e2e/reports/") || file.contains("/e2e/reports/");
+        self.git || !self.files.iter().all(report)
+    }
+}
+
 /// A running project watcher; dropping it stops watching (a pending batch is still delivered).
 pub struct Watch {
     _watcher: RecommendedWatcher,
@@ -343,6 +353,37 @@ mod tests {
         assert_eq!(under_root(dir.path(), &inside), inside);
         let elsewhere = tempfile::tempdir().unwrap();
         assert_eq!(under_root(dir.path(), elsewhere.path()), elsewhere.path());
+    }
+
+    #[test]
+    fn a_batch_of_only_e2e_reports_is_not_a_code_change() {
+        let changes = |git, files: &[&str]| {
+            let files = files.iter().map(|file| (*file).to_owned()).collect();
+            Batch { files, git }.changes_code()
+        };
+        assert!(!changes(
+            false,
+            &[
+                "e2e/reports/run/summary.md",
+                "web/e2e/reports/run/defects.md"
+            ]
+        ));
+        // A mixed batch still counts, and so does a commit beside a report.
+        assert!(changes(
+            false,
+            &["e2e/reports/run/summary.md", "src/lib.rs"]
+        ));
+        assert!(changes(true, &["e2e/reports/run/summary.md"]));
+        assert!(changes(true, &[]));
+        for file in [
+            "e2e/reports-old/x.md",
+            "e2e/cases/a.yaml",
+            "e2e/reports.md",
+            "my-e2e/reports/x.md",
+            "docs/reports/x.md",
+        ] {
+            assert!(changes(false, &[file]), "{file}");
+        }
     }
 
     #[test]

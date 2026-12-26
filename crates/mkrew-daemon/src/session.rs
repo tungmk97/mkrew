@@ -832,10 +832,12 @@ impl Hub {
                         hub.files_changed(project_id, &batch.files);
                     }
                 }
-                let _ = hub.events.send(Event::GitChanged(GitChangedEvent {
-                    project_id,
-                    worktree_task_id,
-                }));
+                if batch.changes_code() {
+                    let _ = hub.events.send(Event::GitChanged(GitChangedEvent {
+                        project_id,
+                        worktree_task_id,
+                    }));
+                }
             }
         });
         match started {
