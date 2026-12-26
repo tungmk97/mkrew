@@ -185,7 +185,7 @@ With more than 200 failed cases it runs their features instead, so the command l
 
 - A report with the run's name appeared: the pane selects it, unless the user picked another run meanwhile. It then shows "New results" instead.
 - The session ended without one: the pane shows "The run did not start" with the last 20 lines of the session's log, without escape codes.
-- Stop sends Ctrl+C, so the kit can write its report, and ends the process tree after 10 s.
+- Stop sends Ctrl+C, so the kit can write its report. A session that has not exited 2 s after the report, or 10 s after Stop, is killed: the daemon closes its pseudoconsole (Windows) and then terminates the shell. It does not walk the process tree.
 - After a daemon restart the pane shows the reports on disk. The kit takes over the lock of a dead process.
 
 ## 9. UI
@@ -334,16 +334,16 @@ Manual checks go to HUMAN_CHECKS: dark and light screenshots of every state in 9
 | Risk | Answer |
 |---|---|
 | The kit's format or CLI changes | `schema`, tolerant parsing, and one module that knows the format |
-| Stop leaves a service running | Checked with a real project before release; the process tree is ended after 10 s |
+| Stop leaves a service running | Checked with a real project before release; Stop closes the session's terminal and kills its shell, not the whole process tree |
 | Screenshots of a project with real data | They stay on the machine of the daemon and its Mkrew windows; phone access is refused |
 | Two other specs name the same ADR and protocol numbers | Numbers are taken when the plan starts |
 
 ## 14. Acceptance
 
-- [ ] A run made in a terminal appears in an open pane without a refresh.
+- [x] A run made in a terminal appears in an open pane without a refresh.
 - [x] A failed case shows its failed line, error and screenshot after one click at most.
 - [x] Fix with agent fills a draft with the case, line, error and screenshot path, and sends nothing.
-- [ ] Run smoke, Run this case and Rerun failed start the right scope, and their results are selected when they finish.
+- [x] Run smoke, Run this case and Rerun failed start the right scope, and their results are selected when they finish.
 - [x] A run that is refused early shows its reason in the pane.
 - [ ] A pane on a task worktree runs that worktree's code and shows its results.
 - [x] A workspace without `e2e/` shows no E2E item in the `+` row.
@@ -360,9 +360,17 @@ Reading the code for the plan changed these points; where they differ from the s
 - **omp never shown (10.2):** an omp session that was not shown since the app started has no copy of its field, so the draft goes to Mkrew's composer. Nothing is sent either way.
 - **Report values (7.1):** the parser refuses a report with a case ID or feature that is not a plain name, and drops shot and trace paths it cannot use safely.
 - **Links (7.1):** a run folder, `results.json` or screenshot behind a link or junction is not read.
-- **Stop (8.3):** one Ctrl+C; the session is ended when the report is there, or after 10 s.
+- **Stop (8.3):** one Ctrl+C. The session gets 2 s to exit after the report is there, 10 s in all; then the daemon closes its pseudoconsole and kills the shell. It does not walk the process tree.
 - **Trace command (9.3):** `node "<workspace>/e2e/node_modules/@playwright/test/cli.js" show-trace "<trace>"`, because `npx` did not find Playwright from another folder.
 - **Reports and `git.changed`:** a batch of changes only under `e2e/reports/` sends none.
 - **Shared reports folder:** `e2e.changed` goes to every pane that reads it.
 - **Run ended without a report (8.3):** the pane says "The run ended without a report", because the kit may also stop after it started.
 - **`e2e.runs`:** it has a `brief` flag that only says whether the harness exists, for the `+` row and the palette, and its reply also has the target's commit.
+- **Rerun from an older run (8.3):** a run this pane started is selected when its report arrives, also over a picked older run, unless the user picked a run after the click. A run that ends without a report changes nothing.
+- **Run again (9.4):** the button says "Run again here": it starts in the pane's own folder, and a pane of a shared reports folder may show a run that another target started.
+- **Folder watch (6, 10.3):** a full `e2e.runs` also keeps the target's folder watched, beside the Files and Git views' own claim, until `e2e.release`, the worktree's removal or the daemon's stop. Neither side's release ends the other's claim.
+- **Following the branch (6, 10.3):** `git.changed` for the target makes a pane on screen ask `e2e.runs` again (a hidden one when it is shown), with one request at a time and one more after it. A commit, or a branch switch that changes no file, in a task worktree or in a project below the repository root raises no event, because its git folder is outside the watched one; the next event or run brings the pane up to date.
+- **Code changed (10.3):** only a `git.changed` with `files` counts as a change; a change of the git state alone does not. A new commit shows through the commit the pane reads again.
+- **Case files (7):** `features` come from `e2e/cases/*.yaml` and `*.yml`, and a prompt names the `.yml` file when only that one exists.
+- **Line marks (9.3):** when no viewport failed and the viewports' statuses differ, the report does not say which one the marks are about, so none shows them.
+- **Prompt size (10.2):** title, note, each expected line and the trace path are cut at 500 characters, and at most 50 expected lines are shown, then how many more.

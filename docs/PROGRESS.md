@@ -29,6 +29,7 @@ T8.3–T8.10). If a check fails or the human wants more work: add a milestone/fi
 SPEC §18), set `status: RUNNING` and restart the loop.
 
 ## Notes for the next session
+
 - 2026-12-27 E2E pane (branch `feat/e2e-pane`, ADR 0136, protocol 72, no migration, SPEC §20P): `mkrew_core::e2e`, `mkrew_protocol::e2e`, daemon `e2e.rs` and `server/e2e.rs`, `mkrew_ui::e2e_view`, `shell/e2e.rs` and `shell/e2e_pane.rs`; the daemon also clears Windows' "ignore Ctrl+C" for every session. Checks in HUMAN_CHECKS "2026-12-27 E2E pane". Outside the milestone loop.
 
 - 2026-12-26 tabs that need you (ADR 0116 amendment, no protocol or migration, SPEC §11): `tab_icons` takes `Viewed`, `TabStatus::Finished`, `tab_frame` takes an `attention` fill, icon `circle-check`. Outside the milestone loop.

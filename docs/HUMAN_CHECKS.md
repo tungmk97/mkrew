@@ -30,6 +30,9 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **omp with a modal open** (an approval or a picker) during a hand-off: the draft goes to Mkrew's composer and the modal gets no keys.
 - [ ] **New agent session, then the filter:** click the filter or press `/` while the agent starts: typing stays in the filter. Switch workspace after a hand-off and back: the keyboard is where you expect it.
 - [ ] **Task worktree:** the target chooser lists it, its run tests that worktree's code and shows only that branch.
+- [ ] **Switch the branch with the pane open** (in the project folder and in a task worktree): the run list follows. A `git switch -c` or a commit in a worktree is known to show only with the next change or run.
+- [ ] **An agent's fix in a task worktree,** with no Files or Git view open and the agent's session ended or idle: "Code changed since this run" shows.
+- [ ] **`reports/latest` after Stop:** it points at the stopped run, `summary.md` is there, and `reports/.run.lock` is gone.
 - [ ] **Remote machine:** results and screenshots load.
 - [ ] **Phone access:** no E2E data is reachable.
 - [ ] **Trace command:** "Copy trace command" on a real failure, pasted into PowerShell and cmd, opens the trace viewer.

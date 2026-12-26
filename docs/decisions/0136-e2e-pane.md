@@ -27,7 +27,10 @@ The user read those reports as loose files and copied a failure to an agent by h
   The daemon does not follow a link or junction for a run folder, `results.json` or a screenshot.
 - **Worktrees share one reports folder,** so `e2e.changed` goes to every pane that reads it, and one run started by Mkrew at a time is allowed per folder.
 - **Stop sends one Ctrl+C,** so the kit can write its report; a second one could cost it.
-  The session is ended when the report is there, or after 10 s.
+  `results.json` is the kit's first file, so the session gets 2 s more to exit by itself, 10 s in all; then its terminal is closed and its shell killed.
+- **A pane keeps its target's folder watched** with its own claim on the watch the Files and Git views use, so an agent's fix is seen without a session or an open view.
+  `git.changed` says with `files` whether working files changed: the kit's own `git status` rewrites the index and is no change of the code.
+  The pane reads the runs again on each such event, one request at a time.
 - **A batch of changes only under `e2e/reports/` sends no `git.changed`.**
   The kit's `.md` reports are watched although Git ignores them, and they showed "Code changed since this run" after every run.
   The wider rule (every ignored `.md`) would stop the Files tree from showing ignored plans.
@@ -44,6 +47,8 @@ The user read those reports as loose files and copied a failure to an agent by h
 
 - A change of the kit's format or CLI is handled in `mkrew-core::e2e` alone.
 - No live progress per case: the kit writes `results.json` when the run ends.
+- A commit, or a branch switch that changes no file, in a task worktree or in a project below the repository root raises no event: its git folder is outside the watched one.
+- A client that goes away without `e2e.release` leaves the watch until the daemon stops, like the other folder watches.
 - A new report `.md` under `e2e/reports/` reaches the Files tree only with its next refresh.
 - Phone access (`mk web`) refuses `e2e.*` and does not forward `e2e.changed`.
 - Found on the way and fixed for **every** session: on Windows the daemon inherited "ignore Ctrl+C" from `CREATE_NEW_PROCESS_GROUP`, so Ctrl+C did not reach programs in sessions (SPEC §8).

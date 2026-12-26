@@ -592,7 +592,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.ports` | `project_id` | `[{session_id, ports}]` of the project's live sessions with ports (kept in daemon memory only) |
 | `port.list` | – | `PortRow[]`: every listening TCP port of the daemon's machine (`port`, `addr`, `pid`, `process`, `project_id?`, `worktree_task_id?`, `branch?` without `mkrew/`, `session_id?`, `session_title?`, `run_command?`); a pid under a live session takes that session's workspace, worktree and run command; else a cwd inside a workspace or task worktree folder (the longest wins) takes it; the daemon and its own children (`mk web`) are left out (spec 2026-11-01, ADR 0091) |
 | `port.stop` | `port`, `pid` | ok - lists again first; `not_found` when `pid` no longer holds `port`; a run command's session is killed like `project.run_stop`; any other process is killed with its descendants, never its parents, so a shell pane or an agent stays; `invalid_state` when the OS refuses, when the daemon is among the descendants (it never kills itself), or when `pid` is a session's own root process |
-| `watch.release` | `project_id`, `worktree_task_id?` | ok (`null`) - the UI no longer shows that workspace (or task worktree): it gives back the file watcher that `doc.*`, `fs.*` and `git.status` keep running. The watcher stops unless a session of the project is live; a later request of those kinds keeps it again (ADR 0087) |
+| `watch.release` | `project_id`, `worktree_task_id?` | ok (`null`) - the UI no longer shows that workspace (or task worktree): it gives back the file watcher that `doc.*`, `fs.*` and `git.status` keep running. The watcher stops unless a session of the project is live or an E2E pane shows the folder (§20P); a later request of those kinds keeps it again (ADR 0087) |
 | `limits.get` | - | `AgentLimits[]`: the newest 5-hour and weekly limits each agent reported (`agent` = claude or codex, `five_hour?` / `weekly?` = `{used_percent, resets_at?}`, `observed_at` Unix seconds); kept in daemon memory only (ADR 0102) |
 | `limits.report` | `AgentLimits` | ok (`null`) - from `mk statusline`; the daemon keeps the newest `observed_at` per agent (a tie: the later report) and announces `agent.limits`; `invalid_request` for an agent other than claude and codex or a percentage that is not a number; percentages are clamped to 0-100 |
 | `task.list/create/update/move/delete` | `project_id`, `status`, `position` | Task (`list`: Task[], filters `project_id?`/`status?`; `create` = Todo card, `title`, `prompt`, `agent_profile?` (none = project `default_agent` at run time, stored as `''`), `position?` (after the last Todo card); `update`: `title`/`prompt`/`agent_profile`, absent = unchanged, `null` agent = default; `move`: `status` + `position`; `delete` returns ok, `invalid_state` while a session of the task is not exited, its exited sessions stay as history with `task_id` = NULL — ADR 0004) |
@@ -671,7 +671,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `e2e.file` | `project_id`, `worktree_task_id?`, `run`, `path`, `offset`, `len` | as `fs.read_bytes`, for a `.png` under the run's `shots/` only; anything else is `not_found` |
 | `e2e.start` | `project_id`, `worktree_task_id?`, `scope[]`, `cols`, `rows` | `{session_id}`; `invalid_request` for a scope that is not plain names or is too long, `invalid_state` without `e2e/node_modules` or while a run Mkrew started goes on for the same reports folder |
 | `e2e.stop` | `project_id`, `worktree_task_id?` | `null`, also when nothing runs; on a run that ended without a report it forgets it |
-| `e2e.release` | `project_id`, `worktree_task_id?` | `null` - the client closed its last pane on this target; its watch ends |
+| `e2e.release` | `project_id`, `worktree_task_id?` | `null` - the client closed its last pane on this target; its watches end (the Files and Git views' claim on the folder stays) |
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
 | `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
@@ -715,7 +715,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `comment.updated` | comment created/replied/state changed (incl. agent replies via CLI) |
 | `session.forked` | a `session.fork` placed its session (`session_id`, `project_id`); the UI focuses that pane |
 | `notification.clicked` | user clicked an OS notification on Linux (UI focuses that pane; Windows uses a `mkrew://` link, §8) |
-| `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing) |
+| `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing). `files` is true when working files changed, false when only the git state did; the daemon's own announcements after a git request send false and the watcher reports the files |
 | `ai.generated` | answer to an `ai.generate` (`generation_id`, `project_id?` = the request's, `text?` trimmed and, except for `ask`, unfenced, `error?`) |
 | `project.cloned` | end of a `project.clone` (`clone_id`, `project?` the added workspace, `error?` git's message) |
 | `meeting.update {id, rev, segments, pending}` | rows of the live meeting are new or changed, or its unfinished text changed; `rev` grows by one; each unfinished text has `start_ms` and `row`, the `seq` of the segment it continues, if any |
@@ -3567,7 +3567,11 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
    The pane shows the runs of the target's branch, and unreadable ones; "All branches" shows all.
 3. **Watch.**
    The daemon watches the reports folder without its subfolders, or `e2e/` while there is no `reports/`, and renews the watch at each `e2e.runs`.
-   `e2e.release` ends it.
+   A full (not `brief`) `e2e.runs` also keeps the target's folder watched for `git.changed`, also without a live session.
+   `e2e.release` ends both.
+   The Files and Git views share the folder watch: it stays while either they or an E2E pane hold it, and a task worktree's removal ends it.
+   On `git.changed` for its target a pane on screen asks `e2e.runs` again, and a hidden one when it is shown; one request is out at a time, with one more after it when an event came meanwhile.
+   A commit, or a branch switch that changes no file, in a task worktree or in a project below the repository root raises no event.
 4. **Screenshots.**
    `e2e.file` serves only a `.png` that, with links followed, is under the run's `shots/`.
    Traces, videos and logs can hold typed passwords and are never sent.
@@ -3577,18 +3581,22 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
    A scope is at most 200 plain names and 4,000 typed characters; `e2e/node_modules` must exist.
    The session is not a run command: it is not in the Run tab, does not start with the daemon and is not resumed.
    Mkrew starts one run at a time per reports folder; the kit's own lock refuses a run that overlaps one started elsewhere.
-   A run that ends without a report is shown as "The run ended without a report" with the last 20 lines of its terminal, "Run again" and "Dismiss".
-   Stop sends one Ctrl+C, so the kit can write its report, and ends the session when the report is there or after 10 s; a second Stop does nothing.
+   A run that ends without a report is shown as "The run ended without a report" with the last 20 lines of its terminal, "Run again here" (it starts in the pane's own folder) and "Dismiss".
+   Stop sends one Ctrl+C, so the kit can write its report; a second Stop does nothing.
+   A session that has not exited 2 s after the report is there, or 10 s after Stop, is killed (its pseudoconsole is closed, then its shell terminated; the process tree is not walked).
 6. **Pane.**
    The `+` row item, and the palette's "E2E: Open", "Run smoke", "Rerun failed" and "Stop" (no default shortcuts).
    "Open" shows the pane that already has this target.
    The header has the target (only with task worktrees), the run, "Rerun failed (n)", "Run smoke" (the view's one primary button) and "More": "Fix all failed" when two or more cases failed, "Run all" and one row per feature.
    A run button that cannot start is disabled with the reason.
-   Under it are the kit's counts, the duration, branch, commit and "dirty", and "Code changed since this run" when the target has another commit or was changed after the run ended (seen while the pane is open).
+   Under it are the kit's counts, the duration, branch, commit and "dirty", and "Code changed since this run" when the target has another commit, or files changed after the run ended (seen while the pane is open; a change of the git state alone does not count).
    The newest run is selected when it arrives; after the user picked another one, "New results" shows instead.
+   A run started from the pane is selected when its report arrives, unless the user picked a run after starting it.
+   Features come from `e2e/cases/*.yaml` and `*.yml`.
    **Case list:** failures first, then the report's order; "Failed only" and a filter over ID, title and feature.
    **Case:** its status, "Fix with agent" (failing cases), "Run this case", "Copy trace command", the viewports when there are several, the expected lines with their mark and screenshot, other screenshots, the note, the failed step and error with Copy, and folded diagnostics.
    The report keeps line marks for one viewport, so other viewports show their shots without marks.
+   When no viewport failed and their statuses differ, no viewport shows marks.
    A screenshot opens in the floating preview (§12A), where Left and Right go to the other shots of the case.
    Under 640 px the pane shows the list or the case, with Back.
    A status that is not one of the kit's words is shown as text and counts as failed, like FAIL, INCOMPLETE and NOT RUN.
@@ -3596,6 +3604,7 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
    "Copy trace command" copies `node "<workspace>/e2e/node_modules/@playwright/test/cli.js" show-trace "<trace>"`; it is disabled for a workspace path a shell would not take literally.
 7. **Fix with agent.**
    The draft holds the case file, the spec when it exists, the run, the viewport, the expected lines with their marks, the error (at most 4,000 characters, marked as data), the failure screenshot, the trace and the rules (fix the application, do not weaken the case).
+   Title, note, each expected line and the trace path are cut at 500 characters, and at most 50 expected lines are shown, then how many more.
    "Fix all failed" writes one draft for at most 10 cases.
    Control characters of the report are removed.
    The agents offered are the live agent sessions that work in the target folder, the last active first, then "New agent session" (project folder only); with exactly one, the button uses it.
