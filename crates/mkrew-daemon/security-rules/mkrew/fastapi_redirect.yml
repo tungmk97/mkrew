@@ -25,7 +25,10 @@ rules:
         regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
     - metavariable-regex:
         metavariable: $T
-        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings|Request|WebSocket|Current\w+|\w*(Dep|Deps|Session|Service|Repository|Repo|Client))\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        $T = Annotated[$BASET, Depends(...)]
+        ...
     - pattern-not-inside: |
         class $T(..., Enum):
           ...
@@ -71,7 +74,10 @@ rules:
         regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
     - metavariable-regex:
         metavariable: $T
-        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings|Request|WebSocket|Current\w+|\w*(Dep|Deps|Session|Service|Repository|Repo|Client))\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        $T = Annotated[$BASET, Depends(...)]
+        ...
     - pattern-not-inside: |
         class $T(..., Enum):
           ...
@@ -196,6 +202,10 @@ rules:
       - pattern: await request.json()
       - pattern: await request.form()
       - pattern: await request.body()
+      - pattern: req.query_params
+      - pattern: req.path_params
+      - pattern: req.headers
+      - pattern: req.cookies
   pattern-sinks:
   - patterns:
     - pattern-either:
@@ -308,6 +318,12 @@ rules:
         if <... $X not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... $X not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -334,6 +350,81 @@ rules:
         if <... not ($X in $LIST) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not ($X in $LIST) ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if $X and $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X and $X not in $LIST:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X is not None and $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X is not None and $X not in $LIST:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X != $B and $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X != $B and $X not in $LIST:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X and not ($X in $LIST):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X and not ($X in $LIST):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X is not None and not ($X in $LIST):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X is not None and not ($X in $LIST):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X != $B and not ($X in $LIST):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X != $B and not ($X in $LIST):
+            ...
+            return $E
+          ...
+    - pattern-not-inside: |
+        if <... $X not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not ($X in $LIST) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -360,6 +451,9 @@ rules:
         if <... not $X.isalnum() ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $X.isalnum() ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -386,6 +480,9 @@ rules:
         if <... not $X.isdigit() ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $X.isdigit() ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -412,70 +509,13 @@ rules:
         if <... not $X.isidentifier() ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $X.isidentifier() ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
       - pattern-inside: |
-          if $X and $X not in $LIST:
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X and $X not in $LIST:
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X is not None and $X not in $LIST:
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X is not None and $X not in $LIST:
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X != $B and $X not in $LIST:
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X != $B and $X not in $LIST:
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X and not ($X in $LIST):
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X and not ($X in $LIST):
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X is not None and not ($X in $LIST):
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X is not None and not ($X in $LIST):
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X != $B and not ($X in $LIST):
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X != $B and not ($X in $LIST):
-            ...
-            return $E
-          ...
-      - pattern-inside: |
           if $X and not $X.isalnum():
             ...
             raise $E
@@ -564,6 +604,15 @@ rules:
           if $X != $B and not $X.isidentifier():
             ...
             return $E
+          ...
+    - pattern-not-inside: |
+        if <... not $X.isalnum() ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not $X.isdigit() ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not $X.isidentifier() ...>:
           ...
     - pattern: $X
   - patterns:
@@ -591,6 +640,9 @@ rules:
         if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -617,6 +669,9 @@ rules:
         if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -643,6 +698,9 @@ rules:
         if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -669,6 +727,9 @@ rules:
         if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -791,6 +852,18 @@ rules:
           if $X != $B and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
             ...
             return $E
+          ...
+    - pattern-not-inside: |
+        if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
           ...
     - pattern: $X
   - patterns:
@@ -821,6 +894,9 @@ rules:
     - pattern-inside: |
         $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.fullmatch($X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -850,6 +926,9 @@ rules:
     - pattern-inside: |
         $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... $R.fullmatch($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -916,6 +995,12 @@ rules:
     - pattern-inside: |
         $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.fullmatch($X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $R.fullmatch($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -945,6 +1030,9 @@ rules:
     - pattern-inside: |
         $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.match($X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -974,6 +1062,9 @@ rules:
     - pattern-inside: |
         $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... $R.match($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1040,11 +1131,20 @@ rules:
     - pattern-inside: |
         $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]/.])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.match($X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $R.match($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-inside: |
         if $X in $LIST:
           ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - pattern: '$X if $X in $LIST else $ELSE'
   - patterns:
@@ -1063,12 +1163,85 @@ rules:
     - metavariable-regex:
         metavariable: $M
         regex: ^(get_by_\w+|find_\w+|fetch(_?(one|all|row|val))?|scalars?|scalar_one\w*|one_or_none|first|get_or_404)$
+  - exact: true
+    patterns:
+    - pattern-either:
+      - pattern: $DBS.get($MODEL, $KEY, ...)
+      - pattern: await $DBS.get($MODEL, $KEY, ...)
+    - metavariable-regex:
+        metavariable: $MODEL
+        regex: ^(\w+\.)?[A-Z][a-z]\w*$
+  - exact: true
+    patterns:
+    - pattern-either:
+      - pattern: $CRUD.$M(...)
+      - pattern: await $CRUD.$M(...)
+    - metavariable-regex:
+        metavariable: $CRUD
+        regex: ^(self\.)?_?(crud|repo|\w*_?(crud|repo|repository|dao))$
+    - metavariable-regex:
+        metavariable: $M
+        regex: ^(get|find|load|fetch)\w*$
   - patterns:
     - pattern: $TEXT
     - metavariable-regex:
         metavariable: $TEXT
         regex: ^(f?["']https?://[^/?{"']+[/?]|f["']\{((settings|config|cfg|conf|env|get_settings\(\))\.[\w.]+|self\.[\w.]+|[A-Z][A-Z0-9_]+)\}[/?]|["']\{\}/[^"']*["']\.format\((settings\.\w+|[A-Z][A-Z0-9_]+)\b|([A-Z][A-Z0-9_]+|(settings|config|cfg)\.\w+)\s*\+\s*f?["']/|f?["']/[A-Za-z0-9])
   - patterns:
+    - pattern-inside: |
+        $B = os.getenv(...)
+        ...
+    - pattern: 'f"...{$B}..."'
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^f["']\{\w+\}[/?]
+  - patterns:
+    - pattern-inside: |
+        $B = os.environ[...]
+        ...
+    - pattern: 'f"...{$B}..."'
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^f["']\{\w+\}[/?]
+  - patterns:
+    - pattern-inside: |
+        $B = os.environ.get(...)
+        ...
+    - pattern: 'f"...{$B}..."'
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^f["']\{\w+\}[/?]
+  - patterns:
+    - pattern-inside: |
+        $B = "=~/^https?:/"
+        ...
+    - pattern: 'f"...{$B}..."'
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^f["']\{\w+\}[/?]
+  - patterns:
+    - pattern-inside: |
+        $B = settings.$K
+        ...
+    - pattern: 'f"...{$B}..."'
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^f["']\{\w+\}[/?]
+  - patterns:
+    - pattern-inside: |
+        $B = request.app.state.$K
+        ...
+    - pattern: 'f"...{$B}..."'
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^f["']\{\w+\}[/?]
+  - patterns:
     - pattern-either:
       - pattern-inside: |
           if <... $U.hostname not in $LIST ...>:
@@ -1109,6 +1282,12 @@ rules:
       - pattern-inside: |
           $U = httpx.URL($X)
           ...
+    - pattern-not-inside: |
+        if <... $U.hostname not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1151,6 +1330,12 @@ rules:
       - pattern-inside: |
           $U = httpx.URL($X)
           ...
+    - pattern-not-inside: |
+        if <... $U.netloc not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1193,6 +1378,12 @@ rules:
       - pattern-inside: |
           $U = httpx.URL($X)
           ...
+    - pattern-not-inside: |
+        if <... $U.host not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1235,6 +1426,12 @@ rules:
       - pattern-inside: |
           $U = httpx.URL($X)
           ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.hostname in $LIST) ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1277,6 +1474,12 @@ rules:
       - pattern-inside: |
           $U = httpx.URL($X)
           ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.netloc in $LIST) ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1446,6 +1649,21 @@ rules:
       - pattern-inside: |
           $U = httpx.URL($X)
           ...
+    - pattern-not-inside: |
+        if <... $U.hostname not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.netloc not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.host not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.hostname in $LIST) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.netloc in $LIST) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1472,6 +1690,12 @@ rules:
         if <... $U.hostname not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... $U.hostname not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -1500,6 +1724,12 @@ rules:
         if <... $U.netloc not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... $U.netloc not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -1528,6 +1758,12 @@ rules:
         if <... $U.host not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... $U.host not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -1556,6 +1792,12 @@ rules:
         if <... not ($U.scheme == "https" and $U.hostname in $LIST) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.hostname in $LIST) ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -1584,6 +1826,12 @@ rules:
         if <... not ($U.scheme == "https" and $U.netloc in $LIST) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.netloc in $LIST) ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -1738,6 +1986,21 @@ rules:
           if $X != $B and not ($U.scheme == "https" and $U.netloc in $LIST):
             ...
             return $E
+          ...
+    - pattern-not-inside: |
+        if <... $U.hostname not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.netloc not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.host not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.hostname in $LIST) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not ($U.scheme == "https" and $U.netloc in $LIST) ...>:
           ...
     - pattern-either:
       - pattern: $U
@@ -1786,6 +2049,9 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.hostname != $V ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1831,6 +2097,9 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.netloc != $V ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1876,6 +2145,9 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.host != $V ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1988,6 +2260,15 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.hostname != $V ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.netloc != $V ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.host != $V ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2017,6 +2298,9 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.hostname != $V ...>:
+          ...
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -2048,6 +2332,9 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.netloc != $V ...>:
+          ...
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -2079,6 +2366,9 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.host != $V ...>:
+          ...
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -2177,6 +2467,15 @@ rules:
     - metavariable-regex:
         metavariable: $V
         regex: ^(["']|[A-Z][A-Z0-9_]*$|settings\.|request\.)
+    - pattern-not-inside: |
+        if <... $U.hostname != $V ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.netloc != $V ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $U.host != $V ...>:
+          ...
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -2224,6 +2523,9 @@ rules:
     - metavariable-regex:
         metavariable: $SUF
         regex: ^["']\.
+    - pattern-not-inside: |
+        if <... not $U.hostname.endswith($SUF) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2269,6 +2571,9 @@ rules:
     - metavariable-regex:
         metavariable: $SUF
         regex: ^["']\.
+    - pattern-not-inside: |
+        if <... not $U.netloc.endswith($SUF) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2351,6 +2656,12 @@ rules:
     - metavariable-regex:
         metavariable: $SUF
         regex: ^["']\.
+    - pattern-not-inside: |
+        if <... not $U.hostname.endswith($SUF) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not $U.netloc.endswith($SUF) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2380,6 +2691,9 @@ rules:
     - metavariable-regex:
         metavariable: $SUF
         regex: ^["']\.
+    - pattern-not-inside: |
+        if <... not $U.hostname.endswith($SUF) ...>:
+          ...
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -2411,6 +2725,9 @@ rules:
     - metavariable-regex:
         metavariable: $SUF
         regex: ^["']\.
+    - pattern-not-inside: |
+        if <... not $U.netloc.endswith($SUF) ...>:
+          ...
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -2479,6 +2796,12 @@ rules:
     - metavariable-regex:
         metavariable: $SUF
         regex: ^["']\.
+    - pattern-not-inside: |
+        if <... not $U.hostname.endswith($SUF) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not $U.netloc.endswith($SUF) ...>:
+          ...
     - pattern-either:
       - pattern: $U
       - pattern: $U.geturl()
@@ -2507,6 +2830,12 @@ rules:
         if <... urlparse($X).hostname not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... urlparse($X).hostname not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2533,6 +2862,12 @@ rules:
         if <... urlparse($X).netloc not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... urlparse($X).netloc not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2559,6 +2894,12 @@ rules:
         if <... urlsplit($X).hostname not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... urlsplit($X).hostname not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2585,6 +2926,12 @@ rules:
         if <... urlsplit($X).netloc not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... urlsplit($X).netloc not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2707,6 +3054,18 @@ rules:
           if $X != $B and urlsplit($X).netloc not in $LIST:
             ...
             return $E
+          ...
+    - pattern-not-inside: |
+        if <... urlparse($X).hostname not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... urlparse($X).netloc not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... urlsplit($X).hostname not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... urlsplit($X).netloc not in $LIST ...>:
           ...
     - pattern: $X
   - patterns:
@@ -2737,6 +3096,9 @@ rules:
     - metavariable-regex:
         metavariable: $ORG
         regex: ^["']https://[\w.-]+/
+    - pattern-not-inside: |
+        if <... not $X.startswith($ORG) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2773,6 +3135,9 @@ rules:
     - metavariable-regex:
         metavariable: $ORG
         regex: ^["']https://[\w.-]+/
+    - pattern-not-inside: |
+        if <... not $X.startswith($ORG) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2806,6 +3171,9 @@ rules:
         def $OK(...):
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $OK($X, ...) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -2846,6 +3214,9 @@ rules:
         def $OK(...):
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $OK($X, ...) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -3004,52 +3375,5 @@ rules:
     - metavariable-regex:
         metavariable: $COND
         regex: (?s).*\.startswith\(["']/["']\) and not \w+\.startswith\(\(?["']//["']
-  - patterns:
-    - pattern-either:
-      - pattern-inside: |
-          if <... $U.netloc ...>:
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if <... $U.netloc ...>:
-            ...
-            return $E
-          ...
-    - pattern-not-inside: |
-        if <... $U.netloc in $ANY ...>:
-          ...
-        ...
-    - pattern-not-inside: |
-        if <... $U.netloc not in $ANY ...>:
-          ...
-        ...
-    - pattern-not-inside: |
-        if <... $U.netloc == $ANY ...>:
-          ...
-        ...
-    - pattern-not-inside: |
-        if $Q1 and <... $U.netloc ...>:
-          ...
-        ...
-    - pattern-not-inside: |
-        if <... $U.netloc ...> and $Q1:
-          ...
-        ...
-    - pattern-either:
-      - pattern-inside: |
-          $U = urlparse($X)
-          ...
-      - pattern-inside: |
-          $U = urlsplit($X)
-          ...
-      - pattern-inside: |
-          $U = urllib.parse.urlparse($X)
-          ...
-      - pattern-inside: |
-          $U = urllib.parse.urlsplit($X)
-          ...
-      - pattern-inside: |
-          $U = httpx.URL($X)
-          ...
-    - pattern: $X
+  - pattern: $S3.generate_presigned_url(...)
+  - pattern: await $S3.generate_presigned_url(...)

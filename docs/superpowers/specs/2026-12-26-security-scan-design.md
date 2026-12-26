@@ -258,6 +258,8 @@ They missed every path, request forgery, scripting and redirect problem.
 - Source files over 300 KB are not scanned, because one bundled file made a scan take minutes. The coverage view lists them as not scanned.
   With this limit all rules with data paths took 37 seconds on a project with 744 source files.
 - Known limits, not followed: FastAPI `BackgroundTasks` and values returned by a `Depends(...)` function, a React `useState` value, a property from one component to another, a TypeScript constructor property, and a class that stores a host.
+- Known weak checks that still hide a problem: `startsWith("/")` with `!startsWith("//")` only (browsers also accept a backslash), a path prefix without a separator, `quote` or `encodeURIComponent` around a host, and an imported helper whose name says "allowed" or "safe".
+- Opengrep exits with 0 when a rule runs out of time on a file and lists it under `errors`. The scan is then Partial and names the file and the rule.
 - Not supported yet: NestJS, tRPC, Hono, next-safe-action, Bun and browser drivers.
 - A helper function in the same file counts as a check only if its body compares with a fixed list. A helper from another file counts by its name for hosts and redirects.
 - They work with `require` and `import`, and they know the usual safe forms: bound parameters, `path.basename`, argument lists without a shell, allowlists.
@@ -277,7 +279,8 @@ They missed every path, request forgery, scripting and redirect problem.
 - Round 3: JavaScript passed, Python and TypeScript failed. The user approved a round 4 with the same limits and new samples.
 - Round 4 scores all three languages again, because JavaScript and TypeScript share their rules and a repair for one changes the other.
 - NestJS is not supported: its decorators are not a known source, round 4 has no NestJS samples, and the app says so when a project uses it.
-- A language that fails round 4 is left out of the source scan, and the app says that its source is not scanned. Secrets and dependencies are still scanned.
+- Round 4 passed for all three languages. The rules were repaired once more after the score, see the gate report.
+- A language that fails a later gate is left out of the source scan, and the app says that its source is not scanned. Secrets and dependencies are still scanned.
 - The numbers count for these samples only. The app never shows them as a detection rate.
 - The samples stay in the repo as a regression test.
 

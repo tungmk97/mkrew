@@ -1,10 +1,75 @@
 # Security rules: quality gate
 
-**Verdict after round 3: JavaScript passes. Python and TypeScript fail.**
-By spec section 8.6 the two failed languages stay out of the source scan unless the user decides otherwise.
-Rounds 1 and 2 are kept below as they were written.
+**Verdict: PASS in round 4 for Python (FastAPI), JavaScript and TypeScript.**
+The score counts for these samples only and is not a detection rate.
+Earlier rounds are kept below as they were written.
 
 Plan: `docs/superpowers/plans/2026-12-26-security-scan-2-rules.md`. Spec: `docs/superpowers/specs/2026-12-26-security-scan-design.md`, section 8.6.
+
+## Round 4: PASS
+
+NestJS is not supported and has no samples, as the user decided.
+All three languages were scored again, because JavaScript and TypeScript share their rules.
+
+| Language | Found (at least 80%) | Safe flagged (at most 10%) | Result |
+|---|---|---|---|
+| Python | 50 of 56 (89.3%) | 2 of 56 (3.6%) | passes |
+| JavaScript | 55 of 56 (98.2%) | 1 of 56 (1.8%) | passes |
+| TypeScript | 54 of 56 (96.4%) | 3 of 56 (5.4%) | passes |
+
+| Category | Python | JavaScript | TypeScript |
+|---|---|---|---|
+| command | 7/8, 0/8 | 8/8, 0/8 | 8/8, 0/8 |
+| path | 7/8, 1/8 | 8/8, 0/8 | 8/8, 1/8 |
+| sql | 8/8, 0/8 | 8/8, 0/8 | 7/8, 0/8 |
+| code | 7/8, 0/8 | 8/8, 0/8 | 8/8, 1/8 |
+| ssrf | 6/8, 0/8 | 8/8, 0/8 | 7/8, 0/8 |
+| xss | 8/8, 1/8 | 7/8, 0/8 | 8/8, 0/8 |
+| redirect | 7/8, 0/8 | 8/8, 1/8 | 8/8, 1/8 |
+
+| File | Result and cause |
+|---|---|
+| `js/xss/vuln_8.js` | missed: a helper named `escapeText` does not escape quotes, and the value is in an attribute |
+| `py/code/vuln_6.py` | missed; the cause was not looked up |
+| `py/command/vuln_7.py` | missed: the shell list is built in a helper |
+| `py/path/vuln_8.py` | missed: `query_params.getlist` and `archive.write` are not known |
+| `py/redirect/vuln_7.py` | missed: a meta refresh is not known as a redirect |
+| `py/ssrf/vuln_4.py` | missed: a class stores the host, a known limit |
+| `py/ssrf/vuln_7.py` | missed: `pd.read_csv` of an address is reported as a path problem |
+| `ts/sql/vuln_6.ts` | missed: a class collects the SQL text |
+| `ts/ssrf/vuln_6.ts` | missed: an axios instance in a class field |
+| `js/redirect/safe_3.jsx` | flagged: the address is parsed in a `? :` expression |
+| `py/path/safe_6.py` | flagged: a hash as the file name; repaired after the score |
+| `py/xss/safe_7.py` | flagged: a `Markup` constant formats and escapes the value |
+| `ts/code/safe_6.ts` | flagged: a class method is named `eval` |
+| `ts/path/safe_3.tsx` | flagged: a zod array of strict strings |
+| `ts/redirect/safe_6.tsx` | flagged: a route with a parameter, `redirect({ to, params })` |
+
+The score belongs to rules tree `632cd040566dbd7604574b87475e7e96e830bb04`, committed at 23:12:10.
+The first sample was written at 23:15:41, and the rules did not change before the score.
+Before the freeze two agents who could read the rules tried about 335 snippets against them, and the common shapes were repaired.
+Three new agents wrote the samples and three others checked the labels; none of them opened the rules.
+Two labels were corrected before the score: `ts/xss/vuln_7.tsx` and `ts/redirect/vuln_1.ts`.
+
+### What an independent review found
+
+The review agreed with PASS and scored the set again with its own script.
+
+- 16 of 336 files are close copies of `gate-3` files, and one is identical. Without every similar file the result still holds: Python 31 of 36, JavaScript 32 of 33, TypeScript 31 of 33.
+- The round 3 rules would also pass this set for JavaScript and TypeScript, so round 4 proves the repair mainly for Python.
+- One long string in a TypeScript file, such as an embedded font, stalled the whole scan.
+- 25 of 26 snippets that aimed at weak checks were missed, and 5 of 22 correct FastAPI files were flagged.
+
+### Repairs after the score
+
+These changes came after the blind score, so only known samples cover them.
+
+- The slow pattern is gone. A 290 KB constant takes about 1 second, and a test keeps it so.
+- A value inside the checked `if` block, a check joined with `&&` or `and`, a cache lookup, and a cleaning function that is only named so no longer count as checks.
+- FastAPI dependency aliases, `request.app.state`, database lookups and base addresses from the environment are no longer flagged.
+- 12 of the 26 weak checks are still missed. The four gate sets did not get worse: `gate-4` has the same files found and one safe file less flagged.
+
+On 15 of the user's projects these rules give 23 findings. Which of them are real is not known.
 
 ## Round 3: JavaScript passes, Python and TypeScript fail
 

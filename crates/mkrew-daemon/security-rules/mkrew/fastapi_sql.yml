@@ -25,7 +25,10 @@ rules:
         regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
     - metavariable-regex:
         metavariable: $T
-        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings|Request|WebSocket|Current\w+|\w*(Dep|Deps|Session|Service|Repository|Repo|Client))\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        $T = Annotated[$BASET, Depends(...)]
+        ...
     - pattern-not-inside: |
         class $T(..., Enum):
           ...
@@ -52,13 +55,13 @@ rules:
         def $F(..., $P = Depends(...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
+        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
           ...
     - focus-metavariable: $P
   - patterns:
@@ -71,7 +74,10 @@ rules:
         regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
     - metavariable-regex:
         metavariable: $T
-        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings|Request|WebSocket|Current\w+|\w*(Dep|Deps|Session|Service|Repository|Repo|Client))\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        $T = Annotated[$BASET, Depends(...)]
+        ...
     - pattern-not-inside: |
         class $T(..., Enum):
           ...
@@ -98,13 +104,13 @@ rules:
         def $F(..., $P = Depends(...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
+        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
           ...
     - focus-metavariable: $P
   - patterns:
@@ -131,13 +137,13 @@ rules:
         def $F(..., $P = Depends(...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
+        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
           ...
     - focus-metavariable: $P
   - patterns:
@@ -164,13 +170,13 @@ rules:
         def $F(..., $P = Depends(...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
+        def $F(..., $P: $TT = $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...), ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)], ...):
           ...
     - pattern-not-inside: |
-        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
+        def $F(..., $P: Annotated[$TT, $Q(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)] = $D, ...):
           ...
     - focus-metavariable: $P
   - patterns:
@@ -196,6 +202,10 @@ rules:
       - pattern: await request.json()
       - pattern: await request.form()
       - pattern: await request.body()
+      - pattern: req.query_params
+      - pattern: req.path_params
+      - pattern: req.headers
+      - pattern: req.cookies
   pattern-sinks:
   - patterns:
     - pattern-either:
@@ -310,7 +320,7 @@ rules:
     - pattern-inside: |
         class $C(...):
           ...
-          $FIELD: $FT = Field(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
+          $FIELD: $FT = Field(..., pattern="=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
           ...
         ...
     - pattern-inside: |
@@ -357,6 +367,12 @@ rules:
         if <... $X not in $LIST ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... $X not in $LIST ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -383,6 +399,81 @@ rules:
         if <... not ($X in $LIST) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not ($X in $LIST) ...>:
+          ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if $X and $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X and $X not in $LIST:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X is not None and $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X is not None and $X not in $LIST:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X != $B and $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X != $B and $X not in $LIST:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X and not ($X in $LIST):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X and not ($X in $LIST):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X is not None and not ($X in $LIST):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X is not None and not ($X in $LIST):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if $X != $B and not ($X in $LIST):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X != $B and not ($X in $LIST):
+            ...
+            return $E
+          ...
+    - pattern-not-inside: |
+        if <... $X not in $LIST ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not ($X in $LIST) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -409,6 +500,9 @@ rules:
         if <... not $X.isalnum() ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $X.isalnum() ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -435,6 +529,9 @@ rules:
         if <... not $X.isdigit() ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $X.isdigit() ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -461,69 +558,12 @@ rules:
         if <... not $X.isidentifier() ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not $X.isidentifier() ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
-      - pattern-inside: |
-          if $X and $X not in $LIST:
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X and $X not in $LIST:
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X is not None and $X not in $LIST:
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X is not None and $X not in $LIST:
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X != $B and $X not in $LIST:
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X != $B and $X not in $LIST:
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X and not ($X in $LIST):
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X and not ($X in $LIST):
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X is not None and not ($X in $LIST):
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X is not None and not ($X in $LIST):
-            ...
-            return $E
-          ...
-      - pattern-inside: |
-          if $X != $B and not ($X in $LIST):
-            ...
-            raise $E
-          ...
-      - pattern-inside: |
-          if $X != $B and not ($X in $LIST):
-            ...
-            return $E
-          ...
       - pattern-inside: |
           if $X and not $X.isalnum():
             ...
@@ -614,232 +654,265 @@ rules:
             ...
             return $E
           ...
+    - pattern-not-inside: |
+        if <... not $X.isalnum() ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not $X.isdigit() ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not $X.isidentifier() ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
       - pattern-inside: |
-          if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+          if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+          if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
             ...
             return $E
           ...
       - pattern-inside: |
-          if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+          if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
             ...
             $X = "..."
           ...
     - pattern-not-inside: |
-        if $Q1 and <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+        if $Q1 and <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
           ...
         ...
     - pattern-not-inside: |
-        if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...> and $Q1:
+        if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
       - pattern-inside: |
-          if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+          if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+          if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
             ...
             return $E
           ...
       - pattern-inside: |
-          if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+          if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
             ...
             $X = "..."
           ...
     - pattern-not-inside: |
-        if $Q1 and <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+        if $Q1 and <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
           ...
         ...
     - pattern-not-inside: |
-        if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...> and $Q1:
+        if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
       - pattern-inside: |
-          if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+          if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+          if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
             ...
             return $E
           ...
       - pattern-inside: |
-          if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+          if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
             ...
             $X = "..."
           ...
     - pattern-not-inside: |
-        if $Q1 and <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+        if $Q1 and <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
           ...
         ...
     - pattern-not-inside: |
-        if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...> and $Q1:
+        if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
       - pattern-inside: |
-          if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
+          if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
+          if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
             ...
             return $E
           ...
       - pattern-inside: |
-          if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
+          if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
             ...
             $X = "..."
           ...
     - pattern-not-inside: |
-        if $Q1 and <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
+        if $Q1 and <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
           ...
         ...
     - pattern-not-inside: |
-        if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...> and $Q1:
+        if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...> and $Q1:
           ...
         ...
+    - pattern-not-inside: |
+        if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
       - pattern-inside: |
-          if $X and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
+          if $X and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
+          if $X and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X is not None and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
+          if $X is not None and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X is not None and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
+          if $X is not None and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X != $B and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
+          if $X != $B and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X != $B and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
+          if $X != $B and not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X):
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
+          if $X and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
+          if $X and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X is not None and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
+          if $X is not None and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X is not None and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
+          if $X is not None and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X != $B and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
+          if $X != $B and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X != $B and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
+          if $X != $B and re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None:
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
+          if $X and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
+          if $X and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X is not None and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
+          if $X is not None and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X is not None and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
+          if $X is not None and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X != $B and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
+          if $X != $B and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X != $B and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
+          if $X != $B and not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X):
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
+          if $X and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
+          if $X and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X is not None and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
+          if $X is not None and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X is not None and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
+          if $X is not None and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
             ...
             return $E
           ...
       - pattern-inside: |
-          if $X != $B and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
+          if $X != $B and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
             ...
             raise $E
           ...
       - pattern-inside: |
-          if $X != $B and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
+          if $X != $B and re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None:
             ...
             return $E
+          ...
+    - pattern-not-inside: |
+        if <... not re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... re.fullmatch("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", $X) is None ...>:
+          ...
+    - pattern-not-inside: |
+        if <... not re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... re.match("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", $X) is None ...>:
           ...
     - pattern: $X
   - patterns:
@@ -868,8 +941,11 @@ rules:
           ...
         ...
     - pattern-inside: |
-        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
+        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.fullmatch($X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -897,8 +973,11 @@ rules:
           ...
         ...
     - pattern-inside: |
-        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
+        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... $R.fullmatch($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -963,8 +1042,14 @@ rules:
             return $E
           ...
     - pattern-inside: |
-        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
+        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.fullmatch($X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $R.fullmatch($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -992,8 +1077,11 @@ rules:
           ...
         ...
     - pattern-inside: |
-        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
+        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.match($X) ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1021,8 +1109,11 @@ rules:
           ...
         ...
     - pattern-inside: |
-        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
+        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... $R.match($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -1087,13 +1178,22 @@ rules:
             return $E
           ...
     - pattern-inside: |
-        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
+        $R = re.compile("=~/^(?!\^?https?)(\[(?!\^)((?!\\s)[^\]'])*\]|\\[^SWDs]|[^.\\\[])*(\$|\\Z)$/", ...)
         ...
+    - pattern-not-inside: |
+        if <... not $R.match($X) ...>:
+          ...
+    - pattern-not-inside: |
+        if <... $R.match($X) is None ...>:
+          ...
     - pattern: $X
   - patterns:
     - pattern-inside: |
         if $X in $LIST:
           ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|store))
     - pattern: $X
   - pattern: '$X if $X in $LIST else $ELSE'
   - patterns:
@@ -1112,6 +1212,25 @@ rules:
     - metavariable-regex:
         metavariable: $M
         regex: ^(get_by_\w+|find_\w+|fetch(_?(one|all|row|val))?|scalars?|scalar_one\w*|one_or_none|first|get_or_404)$
+  - exact: true
+    patterns:
+    - pattern-either:
+      - pattern: $DBS.get($MODEL, $KEY, ...)
+      - pattern: await $DBS.get($MODEL, $KEY, ...)
+    - metavariable-regex:
+        metavariable: $MODEL
+        regex: ^(\w+\.)?[A-Z][a-z]\w*$
+  - exact: true
+    patterns:
+    - pattern-either:
+      - pattern: $CRUD.$M(...)
+      - pattern: await $CRUD.$M(...)
+    - metavariable-regex:
+        metavariable: $CRUD
+        regex: ^(self\.)?_?(crud|repo|\w*_?(crud|repo|repository|dao))$
+    - metavariable-regex:
+        metavariable: $M
+        regex: ^(get|find|load|fetch)\w*$
   - pattern: $S.Identifier(...)
   - pattern: $S.Literal(...)
   - pattern: '[$B for $I, _ in enumerate(...)]'

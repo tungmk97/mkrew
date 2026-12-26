@@ -15,12 +15,16 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 const ENV_OPENGREP: &str = "MKREW_TEST_OPENGREP";
 
 const LANGUAGES: [&str; 3] = ["py", "js", "ts"];
+
+/// The sample sets that must stay in the repo as a regression test.
+const GATES: [&str; 4] = ["gate-1", "gate-2", "gate-3", "gate-4"];
 
 /// Sample folder and the rule that must find its `vuln_*` files: `mkrew-<name>`, for Python
 /// `mkrew-fastapi-<name>`.
@@ -209,6 +213,34 @@ fn score(opengrep: &Path, set: &str) -> Score {
     score
 }
 
+/// An embedded font or image is one very long string; a careless pattern needs minutes for it.
+#[test]
+fn a_long_constant_does_not_stall_the_scan() {
+    let Some(opengrep) = opengrep() else { return };
+    let dir = std::env::temp_dir().join(format!("mkrew-rules-{}-long", std::process::id()));
+    fs::create_dir_all(&dir).expect("a temporary folder");
+    let constant = "QUJDRGVmZ2hpSktMbW5v".repeat(290 * 1024 / 20);
+    fs::write(
+        dir.join("font.ts"),
+        format!("export const FONT = \"{constant}\";\n"),
+    )
+    .expect("the sample");
+    let started = Instant::now();
+    let run = Command::new(opengrep)
+        .args(["scan", "--json", "--no-git-ignore", "--config"])
+        .arg(rules_root().join("mkrew"))
+        .arg(".")
+        .current_dir(&dir)
+        .output()
+        .expect("Opengrep starts");
+    let took = started.elapsed();
+    let _ = fs::remove_dir_all(&dir);
+    let report: Value = serde_json::from_slice(&run.stdout).expect("JSON");
+    assert_eq!(report["errors"], Value::Array(Vec::new()));
+    assert_eq!(report["paths"]["scanned"].as_array().map(Vec::len), Some(1));
+    assert!(took < Duration::from_secs(30), "the scan took {took:?}");
+}
+
 #[test]
 fn practice_samples_are_perfect() {
     let Some(opengrep) = opengrep() else { return };
@@ -224,13 +256,7 @@ fn practice_samples_are_perfect() {
 #[test]
 fn gate_samples_reach_the_limits() {
     let Some(opengrep) = opengrep() else { return };
-    let samples = rules_root().join("samples");
-    for entry in fs::read_dir(samples).expect("the samples folder") {
-        let set = entry.expect("a set").file_name();
-        let set = set.to_str().expect("UTF-8");
-        if !set.starts_with("gate-") {
-            continue;
-        }
+    for set in GATES {
         let score = score(&opengrep, set);
         let report = score.report(set);
         println!("{report}");

@@ -114,6 +114,8 @@ rules:
   - pattern: $URL.searchParams.getAll(...)
   - pattern: searchParams.getAll(...)
   - pattern: (await headers()).get(...)
+  - pattern: headers().get(...)
+  - pattern: cookies().get(...)
   - pattern: (await cookies()).get(...)
   - patterns:
     - pattern-either:
@@ -128,6 +130,8 @@ rules:
     - pattern-either:
       - pattern-inside: |
           function $FN({..., query, ...}, $RESP) { ... }
+      - pattern-inside: |
+          async function getServerSideProps({..., query, ...}) { ... }
       - pattern-inside: |
           async function $FN({..., query, ...}, $RESP) { ... }
       - pattern-inside: |
@@ -177,10 +181,9 @@ rules:
   - patterns:
     - pattern-either:
       - pattern: '$RUN($CMD, $X, {..., shell: true, ...}, ...)'
-      - pattern: '$RUN("=~/^(sh|bash|zsh|cmd|cmd.exe|powershell|pwsh|/bin/sh|/bin/bash)$/", $X, ...)'
     - metavariable-regex:
         metavariable: $RUN
-        regex: (.*\.)?(spawn|spawnSync|execFile|execFileSync|execa)$
+        regex: ^([\w$]{1,40}\.){0,3}(spawn|spawnSync|execFile|execFileSync|execa)$
     - focus-metavariable: $X
   - patterns:
     - pattern-either:
@@ -199,6 +202,24 @@ rules:
     - pattern-either:
       - pattern: '$RUN($X, {..., shell: true, ...}, ...)'
       - pattern: '$RUN($X, $ARGS, {..., shell: true, ...}, ...)'
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: 'spawn($SH, $X, ...)'
+      - pattern: '$CP.spawn($SH, $X, ...)'
+      - pattern: 'spawnSync($SH, $X, ...)'
+      - pattern: '$CP.spawnSync($SH, $X, ...)'
+      - pattern: 'execFile($SH, $X, ...)'
+      - pattern: '$CP.execFile($SH, $X, ...)'
+      - pattern: 'execFileSync($SH, $X, ...)'
+      - pattern: '$CP.execFileSync($SH, $X, ...)'
+      - pattern: 'execFileAsync($SH, $X, ...)'
+      - pattern: '$CP.execFileAsync($SH, $X, ...)'
+      - pattern: 'execa($SH, $X, ...)'
+      - pattern: '$CP.execa($SH, $X, ...)'
+    - metavariable-regex:
+        metavariable: $SH
+        regex: ^["'](/bin/|/usr/bin/)?(sh|bash|zsh|cmd|cmd\.exe|powershell|pwsh)["']$
     - focus-metavariable: $X
   pattern-propagators:
   - pattern: '$LIST.map(($ITEM, ...) => $BODY)'
@@ -243,6 +264,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - pattern: $X
   - patterns:
     - pattern: $TEXT.replace($DROP, ...)
@@ -288,6 +313,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $REGEX
         regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[(?!\^)[^\]]*\])*\$/\w*$'
@@ -300,6 +329,7 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
     - pattern: $X
   - patterns:
     - pattern-inside: |
@@ -311,6 +341,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -325,6 +359,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -339,6 +377,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -353,6 +395,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -367,6 +413,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -381,6 +431,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -395,6 +449,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -409,6 +467,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIST
         regex: ^\w+$
@@ -462,6 +524,19 @@ rules:
       - pattern-inside: |
           if (<... $LIST.indexOf($X) === -1 ...>) $THEN
           ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|inflight|store)).*
+    - pattern: $X
+  - patterns:
+    - pattern-either:
       - pattern-inside: |
           if (<... !Object.hasOwn($MAP, $X) ...>) $THEN
           ...
@@ -471,6 +546,26 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if ($X && !$LIST.includes($X)) $THEN
+          ...
+      - pattern-inside: |
+          if ($X && !$LIST.has($X)) $THEN
+          ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - metavariable-regex:
+        metavariable: $LIST
+        regex: (?i)^(?!.*(cache|seen|visited|pending|processed|inflight|store)).*
     - pattern: $X
   - patterns:
     - pattern-either:
@@ -480,6 +575,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $REGEX
         regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[(?!\^)[^\]]*\])*\$/\w*$'
@@ -494,6 +593,10 @@ rules:
     - metavariable-regex:
         metavariable: $THEN
         regex: (?s)^(?!.*\b(fetch|axios|got)\b).*\b(return|throw|notFound\(|redirect\()
+    - pattern-not-inside: if ($CC) $THEN
+    - pattern-not-inside: |
+        if ($AA && $BB) $THEN
+        ...
     - metavariable-regex:
         metavariable: $LIT
         regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[(?!\^)[^\]]*\])*\$/\w*$'
