@@ -1493,6 +1493,11 @@ impl Actor {
         if self.session.tsp == state {
             return;
         }
+        if self.session.tsp == TspState::Live {
+            // The screen as the surface leaves it is the baseline: what the agent prints next
+            // is activity. Without one, a last line printed now would leave the state `unknown`.
+            self.screen_print = Some(self.emulator().text_fingerprint());
+        }
         tracing::info!(id = %self.session.id, ?state, "tsp state");
         self.session.tsp = state;
         lock(&self.hub.tsp_states).insert(self.session.id, state);

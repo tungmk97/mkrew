@@ -7,7 +7,8 @@
 //! `--listen` binds `127.0.0.1:0`, prints `Listening on http://127.0.0.1:<port>/` and waits until killed (a dev server for the port tests).
 //! `--tsp <fixture.jsonl>` plays omp's native-surface protocol (TSP, spec 2026-11-23-omp-tsp):
 //! raw console input, a hello query, a wait of up to 10 s for the terminal's hello reply, then
-//! every `out` line of the fixture as an APC message. `--record <file>` receives every byte read
+//! every `out` line of the fixture as an APC message (a `text` line as plain text, then a pause
+//! longer than the daemon's screen scan gap). `--record <file>` receives every byte read
 //! from stdin (the terminal's reply, acks and events). `--hello-delay-ms <n>` prints a line and waits `n` ms before the hello.
 //! `--tsp-tick-ms <n>` then sends a frame every `n` ms that sets a prop on `dock`, the way a
 //! working omp redraws its hud (a stand-in for the measurements of ADR 0118).
@@ -33,6 +34,8 @@ const TSP_HELLO: &[u8] =
 const TSP_REPLY: &[u8] = b"\x1b_tsp;r;";
 /// How long `--tsp` waits for the hello reply before it stays a plain program.
 const TSP_REPLY_WAIT: Duration = Duration::from_secs(10);
+/// The pause after a fixture's `text` line: the daemon scans the screen at most every 250 ms.
+const TEXT_PAUSE: Duration = Duration::from_millis(600);
 
 fn main() {
     // VT processing for colors when attached to a Windows console; no-op elsewhere.
@@ -151,6 +154,9 @@ fn tsp(
         for message in &messages {
             out.write_all(message)?;
             out.flush()?;
+            if !message.starts_with(b"\x1b_") {
+                thread::sleep(TEXT_PAUSE);
+            }
         }
         out.write_all(b"fake tsp done\r\n")?;
     } else {
@@ -182,7 +188,8 @@ fn tsp(
 
 /// The messages omp sent to the terminal in a TSP record (JSONL of `{t, dir, verb, params,
 /// body}`): the `out` lines, in order, as `ESC _ tsp ; <verb> ; <json> ESC \`. `in` lines (the
-/// terminal's own acks) and blank lines are skipped.
+/// terminal's own acks) and blank lines are skipped. A `text` line (tests only) is its `body`
+/// as plain output.
 // ponytail: verbs o t f x only; a `b` message is base64, not JSON, and the fixture has none.
 fn fixture_messages(text: &str) -> Result<Vec<Vec<u8>>> {
     let mut messages = Vec::new();
@@ -193,6 +200,11 @@ fn fixture_messages(text: &str) -> Result<Vec<Vec<u8>>> {
         let at = index + 1;
         let record: serde_json::Value =
             serde_json::from_str(line).with_context(|| format!("fixture line {at}"))?;
+        if record["dir"] == "text" {
+            let body = record["body"].as_str().unwrap_or_default();
+            messages.push(body.as_bytes().to_vec());
+            continue;
+        }
         if record["dir"] != "out" {
             continue;
         }

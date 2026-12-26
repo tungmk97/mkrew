@@ -850,10 +850,13 @@ fn an_omp_pane_relaunches_with_tsp_off_and_back_on_in_the_same_pane() {
     let env = Env::new();
     let fake = built_bin("mkrew-fakeagent");
     let scenario = env.dir.path().join("omp.toml");
+    // The profile reads the state from the screen, so the hook only gives the session id and the
+    // printed line makes it `working` (ConPTY's own first bytes did that on Windows only).
     std::fs::write(
         &scenario,
         "[[step]]\naction = \"hook\"\nevent = \"busy\"\nsession_id = \"native-5\"\n\
-         [[step]]\naction = \"sleep\"\nms = 1500\n\
+         [[step]]\naction = \"print\"\ntext = \"Reading the project\"\n\
+         [[step]]\naction = \"sleep\"\nms = 3000\n\
          [[step]]\naction = \"ask\"\n",
     )
     .unwrap();
@@ -864,10 +867,14 @@ fn an_omp_pane_relaunches_with_tsp_off_and_back_on_in_the_same_pane() {
         "resume = '\"{}\" --resume {{session_id}}'\n",
         fake.display()
     );
-    let text = (text.replace("[state]", &format!("{resume}\n[state]"))).replace(
-        "prompt_mode = \"none\"",
-        "prompt_mode = \"none\"\ntsp = true",
-    );
+    let text = text
+        .replace("[state]", &format!("{resume}\n[state]"))
+        .replace(
+            "prompt_mode = \"none\"",
+            "prompt_mode = \"none\"\ntsp = true",
+        )
+        // Longer than the sleep: it works until it asks.
+        .replace("idle_after_ms = 1000", "idle_after_ms = 10000");
     std::fs::write(&path, text).unwrap();
     let relaunch = |client: &mut Client, session_id: Ulid, tsp: bool| {
         client.call(Request::SessionRelaunch(SessionRelaunchParams {

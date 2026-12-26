@@ -377,11 +377,13 @@ fn the_agent_is_started_with_pi_tui_native_matching_its_tsp_setting() {
 fn a_live_surface_leaves_the_state_to_hooks_and_a_closed_one_gives_it_back_to_the_screen() {
     let env = Env::new();
     write_replaying_profile(&env, "tsp");
-    // The fixture plus omp closing its inline surface: the pane draws rows again.
+    // The fixture plus omp closing its inline surface: the pane draws rows again. The text
+    // before it makes the daemon look at the screen while the surface is live.
     let closing = env.dir.path().join("closing.tsp.jsonl");
     let mut text = std::fs::read_to_string(FIXTURE).unwrap();
     text.push_str(
-        "{\"t\":1,\"dir\":\"out\",\"verb\":\"x\",\"body\":{\"id\":\"s:1\",\"keep\":false}}\n",
+        "{\"dir\":\"text\",\"body\":\"while live\\r\\n\"}\n\
+         {\"t\":1,\"dir\":\"out\",\"verb\":\"x\",\"body\":{\"id\":\"s:1\",\"keep\":false}}\n",
     );
     std::fs::write(&closing, text).unwrap();
     write_replaying_profile_of(&env, "closing", &closing.display().to_string());
