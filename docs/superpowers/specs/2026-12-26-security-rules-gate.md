@@ -93,13 +93,14 @@ The rules now score 100% on `gate-1`, but they were changed with that set in vie
 | `ts/redirect/vuln_2_require.ts` | missed | `reply.header('location', ...)` was not a known redirect | small |
 | `ts/sql/vuln_2_require.ts` | missed | the SQL call is chained over several lines with `.input(...)` in between | small |
 | `ts/sql/vuln_4_import.ts` | missed | `sql.raw` inside a `sql` template: the rule trusts the whole template | small |
-| `ts/xss/vuln_1_require.tsx` | missed | the data goes from one React component to another as a property | limit of Opengrep |
+| `ts/xss/vuln_1_require.tsx` | missed | the data goes from one React component to another as a property | limit of following data; the free set finds it by flagging every `dangerouslySetInnerHTML` |
 | `js/code/safe_4_import.js` | flagged | `script.runInNewContext(data)` takes data, but the rule reads it as code | small |
 | `js/redirect/safe_4_import.js` | flagged | the origin check is stored in a variable first | harder |
 | `js/xss/safe_4_import.js` | flagged | an EJS template escapes the value; the rule does not know EJS | harder: `<%- %>` does not escape |
 | `ts/redirect/safe_4_import.ts` | flagged | `LIST.includes(target.origin) ? target : home` is not a known check | small |
 
 One more defect showed up outside the gate: the SQL rule misses `pool.request().query(...)` when the call is split over lines.
+In the scored run the practice test failed for this reason (TypeScript 29 of 30), because the sample had just been formatted.
 The practice sample `sql/vuln_6_import.ts` therefore stays on one line until the rule is repaired.
 
 ## Both rule sets together
@@ -109,9 +110,27 @@ Mkrew's rules alone flag 9, and the free set alone flags 3 (5%).
 The free set alone finds 12 of the 56 vulnerable files. Together with Mkrew's rules it adds one.
 
 On `gate-2`, both sets together flag 10 of 56 safe files (18%); Mkrew's rules alone flag 4, and the free set alone flags 6.
-The free set adds three vulnerable files that Mkrew's rules miss.
+The free set adds three vulnerable files that Mkrew's rules miss: `ts/code/vuln_1_require.ts`, `ts/sql/vuln_2_require.ts` and `ts/xss/vuln_1_require.tsx`.
+The first two have a small repair in Mkrew's rules; without the free set the third one would be lost.
 Both rounds are above 10% together, so plan 3 should leave out the free JavaScript rules for the seven CWEs that Mkrew covers.
 That changes spec section 4 and needs the user's approval.
+
+## What the gate did not show
+
+An independent review agreed with STOP and tried 109 snippets of its own.
+The rules trust too many kinds of checks, so they hide real problems.
+Neither gate set has a sample with a weak or unrelated check, so the scores above are too kind.
+
+1. Any `.test(x)`, `.has(x)` or `isSomething(x)` counts as a full check, even `/^https?:/` before `fetch`, or a check that only writes a log line.
+2. A blocklist (`hostname === "169.254.169.254"`) counts as an allowlist.
+3. `await` before a call clears the data in the scripting rule, and `await ...find(...)` does so in five rules.
+4. `startsWith` clears a path that still holds `../`.
+5. `JSON.stringify` counts as HTML escaping, also inside a `<script>` block.
+6. Ordinary code is flagged: `httpClient.execute(...)` as SQL, a fixed host in a lower-case variable as request forgery, and a JSON object in a variable as scripting.
+
+Smaller ones: a field named `length` is trusted, a renamed default import is missed, and `router.push({ pathname })` is flagged.
+
+A third round should repair these first, use more files per category, and ask the blind writer for weak checks and ordinary API clients.
 
 ## How the samples were made
 
