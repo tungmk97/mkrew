@@ -207,13 +207,16 @@ impl E2ePane {
         self.picked_viewport = None;
     }
 
-    /// ↑ / ↓ in the shown list; returns the row now selected.
+    /// ↑ / ↓ in the shown list; returns the newly selected row, `None` when nothing changed.
     pub fn step(&mut self, by: isize) -> Option<usize> {
         let cases = self.cases();
         let last = cases.len().checked_sub(1)?;
         let at = (cases.iter()).position(|case| Some(&case.id) == self.case.as_ref());
         let to = at.map_or(0, |at| at.saturating_add_signed(by).min(last));
         let id = cases[to].id.clone();
+        if self.case.as_ref() == Some(&id) {
+            return None;
+        }
         self.pick_case(&id);
         Some(to)
     }
@@ -826,7 +829,8 @@ mod tests {
         assert!(pane.has_list());
         assert_eq!(pane.case_order(), [1, 0]);
         assert_eq!(pane.step(1), Some(1));
-        assert_eq!(pane.step(1), Some(1));
+        // A held ↓ on the last row changes nothing.
+        assert_eq!(pane.step(1), None);
         assert_eq!(pane.case().unwrap().id, "A-001");
         pane.filter.insert("nothing");
         assert_eq!(pane.step(1), None);

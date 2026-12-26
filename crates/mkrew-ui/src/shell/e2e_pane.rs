@@ -4,7 +4,7 @@ use super::e2e::{E2eMenu, E2eUi, e2e_run_label};
 use super::widgets::DialogControl;
 use crate::*;
 use gpui::{ClipboardItem, ImageSource, ObjectFit, ScrollStrategy, img, uniform_list};
-use mkrew_core::e2e::{Kind, scope_label, trace_command};
+use mkrew_core::e2e::{Kind, one_line, scope_label, trace_command};
 use mkrew_protocol::{E2eCase, E2eMark, E2eShot};
 use mkrew_ui::e2e_view::{marks_note, shot_key};
 use mkrew_ui::media::State;
@@ -524,11 +524,11 @@ impl Shell {
                 .p(px(space::S))
                 .into_any_element()
         } else {
-            let theme = theme.clone();
             uniform_list(
                 "e2e-list",
                 order.len(),
                 cx.processor(move |shell, range: std::ops::Range<usize>, _, cx| {
+                    let theme = cx.theme();
                     let Some(model) = shell.e2es.get(&id).map(|ui| &ui.model) else {
                         return Vec::new();
                     };
@@ -538,7 +538,7 @@ impl Shell {
                         .filter_map(|row| Some((row, cases.get(*order.get(row)?)?)))
                         .map(|(row, case)| {
                             let picked = selected == Some(case.id.as_str());
-                            e2e_case_row(id, row, case, picked, &theme, cx)
+                            e2e_case_row(id, row, case, picked, theme, cx)
                         })
                         .collect()
                 }),
@@ -623,11 +623,11 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(FontWeight(weight::MEDIUM))
-                            .child(format!("{} {}", case.id, case.title)),
-                    )
+                    .child(div().font_weight(FontWeight(weight::MEDIUM)).child(format!(
+                        "{} {}",
+                        case.id,
+                        one_line(&case.title)
+                    )))
                     .child(muted(case.result.clone(), theme).text_color(rgb(color)))
                     .when(kind == Kind::Unknown, |el| {
                         el.child(muted(
@@ -1058,7 +1058,7 @@ fn e2e_case_row(
     case: &E2eCase,
     picked: bool,
     theme: &Theme,
-    cx: &mut Context<'_, Shell>,
+    cx: &Context<'_, Shell>,
 ) -> gpui::Stateful<gpui::Div> {
     let (icon, color) = look(Kind::of(&case.result), theme);
     let case_id = case.id.clone();
@@ -1092,7 +1092,7 @@ fn e2e_case_row(
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(case.title.clone()),
+                    .child(one_line(&case.title).into_owned()),
             )
             .child(
                 div()

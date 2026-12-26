@@ -478,6 +478,19 @@ pub const DB_EDITOR_MIN_HEIGHT: f32 = 120.0;
 /// The Execute log strip scrolls past this height.
 pub const DB_LOG_MAX_HEIGHT: f32 = 120.0;
 
+/// E2E pane (spec 2026-12-26 §9): under this width it shows the list or the case.
+pub const E2E_NARROW_WIDTH: f32 = 640.0;
+pub const E2E_LIST_WIDTH: f32 = 280.0;
+/// A header dropdown's label is cut at this width; an expected line narrower than it takes the
+/// screenshot underneath.
+pub const E2E_LABEL_WIDTH: f32 = 200.0;
+pub const E2E_SHOT_WIDTH: f32 = 224.0;
+pub const E2E_SHOT_HEIGHT: f32 = 140.0;
+/// Program output (errors, diagnostics, a run's last lines) scrolls above this height.
+pub const E2E_MONO_MAX_HEIGHT: f32 = 280.0;
+/// The selection rests this long before its screenshots are read, so a held ↓ decodes none.
+pub const E2E_SHOT_REST: Duration = Duration::from_millis(150);
+
 /// The palette's Files scope asks `fs.find` this long after the last keystroke (spec 7.2).
 pub const PALETTE_FILES_DELAY: Duration = Duration::from_millis(80);
 
@@ -500,19 +513,6 @@ pub const DROP_INDICATOR_HEIGHT: f32 = 2.0;
 pub const DIALOG_WIDTH: f32 = 560.0;
 /// The port field beside the host in the database connection dialog.
 pub const DB_PORT_WIDTH: f32 = 120.0;
-
-/// E2E pane (spec 2026-12-26 §9): under this width it shows the list or the case.
-pub const E2E_NARROW_WIDTH: f32 = 640.0;
-pub const E2E_LIST_WIDTH: f32 = 280.0;
-/// A header dropdown's label is cut at this width; an expected line narrower than it takes the
-/// screenshot underneath.
-pub const E2E_LABEL_WIDTH: f32 = 200.0;
-pub const E2E_SHOT_WIDTH: f32 = 224.0;
-pub const E2E_SHOT_HEIGHT: f32 = 140.0;
-/// Program output (errors, diagnostics, a run's last lines) scrolls above this height.
-pub const E2E_MONO_MAX_HEIGHT: f32 = 280.0;
-/// The selection rests this long before its screenshots are read, so a held ↓ decodes none.
-pub const E2E_SHOT_REST: Duration = Duration::from_millis(150);
 /// A dialog head's icon tile (Tern `.mdl-ic`, 34 px rounded to the 4 px grid).
 pub const DIALOG_ICON_TILE: f32 = 32.0;
 /// The primary button of a dialog is at least this wide (room for its key hint).

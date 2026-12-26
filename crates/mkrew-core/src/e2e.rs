@@ -240,8 +240,8 @@ fn is_line_break(c: char) -> bool {
     matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
-/// Report text on one prompt line, so it cannot forge another.
-fn one_line(text: &str) -> Cow<'_, str> {
+/// Report text on one line: it cannot forge a prompt line or grow a row.
+pub fn one_line(text: &str) -> Cow<'_, str> {
     if text.contains(is_line_break) {
         text.replace(is_line_break, " ").into()
     } else {
