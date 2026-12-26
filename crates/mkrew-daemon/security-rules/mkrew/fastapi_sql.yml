@@ -1,0 +1,274 @@
+rules:
+- id: mkrew-fastapi-sql-injection
+  mode: taint
+  languages: [python]
+  severity: ERROR
+  message: >-
+    Data from a request is part of the SQL text, so a caller can change the query.
+    Keep the SQL text fixed and pass the value as a bound parameter.
+  metadata:
+    cwe: CWE-89
+    security-severity: Critical
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P: $T, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - metavariable-regex:
+        metavariable: $T
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        class $T(..., Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(..., enum.Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(StrEnum):
+          ...
+        ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P: $T = $D, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - metavariable-regex:
+        metavariable: $T
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        class $T(..., Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(..., enum.Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(StrEnum):
+          ...
+        ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - pattern-not-inside: |
+        def $F(..., $P: $T, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $D, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P = $D, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - pattern-not-inside: |
+        def $F(..., $P: $T, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $D, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-either:
+      - pattern: request.query_params
+      - pattern: request.path_params
+      - pattern: request.headers
+      - pattern: request.cookies
+      - pattern: await request.json()
+      - pattern: await request.form()
+      - pattern: await request.body()
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: '$DB.execute($X, ...)'
+      - pattern: '$DB.executemany($X, ...)'
+      - pattern: '$DB.executescript($X, ...)'
+      - pattern: '$DB.exec_driver_sql($X, ...)'
+      - pattern: '$DB.fetch($X, ...)'
+      - pattern: '$DB.fetchrow($X, ...)'
+      - pattern: '$DB.fetchval($X, ...)'
+      - pattern: '$DB.fetch_all($X, ...)'
+      - pattern: '$DB.fetch_one($X, ...)'
+      - pattern: '$DB.scalars($X, ...)'
+      - pattern: '$DB.scalar($X, ...)'
+    - metavariable-regex:
+        metavariable: $DB
+        regex: (?i)^(.*\b|.*_)?(db|database|session|sess|conn|connection|cur|cursor|engine|pool|tx|trans|transaction)(\(.*\))?$
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: 'text($X)'
+      - pattern: 'sqlalchemy.text($X)'
+      - pattern: 'sa.text($X)'
+      - pattern: 'literal_column($X)'
+      - pattern: 'pd.read_sql($X, ...)'
+      - pattern: 'pd.read_sql_query($X, ...)'
+      - pattern: 'pandas.read_sql($X, ...)'
+    - focus-metavariable: $X
+  pattern-propagators:
+  - pattern: $LIST.append($ITEM)
+    from: $ITEM
+    to: $LIST
+  - pattern: $LIST.extend($ITEM)
+    from: $ITEM
+    to: $LIST
+  pattern-sanitizers:
+  - pattern: int(...)
+  - pattern: float(...)
+  - pattern: len(...)
+  - pattern: bool(...)
+  - pattern: UUID(...)
+  - pattern: uuid.UUID(...)
+  - pattern: Decimal(...)
+  - pattern: date.fromisoformat(...)
+  - pattern: datetime.fromisoformat(...)
+  - pattern: hash(...)
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X not in $LIST:
+            ...
+            return $E
+          ...
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if not re.fullmatch("=~/^[^.]*$/", $X):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if not re.fullmatch("=~/^[^.]*$/", $X):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if not re.match("=~/^[^.]*\\$$/", $X):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if not re.match("=~/^[^.]*\\$$/", $X):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if re.fullmatch("=~/^[^.]*$/", $X) is None:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if re.fullmatch("=~/^[^.]*$/", $X) is None:
+            ...
+            return $E
+          ...
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        if $X in $LIST:
+          ...
+    - pattern: $X
+  - pattern: '$X if $X in $LIST else $ELSE'
+  - patterns:
+    - pattern-either:
+      - pattern: $MAP.get($KEY)
+      - pattern: $MAP.get($KEY, "...")
+      - pattern: $MAP[$KEY]
+    - metavariable-regex:
+        metavariable: $MAP
+        regex: ^_?[A-Z][A-Z0-9_]+$
+  - pattern: $S.Identifier(...)
+  - pattern: $S.Literal(...)
+  - pattern: '[$B for $I, _ in enumerate(...)]'
+  - pattern: '[$B for _ in ...]'
+  - exact: true
+    patterns:
+    - pattern: $Q
+    - metavariable-regex:
+        metavariable: $Q
+        regex: (?s)^(sa\.|sqlalchemy\.)?(select|insert|update|delete|pg_insert|exists|func\.\w+)\(
+  - exact: true
+    patterns:
+    - pattern: $Q.$M(...)
+    - metavariable-regex:
+        metavariable: $M
+        regex: ^(where|values|filter|filter_by|order_by|limit|offset|returning|having|ilike|like|in_)$

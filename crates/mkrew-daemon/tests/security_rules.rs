@@ -248,7 +248,7 @@ fn gate_samples_reach_the_limits() {
                     (each, each),
                     "{language} {category}"
                 );
-                assert!(tally.found >= 2, "{language} {category}\n{report}");
+                assert!(tally.found * 2 >= each, "{language} {category}\n{report}");
             }
             let all = score.language(language);
             assert!(

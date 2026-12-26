@@ -47,6 +47,17 @@ rules:
         regex: ^\(?(await\s+)?(_?req|_?request|ctx|context|c)(\.(req|request))?\.(body|query|params|headers|cookies|json\(\)|formData\(\))\)?$
     - pattern: $FIELD
   - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          "use server";
+          ...
+      - pattern-inside: |
+          async function $F(...) { "use server"; ... }
+    - pattern-inside: |
+        async function $F(..., $P, ...) { ... }
+    - pattern: $P
+  - pattern: useParams()
   - pattern: await params
   - pattern: await searchParams
   - pattern: $FILE.originalname
@@ -152,52 +163,194 @@ rules:
     from: $LIST
     to: $ITEM
   pattern-sanitizers:
+  - patterns:
+    - pattern-inside: |
+        function $OK(...) { return $LIST.includes(...); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        function $OK(...) { return $LIST.has(...); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = (...) => $LIST.includes(...);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = (...) => $LIST.has(...);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
   - pattern: Number(...)
   - pattern: parseInt(...)
   - pattern: parseFloat(...)
   - pattern: Number.parseInt(...)
   - pattern: BigInt(...)
-  - by-side-effect: true
-    patterns:
-    - pattern-either:
-      - pattern: $LIST.includes($X)
-      - pattern: $LIST.has($X)
-      - pattern: $LIST.indexOf($X)
-      - pattern: $LIST.hasOwn($MAP, $X)
-      - pattern: $REGEX.test($X)
-    - focus-metavariable: $X
-  - by-side-effect: true
-    patterns:
+  - patterns:
     - pattern-either:
       - pattern-inside: |
-          if (!$OK($X, ...)) $THEN
+          if (<... !$LIST.includes($X) ...>) $THEN
+          ...
       - pattern-inside: |
-          if (<... $OK($X, ...) ...>) $THEN
-    - pattern: $OK($X, ...)
+          if (<... !$LIST.has($X) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.indexOf($X) === -1 ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... !Object.hasOwn($MAP, $X) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... !($X in $MAP) ...>) $THEN
+          ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (<... !$REGEX.test($X) ...>) $THEN
+          ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $REGEX
+        regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[[^\]]*\])*\$/\w*$'
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $REGEX = $LIT;
+        ...
+    - pattern-inside: |
+        if (<... !$REGEX.test($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIT
+        regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[[^\]]*\])*\$/\w*$'
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if ($LIST.includes($X)) { ... }
+      - pattern-inside: |
+          if ($LIST.has($X)) { ... }
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (<... !$OK($X, ...) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... !(await $OK($X, ...)) ...>) $THEN
+          ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
     - metavariable-regex:
         metavariable: $OK
-        regex: ^(.*\.)?(is(?!String|Array|Empty|Null|Undefined|Defined|Object|Nil)[A-Z]\w*|within\w*|inside\w*|(allowed|valid)[A-Z]\w*)$
-    - focus-metavariable: $X
+        regex: (?i)^(?!.*unsafe)(.*\.)?\w*(allow|inside|within|contained|safe)\w*$
+    - pattern: $X
   - pattern: $P.basename(...)
   - pattern: basename(...)
   - pattern: sanitizeFilename(...)
-  - by-side-effect: true
-    patterns:
+  - patterns:
     - pattern-either:
-      - pattern: $X.startsWith(...)
-      - pattern: $X.indexOf(...)
-      - pattern: $X.includes("..")
-      - pattern: $P.relative($ROOT, $X)
-      - pattern: relative($ROOT, $X)
-    - focus-metavariable: $X
+      - pattern-inside: |
+          const $X = $P.resolve(...);
+          ...
+      - pattern-inside: |
+          const $X = $P.join(...);
+          ...
+      - pattern-inside: |
+          const $X = $P.normalize(...);
+          ...
+      - pattern-inside: |
+          const $X = resolve(...);
+          ...
+      - pattern-inside: |
+          const $X = join(...);
+          ...
+      - pattern-inside: |
+          const $X = normalize(...);
+          ...
+      - pattern-inside: |
+          const $X = await $FS.realpath(...);
+          ...
+      - pattern-inside: |
+          const $X = await realpath(...);
+          ...
+    - pattern-either:
+      - pattern-inside: |
+          if (<... !$X.startsWith(...) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $X.indexOf(...) !== 0 ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $P.relative($ROOT, $X).startsWith(...) ...>) $THEN
+          ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $REL = $P.relative($ROOT, $X);
+        ...
+    - pattern-inside: |
+        if (<... $REL.startsWith(...) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $REL = $P.relative($ROOT, $X);
+        ...
+    - pattern-either:
+      - pattern: '<... $REL.startsWith(...) ...> ? null : $X'
+      - pattern: '<... $REL.startsWith(...) ...> ? undefined : $X'
   - pattern: '$LIST.includes($X) ? $X : $ELSE'
   - pattern: '$LIST.has($X) ? $X : $ELSE'
   - pattern: '$REGEX.test($X) ? $X : $ELSE'
   - pattern: '$LIST.filter(($KEY) => $ALLOWED.includes($KEY))'
   - pattern: '$LIST.filter(($KEY) => $ALLOWED.has($KEY))'
-  - patterns:
-    - pattern: await $CALL
+  - exact: true
+    patterns:
+    - pattern: await $DB.$M(...)
     - metavariable-regex:
-        metavariable: $CALL
-        regex: (?s).*\.(query|execute|find[A-Z]\w*|find|first|select)\(
+        metavariable: $M
+        regex: ^(query|execute|find\w*|first|select|get\w*By\w*)$
   - pattern: $LIST.length

@@ -47,6 +47,17 @@ rules:
         regex: ^\(?(await\s+)?(_?req|_?request|ctx|context|c)(\.(req|request))?\.(body|query|params|headers|cookies|json\(\)|formData\(\))\)?$
     - pattern: $FIELD
   - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          "use server";
+          ...
+      - pattern-inside: |
+          async function $F(...) { "use server"; ... }
+    - pattern-inside: |
+        async function $F(..., $P, ...) { ... }
+    - pattern: $P
+  - pattern: useParams()
   - pattern: await params
   - pattern: await searchParams
   - patterns:
@@ -70,14 +81,12 @@ rules:
     - pattern-not: '$DB.$M({...}, ...)'
     - metavariable-regex:
         metavariable: $DB
-        regex: (?i).*(db|database|pool|client|conn|connection|mysql2?|pg|postgres|sqlite3?|sequelize|datasource|manager|repository|knex|prisma|drizzle|tx|trx|transaction|runner|sql|\.request\(\))$
+        regex: (?is)^(?!.*(http|axios|redis|graphql|queryclient|apiclient)).*(db|database|pool|client|conn|connection|mysql2?|pg|postgres|sqlite3?|sequelize|datasource|manager|repository|knex|prisma|drizzle|tx|trx|transaction|runner|sql|\.request\(\)|\.input\(.*\))$
     - focus-metavariable: $X
   - patterns:
     - pattern-either:
       - pattern: '$DB.exec($X, ...)'
       - pattern: '$DB.prepare($X, ...)'
-      - pattern: '$DB.all($X, ...)'
-      - pattern: '$DB.get($X, ...)'
       - pattern: '$DB.run($X, ...)'
       - pattern: '$DB.each($X, ...)'
     - metavariable-regex:
@@ -110,6 +119,17 @@ rules:
         metavariable: $QB
         regex: (?s)(.*createQueryBuilder\(|(?i)(.*\.)?(qb|query_?builder|builder)\b)
     - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$DB.get($X, ...)'
+      - pattern: '$DB.all($X, ...)'
+    - metavariable-regex:
+        metavariable: $DB
+        regex: (?i).*(db|database|sqlite3?)$
+    - metavariable-regex:
+        metavariable: $X
+        regex: (?is).*\b(select|insert|update|delete|from|where|\w*sql|\w*query|stmt|statement)\b
+    - focus-metavariable: $X
   pattern-propagators:
   - pattern: '$LIST.map(($ITEM, ...) => $BODY)'
     from: $LIST
@@ -136,36 +156,115 @@ rules:
     from: $LIST
     to: $ITEM
   pattern-sanitizers:
+  - patterns:
+    - pattern-inside: |
+        function $OK(...) { return $LIST.includes(...); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        function $OK(...) { return $LIST.has(...); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = (...) => $LIST.includes(...);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = (...) => $LIST.has(...);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
   - pattern: Number(...)
   - pattern: parseInt(...)
   - pattern: parseFloat(...)
   - pattern: Number.parseInt(...)
   - pattern: BigInt(...)
-  - by-side-effect: true
-    patterns:
-    - pattern-either:
-      - pattern: $LIST.includes($X)
-      - pattern: $LIST.has($X)
-      - pattern: $LIST.indexOf($X)
-      - pattern: $LIST.hasOwn($MAP, $X)
-      - pattern: $REGEX.test($X)
-    - focus-metavariable: $X
-  - by-side-effect: true
-    patterns:
+  - patterns:
     - pattern-either:
       - pattern-inside: |
-          if (!$OK($X, ...)) $THEN
+          if (<... !$LIST.includes($X) ...>) $THEN
+          ...
       - pattern-inside: |
-          if (<... $OK($X, ...) ...>) $THEN
-    - pattern: $OK($X, ...)
+          if (<... !$LIST.has($X) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.indexOf($X) === -1 ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... !Object.hasOwn($MAP, $X) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... !($X in $MAP) ...>) $THEN
+          ...
     - metavariable-regex:
-        metavariable: $OK
-        regex: ^(.*\.)?(is(?!String|Array|Empty|Null|Undefined|Defined|Object|Nil)[A-Z]\w*|within\w*|inside\w*|(allowed|valid)[A-Z]\w*)$
-    - focus-metavariable: $X
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (<... !$REGEX.test($X) ...>) $THEN
+          ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $REGEX
+        regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[[^\]]*\])*\$/\w*$'
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $REGEX = $LIT;
+        ...
+    - pattern-inside: |
+        if (<... !$REGEX.test($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIT
+        regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[[^\]]*\])*\$/\w*$'
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if ($LIST.includes($X)) { ... }
+      - pattern-inside: |
+          if ($LIST.has($X)) { ... }
+    - pattern: $X
   - pattern: $D.escape(...)
   - pattern: $D.escapeId(...)
-  - pattern: 'sql`...`'
-  - pattern: '$S.sql`...`'
+  - exact: true
+    pattern: 'sql`...`'
+  - exact: true
+    pattern: '$S.sql`...`'
   - pattern: 'SQL`...`'
   - pattern: '$LIST.map(() => $BODY)'
   - patterns:

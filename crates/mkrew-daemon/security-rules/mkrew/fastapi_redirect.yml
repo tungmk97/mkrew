@@ -1,0 +1,383 @@
+rules:
+- id: mkrew-fastapi-open-redirect
+  mode: taint
+  languages: [python]
+  severity: ERROR
+  message: >-
+    Data from a request chooses where the browser goes, so a link to this site can lead to another one.
+    Redirect only to fixed paths or to a list of allowed addresses.
+  metadata:
+    cwe: CWE-601
+    security-severity: Medium
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P: $T, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - metavariable-regex:
+        metavariable: $T
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        class $T(..., Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(..., enum.Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(StrEnum):
+          ...
+        ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P: $T = $D, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - metavariable-regex:
+        metavariable: $T
+        regex: '^(?!(Optional\[|Annotated\[|list\[|List\[|set\[)*(int|float|bool|UUID[1-5]?|uuid\.UUID|date|datetime|datetime\.\w+|time|timedelta|Decimal|PositiveInt|NonNegativeInt|conint|Literal|IPv4Address|IPv6Address|Session|AsyncSession|Connection|AsyncConnection|BackgroundTasks|Response|Settings)\b)(?!.*Depends\()(?!.*Security\()'
+    - pattern-not-inside: |
+        class $T(..., Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(..., enum.Enum):
+          ...
+        ...
+    - pattern-not-inside: |
+        class $T(StrEnum):
+          ...
+        ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - pattern-not-inside: |
+        def $F(..., $P: $T, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $D, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-inside: |
+        @$APP.$VERB(...)
+        def $F(..., $P = $D, ...):
+          ...
+    - metavariable-regex:
+        metavariable: $VERB
+        regex: ^(get|post|put|patch|delete|head|options|api_route|websocket)$
+    - pattern-not-inside: |
+        def $F(..., $P: $T, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $D, ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = Security(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P = Depends(...), ...):
+          ...
+    - pattern-not-inside: |
+        def $F(..., $P: $T = $Q(..., pattern="=~/^\^[^.]*\$$/", ...), ...):
+          ...
+    - pattern: $P
+  - patterns:
+    - pattern-either:
+      - pattern: request.query_params
+      - pattern: request.path_params
+      - pattern: request.headers
+      - pattern: request.cookies
+      - pattern: await request.json()
+      - pattern: await request.form()
+      - pattern: await request.body()
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: 'RedirectResponse($X, ...)'
+      - pattern: 'RedirectResponse(..., url=$X, ...)'
+      - pattern: 'Response(..., headers={..., "=~/^[Ll]ocation$/": $X, ...}, ...)'
+      - pattern: '$R.headers["=~/^[Ll]ocation$/"] = $X'
+    - focus-metavariable: $X
+  pattern-propagators:
+  - pattern: $LIST.append($ITEM)
+    from: $ITEM
+    to: $LIST
+  - pattern: $LIST.extend($ITEM)
+    from: $ITEM
+    to: $LIST
+  pattern-sanitizers:
+  - pattern: int(...)
+  - pattern: float(...)
+  - pattern: len(...)
+  - pattern: bool(...)
+  - pattern: UUID(...)
+  - pattern: uuid.UUID(...)
+  - pattern: Decimal(...)
+  - pattern: date.fromisoformat(...)
+  - pattern: datetime.fromisoformat(...)
+  - pattern: hash(...)
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if $X not in $LIST:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if $X not in $LIST:
+            ...
+            return $E
+          ...
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if not re.fullmatch("=~/^[^.]*$/", $X):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if not re.fullmatch("=~/^[^.]*$/", $X):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if not re.match("=~/^[^.]*\\$$/", $X):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if not re.match("=~/^[^.]*\\$$/", $X):
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if re.fullmatch("=~/^[^.]*$/", $X) is None:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if re.fullmatch("=~/^[^.]*$/", $X) is None:
+            ...
+            return $E
+          ...
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        if $X in $LIST:
+          ...
+    - pattern: $X
+  - pattern: '$X if $X in $LIST else $ELSE'
+  - patterns:
+    - pattern-either:
+      - pattern: $MAP.get($KEY)
+      - pattern: $MAP.get($KEY, "...")
+      - pattern: $MAP[$KEY]
+    - metavariable-regex:
+        metavariable: $MAP
+        regex: ^_?[A-Z][A-Z0-9_]+$
+  - patterns:
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^(f?["']https?://[^/{"']+/|f["']\{([\w.]*(settings|config|conf|cfg|env)\w*(\(\))?\.[\w.]+|self\.\w+|[\w.]*\b[A-Z][A-Z0-9_]+)\}/|[A-Z][A-Z0-9_]+\s*\+\s*f?["']/|f?["']/[A-Za-z0-9])
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          $U = urlparse($X)
+          ...
+      - pattern-inside: |
+          $U = urlsplit($X)
+          ...
+      - pattern-inside: |
+          $U = urllib.parse.urlparse($X)
+          ...
+      - pattern-inside: |
+          $U = httpx.URL($X)
+          ...
+    - pattern-either:
+      - pattern-inside: |
+          if <... $U.hostname not in $LIST ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... $U.hostname not in $LIST ...>:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if <... $U.netloc not in $LIST ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... $U.netloc not in $LIST ...>:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if <... $U.host not in $LIST ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... $U.host not in $LIST ...>:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if <... $U.hostname != $V ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... $U.hostname != $V ...>:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if <... $U.netloc != $V ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... $U.netloc != $V ...>:
+            ...
+            return $E
+          ...
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if <... urlparse($X).hostname not in $LIST ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... urlparse($X).hostname not in $LIST ...>:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if <... urlparse($X).netloc not in $LIST ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... urlparse($X).netloc not in $LIST ...>:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if <... urlsplit($X).hostname not in $LIST ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... urlsplit($X).hostname not in $LIST ...>:
+            ...
+            return $E
+          ...
+      - pattern-inside: |
+          if <... urlsplit($X).netloc not in $LIST ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... urlsplit($X).netloc not in $LIST ...>:
+            ...
+            return $E
+          ...
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if not $OK($X, ...):
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if not $OK($X, ...):
+            ...
+            return $E
+          ...
+    - metavariable-regex:
+        metavariable: $OK
+        regex: (?i)^(.*\.)?\w*(allow|trusted|permitted|same_origin|same_host)\w*$
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if <... $X.startswith("//") ...>:
+            ...
+            raise $E
+          ...
+      - pattern-inside: |
+          if <... $X.startswith("//") ...>:
+            ...
+            return $E
+          ...
+    - pattern: $X
+  - pattern: quote(...)
+  - pattern: urlencode(...)

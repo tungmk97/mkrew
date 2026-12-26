@@ -47,6 +47,17 @@ rules:
         regex: ^\(?(await\s+)?(_?req|_?request|ctx|context|c)(\.(req|request))?\.(body|query|params|headers|cookies|json\(\)|formData\(\))\)?$
     - pattern: $FIELD
   - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          "use server";
+          ...
+      - pattern-inside: |
+          async function $F(...) { "use server"; ... }
+    - pattern-inside: |
+        async function $F(..., $P, ...) { ... }
+    - pattern: $P
+  - pattern: useParams()
   - pattern: await params
   - pattern: await searchParams
   - patterns:
@@ -72,6 +83,8 @@ rules:
   - pattern: document.URL
   - pattern: document.referrer
   - pattern: useSearchParams()
+  - pattern: useSearch(...)
+  - pattern: $ROUTE.useSearch(...)
   - pattern: useLocation()
   - patterns:
     - pattern-either:
@@ -102,6 +115,7 @@ rules:
       - pattern: document.writeln($X)
       - pattern: '{__html: $X}'
       - pattern: $E.html($X)
+      - pattern: $R.createContextualFragment($X)
     - focus-metavariable: $X
   - patterns:
     - pattern-either:
@@ -131,6 +145,10 @@ rules:
     - focus-metavariable: $X
   - patterns:
     - pattern: $CTX.body = $X
+    - pattern-not: $CTX.body = await $ANY
+    - pattern-not-inside: |
+        $CTX.type = "=~/json|plain|csv|xml|pdf|image/";
+        ...
     - pattern-not: '$CTX.body = {...}'
     - metavariable-regex:
         metavariable: $CTX
@@ -151,7 +169,22 @@ rules:
           ...
     - pattern: return $X;
     - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: <a href={$X} />
+      - pattern: <a href={$X}>...</a>
+      - pattern: <iframe src={$X} />
+      - pattern: <iframe src={$X}>...</iframe>
+      - pattern: <iframe srcDoc={$X} />
+    - focus-metavariable: $X
   pattern-propagators:
+  - patterns:
+    - pattern-inside: |
+        const [$STATE, $SET] = useState(...);
+        ...
+    - pattern: $SET($VALUE)
+    from: $VALUE
+    to: $STATE
   - pattern: '$LIST.map(($ITEM, ...) => $BODY)'
     from: $LIST
     to: $ITEM
@@ -177,32 +210,114 @@ rules:
     from: $LIST
     to: $ITEM
   pattern-sanitizers:
+  - patterns:
+    - pattern-inside: |
+        function $OK(...) { return $LIST.includes(...); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        function $OK(...) { return $LIST.has(...); }
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = (...) => $LIST.includes(...);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $OK = (...) => $LIST.has(...);
+        ...
+    - pattern-inside: |
+        if (<... !$OK($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
   - pattern: Number(...)
   - pattern: parseInt(...)
   - pattern: parseFloat(...)
   - pattern: Number.parseInt(...)
   - pattern: BigInt(...)
-  - by-side-effect: true
-    patterns:
-    - pattern-either:
-      - pattern: $LIST.includes($X)
-      - pattern: $LIST.has($X)
-      - pattern: $LIST.indexOf($X)
-      - pattern: $LIST.hasOwn($MAP, $X)
-      - pattern: $REGEX.test($X)
-    - focus-metavariable: $X
-  - by-side-effect: true
-    patterns:
+  - patterns:
     - pattern-either:
       - pattern-inside: |
-          if (!$OK($X, ...)) $THEN
+          if (<... !$LIST.includes($X) ...>) $THEN
+          ...
       - pattern-inside: |
-          if (<... $OK($X, ...) ...>) $THEN
-    - pattern: $OK($X, ...)
+          if (<... !$LIST.has($X) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... $LIST.indexOf($X) === -1 ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... !Object.hasOwn($MAP, $X) ...>) $THEN
+          ...
+      - pattern-inside: |
+          if (<... !($X in $MAP) ...>) $THEN
+          ...
     - metavariable-regex:
-        metavariable: $OK
-        regex: ^(.*\.)?(is(?!String|Array|Empty|Null|Undefined|Defined|Object|Nil)[A-Z]\w*|within\w*|inside\w*|(allowed|valid)[A-Z]\w*)$
-    - focus-metavariable: $X
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (<... !$REGEX.test($X) ...>) $THEN
+          ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $REGEX
+        regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[[^\]]*\])*\$/\w*$'
+    - pattern: $X
+  - patterns:
+    - pattern-inside: |
+        const $REGEX = $LIT;
+        ...
+    - pattern-inside: |
+        if (<... !$REGEX.test($X) ...>) $THEN
+        ...
+    - metavariable-regex:
+        metavariable: $THEN
+        regex: (?s).*\b(return|throw|notFound\(|redirect\()
+    - metavariable-regex:
+        metavariable: $LIT
+        regex: '^/\^(?:[^.\\\[]|\\[^S.]|\\\.|\[[^\]]*\])*\$/\w*$'
+    - pattern: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if ($LIST.includes($X)) { ... }
+      - pattern-inside: |
+          if ($LIST.has($X)) { ... }
+    - pattern: $X
+  - patterns:
+    - pattern: $TEXT
+    - metavariable-regex:
+        metavariable: $TEXT
+        regex: ^(`https?://[^/$`]+/|"https?://[^/"]+/[^"]*"\s*\+|'https?://[^/']+/[^']*'\s*\+|`\$\{((process\.env|import\.meta\.env)\.\w+|[\w.]*(config|settings|env)\w*\.[\w.]+|this\.\w+|[A-Z][A-Z0-9_]+)\}/|(process\.env\.)?[A-Z][A-Z0-9_]+\s*\+\s*[`"']/|[`"']/[A-Za-z0-9]|`\$\{(pathname|location\.pathname|window\.location\.(origin|pathname))\})
   - pattern: $P.sanitize(...)
   - pattern: sanitizeHtml(...)
   - pattern: escapeHtml(...)
@@ -211,16 +326,24 @@ rules:
   - pattern: $V.escape(...)
   - pattern: $HE.encode(...)
   - pattern: encodeURIComponent(...)
-  - pattern: JSON.stringify(...)
+  - patterns:
+    - pattern-either:
+      - pattern-inside: $RES.send(JSON.stringify(...))
+      - pattern-inside: $RES.end(JSON.stringify(...))
+      - pattern-inside: $RES.write(JSON.stringify(...))
+      - pattern-inside: $CTX.body = JSON.stringify(...)
+    - pattern: JSON.stringify(...)
+  - pattern: $TEXT.replace(/</g, ...)
   - pattern: $FS.readFileSync(...)
   - pattern: readFileSync(...)
   - pattern: $FS.createReadStream(...)
   - pattern: createReadStream(...)
-  - patterns:
-    - pattern: await $CALL
-    - pattern-not: await $R.json()
-    - pattern-not: await $R.text()
-    - pattern-not: await $R.formData()
+  - exact: true
+    patterns:
+    - pattern: await $DB.$M(...)
+    - metavariable-regex:
+        metavariable: $M
+        regex: ^(query|execute|find\w*|first|select|get\w*By\w*)$
   - pattern: '$LIST.includes($X) ? $X : $ELSE'
   - pattern: '$LIST.has($X) ? $X : $ELSE'
   - pattern: '$REGEX.test($X) ? $X : $ELSE'
