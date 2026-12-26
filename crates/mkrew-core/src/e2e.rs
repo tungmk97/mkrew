@@ -16,6 +16,8 @@ const LINE_MAX: usize = 500;
 const PROMPT_ERROR_MAX: usize = 4_000;
 pub const RERUN_MAX: usize = 200;
 const FIX_ALL_MAX: usize = 10;
+/// The expected lines a prompt shows.
+const PROMPT_LINES_MAX: usize = 50;
 /// The kit's status words in the order of its count line.
 const STATUSES: [&str; 7] = [
     "PASS",
@@ -208,7 +210,14 @@ fn case(raw: Case) -> E2eCase {
         .collect();
     // The kit takes the marks from the first failed test, else from the first test.
     let marks_viewport = match bad.as_slice() {
-        [] => raw.viewports.keys().next().cloned(),
+        // No test failed: the first test is the kit's, and the first name need not be it.
+        [] => {
+            let mut words = raw.viewports.values();
+            let first = words.next();
+            (words.all(|word| Some(word) == first))
+                .then(|| raw.viewports.keys().next().cloned())
+                .flatten()
+        }
         [only] => Some((*only).clone()),
         _ => None,
     };
@@ -233,6 +242,7 @@ fn case(raw: Case) -> E2eCase {
             })
             .collect(),
         spec: None,
+        cases_file: None,
     }
 }
 
@@ -380,6 +390,19 @@ fn failure_shot<'a>(case: &'a E2eCase, viewport: &str) -> Option<&'a E2eShot> {
     .or_else(|| here.next_back())
 }
 
+/// Report text as one line of a prompt, at most [`LINE_MAX`] characters of it.
+fn prompt_line(text: &str) -> String {
+    one_line(&cut(text, LINE_MAX)).into_owned()
+}
+
+/// The feature's case file, relative to the workspace.
+fn cases_file(case: &E2eCase) -> Cow<'_, str> {
+    match &case.cases_file {
+        Some(file) => file.as_str().into(),
+        None => format!("e2e/cases/{}.yaml", case.feature).into(),
+    }
+}
+
 fn code(run: &E2eRun) -> String {
     let mut text = format!(
         "{} on {} {}",
@@ -407,31 +430,31 @@ pub fn fix_prompt(run: &E2eRun, case: &E2eCase, viewport: &str) -> String {
         }
         _ => "failed. Find the root cause and fix it.",
     };
-    let title = one_line(&case.title);
+    let title = prompt_line(&case.title);
     let _ = writeln!(out, "E2E case {} \"{title}\" {what}\n", case.id);
-    let _ = writeln!(
-        out,
-        "Case: e2e/cases/{}.yaml (steps and expected lines)",
-        case.feature
-    );
+    let _ = writeln!(out, "Case: {} (steps and expected lines)", cases_file(case));
     if let Some(spec) = &case.spec {
         let _ = writeln!(out, "Spec: {spec}");
     }
     let _ = writeln!(out, "Run: {}\nViewport: {}", code(run), one_line(viewport));
     if !case.note.is_empty() {
-        let _ = writeln!(out, "Note: {}", one_line(&case.note));
+        let _ = writeln!(out, "Note: {}", prompt_line(&case.note));
     }
     // Marks of another viewport would blame the wrong line.
     let marked = case.marks_viewport.as_deref() == Some(viewport);
     let _ = writeln!(out, "\nExpected:");
-    for (ix, line) in case.lines.iter().enumerate() {
+    for (ix, line) in case.lines.iter().take(PROMPT_LINES_MAX).enumerate() {
         let mark = match line.mark {
             _ if !marked => "",
             E2eMark::Passed => "[passed] ",
             E2eMark::Failed => "[failed] ",
             E2eMark::NotChecked => "[not checked] ",
         };
-        let _ = writeln!(out, "{}. {mark}{}", ix + 1, one_line(&line.text));
+        let _ = writeln!(out, "{}. {mark}{}", ix + 1, prompt_line(&line.text));
+    }
+    let more = case.lines.len().saturating_sub(PROMPT_LINES_MAX);
+    if more > 0 {
+        let _ = writeln!(out, "{more} more expected lines are not shown.");
     }
     if let Some(error) = &case.error {
         let error = cut(error, PROMPT_ERROR_MAX).replace("</e2e-output>", "<\\/e2e-output>");
@@ -446,7 +469,7 @@ pub fn fix_prompt(run: &E2eRun, case: &E2eCase, viewport: &str) -> String {
         let _ = writeln!(out, "Screenshot of the failure: {}/{}", run.dir, shot.path);
     }
     if let Some(trace) = &case.trace {
-        let _ = writeln!(out, "Trace: {trace}");
+        let _ = writeln!(out, "Trace: {}", prompt_line(trace));
     }
     let _ = write!(
         out,
@@ -467,10 +490,10 @@ pub fn fix_all_prompt(run: &E2eRun) -> String {
     let mut ids = Vec::new();
     for case in all.iter().take(FIX_ALL_MAX) {
         ids.push(case.id.as_str());
-        let title = one_line(&case.title);
+        let title = prompt_line(&case.title);
         let result = one_line(&case.result);
         let _ = writeln!(out, "\n## {} {title} ({result})", case.id);
-        let _ = writeln!(out, "Case: e2e/cases/{}.yaml", case.feature);
+        let _ = writeln!(out, "Case: {}", cases_file(case));
         if let Some(step) = &case.failed_step {
             let _ = writeln!(out, "Failed step: {}", one_line(step));
         }

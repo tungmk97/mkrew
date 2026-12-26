@@ -21,6 +21,8 @@ use crate::session::{Command, Hub};
 use crate::{files, session_log};
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// What a stopped run gets to exit by itself once its report is there.
+const STOP_LINGER: Duration = Duration::from_secs(2);
 const LAST_LINES: usize = 20;
 /// The longest line typed for a run; shells cut or refuse much longer ones.
 const TYPED_MAX: usize = 4_000;
@@ -60,6 +62,8 @@ impl Daemon {
         };
         if let Request::E2eRelease(_) = request {
             self.e2e.release(&target);
+            self.hub
+                .release_e2e_watch(target.project_id, target.worktree_task_id);
             return Ok(done(ok(&())));
         }
         let found = self
@@ -69,6 +73,12 @@ impl Daemon {
             Ok(found) => found,
             Err(outcome) => return Ok(done(outcome)),
         };
+        // A pane that shows the runs follows its folder's files and git state, whether or not a
+        // session or another view watches it. Here, on the read loop: a later release wins.
+        if let Request::E2eRuns(E2eRunsParams { brief: false, .. }) = &request {
+            self.hub
+                .keep_e2e_watched(project.id, target.worktree_task_id, &dir);
+        }
         let git = Arc::clone(&self.git);
         Ok(match request {
             Request::E2eRuns(params) => self.e2e_runs(params, dir),
@@ -251,7 +261,8 @@ impl Daemon {
         ok(&E2eStarted { session_id })
     }
 
-    /// Ctrl+C, so the kit writes its report; the session ends once it did, or after 10 s.
+    /// Ctrl+C, so the kit writes its report. The session is killed when it has not exited
+    /// [`STOP_LINGER`] after the report, or after [`STOP_WAIT`] in all.
     async fn e2e_stop(&self, target: E2eTarget, dir: PathBuf) -> Outcome {
         let Some(harness) = self.e2e_harness(dir).await else {
             return no_harness();
@@ -273,14 +284,20 @@ impl Daemon {
         let (hub, e2e) = (Arc::clone(&self.hub), Arc::clone(&self.e2e));
         tokio::spawn(async move {
             let _ = input.lock().await.send(vec![3]).await;
-            let deadline = tokio::time::Instant::now() + STOP_WAIT;
+            let mut deadline = tokio::time::Instant::now() + STOP_WAIT;
             let seen = Arc::new((harness, run.name));
+            let mut reported = false;
             while hub.sender(session_id).is_some() && tokio::time::Instant::now() < deadline {
-                let looked = Arc::clone(&seen);
-                let reported =
-                    tokio::task::spawn_blocking(move || e2e::reported(&looked.0, &looked.1));
-                if reported.await.unwrap_or(false) {
-                    break;
+                if !reported {
+                    let looked = Arc::clone(&seen);
+                    let look =
+                        tokio::task::spawn_blocking(move || e2e::reported(&looked.0, &looked.1));
+                    reported = look.await.unwrap_or(false);
+                    // `results.json` is the kit's first file: it still writes the rest, points
+                    // `latest` at the run and drops its lock.
+                    if reported {
+                        deadline = deadline.min(tokio::time::Instant::now() + STOP_LINGER);
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -314,10 +331,51 @@ async fn announce_exit(
         match events.recv().await {
             Ok(Event::SessionExited(exited)) if exited.session_id == session_id => break,
             Ok(_) => {}
-            // The exit may be among the lost ones: say so once, clients ask for the truth.
-            Err(RecvError::Lagged(_)) => e2e.announce(&hub.events, &reports, target),
+            // The exit may be among the lost ones: then the session is gone and no other event
+            // will say so. Else say once that something may have been missed.
+            Err(RecvError::Lagged(_)) => {
+                if hub.sender(session_id).is_none() {
+                    break;
+                }
+                e2e.announce(&hub.events, &reports, target);
+            }
             Err(RecvError::Closed) => return,
         }
     }
     e2e.announce(&hub.events, &reports, target);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mkrew_store::Store;
+
+    #[tokio::test]
+    async fn a_lost_exit_does_not_keep_the_task_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        let hub = Arc::new(Hub::new(store));
+        let (events, receiver) = broadcast::channel(1);
+        let target = E2eTarget {
+            project_id: Ulid::new(),
+            worktree_task_id: None,
+        };
+        // Two events in a channel of one: the first, say the exit, is lost.
+        for _ in 0..2 {
+            events.send(Event::E2eChanged(target)).unwrap();
+        }
+        let mut told = hub.events.subscribe();
+        let waiting = announce_exit(
+            receiver,
+            Arc::clone(&hub),
+            Arc::default(),
+            dir.path().to_path_buf(),
+            Ulid::new(),
+            target,
+        );
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("a session that is gone ends the wait");
+        assert!(matches!(told.try_recv(), Ok(Event::E2eChanged(t)) if t == target));
+    }
 }

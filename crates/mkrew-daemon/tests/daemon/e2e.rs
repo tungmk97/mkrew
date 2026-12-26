@@ -3,7 +3,7 @@
 use super::*;
 use mkrew_protocol::{
     E2eFileParams, E2eRun, E2eRunParams, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted,
-    E2eTarget,
+    E2eTarget, WatchReleaseParams,
 };
 
 const CLI: &str = r#"
@@ -39,7 +39,14 @@ if (scope[0] === 'hang') {
     if (stopping) process.exit(130);
     stopping = true;
     writeFileSync('lib/stopping', '');
-    setTimeout(() => { report('interrupted'); process.exit(130); }, 1500);
+    setTimeout(() => {
+      report('interrupted');
+      // The real kit still writes summary.md and more after results.json.
+      setTimeout(() => {
+        writeFileSync('lib/finished', '');
+        process.exit(130);
+      }, 700);
+    }, 1500);
   });
   writeFileSync('lib/running', '');
   linger();
@@ -294,6 +301,8 @@ fn one_run_at_a_time_and_stop_ends_it() {
     wait_file(&repo.join("e2e/lib/stopping"));
     stop(&mut client);
     client.wait_state(started.session_id, SessionState::Exited);
+    let finished = repo.join("e2e/lib/finished").exists();
+    assert!(finished, "killed while the kit still wrote");
     // Only the Ctrl+C makes the fake kit write a report.
     let got = wait_runs(&mut client, target, |got| got.active.is_none());
     assert_eq!(got.runs.len(), 1, "{got:?}");
@@ -467,5 +476,48 @@ fn every_target_of_a_shared_reports_folder_is_told() {
     assert!(!stale, "{:?}", client.events);
     client.call(stop).into_result::<()>().unwrap();
     wait_runs(&mut client, main, |got| got.active.is_none());
+    client.stop();
+}
+
+#[test]
+fn a_pane_keeps_its_folder_watched_until_released() {
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    runs(&mut client, target);
+    let changed = |files| {
+        Event::GitChanged(GitChangedEvent {
+            project_id: project.id,
+            worktree_task_id: None,
+            files,
+        })
+    };
+    // No session and no other view: the pane alone holds the watch.
+    client.events.clear();
+    std::fs::write(repo.join("fixed.rs"), "").unwrap();
+    client.wait_event(&changed(true));
+    // Leaving the Files and Git views does not end it.
+    let release = Request::WatchRelease(WatchReleaseParams {
+        project_id: project.id,
+        worktree_task_id: None,
+    });
+    client.call(release).into_result::<()>().unwrap();
+    client.events.clear();
+    std::fs::write(repo.join("again.rs"), "").unwrap();
+    client.wait_event(&changed(true));
+
+    let release = Request::E2eRelease(target);
+    client.call(release).into_result::<()>().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    client.call(Request::DaemonStatus);
+    client.events.clear();
+    std::fs::write(repo.join("unseen.rs"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    client.call(Request::DaemonStatus);
+    let seen = client.events.contains(&changed(true));
+    assert!(!seen, "{:?}", client.events);
     client.stop();
 }

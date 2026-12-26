@@ -68,7 +68,7 @@ fn shared_dir(git: &dyn GitBackend, e2e: &Path) -> Option<PathBuf> {
     main.is_dir().then_some(main)
 }
 
-/// `e2e/cases/<feature>.yaml`, sorted.
+/// The features of `e2e/cases/*.yaml` and `*.yml`, sorted, each once: the kit reads both.
 pub fn features(harness: &Harness) -> Vec<String> {
     let mut names: Vec<String> = (std::fs::read_dir(harness.e2e.join("cases")))
         .into_iter()
@@ -76,11 +76,12 @@ pub fn features(harness: &Harness) -> Vec<String> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let feature = name.strip_suffix(".yaml")?;
+            let feature = (name.strip_suffix(".yaml")).or_else(|| name.strip_suffix(".yml"))?;
             kit::valid_token(feature).then(|| feature.to_owned())
         })
         .collect();
     names.sort_unstable();
+    names.dedup();
     names
 }
 
@@ -165,6 +166,12 @@ impl Reports {
             let spec = kit::spec_path(case);
             let file = harness.e2e.join(spec.strip_prefix("e2e/").unwrap_or(&spec));
             case.spec = file.is_file().then_some(spec);
+            let has = |ext| {
+                let name = format!("{}.{ext}", case.feature);
+                harness.e2e.join("cases").join(name).is_file()
+            };
+            case.cases_file = (!case.feature.is_empty() && !has("yaml") && has("yml"))
+                .then(|| format!("e2e/cases/{}.yml", case.feature));
         }
         Ok(read)
     }
@@ -569,10 +576,36 @@ mod tests {
         let harness = harness(dir.path());
         assert!(features(&harness).is_empty());
         std::fs::create_dir(harness.e2e.join("cases")).unwrap();
-        for name in ["leave.yaml", "auth.yaml", "notes.md", "bad name.yaml"] {
+        let names = [
+            "leave.yaml",
+            "auth.yaml",
+            "auth.yml",
+            "pay.yml",
+            "notes.md",
+            "bad name.yaml",
+        ];
+        for name in names {
             std::fs::write(harness.e2e.join("cases").join(name), "").unwrap();
         }
-        assert_eq!(features(&harness), ["auth", "leave"]);
+        assert_eq!(features(&harness), ["auth", "leave", "pay"]);
+    }
+
+    #[test]
+    fn a_case_file_ending_in_yml_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let run = "2026-12-26-140210-smoke";
+        report(&harness, run, &good(run));
+        std::fs::create_dir(harness.e2e.join("cases")).unwrap();
+        std::fs::write(harness.e2e.join("cases/a.yml"), "").unwrap();
+        let read = |reports: &Reports| reports.read(&harness, run).unwrap().cases.remove(0);
+        let reports = Reports::default();
+        assert_eq!(
+            read(&reports).cases_file.as_deref(),
+            Some("e2e/cases/a.yml")
+        );
+        std::fs::write(harness.e2e.join("cases/a.yaml"), "").unwrap();
+        assert_eq!(read(&reports).cases_file, None);
     }
 
     fn run_with_secret(dir: &Path) -> (Harness, &'static str) {

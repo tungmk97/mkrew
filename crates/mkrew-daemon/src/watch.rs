@@ -215,12 +215,18 @@ pub struct Batch {
 }
 
 impl Batch {
-    /// Whether this is news for `git.changed`. An e2e-kit run writes `.md` reports, which are
-    /// reported although git ignores them; they must not read as a change of the tested code.
+    /// Whether this is news for `git.changed`.
     pub fn changes_code(&self) -> bool {
+        self.git || self.code_files()
+    }
+
+    /// Whether files changed, not only the git state. An e2e-kit run writes `.md` reports,
+    /// which are reported although git ignores them; they must not read as a change of the
+    /// tested code.
+    pub fn code_files(&self) -> bool {
         let report =
             |file: &String| file.starts_with("e2e/reports/") || file.contains("/e2e/reports/");
-        self.git || !self.files.iter().all(report)
+        !self.files.iter().all(report)
     }
 }
 

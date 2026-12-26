@@ -358,3 +358,50 @@ fn the_trace_command_works_from_any_folder() {
         assert_eq!(trace_command(workspace, "t.zip"), None, "{workspace}");
     }
 }
+
+#[test]
+fn without_a_failed_viewport_marks_need_one_status() {
+    let mut value = report();
+    value["cases"][0]["viewports"] = json!({"1440x900": "PASS", "390x844": "PASS"});
+    assert_eq!(
+        parsed(&value).cases[0].marks_viewport.as_deref(),
+        Some("1440x900")
+    );
+    // The first by name may not be the test the kit took the marks from.
+    value["cases"][0]["viewports"] = json!({"1440x900": "PASS", "390x844": "INCOMPLETE"});
+    assert_eq!(parsed(&value).cases[0].marks_viewport, None);
+}
+
+#[test]
+fn a_prompt_is_bounded_by_length_and_lines() {
+    let mut run = parsed(&report());
+    let case = &mut run.cases[0];
+    let long = "ệ".repeat(2000);
+    (case.title, case.note) = (long.clone(), long.clone());
+    case.trace = Some(long.clone());
+    let line = case.lines[0].clone();
+    case.lines = vec![line; 53];
+    case.lines[0].text = long;
+    case.error = None;
+    let text = fix_prompt(&run, &run.cases[0], "1440x900");
+    // Title, note, trace and the one long line: 500 characters each.
+    assert_eq!(text.matches('ệ').count(), 2000, "{text}");
+    assert!(text.contains("\n50. "), "{text}");
+    assert!(!text.contains("\n51. "), "{text}");
+    assert!(
+        text.contains("3 more expected lines are not shown."),
+        "{text}"
+    );
+    let all = fix_all_prompt(&run);
+    assert_eq!(all.matches('ệ').count(), 500, "{all}");
+}
+
+#[test]
+fn the_prompt_names_the_case_file_the_daemon_found() {
+    let mut run = parsed(&report());
+    run.cases[0].cases_file = Some("e2e/cases/leave.yml".into());
+    let text = fix_prompt(&run, &run.cases[0], "1440x900");
+    assert!(text.contains("Case: e2e/cases/leave.yml (steps"), "{text}");
+    let all = fix_all_prompt(&run);
+    assert!(all.contains("Case: e2e/cases/leave.yml\n"), "{all}");
+}

@@ -135,6 +135,7 @@ fn fs_list_read_and_find_follow_file_changes() {
     client.events.clear();
     std::fs::write(repo.join("src/maintenance.rs"), "").unwrap();
     client.wait_event(&Event::GitChanged(GitChangedEvent {
+        files: true,
         project_id: id,
         worktree_task_id: None,
     }));

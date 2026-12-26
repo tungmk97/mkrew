@@ -131,6 +131,10 @@ pub struct E2eCase {
     pub diagnostics: Vec<String>,
     /// The spec file relative to the workspace, when it exists.
     pub spec: Option<String>,
+    /// The feature's case file when it is not `e2e/cases/<feature>.yaml`: the kit reads
+    /// `.yml` too.
+    #[serde(default)]
+    pub cases_file: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
