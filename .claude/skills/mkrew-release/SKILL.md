@@ -67,7 +67,7 @@ git -c user.email=tungnv975@gmail.com commit -m "chore(release): vX.Y.Z"
 git -c user.email=tungnv975@gmail.com tag -a vX.Y.Z -m "Mkrew vX.Y.Z"
 ```
 
-## 6. Push (confirm first)
+## 6. Push (confirm first; an explicit "release" from the user in this conversation is the yes)
 
 Ask: "Push master + tag vX.Y.Z lên origin? Bản release sẽ public." Yes →
 
@@ -76,7 +76,9 @@ git push origin master
 git push origin vX.Y.Z
 ```
 
-Commit first, then the tag, so the tagged commit is on `master`. No → leave the commit and tag
+Commit first, then the tag, so the tagged commit is on `master`. Between the two pushes wait for the
+CI run of that commit (`gh run watch`): the release workflow runs no tests, and CI also tests Linux,
+which the local verify cannot. Red CI → fix it first; do not push the tag. No → leave the commit and tag
 local and tell the user the two push commands.
 
 ## 7. Watch the workflow
@@ -90,7 +92,11 @@ gh run watch <run-id> -R tungmk97/mkrew --exit-status       # async, timeout ~36
 gh release view vX.Y.Z -R tungmk97/mkrew                    # assets: *-setup.exe, *.zip, *.tar.gz
 ```
 
-Failure → `gh run view <run-id> -R tungmk97/mkrew --log-failed`, report the cause. Never delete or
+Only the macOS job failed with "The job was not acquired by Runner": GitHub had no Mac to give. The
+release is out with Windows and Linux; `gh run rerun <run-id> -R tungmk97/mkrew --failed` adds the
+macOS zip to the same release (no need to ask, repeat later if it fails again).
+
+Any other failure → `gh run view <run-id> -R tungmk97/mkrew --log-failed`, report the cause. Never delete or
 move a pushed tag (history rewrite, and running copies may already see it): fix on `master`, then
 release the next patch version with this skill. Ask the user before re-running the job.
 

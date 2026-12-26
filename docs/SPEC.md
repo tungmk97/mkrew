@@ -3239,6 +3239,8 @@ A tag push publishes a release; a running Mkrew offers it and installs it in pla
    refuses others). The Release workflow publishes (no draft) `mkrew-<v>-x64-setup.exe`,
    `mkrew-<v>-macos-arm64.zip` (`Mkrew.app`, Developer ID signed and notarized when the repository
    has the Apple secrets, else ad-hoc signed; §20L) and the Linux tar.gz.
+   Windows and Linux are required.
+   If the macOS job fails (GitHub may have no runner to give), the release goes out without the zip, and re-running the failed jobs adds it.
 2. **Check.** The UI asks `https://api.github.com/repos/tungmk97/mkrew/releases/latest` at window
    open and every 6 h (10 s timeout, background executor), and on palette "Global: Check for
    updates" (no key). Only a plain `a.b.c` tag strictly greater than the running version counts.
