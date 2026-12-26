@@ -834,7 +834,7 @@ impl Daemon {
             let Some(dir) = worktree::project_dir(&*git, &project_dir, &dest)? else {
                 return Ok(None);
             };
-            let warnings = worktree::create(&*git, &project_dir, &dest, &new_branch)?;
+            let warnings = worktree::create(&*git, &project_dir, &dest, &new_branch, "HEAD")?;
             Ok(Some((dir, warnings, true)))
         })
         .await;

@@ -1,5 +1,6 @@
 //! Git access behind a trait (SPEC §12B), so a `gix` backend can replace the CLI later.
-//! Only [`GitBackend::fetch`] and [`GitBackend::push`] touch the network.
+//! Only [`GitBackend::fetch`], [`GitBackend::fetch_refs`], [`GitBackend::push`] and [`clone`]
+//! touch the network.
 
 use std::collections::HashSet;
 use std::io;
@@ -103,6 +104,24 @@ pub trait GitBackend: Send + Sync {
     /// `git fetch` from the default remote (network).
     fn fetch(&self, dir: &Path) -> io::Result<()>;
 
+    /// The remotes of the repo containing `dir` as (name, fetch URL after `insteadOf`).
+    // No caller yet for these three: `expect` fails the build once there is one; drop it then.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pull request engine"))]
+    fn remotes(&self, dir: &Path) -> io::Result<Vec<(String, String)>>;
+
+    /// Fetches `refspecs` from `remote` (network) and changes nothing the user sees: HEAD,
+    /// branches, remote-tracking refs, tags, index, files and `FETCH_HEAD` stay. The
+    /// destinations are meant to be under `refs/mkrew/pr/` (ADR 0135). SSH runs in batch mode
+    /// unless the user chose an SSH command. Needs git 2.29+ (`--no-write-fetch-head`).
+    /// `InvalidInput` for a remote that is empty or starts with `-`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pull request engine"))]
+    fn fetch_refs(&self, dir: &Path, remote: &str, refspecs: &[String]) -> io::Result<()>;
+
+    /// Commit `old` is `new` or one of its ancestors. A missing `old` (e.g. gone after a force
+    /// push) is `false`, not an error.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pull request engine"))]
+    fn is_ancestor(&self, dir: &Path, old: &str, new: &str) -> io::Result<bool>;
+
     /// Pushes `branch` to `upstream`, fast-forward only (network). Never forces.
     fn push(&self, dir: &Path, branch: &str, upstream: &Upstream) -> io::Result<()>;
 
@@ -134,9 +153,10 @@ pub trait GitBackend: Send + Sync {
     /// The root folder of the (worktree of the) repo containing `dir`.
     fn toplevel(&self, dir: &Path) -> io::Result<PathBuf>;
 
-    /// `git worktree add -b <branch> <path> HEAD` from the repo containing `dir`: a new branch
-    /// checked out in a new folder; the user's checkout is untouched (SPEC §20E.1, ADR 0010).
-    fn worktree_add(&self, dir: &Path, path: &Path, branch: &str) -> io::Result<()>;
+    /// `git worktree add -b <branch> <path> <start>` from the repo containing `dir`: a new
+    /// branch at the commit `start`, checked out in a new folder; the user's checkout is
+    /// untouched (SPEC §20E.1, ADR 0010).
+    fn worktree_add(&self, dir: &Path, path: &Path, branch: &str, start: &str) -> io::Result<()>;
 
     /// The `paths` (relative to `dir`) that `.gitignore` rules ignore; tracked files never are.
     fn ignored(&self, dir: &Path, paths: &[String]) -> io::Result<Vec<String>>;
@@ -573,6 +593,59 @@ impl GitBackend for GitCli {
         run(command).map(drop)
     }
 
+    fn remotes(&self, dir: &Path) -> io::Result<Vec<(String, String)>> {
+        let mut command = view_git(dir);
+        command.args(["remote", "-v"]);
+        let out = run(command)?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| {
+                let (name, rest) = line.split_once('\t')?;
+                // A partial clone appends its filter after `(fetch)`.
+                let (url, _) = rest.rsplit_once(" (fetch)")?;
+                Some((name.to_owned(), url.to_owned()))
+            })
+            .collect())
+    }
+
+    fn fetch_refs(&self, dir: &Path, remote: &str, refspecs: &[String]) -> io::Result<()> {
+        if remote.is_empty() || remote.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid remote name",
+            ));
+        }
+        let mut command = network_git(dir);
+        // An SSH key that asks for a passphrase or a host check would wait forever. The
+        // variable would hide the user's own SSH command, so only set it without one.
+        if std::env::var_os("GIT_SSH_COMMAND").is_none()
+            && std::env::var_os("GIT_SSH").is_none()
+            && !git(dir)
+                .args(["config", "--get", "core.sshCommand"])
+                .output()?
+                .status
+                .success()
+        {
+            command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        }
+        command
+            .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
+            // The empty refmap stops `remote.<name>.fetch` from also moving remote-tracking
+            // refs for what is fetched.
+            .args(["--no-recurse-submodules", "--refmap=", "--"])
+            .arg(remote)
+            .args(refspecs);
+        run(command).map(drop)
+    }
+
+    fn is_ancestor(&self, dir: &Path, old: &str, new: &str) -> io::Result<bool> {
+        let output = view_git(dir)
+            .args(["merge-base", "--is-ancestor", old, new])
+            .output()?;
+        // 1 = no; anything else also means the old commit is gone.
+        Ok(output.status.success())
+    }
+
     fn push(&self, dir: &Path, branch: &str, upstream: &Upstream) -> io::Result<()> {
         let mut command = network_git(dir);
         // An explicit refspec without `+`: only this branch, only fast-forward, whatever the
@@ -661,12 +734,12 @@ impl GitBackend for GitCli {
         ))
     }
 
-    fn worktree_add(&self, dir: &Path, path: &Path, branch: &str) -> io::Result<()> {
+    fn worktree_add(&self, dir: &Path, path: &Path, branch: &str, start: &str) -> io::Result<()> {
         let mut command = git(dir);
         command
             .args(["worktree", "add", "--quiet", "-b", branch])
             .arg(path)
-            .arg("HEAD");
+            .arg(start);
         run(command).map(drop)
     }
 
@@ -1118,6 +1191,94 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "git commit {args:?} failed");
+    }
+
+    #[test]
+    fn fetching_a_pr_changes_nothing_the_user_sees() {
+        let origin = tempfile::tempdir().unwrap();
+        let up = origin.path();
+        run(up, &["init", "-q", "-b", "main"]);
+        run(up, &["config", "core.autocrlf", "false"]);
+        std::fs::write(up.join("a.txt"), "a\n").unwrap();
+        run(up, &["add", "."]);
+        run(up, &["commit", "-q", "-m", "one"]);
+        run(up, &["switch", "-q", "-c", "feature"]);
+        std::fs::write(up.join("new.txt"), "x\n").unwrap();
+        run(up, &["add", "."]);
+        run(up, &["commit", "-q", "-m", "feature"]);
+        let head = run(up, &["rev-parse", "HEAD"]);
+        run(up, &["update-ref", "refs/pull/12/head", "HEAD"]);
+        run(up, &["switch", "-q", "main"]);
+
+        let clone = tempfile::tempdir().unwrap();
+        let repo = clone.path();
+        let url = up.to_str().unwrap();
+        run(
+            repo,
+            &[
+                "clone",
+                "-q",
+                "-o",
+                "origin",
+                "-c",
+                "core.autocrlf=false",
+                url,
+                ".",
+            ],
+        );
+        // A common recipe: fetched PR heads and branches must still not move these.
+        let pulls = "+refs/pull/*/head:refs/remotes/origin/pr/*";
+        run(repo, &["config", "--add", "remote.origin.fetch", pulls]);
+        let seen = || {
+            let index = std::fs::read(repo.join(".git/index")).unwrap();
+            let visible = [
+                "status --porcelain",
+                "symbolic-ref HEAD",
+                "for-each-ref refs/heads refs/remotes refs/tags",
+            ]
+            .map(|c| run(repo, &c.split(' ').collect::<Vec<_>>()));
+            (index, visible)
+        };
+        // `status` may refresh the index once.
+        seen();
+        let before = seen();
+
+        assert_eq!(GitCli.remotes(repo).unwrap()[0].0, "origin");
+        let specs = [
+            "+refs/pull/12/head:refs/mkrew/pr/k/12/head".to_owned(),
+            "+refs/heads/main:refs/mkrew/pr/k/12/base".to_owned(),
+        ];
+        GitCli.fetch_refs(repo, "origin", &specs).unwrap();
+        assert_eq!(seen(), before);
+        assert!(!repo.join(".git/FETCH_HEAD").exists());
+        let got = GitCli.commit_of(repo, "refs/mkrew/pr/k/12/head").unwrap();
+        assert_eq!(got.as_deref(), Some(head.as_str()));
+        assert!(GitCli.is_ancestor(repo, "HEAD", &head).unwrap());
+        assert!(!GitCli.is_ancestor(repo, &head, "HEAD").unwrap());
+        assert!(!GitCli.is_ancestor(repo, &"1".repeat(40), "HEAD").unwrap());
+
+        // A force push replaces the ref; a moved base branch leaves origin/main alone.
+        run(up, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        run(up, &["update-ref", "refs/pull/12/head", "HEAD"]);
+        GitCli.fetch_refs(repo, "origin", &specs).unwrap();
+        assert_eq!(seen(), before);
+        let moved = GitCli.commit_of(repo, "refs/mkrew/pr/k/12/head").unwrap();
+        assert_eq!(moved, Some(run(up, &["rev-parse", "HEAD"])));
+
+        let dest = repo.join("wt");
+        GitCli
+            .worktree_add(repo, &dest, "mkrew/review", &head)
+            .unwrap();
+        assert!(dest.join("new.txt").exists());
+    }
+
+    #[test]
+    fn fetch_refs_refuses_a_remote_that_reads_as_an_option() {
+        let dir = tempfile::tempdir().unwrap();
+        for remote in ["", "--upload-pack=x"] {
+            let error = GitCli.fetch_refs(dir.path(), remote, &[]).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{remote:?}");
+        }
     }
 
     #[test]

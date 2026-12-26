@@ -158,7 +158,7 @@ fn creating_a_worktree_branches_from_head_and_leaves_the_checkout_alone() {
     let branch = "mkrew/fix-it-0123abcd";
 
     // From the project folder (a subfolder of the repo).
-    let warnings = create(&GitCli, &app, &dest, branch).unwrap();
+    let warnings = create(&GitCli, &app, &dest, branch, "HEAD").unwrap();
     assert_eq!(
         project_dir(&GitCli, &app, &dest).unwrap(),
         Some(dest.join("app"))
@@ -222,7 +222,7 @@ fn without_an_include_file_nothing_is_copied() {
     git(&root, &["commit", "-q", "-m", "one"]);
     let dest = temp.path().join("wt");
 
-    let warnings = create(&GitCli, &root, &dest, "mkrew/task-00000000").unwrap();
+    let warnings = create(&GitCli, &root, &dest, "mkrew/task-00000000", "HEAD").unwrap();
 
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(dest.join(".gitignore").exists());
@@ -242,7 +242,7 @@ fn an_existing_branch_is_an_error_and_nothing_moves() {
     let before = state(&root);
 
     let dest = temp.path().join("wt");
-    assert!(create(&GitCli, &root, &dest, "mkrew/taken-00000000").is_err());
+    assert!(create(&GitCli, &root, &dest, "mkrew/taken-00000000", "HEAD").is_err());
 
     assert_eq!(state(&root), before);
     assert!(!dest.join("a.txt").exists());
@@ -264,7 +264,7 @@ fn repo_with_worktree(temp: &Path) -> (PathBuf, PathBuf) {
     git(&root, &["add", "."]);
     git(&root, &["commit", "-q", "-m", "one"]);
     let dest = temp.join("wt");
-    create(&GitCli, &root, &dest, BRANCH).unwrap();
+    create(&GitCli, &root, &dest, BRANCH, "HEAD").unwrap();
     (root, dest)
 }
 

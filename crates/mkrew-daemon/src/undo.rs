@@ -332,7 +332,16 @@ mod tests {
         fn toplevel(&self, _: &Path) -> io::Result<PathBuf> {
             unreachable!()
         }
-        fn worktree_add(&self, _: &Path, _: &Path, _: &str) -> io::Result<()> {
+        fn remotes(&self, _: &Path) -> io::Result<Vec<(String, String)>> {
+            unreachable!()
+        }
+        fn fetch_refs(&self, _: &Path, _: &str, _: &[String]) -> io::Result<()> {
+            unreachable!()
+        }
+        fn is_ancestor(&self, _: &Path, _: &str, _: &str) -> io::Result<bool> {
+            unreachable!()
+        }
+        fn worktree_add(&self, _: &Path, _: &Path, _: &str, _: &str) -> io::Result<()> {
             unreachable!()
         }
         fn branches(&self, _: &Path) -> io::Result<Vec<mkrew_protocol::Branch>> {

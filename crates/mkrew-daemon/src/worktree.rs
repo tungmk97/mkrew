@@ -66,20 +66,21 @@ pub fn parse_include(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Adds the worktree of `branch` at `dest` from HEAD of the repo containing `project_dir`, then
-/// copies the `.worktreeinclude` entries into it. Returns one warning per entry that was
+/// Adds the worktree of `branch` at `dest` from commit `start` of the repo containing
+/// `project_dir`, then copies the `.worktreeinclude` entries into it. Returns one warning per entry that was
 /// skipped (not a path inside the repo, missing, not ignored, copy failed).
 pub fn create(
     git: &dyn GitBackend,
     project_dir: &Path,
     dest: &Path,
     branch: &str,
+    start: &str,
 ) -> io::Result<Vec<String>> {
     let root = git.toplevel(project_dir)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    git.worktree_add(project_dir, dest, branch)?;
+    git.worktree_add(project_dir, dest, branch, start)?;
     let entries = match std::fs::read_to_string(root.join(INCLUDE_FILE)) {
         Ok(text) => parse_include(&text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
