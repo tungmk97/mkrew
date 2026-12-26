@@ -18,7 +18,7 @@ pub struct E2ePane {
     pub all_branches: bool,
     /// The selected run's name.
     pub run: Option<String>,
-    /// The user picked `run` although a newer one existed.
+    /// The user picked `run`: an older one, or any while a run was active.
     pinned: bool,
     /// A newer run arrived while `pinned`.
     pub fresh: bool,
@@ -53,28 +53,41 @@ impl E2ePane {
             }
             Ok(runs) => {
                 self.error = None;
+                let before = self.newest();
                 self.runs = Some(runs);
-                self.follow()
+                let load = self.follow();
+                // Run names start with a time stamp, so a later run compares greater.
+                let after = self.newest();
+                self.fresh |= self.pinned && after != self.run && after > before;
+                load
             }
         }
     }
 
-    /// Selects the newest run unless the user holds an older one that still exists.
+    /// The newest run of the shown rows.
+    fn newest(&self) -> Option<String> {
+        self.rows().first().map(|row| row.run.clone())
+    }
+
+    /// Selects the newest run unless the user holds one that is still shown. Returns the selected
+    /// run while it has no good report.
     fn follow(&mut self) -> Option<String> {
-        let newest = self.rows().first().map(|row| row.run.clone());
+        let newest = self.newest();
         let held =
             self.pinned && (self.rows().iter()).any(|row| Some(&row.run) == self.run.as_ref());
         if held {
-            self.fresh |= newest != self.run;
-            return None;
+            self.fresh &= newest != self.run;
+        } else {
+            self.pinned = false;
+            self.fresh = false;
+            if newest != self.run {
+                self.select(newest);
+            }
         }
-        self.pinned = false;
-        self.fresh = false;
-        if newest == self.run {
-            return None;
+        match self.report() {
+            Some(_) => None,
+            None => self.run.clone(),
         }
-        self.select(newest.clone());
-        newest
     }
 
     fn select(&mut self, run: Option<String>) {
@@ -85,7 +98,11 @@ impl E2ePane {
 
     pub fn pick_run(&mut self, run: &str) {
         let newest = self.rows().first().is_some_and(|row| row.run == run);
-        self.pinned = !newest;
+        // An active run's result must not take the place of a picked one.
+        self.pinned = !newest || self.running().is_some();
+        if self.run.as_deref() == Some(run) && self.report().is_some() {
+            return;
+        }
         self.fresh = false;
         self.select(Some(run.to_owned()));
     }
@@ -96,28 +113,42 @@ impl E2ePane {
         self.follow()
     }
 
-    /// The report of `run`; the selected case stays when it failed there too.
+    /// Shows all branches or the target's; returns the run to load.
+    pub fn set_all_branches(&mut self, on: bool) -> Option<String> {
+        self.all_branches = on;
+        self.follow()
+    }
+
+    /// The report of `run`. The selected case stays when the report has it and this is a reload
+    /// of the same run, or nothing failed, or it failed there too; else the first failure shows.
+    /// A failed reload keeps the good report.
     pub fn run_loaded(&mut self, run: &str, got: Result<E2eRun, String>) {
-        if self.run.as_deref() != Some(run) {
+        // `select` drops the report, so a good one here is of this run.
+        let reload = self.report().is_some();
+        if self.run.as_deref() != Some(run) || (reload && got.is_err()) {
             return;
         }
         self.report = Some(got);
+        if self.report().is_none() {
+            return;
+        }
         let kept = self
             .case()
-            .is_some_and(|case| Kind::of(&case.result).fails());
+            .is_some_and(|case| reload || Kind::of(&case.result).fails() || self.failed() == 0);
         if !kept {
             self.case = self.cases().first().map(|case| case.id.clone());
         }
     }
 
-    /// The runs of the target's branch, or all.
+    /// The runs of the target's branch and the broken ones, or all.
     pub fn rows(&self) -> Vec<&E2eRunRow> {
         let Some(runs) = &self.runs else {
             return Vec::new();
         };
         let all = self.all_branches || runs.branch.is_none();
         (runs.runs.iter())
-            .filter(|row| all || row.branch == runs.branch)
+            // A broken report has no branch; its reason has to show.
+            .filter(|row| all || row.problem.is_some() || row.branch == runs.branch)
             .collect()
     }
 
@@ -154,15 +185,14 @@ impl E2ePane {
 
     /// ↑ / ↓ in the shown list.
     pub fn step(&mut self, by: isize) {
-        let ids: Vec<String> = self.cases().iter().map(|case| case.id.clone()).collect();
-        let Some(last) = ids.len().checked_sub(1) else {
+        let cases = self.cases();
+        let Some(last) = cases.len().checked_sub(1) else {
             return;
         };
-        let to = match ids.iter().position(|id| Some(id) == self.case.as_ref()) {
-            Some(at) => at.saturating_add_signed(by).min(last),
-            None => 0,
-        };
-        self.pick_case(&ids[to]);
+        let at = (cases.iter()).position(|case| Some(&case.id) == self.case.as_ref());
+        let to = at.map_or(0, |at| at.saturating_add_signed(by).min(last));
+        let id = cases[to].id.clone();
+        self.pick_case(&id);
     }
 
     /// The viewport of the shown case: the picked one, the one its marks are about, or a
@@ -217,7 +247,9 @@ impl E2ePane {
             .row
             .started_at
             .saturating_add_unsigned(run.row.duration_ms);
-        let other = matches!((&runs.head, &run.row.sha), (Some(head), Some(sha)) if head != sha);
+        // Git may lengthen a short sha; an empty one matches any.
+        let other = matches!((&runs.head, &run.row.sha),
+            (Some(head), Some(sha)) if !head.starts_with(sha) && !sha.starts_with(head));
         other || self.edited_at.is_some_and(|at| at > ended)
     }
 }
@@ -461,5 +493,164 @@ mod tests {
         let key = shot_key("r1", "shots/A/v/01.png", None);
         assert_eq!(shot_of(&key), Some(("r1", "shots/A/v/01.png")));
         assert_eq!(shot_of(&FileKey::new("shots/A/v/01.png", None)), None);
+    }
+
+    fn report(cases: Vec<E2eCase>) -> Result<E2eRun, String> {
+        Ok(E2eRun {
+            cases,
+            ..E2eRun::default()
+        })
+    }
+
+    #[test]
+    fn a_broken_row_shows_on_every_branch() {
+        let broken = E2eRunRow {
+            run: "r2".into(),
+            problem: Some("Cannot read this report".into()),
+            ..E2eRunRow::default()
+        };
+        let mut pane = E2ePane::default();
+        load(&mut pane, vec![broken, row("r1", "main")]);
+        assert_eq!(pane.rows().len(), 2);
+    }
+
+    #[test]
+    fn a_failed_or_lost_report_loads_again() {
+        let mut pane = E2ePane::default();
+        let rows = || vec![row("r2", "main"), row("r1", "main")];
+        load(&mut pane, rows());
+        // Lost: no answer arrived.
+        assert_eq!(load(&mut pane, rows()).as_deref(), Some("r2"));
+        pane.run_loaded("r2", Err("gone".into()));
+        assert_eq!(load(&mut pane, rows()).as_deref(), Some("r2"));
+        // Pinned.
+        pane.pick_run("r1");
+        pane.run_loaded("r1", Err("gone".into()));
+        assert_eq!(load(&mut pane, rows()).as_deref(), Some("r1"));
+        pane.run_loaded("r1", report(vec![case("A-001", "PASS")]));
+        assert_eq!(load(&mut pane, rows()), None);
+        // A failed reload keeps the good report.
+        pane.run_loaded("r1", Err("gone".into()));
+        assert_eq!(pane.cases().len(), 1);
+    }
+
+    #[test]
+    fn only_a_newer_run_is_new_results() {
+        let mut pane = E2ePane::default();
+        load(
+            &mut pane,
+            vec![row("r3", "main"), row("r2", "main"), row("r1", "main")],
+        );
+        pane.pick_run("r1");
+        load(
+            &mut pane,
+            vec![row("r3", "main"), row("r2", "main"), row("r1", "main")],
+        );
+        assert!(!pane.fresh, "unchanged list");
+        load(&mut pane, vec![row("r2", "main"), row("r1", "main")]);
+        assert!(!pane.fresh, "newest deleted");
+        load(
+            &mut pane,
+            vec![row("r4", "other"), row("r2", "main"), row("r1", "main")],
+        );
+        assert!(!pane.fresh, "hidden branch");
+        load(&mut pane, vec![row("r5", "main"), row("r1", "main")]);
+        assert!(pane.fresh);
+        load(&mut pane, vec![row("r1", "main")]);
+        assert!(!pane.fresh, "nothing newer is left");
+    }
+
+    #[test]
+    fn the_selected_case_survives_reloads_and_passing_runs() {
+        let mut pane = shown(vec![case("A-001", "PASS"), case("A-002", "FAIL")]);
+        let selected = |pane: &E2ePane| pane.case().unwrap().id.clone();
+        pane.pick_case("A-001");
+        pane.picked_viewport = Some("390x844".into());
+        pane.pick_run("r1");
+        assert!(pane.report().is_some(), "shown already");
+        assert_eq!(pane.picked_viewport.as_deref(), Some("390x844"));
+        pane.run_loaded(
+            "r1",
+            report(vec![case("A-001", "PASS"), case("A-002", "FAIL")]),
+        );
+        assert_eq!(selected(&pane), "A-001");
+
+        // Another run without failures; a failed load in between changes nothing.
+        load(&mut pane, vec![row("r2", "main"), row("r1", "main")]);
+        pane.run_loaded("r2", Err("gone".into()));
+        pane.pick_run("r2");
+        assert!(pane.report.is_none(), "a failed report loads again");
+        pane.run_loaded(
+            "r2",
+            report(vec![case("A-002", "PASS"), case("A-001", "PASS")]),
+        );
+        assert_eq!(selected(&pane), "A-001");
+
+        // With failures it stays only if it failed there too.
+        load(&mut pane, vec![row("r3", "main")]);
+        pane.run_loaded(
+            "r3",
+            report(vec![case("A-001", "PASS"), case("A-002", "FAIL")]),
+        );
+        assert_eq!(selected(&pane), "A-002");
+        load(&mut pane, vec![row("r4", "main")]);
+        pane.run_loaded(
+            "r4",
+            report(vec![case("A-001", "FAIL"), case("A-002", "FAIL")]),
+        );
+        assert_eq!(selected(&pane), "A-002");
+    }
+
+    #[test]
+    fn the_newest_run_picked_while_one_runs_stays() {
+        let mut pane = shown(vec![]);
+        pane.runs.as_mut().unwrap().active = Some(E2eActive {
+            session_id: ulid::Ulid::new(),
+            scope: vec!["smoke".into()],
+            started_at: 0,
+            ended: None,
+        });
+        pane.pick_run("r1");
+        assert_eq!(
+            load(&mut pane, vec![row("r2", "main"), row("r1", "main")]),
+            None
+        );
+        assert_eq!((pane.run.as_deref(), pane.fresh), (Some("r1"), true));
+    }
+
+    #[test]
+    fn a_longer_short_sha_is_the_same_commit() {
+        let mut pane = shown(vec![]);
+        let mut changed = |head: &str, sha: &str| {
+            pane.runs.as_mut().unwrap().head = Some(head.into());
+            let mut run = E2eRun::default();
+            run.row.sha = Some(sha.into());
+            pane.report = Some(Ok(run));
+            pane.code_changed()
+        };
+        assert!(!changed("aaaaaaab", "aaaaaaa"));
+        assert!(!changed("aaaaaaa", "aaaaaaab"));
+        assert!(!changed("", "aaaaaaa"));
+        assert!(!changed("aaaaaaa", ""));
+        assert!(changed("aaaaaaab", "aaaaaaac"));
+    }
+
+    #[test]
+    fn all_branches_keeps_the_picked_run() {
+        let mut pane = E2ePane::default();
+        load(
+            &mut pane,
+            vec![row("r3", "other"), row("r2", "main"), row("r1", "main")],
+        );
+        pane.pick_run("r1");
+        pane.run_loaded("r1", report(vec![]));
+        assert_eq!(pane.set_all_branches(true), None);
+        assert_eq!((pane.run.as_deref(), pane.fresh), (Some("r1"), false));
+        assert_eq!(pane.set_all_branches(false), None);
+        assert_eq!(pane.run.as_deref(), Some("r1"));
+        // A picked run of another branch leaves with the filter.
+        pane.set_all_branches(true);
+        pane.pick_run("r3");
+        assert_eq!(pane.set_all_branches(false).as_deref(), Some("r2"));
     }
 }
