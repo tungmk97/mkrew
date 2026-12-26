@@ -1,0 +1,117 @@
+rules:
+- id: mkrew-path-traversal
+  mode: taint
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: >-
+    Data from a request reaches a file path, so a caller can read or change files outside the folder.
+    Use path.basename, or resolve the path and check that it stays inside the folder.
+  metadata:
+    cwe: CWE-22
+    security-severity: High
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_indexes: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.url
+      - pattern: $REQ.originalUrl
+      - pattern: $REQ.get(...)
+      - pattern: $REQ.header(...)
+      - pattern: $REQ.param(...)
+      - pattern: $REQ.json()
+      - pattern: $REQ.text()
+      - pattern: $REQ.formData()
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern: $FORM.get(...)
+    - metavariable-regex:
+        metavariable: $FORM
+        regex: ^(formData|searchParams|form)$
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: 'readFile($X, ...)'
+      - pattern: 'readFileSync($X, ...)'
+      - pattern: 'createReadStream($X, ...)'
+      - pattern: 'createWriteStream($X, ...)'
+      - pattern: 'writeFile($X, ...)'
+      - pattern: 'writeFileSync($X, ...)'
+      - pattern: 'appendFile($X, ...)'
+      - pattern: 'appendFileSync($X, ...)'
+      - pattern: 'unlink($X, ...)'
+      - pattern: 'unlinkSync($X, ...)'
+      - pattern: 'rm($X, ...)'
+      - pattern: 'rmSync($X, ...)'
+      - pattern: 'readdir($X, ...)'
+      - pattern: 'readdirSync($X, ...)'
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$FS.readFile($X, ...)'
+      - pattern: '$FS.readFileSync($X, ...)'
+      - pattern: '$FS.createReadStream($X, ...)'
+      - pattern: '$FS.createWriteStream($X, ...)'
+      - pattern: '$FS.writeFile($X, ...)'
+      - pattern: '$FS.writeFileSync($X, ...)'
+      - pattern: '$FS.appendFile($X, ...)'
+      - pattern: '$FS.appendFileSync($X, ...)'
+      - pattern: '$FS.unlink($X, ...)'
+      - pattern: '$FS.unlinkSync($X, ...)'
+      - pattern: '$FS.rm($X, ...)'
+      - pattern: '$FS.rmSync($X, ...)'
+      - pattern: '$FS.readdir($X, ...)'
+      - pattern: '$FS.readdirSync($X, ...)'
+      - pattern: '$FS.open($X, ...)'
+      - pattern: '$FS.copyFile($X, ...)'
+      - pattern: '$FS.rename($X, ...)'
+    - metavariable-regex:
+        metavariable: $FS
+        regex: (?i)(.*\.)?(fs|fsp|fse|fsextra|fspromises|promises)$
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: $RES.sendFile($X, ...)
+      - pattern: $RES.download($X, ...)
+    - pattern-not: '$RES.sendFile($X, {..., root: $ROOT, ...}, ...)'
+    - metavariable-regex:
+        metavariable: $RES
+        regex: ^(res|response)\b
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: Number(...)
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number.parseInt(...)
+  - pattern: BigInt(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $LIST.includes($X)
+      - pattern: $LIST.has($X)
+      - pattern: $LIST.hasOwn($MAP, $X)
+      - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - pattern: $P.basename(...)
+  - pattern: basename(...)
+  - pattern: sanitizeFilename(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $X.startsWith(...)
+      - pattern: $X.includes("..")
+      - pattern: $P.relative($ROOT, $X)
+      - pattern: relative($ROOT, $X)
+    - focus-metavariable: $X

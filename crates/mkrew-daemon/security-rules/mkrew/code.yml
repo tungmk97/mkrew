@@ -1,0 +1,73 @@
+rules:
+- id: mkrew-code-injection
+  mode: taint
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: >-
+    Data from a request is run as code, so a caller can run their own code.
+    Parse the value instead, for example with JSON.parse, or choose from a fixed list.
+  metadata:
+    cwe: CWE-95
+    security-severity: Critical
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_indexes: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.url
+      - pattern: $REQ.originalUrl
+      - pattern: $REQ.get(...)
+      - pattern: $REQ.header(...)
+      - pattern: $REQ.param(...)
+      - pattern: $REQ.json()
+      - pattern: $REQ.text()
+      - pattern: $REQ.formData()
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern: $FORM.get(...)
+    - metavariable-regex:
+        metavariable: $FORM
+        regex: ^(formData|searchParams|form)$
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: 'eval($X)'
+      - pattern: '$G.eval($X)'
+      - pattern: 'new Function(..., $X)'
+      - pattern: 'Function(..., $X)'
+      - pattern: '$VM.runInNewContext($X, ...)'
+      - pattern: '$VM.runInThisContext($X, ...)'
+      - pattern: '$VM.runInContext($X, ...)'
+      - pattern: 'runInNewContext($X, ...)'
+      - pattern: 'runInThisContext($X, ...)'
+      - pattern: 'runInContext($X, ...)'
+      - pattern: 'new $VM.Script($X, ...)'
+      - pattern: 'new Script($X, ...)'
+      - pattern: '$VM.compileFunction($X, ...)'
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: Number(...)
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number.parseInt(...)
+  - pattern: BigInt(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $LIST.includes($X)
+      - pattern: $LIST.has($X)
+      - pattern: $LIST.hasOwn($MAP, $X)
+      - pattern: $REGEX.test($X)
+    - focus-metavariable: $X

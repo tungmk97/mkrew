@@ -1,0 +1,98 @@
+rules:
+- id: mkrew-sql-injection
+  mode: taint
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: >-
+    Data from a request is part of the SQL text, so a caller can change the query.
+    Keep the SQL text fixed and pass the value as a bound parameter.
+  metadata:
+    cwe: CWE-89
+    security-severity: Critical
+  options:
+    taint_intrafile: true
+    taint_assume_safe_booleans: true
+    taint_assume_safe_comparisons: true
+    taint_assume_safe_indexes: true
+    taint_assume_safe_numbers: true
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.url
+      - pattern: $REQ.originalUrl
+      - pattern: $REQ.get(...)
+      - pattern: $REQ.header(...)
+      - pattern: $REQ.param(...)
+      - pattern: $REQ.json()
+      - pattern: $REQ.text()
+      - pattern: $REQ.formData()
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - pattern: $URL.searchParams.get(...)
+  - patterns:
+    - pattern: $FORM.get(...)
+    - metavariable-regex:
+        metavariable: $FORM
+        regex: ^(formData|searchParams|form)$
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: '$DB.query($X, ...)'
+      - pattern: '$DB.execute($X, ...)'
+      - pattern: '$DB.unsafe($X, ...)'
+    - pattern-not: '$DB.$M({...}, ...)'
+    - metavariable-regex:
+        metavariable: $DB
+        regex: (?i).*(db|database|pool|client|conn|connection|mysql2?|pg|postgres|sqlite3?|sequelize|datasource|manager|repository|knex|prisma|drizzle|tx|trx|transaction|runner|sql)$
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$DB.exec($X, ...)'
+      - pattern: '$DB.prepare($X, ...)'
+      - pattern: '$DB.all($X, ...)'
+      - pattern: '$DB.get($X, ...)'
+      - pattern: '$DB.run($X, ...)'
+      - pattern: '$DB.each($X, ...)'
+    - metavariable-regex:
+        metavariable: $DB
+        regex: (?i).*(db|database|sqlite3?)$
+    - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$DB.query({..., text: $X, ...}, ...)'
+      - pattern: '$DB.query({..., sql: $X, ...}, ...)'
+      - pattern: '$DB.execute({..., sql: $X, ...}, ...)'
+      - pattern: '$DB.$queryRawUnsafe($X, ...)'
+      - pattern: '$DB.$executeRawUnsafe($X, ...)'
+      - pattern: '$DB.raw($X, ...)'
+      - pattern: '$DB.whereRaw($X, ...)'
+      - pattern: '$DB.orderByRaw($X, ...)'
+      - pattern: '$DB.havingRaw($X, ...)'
+      - pattern: '$DB.selectRaw($X, ...)'
+      - pattern: '$DB.literal($X)'
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: Number(...)
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number.parseInt(...)
+  - pattern: BigInt(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: $LIST.includes($X)
+      - pattern: $LIST.has($X)
+      - pattern: $LIST.hasOwn($MAP, $X)
+      - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - pattern: $D.escape(...)
+  - pattern: $D.escapeId(...)
+  - pattern: 'sql`...`'
+  - pattern: '$S.sql`...`'
+  - pattern: 'SQL`...`'
