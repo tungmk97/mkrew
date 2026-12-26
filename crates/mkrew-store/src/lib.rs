@@ -15,7 +15,10 @@ use mkrew_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use ulid::Ulid;
 
+mod agent_review;
 mod meeting;
+
+pub use agent_review::{ReviewFile, ReviewProject, SavedFinding};
 
 /// Numbered migrations; `PRAGMA user_version` records how many have run. Append only.
 const MIGRATIONS: &[&str] = &[
@@ -46,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0025_schedule.sql"),
     include_str!("../migrations/0026_meeting.sql"),
     include_str!("../migrations/0027_meeting_summary_recording.sql"),
+    include_str!("../migrations/0028_agent_review.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.
