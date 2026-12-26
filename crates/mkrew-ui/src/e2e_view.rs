@@ -253,15 +253,39 @@ impl E2ePane {
         }
     }
 
+    /// Why no run can start, or `None` when [`Self::can_run`].
+    pub fn cannot_run(&self) -> Option<&'static str> {
+        let Some(runs) = &self.runs else {
+            return Some(match self.error {
+                Some(_) => "Cannot read the e2e folder",
+                None => "The results are still loading",
+            });
+        };
+        if !runs.harness {
+            Some("There is no e2e/ folder")
+        } else if !runs.installed {
+            Some("Run `npm ci` in e2e/ first")
+        } else if self.running().is_some() {
+            Some("A run is going on")
+        } else {
+            None
+        }
+    }
+
+    /// The scope of "Rerun failed" now, or why it is disabled.
+    pub fn rerun_now(&self) -> Result<Vec<String>, &'static str> {
+        match self.cannot_run() {
+            Some(why) => Err(why),
+            None => self.rerun_or_why(),
+        }
+    }
+
     pub fn running(&self) -> Option<&E2eActive> {
         (self.runs.as_ref()?.active.as_ref()).filter(|active| active.ended.is_none())
     }
 
     pub fn can_run(&self) -> bool {
-        self.runs
-            .as_ref()
-            .is_some_and(|runs| runs.harness && runs.installed)
-            && self.running().is_none()
+        self.cannot_run().is_none()
     }
 
     /// The target has another commit than the shown run, or was edited after it ended.
@@ -713,5 +737,28 @@ mod tests {
             shown(vec![case("A-1", "FAIL")]).rerun_or_why(),
             Ok(vec!["A-1".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_disabled_run_button_says_why() {
+        let mut pane = E2ePane::default();
+        assert_eq!(pane.cannot_run(), Some("The results are still loading"));
+        let serial = pane.ask();
+        pane.runs_loaded(serial, Err("gone".into()));
+        assert_eq!(pane.cannot_run(), Some("Cannot read the e2e folder"));
+        let mut pane = shown(vec![case("A-001", "PASS")]);
+        assert_eq!(pane.cannot_run(), None);
+        assert_eq!(pane.rerun_now(), Err("No failed cases in this run"));
+        pane.runs.as_mut().unwrap().installed = false;
+        assert_eq!(pane.rerun_now(), Err("Run `npm ci` in e2e/ first"));
+        let runs = pane.runs.as_mut().unwrap();
+        runs.installed = true;
+        runs.active = Some(E2eActive {
+            session_id: Ulid::nil(),
+            scope: Vec::new(),
+            started_at: 0,
+            ended: None,
+        });
+        assert_eq!(pane.rerun_now(), Err("A run is going on"));
     }
 }

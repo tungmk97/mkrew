@@ -180,6 +180,10 @@ impl Shell {
                     let db_busy = (shell.dbs.values()).any(|ui| {
                         matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
                     });
+                    // A running E2E run's elapsed time and mark.
+                    let e2e_busy = shell.e2es.values().any(|ui| ui.model.running().is_some())
+                        && (shell.keys_on_screen().iter())
+                            .any(|key| matches!(key, PaneKey::E2e(_)));
                     // The Schedules tab's "in 5m" and "started 2h" move once a minute.
                     let minute_due = now / 60_000 != last / 60_000
                         && (shell.spaces_shown())
@@ -192,7 +196,8 @@ impl Shell {
                         || shell.starting_pane.is_some()
                         || transcribing
                         || jira_busy
-                        || db_busy;
+                        || db_busy
+                        || e2e_busy;
                     if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
                         cx.notify();
                     } else {

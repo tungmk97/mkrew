@@ -470,6 +470,14 @@ pub const DB_COLUMN_MIN_CHARS: usize = 7;
 pub const DB_PICKER_WIDTH: f32 = 220.0;
 pub const DB_SEARCH_WIDTH: f32 = 280.0;
 pub const DB_GOTO_WIDTH: f32 = 96.0;
+/// E2E pane (spec 2026-12-26 §9): under this width it shows the list or the case.
+pub const E2E_NARROW_WIDTH: f32 = 640.0;
+pub const E2E_LIST_WIDTH: f32 = 280.0;
+/// A header dropdown's label is cut at this width; an expected line narrower than it takes the
+/// screenshot underneath.
+pub const E2E_LABEL_WIDTH: f32 = 200.0;
+pub const E2E_SHOT_WIDTH: f32 = 224.0;
+pub const E2E_SHOT_HEIGHT: f32 = 140.0;
 pub const DB_PASSWORD_WIDTH: f32 = 260.0;
 
 /// The SQL editor and the results grid are at least this high (they share the Execute area).

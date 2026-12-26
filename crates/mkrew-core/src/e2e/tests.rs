@@ -336,3 +336,13 @@ fn a_rerun_by_feature_has_no_empty_token() {
     run.cases.push(bare);
     assert_eq!(rerun_scope(&run), ["leave"]);
 }
+
+#[test]
+fn the_trace_command_works_from_any_folder() {
+    // A trailing backslash would escape the closing quote.
+    assert_eq!(
+        trace_command(r"C:\w\my app", r"C:\w\my app\e2e\reports\r\trace.zip\"),
+        "node \"C:/w/my app/e2e/node_modules/@playwright/test/cli.js\" \
+             show-trace \"C:/w/my app/e2e/reports/r/trace.zip/\""
+    );
+}

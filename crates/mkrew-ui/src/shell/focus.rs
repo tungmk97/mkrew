@@ -277,8 +277,8 @@ impl Shell {
         hosted
     }
 
-    /// The Meeting panes on screen, by the rule of [`Self::hosted_sessions`].
-    pub(crate) fn meetings_on_screen(&self) -> Vec<Ulid> {
+    /// The panes on screen, by the rule of [`Self::hosted_sessions`].
+    pub(crate) fn keys_on_screen(&self) -> Vec<PaneKey> {
         let spaces = (self.spaces_shown()).filter_map(|(key, _)| {
             let space = HostId::Space(key);
             (self.space_visible(space) && self.view(space) == View::Terminals)
@@ -288,9 +288,12 @@ impl Shell {
             let DockTab::Terminal { project, tab_id } = tab;
             self.tabs.get(&project)?.tab(tab_id)
         });
-        spaces
-            .chain(detached)
-            .flat_map(|tab| tab.shown())
+        spaces.chain(detached).flat_map(|tab| tab.shown()).collect()
+    }
+
+    /// The Meeting panes on screen.
+    pub(crate) fn meetings_on_screen(&self) -> Vec<Ulid> {
+        (self.keys_on_screen().into_iter())
             .filter_map(|key| match key {
                 PaneKey::Meeting(id) => Some(id),
                 _ => None,

@@ -53,6 +53,7 @@ impl Shell {
         shown.extend(
             (self.floating.as_ref()).map(|floating| (floating.project_id, floating.file.clone())),
         );
+        shown.extend(self.e2e_shots_shown());
         shown.extend((self.media_hover_shown()).filter(|(_, file)| Kind::of(&file.path).is_some()));
         shown
     }
@@ -87,6 +88,23 @@ impl Shell {
         }
     }
 
+    /// The request for a part of `key`: a file of the workspace, or a screenshot of an E2E run.
+    fn bytes_request(key: &media::Key, (offset, len): (u64, u32)) -> Request {
+        match mkrew_ui::e2e_view::shot_of(&key.1) {
+            Some((run, path)) => Request::E2eFile(mkrew_protocol::E2eFileParams {
+                target: mkrew_protocol::E2eTarget {
+                    project_id: key.0,
+                    worktree_task_id: key.1.task,
+                },
+                run: run.to_owned(),
+                path: path.to_owned(),
+                offset,
+                len,
+            }),
+            None => Request::FsReadBytes(Self::bytes_params(key, (offset, len))),
+        }
+    }
+
     fn read_media(
         &mut self,
         key: media::Key,
@@ -98,7 +116,7 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return self.media_failed(key, Failure::Read("Not connected.".into()), window, cx);
         };
-        let call = connection.call::<FsBytes>(Request::FsReadBytes(Self::bytes_params(&key, at)));
+        let call = connection.call::<FsBytes>(Self::bytes_request(&key, at));
         cx.spawn_in(window, async move |this, cx| {
             let got = call.await.map_err(|error| format!("{error:#}"));
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
@@ -127,8 +145,7 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return self.media.abandon(&key);
         };
-        let call =
-            connection.call::<FsBytes>(Request::FsReadBytes(Self::bytes_params(&key, (0, 0))));
+        let call = connection.call::<FsBytes>(Self::bytes_request(&key, (0, 0)));
         cx.spawn_in(window, async move |this, cx| {
             let got = call.await.map_err(|error| format!("{error:#}"));
             let _ = Shell::answer(&this, cx, |shell, window, cx| match got {

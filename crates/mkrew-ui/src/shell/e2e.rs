@@ -5,7 +5,8 @@ use mkrew_protocol::{
     E2eRun, E2eRunParams, E2eRunRow, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted, E2eTarget,
 };
 use mkrew_ui::db_view;
-use mkrew_ui::e2e_view::E2ePane;
+use mkrew_ui::e2e_view::{E2ePane, shot_key};
+use mkrew_ui::media;
 
 /// One E2E pane, keyed by its leaf id in `Shell.e2es`.
 pub(crate) struct E2eUi {
@@ -16,6 +17,10 @@ pub(crate) struct E2eUi {
     pub(crate) focus: FocusHandle,
     /// The keys go to the filter field.
     pub(crate) typing: bool,
+    /// The last drawing had the case list (a narrow pane shows one side), for Tab.
+    pub(crate) list_drawn: Cell<bool>,
+    /// The shown case's diagnostics are unfolded.
+    pub(crate) diagnostics_open: bool,
     pub(crate) list_scroll: ScrollHandle,
     pub(crate) case_scroll: ScrollHandle,
     /// The daemon connection was replaced: ask again.
@@ -42,6 +47,23 @@ pub(crate) enum E2eMenu {
 }
 
 impl Shell {
+    /// "Fix with agent". Menu only until Task 9.
+    pub(crate) fn e2e_fix_button(
+        &self,
+        id: Ulid,
+        _ui: &E2eUi,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        self.e2e_dropdown(
+            "e2e-fix",
+            "Fix with agent".into(),
+            E2eMenu::Agent(id),
+            theme,
+            cx,
+        )
+    }
+
     /// Opens the E2E pane of a target: on an edge of a pane, else a new tab.
     pub(crate) fn open_e2e(
         &mut self,
@@ -151,12 +173,18 @@ impl Shell {
                     model,
                     focus,
                     typing: false,
+                    list_drawn: Cell::new(true),
+                    diagnostics_open: false,
                     list_scroll: ScrollHandle::new(),
                     case_scroll: ScrollHandle::new(),
                     restart: false,
                 },
             );
             self.load_e2e_runs(id, window, cx);
+        }
+        // Panes that came on screen read their screenshots; nothing is asked twice.
+        for (project, file) in self.e2e_shots_shown() {
+            self.want_media(project, &file, window, cx);
         }
         let now: HashSet<E2eTarget> = self.e2es.values().map(E2eUi::target).collect();
         if let Some(connection) = &self.connection {
@@ -294,8 +322,33 @@ impl Shell {
         .detach();
     }
 
-    /// Loads the screenshots of the shown case (Task 8).
-    fn want_e2e_shots(&mut self, _: Ulid, _: &mut Window, _: &mut Context<'_, Self>) {}
+    /// The screenshots of the case each visible E2E pane shows.
+    pub(crate) fn e2e_shots_shown(&self) -> Vec<media::Key> {
+        if self.e2es.is_empty() {
+            return Vec::new();
+        }
+        let shown = self.keys_on_screen();
+        (self.e2es.iter())
+            .filter(|(id, _)| shown.contains(&PaneKey::E2e(**id)))
+            .flat_map(|(_, ui)| e2e_shot_keys(ui))
+            .collect()
+    }
+
+    /// Reads the shown case's screenshots. `window` is the one that asked, not always the
+    /// pane's: it only spawns the reads.
+    // ponytail: all shots of one case and viewport at once (one per expected line); read them by
+    // scroll position if cases with dozens of lines appear.
+    pub(crate) fn want_e2e_shots(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let keys = self.e2es.get(&id).map(e2e_shot_keys).unwrap_or_default();
+        for (project, file) in keys {
+            self.want_media(project, &file, window, cx);
+        }
+    }
 
     /// `e2e.changed`, or `git.changed` in a target's folder.
     pub(crate) fn e2e_event(
@@ -581,6 +634,15 @@ impl Shell {
     }
 }
 
+fn e2e_shot_keys(ui: &E2eUi) -> Vec<media::Key> {
+    let Some(run) = ui.model.run.as_deref() else {
+        return Vec::new();
+    };
+    (ui.model.shots().iter())
+        .map(|shot| (ui.project, shot_key(run, &shot.path, ui.task)))
+        .collect()
+}
+
 /// `12-26 14:02 smoke`, in the kit's local time (the run folder's stamp).
 pub(crate) fn e2e_run_label(row: &E2eRunRow) -> String {
     let part = |range| row.run.get(range);
@@ -589,10 +651,15 @@ pub(crate) fn e2e_run_label(row: &E2eRunRow) -> String {
         _ => row.run.clone(),
     };
     let scope = mkrew_core::e2e::scope_label(&row.scope);
-    if scope.is_empty() {
+    let label = if scope.is_empty() {
         stamp
     } else {
         format!("{stamp} {scope}")
+    };
+    // A report that cannot be shown must not look like a normal run.
+    match row.problem {
+        Some(_) => format!("{label} (broken)"),
+        None => label,
     }
 }
 
@@ -618,5 +685,11 @@ mod tests {
         assert_eq!(label(run, &[]), "12-26 14:02");
         // A folder without the stamp keeps its name.
         assert_eq!(label("adhoc", &["smoke"]), "adhoc smoke");
+        let broken = E2eRunRow {
+            run: run.into(),
+            problem: Some("Cannot read this report".into()),
+            ..E2eRunRow::default()
+        };
+        assert_eq!(e2e_run_label(&broken), "12-26 14:02 (broken)");
     }
 }

@@ -310,6 +310,19 @@ pub fn valid_token(token: &str) -> bool {
         && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// "Copy trace command": runs from any folder, with the Playwright of the workspace's harness
+/// (`npx` finds it only inside `e2e/`). `trace` passed [`is_quotable`]; forward slashes keep a
+/// trailing backslash from escaping the closing quote.
+pub fn trace_command(workspace: &str, trace: &str) -> String {
+    let slashes = |path: &str| path.replace('\\', "/");
+    let workspace = slashes(workspace);
+    format!(
+        "node \"{}/e2e/node_modules/@playwright/test/cli.js\" show-trace \"{}\"",
+        workspace.trim_end_matches('/'),
+        slashes(trace),
+    )
+}
+
 /// The line typed in `e2e/`; every token passed [`valid_token`].
 pub fn command(scope: &[String], name: &str) -> String {
     format!("node lib/cli.ts run {} --name {name}", scope.join(" "))

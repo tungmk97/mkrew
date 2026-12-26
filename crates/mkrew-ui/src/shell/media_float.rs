@@ -5,6 +5,7 @@
 use crate::shell::media_pane::{MediaPane, MediaSlot};
 use crate::shell::pane_render::grip_parts;
 use crate::*;
+use mkrew_ui::e2e_view::{next_shot, shot_key, shot_of};
 use mkrew_ui::media;
 
 /// The floating preview of one Space window.
@@ -123,6 +124,10 @@ impl Shell {
         let Some(floating) = &self.floating else {
             return;
         };
+        // A screenshot of an E2E run has no pane of its own.
+        if shot_of(&floating.file).is_some() {
+            return;
+        }
         let (project_id, file) = (floating.project_id, floating.file.clone());
         self.close_floating(window, cx);
         self.open_document(
@@ -143,6 +148,17 @@ impl Shell {
             return;
         };
         let (project_id, file) = (floating.project_id, floating.file.clone());
+        // A screenshot steps through the shots of its case.
+        if let Some((run, path)) = shot_of(&file) {
+            let next = (self.e2es.values())
+                .filter(|ui| ui.project == project_id && ui.model.run.as_deref() == Some(run))
+                .find_map(|ui| next_shot(&ui.model.shots(), path, forward));
+            if let Some(next) = next {
+                let next = shot_key(run, &next, file.task);
+                self.open_floating(project_id, next, window, cx);
+            }
+            return;
+        }
         let Some(view) = self.files.get(&project_id) else {
             return;
         };
@@ -235,7 +251,10 @@ impl Shell {
                     .h(px(theme::BORDER_WIDTH))
                     .bg(rgb(theme.pane_focus_stripe)),
             )
-            .child(self.floating_grip(&slot, theme, cx));
+            // A screenshot is no file of the workspace to drop somewhere.
+            .children(
+                (shot_of(&slot.file).is_none()).then(|| self.floating_grip(&slot, theme, cx)),
+            );
         Some(
             div()
                 .id("media-floating-shade")

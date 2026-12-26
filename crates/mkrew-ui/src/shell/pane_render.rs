@@ -702,9 +702,7 @@ impl Shell {
             }
             PaneKey::Db(id) => self.render_db_pane(project_id, *id, is_focused, theme, window, cx),
             PaneKey::Meeting(id) => self.render_meeting_pane(*id, width, theme, window, cx),
-            PaneKey::E2e(_) => message(theme, None, "Opening E2E…".into(), None)
-                .size_full()
-                .into_any_element(),
+            PaneKey::E2e(id) => self.render_e2e_pane(*id, width, theme, window, cx),
         };
         // Reading width caps the terminal grid (and the Chat list); a surface lays out its own
         // columns (`page_column`), so the cap would only narrow its scroll area.
