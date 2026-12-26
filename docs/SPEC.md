@@ -353,7 +353,9 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff, web pages, databases or meetings (ADR 0108, 0111, 0123, 0132): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
+Leaves are sessions, files, the diff, web pages, databases, meetings or E2E panes (ADR 0108, 0111, 0123, 0132, 0136).
+An E2E pane (§20P) is `{"e2e": "<task id or empty>", "id": "<pane id>"}`; both keys are always written, and `""` = the project folder.
+The other leaves are: `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
 A key (a session, a file's path with its `task`, the diff, a web page's `id`) appears at most once in a tab, and a file or the diff at most once per workspace; the same path in the project folder and in a worktree are two files.
 The daemon reads only the leaves with a `session` key (`cut`, `layout_sessions`) and keeps the others as they are; a leaf the UI cannot parse is dropped with a warning and the rest of the tab loads.
 
@@ -664,6 +666,12 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.update_info` | `id`, `title?`, `notes?` | `null` |
 | `meeting.remove` | `id` | `null`, its audio file goes too; `invalid_state` for the live meeting or while that file cannot be deleted |
 | `meeting.summarize` | `id` | `null` once the agent runs (also when it already did), then `meeting.summary {id, state}` events: `writing`, `{done: markdown}` or `{failed: why}`; `invalid_state` for the live meeting, an empty one, or without an agent that has `ask` or `oneshot` (ADR 0133) |
+| `e2e.runs` | `project_id`, `worktree_task_id?`, `brief?` | `{harness, installed, branch?, head?, features[], runs[], active?}` of the target's `e2e/` (§20P, ADR 0136); `brief` answers `harness` and `installed` only, reads no report and starts no watch |
+| `e2e.run` | `project_id`, `worktree_task_id?`, `run` | the parsed report of one run; `not_found` for an unreadable or missing one, with the reason |
+| `e2e.file` | `project_id`, `worktree_task_id?`, `run`, `path`, `offset`, `len` | as `fs.read_bytes`, for a `.png` under the run's `shots/` only; anything else is `not_found` |
+| `e2e.start` | `project_id`, `worktree_task_id?`, `scope[]`, `cols`, `rows` | `{session_id}`; `invalid_request` for a scope that is not plain names or is too long, `invalid_state` without `e2e/node_modules` or while a run Mkrew started goes on for the same reports folder |
+| `e2e.stop` | `project_id`, `worktree_task_id?` | `null`, also when nothing runs; on a run that ended without a report it forgets it |
+| `e2e.release` | `project_id`, `worktree_task_id?` | `null` - the client closed its last pane on this target; its watch ends |
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
 | `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
@@ -714,6 +722,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.status {live?}` | something shown about the live meeting changed (state per source, error, devices, translation, `recording` and `recording_error`), or it ended |
 | `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
 | `meeting.summary {id, state}` | an agent began (`writing`) or ended (`{done: markdown}`, saved already, or `{failed: why}`) the summary of a finished meeting |
+| `e2e.changed {project_id, worktree_task_id?}` | the reports or the run of an E2E target changed; ask `e2e.runs` again; sent to every watched target that reads the same reports folder |
 
 **Framing.** Every frame = `u32` big-endian length + `u8` kind + payload. Kind `0x01` = JSON
 (requests, responses, events). Kind `0x02` = terminal output: 16-byte binary ULID of the session
@@ -786,6 +795,10 @@ Protocol 69 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.u
 
 Protocol 70 (ADR 0133): request `meeting.summarize`, event `meeting.summary`, `meeting.start` takes `record`, and `MeetingDetail` and `LiveMeeting` have new fields.
 
+Protocol 72 (ADR 0136): requests `e2e.*`, event `e2e.changed`, and a layout leaf can be an E2E pane.
+`mk web` refuses these requests and does not forward the event.
+71 is used by branches that are not merged.
+
 Protocol 41: `session.move` and `Session.position`.
 
 Protocol 45: `Project.jira_keys`, `project.update` `jira_keys?` (ADR 0066).
@@ -803,6 +816,8 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Spawn:** create the PTY with `portable-pty`, `cwd` = project path, env `MKREW_SESSION_ID`,
   `MKREW_SOCKET`, `MKREW_MK`, `TERM=xterm-256color`. The daemon removes `OMPCODE` from the PTY environment,
   so a daemon started from an omp shell does not make the omp extension turn itself off.
+  On Windows the daemon is started in a new process group, which makes it ignore Ctrl+C, and every session process would inherit that.
+  The daemon clears the flag at startup, so Ctrl+C reaches the programs in a session (`ping -t` in cmd, a node program in PowerShell).
 - **PTY reader threads:** `portable-pty` reads are blocking, so each session gets ONE dedicated OS
   thread that reads into a buffer and forwards chunks over a bounded channel to tokio. Never call
   blocking PTY reads inside async tasks.
@@ -860,6 +875,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Session logs:** `<data>/mkrew/sessions/<session_id>.log`, rotated at 5 MB; deleted 7 days after the session ended unless a tab still shows it (ADR 0060).
 - **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `hook`, `edited` older than 7 days. Session rows, turns and `usage` events stay.
 - **Project watcher:** skips `.git`, `node_modules`, `target` and `.worktrees/`; honours every `.gitignore` from the project root down and `.git/info/exclude`, with git's precedence (the deepest level with a match decides each path prefix; nothing inside an ignored folder is reported or read, except Markdown, which stays reported when gitignored (not under `.git`, `node_modules`, `target`, `.worktrees`) for doc review). One `files_changed` row per batch, stored on the project's newest live session.
+  A batch of files only under an `e2e/reports/` folder, without a git state change, sends no `git.changed`: an e2e-kit run writes ignored `.md` reports there (§20P).
 - **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7.
 - **Live meeting (§20O, ADR 0132):** at most one, owned by the daemon, so it goes on without a UI.
   A live meeting holds the sleep inhibitor, whatever `[awake]` says (§20A.5).
@@ -1024,9 +1040,9 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     A tab shows one icon (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill, or tinted with full text while they need the user (§11); a click activates the tab and shows Terminals.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
-    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O).
+    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O; the E2E item only in a workspace with `e2e/e2e.config.ts`, §20P).
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
-    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
+    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a list-checks icon (tooltip "New E2E pane", §20P; the `▾` menu has no row for it), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
     A click on an agent, shell or note item opens a new tab right after the active one; a drag starts the same thing as a leaf at the drop edge of a pane (see Drops below) or a new tab on the tab area.
     `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Meeting, Empty tab; each row opens a new tab; it is not draggable.
     Keyboard: Tab reaches `+`, ← / → move between the items, Enter picks, Esc collapses.
@@ -1840,6 +1856,8 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
+| E2E | Open / Run smoke / Rerun failed / Stop (§20P; only in a workspace with `e2e/`) | command palette only ("E2E: …"), no default shortcut |
+| E2E pane | Move in the case list / show the case / filter / back or leave the filter | ↑ ↓ / Enter / `/` / Esc |
 | Terminal | Copy / paste | Ctrl+Shift+C (or Ctrl+C while text is selected) / Ctrl+V or Ctrl+Shift+V |
 | Terminal / Editor / Docs | Find in scrollback / in the opened file / filter the Docs list | Ctrl+Shift+F |
 | Terminal | Page up / down | Shift+PgUp / Shift+PgDn |
@@ -2116,6 +2134,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   its bottom-right on hover: a dialog of 90% of the window shows it as wide as fits, up to 2x
   its natural size (a tall one scrolls); Esc or Close closes it.
 - Meeting pane (ADR 0132): the tokens above. The notes are a third column from `MEETING_WIDE_MIN` (900) pane width, `MEETING_NOTES_MIN_WIDTH` to `MEETING_NOTES_MAX_WIDTH` (300 to 440) wide, else a `Transcript | Notes` tab; a two-column transcript is at most `MEETING_TRANSCRIPT_WIDTH` (1120) wide and centered; the live header is one row from `MEETING_ONE_ROW_MIN` (860); below `MEETING_COMPACT_WIDTH` (480) Keywords and the list's New meeting are icons, and below `MEETING_SWITCH_WORD_MIN` (400) the translate switch has no word; search matches are marked with `terminal_match_bg`. The Keywords dialog is `KEYWORDS_DIALOG_WIDTH` by `KEYWORDS_DIALOG_HEIGHT` (640 by 600), the device menu `MEETING_MENU_WIDTH` (480). Waits: notes are saved `MEETING_NOTES_DELAY` (500 ms) after typing stops, a close waits `MEETING_CLOSE_WAIT` (2 s) for unsaved notes or keywords, a form renews its probe every `MEETING_PROBE_RENEW` (5 s), and an end without an answer is stuck after `MEETING_END_WAIT` (14 s). `MEETING_LIST_OVERDRAW` (2400 px) of rows is laid out beyond the view.
+- E2E pane (ADR 0136): colors, spacing and radius from the tokens above; the case list is `E2E_LIST_WIDTH` wide, a pane under `E2E_NARROW_WIDTH` (640 px) shows the list or the case, a screenshot thumbnail is `E2E_SHOT_WIDTH` × `E2E_SHOT_HEIGHT`, program output scrolls at `E2E_MONO_MAX_HEIGHT`; status is always an icon, a color and the kit's word.
 - Database pane (ADR 0123): colors, spacing and radius from the tokens above; a grid row is `DB_ROW_HEIGHT` (26 px), the row-number gutter `DB_GUTTER_WIDTH`, a cell pads `DB_CELL_PAD`, a column is `DB_COLUMN_MIN_CHARS` to `DB_COLUMN_MAX_CHARS` characters wide; the table picker is `DB_PICKER_WIDTH`, "Filter in any column" `DB_SEARCH_WIDTH`, "Go to row" `DB_GOTO_WIDTH`, the pane's password field `DB_PASSWORD_WIDTH`, the dialog's port field `DB_PORT_WIDTH`, the SQL editor at least `DB_EDITOR_MIN_HEIGHT` and the log strip at most `DB_LOG_MAX_HEIGHT` tall; a filter waits `DB_FILTER_DELAY` (200 ms) and the pane state saves after `DB_SAVE_DELAY` (1 s).
   Every grid cell, text and number, is drawn in the mono font at body size; cells are a selection surface with no hover color (mkrew-ui-design rule 11).
   The dark `syntax_keyword` is `0xB69CF8` (SQL keywords, and the Files editor).
@@ -3527,3 +3546,63 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
     A failed try says why and keeps the summary there is; "Write again" replaces it.
 13. **Not done.**
     Free questions about a meeting, names for speakers, a floating window, macOS and Linux, echo cancellation.
+
+### §20P E2E pane (outside the milestones, ADR 0136)
+
+A pane that shows the runs of a workspace's Playwright harness from the `e2e-kit` skill, hands a failure to an agent and starts runs.
+The kit owns the runner, the case format and the pass rules; Mkrew reads its reports and stores nothing of its own.
+Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lists what changed while building).
+
+1. **Target and harness.**
+   A pane works on the project folder or on the worktree of a task.
+   The harness exists when `<target>/e2e/e2e.config.ts` exists.
+   Reports are in `e2e/reports/` of the main git worktree (the kit's `sharedDir()` rule), else of the target's own `e2e/`.
+2. **Runs.**
+   A run is a folder named `yyyy-mm-dd-HHMMSS-<label>` with a `results.json`; the newest 50 are listed.
+   Neither the run folder nor `results.json` may be a link or a junction.
+   A report over 8 MiB, one that cannot be read, or one with a `schema` above 1 stays in the list with the reason; no `schema` means 1.
+   A report is refused as a whole when a case ID, or a feature that is not empty, is not `^[A-Za-z0-9][A-Za-z0-9-]*$`.
+   A screenshot path that is not a plain `shots/**.png` path is dropped, and so is a trace path with characters a shell reads inside double quotes.
+   Error text over 20,000 characters is cut, with a note.
+   The pane shows the runs of the target's branch, and unreadable ones; "All branches" shows all.
+3. **Watch.**
+   The daemon watches the reports folder without its subfolders, or `e2e/` while there is no `reports/`, and renews the watch at each `e2e.runs`.
+   `e2e.release` ends it.
+4. **Screenshots.**
+   `e2e.file` serves only a `.png` that, with links followed, is under the run's `shots/`.
+   Traces, videos and logs can hold typed passwords and are never sent.
+   The UI keeps screenshots in the media cache (§12A) under `e2e-run://` keys.
+5. **Running.**
+   `e2e.start` opens a `shell` session in `<target>/e2e/`, titled `e2e:<scope>`, and types `node lib/cli.ts run <scope…> --name mkrew-<id>` with an exit after it.
+   A scope is at most 200 plain names and 4,000 typed characters; `e2e/node_modules` must exist.
+   The session is not a run command: it is not in the Run tab, does not start with the daemon and is not resumed.
+   Mkrew starts one run at a time per reports folder; the kit's own lock refuses a run that overlaps one started elsewhere.
+   A run that ends without a report is shown as "The run ended without a report" with the last 20 lines of its terminal, "Run again" and "Dismiss".
+   Stop sends one Ctrl+C, so the kit can write its report, and ends the session when the report is there or after 10 s; a second Stop does nothing.
+6. **Pane.**
+   The `+` row item, and the palette's "E2E: Open", "Run smoke", "Rerun failed" and "Stop" (no default shortcuts).
+   "Open" shows the pane that already has this target.
+   The header has the target (only with task worktrees), the run, "Rerun failed (n)", "Run smoke" (the view's one primary button) and "More": "Fix all failed" when two or more cases failed, "Run all" and one row per feature.
+   A run button that cannot start is disabled with the reason.
+   Under it are the kit's counts, the duration, branch, commit and "dirty", and "Code changed since this run" when the target has another commit or was changed after the run ended (seen while the pane is open).
+   The newest run is selected when it arrives; after the user picked another one, "New results" shows instead.
+   **Case list:** failures first, then the report's order; "Failed only" and a filter over ID, title and feature.
+   **Case:** its status, "Fix with agent" (failing cases), "Run this case", "Copy trace command", the viewports when there are several, the expected lines with their mark and screenshot, other screenshots, the note, the failed step and error with Copy, and folded diagnostics.
+   The report keeps line marks for one viewport, so other viewports show their shots without marks.
+   A screenshot opens in the floating preview (§12A), where Left and Right go to the other shots of the case.
+   Under 640 px the pane shows the list or the case, with Back.
+   A status that is not one of the kit's words is shown as text and counts as failed, like FAIL, INCOMPLETE and NOT RUN.
+   "Rerun failed" names the failed cases, or their features when there are more than 200.
+   "Copy trace command" copies `node "<workspace>/e2e/node_modules/@playwright/test/cli.js" show-trace "<trace>"`; it is disabled for a workspace path a shell would not take literally.
+7. **Fix with agent.**
+   The draft holds the case file, the spec when it exists, the run, the viewport, the expected lines with their marks, the error (at most 4,000 characters, marked as data), the failure screenshot, the trace and the rules (fix the application, do not weaken the case).
+   "Fix all failed" writes one draft for at most 10 cases.
+   Control characters of the report are removed.
+   The agents offered are the live agent sessions that work in the target folder, the last active first, then "New agent session" (project folder only); with exactly one, the button uses it.
+   The text goes into omp's own field while Mkrew edits it (§11), at the caret after a blank line; else it is added after the composer's draft.
+   An omp session that was not shown since the app started has no field copy yet, so its draft goes to the composer.
+   It is never typed into a terminal and never sent; the user sends it.
+8. **Phone access.**
+   `mk web` refuses every `e2e.*` request and drops `e2e.changed`.
+9. **Not done.**
+   Live progress per case, comparing runs, flaky cases, a Board badge, traces or videos inside Mkrew, an `e2e/` folder below the workspace folder.
