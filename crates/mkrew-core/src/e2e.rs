@@ -1,7 +1,8 @@
 //! The reports of `e2e-kit` (spec 2026-12-26): its `results.json`, the scopes its CLI takes and
 //! the prompt of a failed case. The only place that knows the kit's format.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use mkrew_protocol::{E2eCase, E2eLine, E2eMark, E2eRun, E2eRunRow, E2eShot};
@@ -10,6 +11,8 @@ use serde::Deserialize;
 /// The newest `schema` this version reads; a report without one is 1.
 const SCHEMA: u32 = 1;
 const ERROR_MAX: usize = 20_000;
+/// A failed step, a diagnostic or an error's first line.
+const LINE_MAX: usize = 500;
 const PROMPT_ERROR_MAX: usize = 4_000;
 const RERUN_MAX: usize = 200;
 const FIX_ALL_MAX: usize = 10;
@@ -141,6 +144,13 @@ pub fn parse(text: &str) -> Result<E2eRun, String> {
         return Err("This report needs a newer Mkrew".into());
     }
     let report: Report = serde_json::from_str(text).map_err(unreadable)?;
+    // IDs and features reach command lines and paths.
+    let accepted = |case: &Case| {
+        valid_token(&case.id) && (case.feature.is_empty() || valid_token(&case.feature))
+    };
+    if !report.cases.iter().all(accepted) {
+        return Err("This report has a case ID or feature that Mkrew does not accept".into());
+    }
     let code = report.code.get("e2e");
     let known = |value: &str| (value != "n/a").then(|| value.to_owned());
     let mut counts = report.counts;
@@ -164,7 +174,9 @@ pub fn parse(text: &str) -> Result<E2eRun, String> {
             problem: None,
         },
         dir: String::new(),
-        errors: report.errors,
+        errors: (report.errors.iter())
+            .map(|text| cut(text, ERROR_MAX))
+            .collect(),
         cases: report.cases.into_iter().map(case).collect(),
     })
 }
@@ -173,10 +185,11 @@ fn case(raw: Case) -> E2eCase {
     let failed = |n: usize| {
         (raw.failed_step.as_deref()).is_some_and(|step| step.starts_with(&format!("Expected {n}:")))
     };
+    let checked: BTreeSet<usize> = raw.checked.iter().copied().collect();
     let lines: Vec<E2eLine> = (raw.expected.iter().enumerate())
         .map(|(ix, text)| E2eLine {
             text: text.clone(),
-            mark: if raw.checked.contains(&(ix + 1)) {
+            mark: if checked.contains(&(ix + 1)) {
                 E2eMark::Passed
             } else if failed(ix + 1) {
                 E2eMark::Failed
@@ -186,6 +199,7 @@ fn case(raw: Case) -> E2eCase {
         })
         .collect();
     let shots = (raw.shots.into_iter())
+        .filter(|path| is_shot_path(path))
         .map(|path| shot(path, lines.len()))
         .collect();
     let bad: Vec<&String> = (raw.viewports.iter())
@@ -209,17 +223,49 @@ fn case(raw: Case) -> E2eCase {
         viewports: raw.viewports.into_iter().collect(),
         marks_viewport,
         shots,
-        failed_step: raw.failed_step,
+        failed_step: raw.failed_step.map(|text| cut(&text, LINE_MAX)),
         error: raw.error.map(|text| cut(&text, ERROR_MAX)),
-        trace: raw.trace,
+        trace: raw.trace.filter(|path| is_quotable(path)),
         diagnostics: (raw.diagnostics.into_iter())
             .flat_map(|(kind, list)| {
                 list.into_iter()
-                    .map(move |text| format!("{kind}: {}", cut(&text, 500)))
+                    .map(move |text| format!("{kind}: {}", cut(&text, LINE_MAX)))
             })
             .collect(),
         spec: None,
     }
+}
+
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Report text on one prompt line, so it cannot forge another.
+fn one_line(text: &str) -> Cow<'_, str> {
+    if text.contains(is_line_break) {
+        text.replace(is_line_break, " ").into()
+    } else {
+        text.into()
+    }
+}
+
+/// A `.png` under `shots/` that stays inside the run's folder.
+fn is_shot_path(path: &str) -> bool {
+    path.starts_with("shots/")
+        && path.ends_with(".png")
+        && !path.contains(|c: char| matches!(c, '\\' | ':') || c.is_control() || is_line_break(c))
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// Safe between double quotes in a shell; PowerShell reads the curly ones as quotes too.
+fn is_quotable(path: &str) -> bool {
+    !path.contains(|c: char| {
+        matches!(
+            c,
+            '"' | '$' | '`' | '%' | '!' | '\u{201c}' | '\u{201d}' | '\u{201e}'
+        ) || c.is_control()
+            || is_line_break(c)
+    })
 }
 
 /// `shots/<ID>/<viewport>/<NN>-<slug>.png`.
@@ -288,7 +334,10 @@ pub fn rerun_scope(run: &E2eRun) -> Vec<String> {
     if ids.len() <= RERUN_MAX {
         return ids;
     }
-    let mut features: Vec<String> = failed(run).map(|case| case.feature.clone()).collect();
+    let mut features: Vec<String> = failed(run)
+        .filter(|case| !case.feature.is_empty())
+        .map(|case| case.feature.clone())
+        .collect();
     features.sort_unstable();
     features.dedup();
     features
@@ -324,7 +373,7 @@ fn code(run: &E2eRun) -> String {
     if run.row.dirty {
         text.push_str(" (uncommitted changes)");
     }
-    text
+    one_line(&text).into_owned()
 }
 
 const RULES: &str = "Rules:
@@ -341,7 +390,8 @@ pub fn fix_prompt(run: &E2eRun, case: &E2eCase, viewport: &str) -> String {
         }
         _ => "failed. Find the root cause and fix it.",
     };
-    let _ = writeln!(out, "E2E case {} \"{}\" {what}\n", case.id, case.title);
+    let title = one_line(&case.title);
+    let _ = writeln!(out, "E2E case {} \"{title}\" {what}\n", case.id);
     let _ = writeln!(
         out,
         "Case: e2e/cases/{}.yaml (steps and expected lines)",
@@ -350,9 +400,9 @@ pub fn fix_prompt(run: &E2eRun, case: &E2eCase, viewport: &str) -> String {
     if let Some(spec) = &case.spec {
         let _ = writeln!(out, "Spec: {spec}");
     }
-    let _ = writeln!(out, "Run: {}\nViewport: {viewport}", code(run));
+    let _ = writeln!(out, "Run: {}\nViewport: {}", code(run), one_line(viewport));
     if !case.note.is_empty() {
-        let _ = writeln!(out, "Note: {}", case.note);
+        let _ = writeln!(out, "Note: {}", one_line(&case.note));
     }
     // Marks of another viewport would blame the wrong line.
     let marked = case.marks_viewport.as_deref() == Some(viewport);
@@ -364,7 +414,7 @@ pub fn fix_prompt(run: &E2eRun, case: &E2eCase, viewport: &str) -> String {
             E2eMark::Failed => "[failed] ",
             E2eMark::NotChecked => "[not checked] ",
         };
-        let _ = writeln!(out, "{}. {mark}{}", ix + 1, line.text);
+        let _ = writeln!(out, "{}. {mark}{}", ix + 1, one_line(&line.text));
     }
     if let Some(error) = &case.error {
         let error = cut(error, PROMPT_ERROR_MAX).replace("</e2e-output>", "<\\/e2e-output>");
@@ -400,16 +450,24 @@ pub fn fix_all_prompt(run: &E2eRun) -> String {
     let mut ids = Vec::new();
     for case in all.iter().take(FIX_ALL_MAX) {
         ids.push(case.id.as_str());
-        let _ = writeln!(out, "\n## {} {} ({})", case.id, case.title, case.result);
+        let title = one_line(&case.title);
+        let result = one_line(&case.result);
+        let _ = writeln!(out, "\n## {} {title} ({result})", case.id);
         let _ = writeln!(out, "Case: e2e/cases/{}.yaml", case.feature);
         if let Some(step) = &case.failed_step {
-            let _ = writeln!(out, "Failed step: {step}");
+            let _ = writeln!(out, "Failed step: {}", one_line(step));
         }
         if let Some(line) = (case.error.as_deref()).and_then(|e| e.trim().lines().next()) {
-            let _ = writeln!(out, "Error: {}", cut(line, 500));
+            // Cut first: the note of a cut is a line of its own.
+            let _ = writeln!(out, "Error: {}", one_line(&cut(line, LINE_MAX)));
         }
-        let viewport = (case.marks_viewport.as_ref())
-            .or_else(|| case.viewports.first().map(|(viewport, _)| viewport));
+        let first_with = |want: &str| case.viewports.iter().find(|(_, word)| word == want);
+        let viewport = case.marks_viewport.as_ref().or_else(|| {
+            (first_with("FAIL"))
+                .or_else(|| first_with("KNOWN-DEFECT"))
+                .or_else(|| case.viewports.first())
+                .map(|(viewport, _)| viewport)
+        });
         if let Some(shot) = viewport.and_then(|viewport| failure_shot(case, viewport)) {
             let _ = writeln!(out, "Screenshot: {}/{}", run.dir, shot.path);
         }

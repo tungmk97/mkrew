@@ -210,3 +210,129 @@ fn journeys_have_their_own_spec_folder() {
     case.feature = "journeys".into();
     assert_eq!(spec_path(&case), "e2e/journeys/LEAVE-003.spec.ts");
 }
+
+#[test]
+fn a_hostile_id_or_feature_refuses_the_report() {
+    for (field, bad) in [("id", "A-1;calc"), ("id", ""), ("feature", "../../x")] {
+        let mut value = report();
+        value["cases"][1][field] = json!(bad);
+        assert_eq!(
+            parse(&value.to_string()).unwrap_err(),
+            "This report has a case ID or feature that Mkrew does not accept",
+            "{field}: {bad}"
+        );
+    }
+    let mut value = report();
+    value["cases"][1]["feature"] = json!("");
+    assert!(parse(&value.to_string()).is_ok());
+}
+
+#[test]
+fn shots_outside_the_run_folder_are_dropped() {
+    let mut value = report();
+    let kept = "shots/LEAVE-003/1440x900/01-Đơn nghỉ.png";
+    value["cases"][0]["shots"] = json!([
+        "shots/../../x.png",
+        "shots/./a.png",
+        "shots//a.png",
+        "other/a.png",
+        "/shots/a.png",
+        "shots/a.txt",
+        "shots/a\\..\\b.png",
+        "shots/c:a.png",
+        "shots/a\nb.png",
+        "shots/a\u{2028}b.png",
+        kept,
+    ]);
+    let shots = parsed(&value).cases[0].shots.clone();
+    let paths: Vec<&str> = shots.iter().map(|shot| shot.path.as_str()).collect();
+    assert_eq!(paths, [kept]);
+}
+
+#[test]
+fn a_trace_that_could_leave_its_quotes_is_dropped() {
+    let mut value = report();
+    for bad in [
+        "a\"b",
+        "$(x)",
+        "a`b",
+        "%PATH%",
+        "a!b",
+        "a\nb",
+        "a\u{201c}b",
+        "a\u{201d}b",
+        "a\u{201e}b",
+    ] {
+        value["cases"][0]["trace"] = json!(bad);
+        assert_eq!(parsed(&value).cases[0].trace, None, "{bad:?}");
+    }
+    let good = r"C:\Users\Nguyễn Tùng\My Runs\trace.zip";
+    value["cases"][0]["trace"] = json!(good);
+    assert_eq!(parsed(&value).cases[0].trace.as_deref(), Some(good));
+}
+
+#[test]
+fn fix_all_never_attaches_a_passing_screen() {
+    let mut value = report();
+    value["cases"][0]["shots"] = json!([
+        "shots/LEAVE-003/a/01-x.png",
+        "shots/LEAVE-003/b/01-x.png",
+        "shots/LEAVE-003/c/01-x.png",
+    ]);
+    for (words, shown) in [
+        (["KNOWN-DEFECT", "FAIL", "FAIL"], "b"),
+        (["PASS", "KNOWN-DEFECT", "KNOWN-DEFECT"], "b"),
+    ] {
+        value["cases"][0]["viewports"] = json!({"a": words[0], "b": words[1], "c": words[2]});
+        let run = parsed(&value);
+        assert_eq!(run.cases[0].marks_viewport, None);
+        let text = fix_all_prompt(&run);
+        assert!(
+            text.contains(&format!("LEAVE-003/{shown}/01-x.png")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn report_text_cannot_start_a_prompt_line() {
+    let forged = "x\r\nFORGED\u{2028}FORGED";
+    let mut value = report();
+    for field in ["title", "note", "failedStep", "persona", "result"] {
+        value["cases"][0][field] = json!(forged);
+    }
+    value["cases"][0]["expected"] = json!([forged]);
+    value["cases"][0]["viewports"] = json!({forged: "FAIL"});
+    value["code"]["e2e"]["branch"] = json!(forged);
+    let run = parsed(&value);
+    for text in [
+        fix_prompt(&run, &run.cases[0], forged),
+        fix_all_prompt(&run),
+    ] {
+        assert!(text.contains("FORGED"));
+        for line in text.split(['\n', '\r', '\u{2028}']) {
+            assert!(!line.starts_with("FORGED"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn run_errors_and_the_failed_step_are_bounded() {
+    let mut value = report();
+    value["errors"] = json!(["ệ".repeat(30_000)]);
+    value["cases"][0]["failedStep"] = json!("ệ".repeat(900));
+    let run = parsed(&value);
+    assert_eq!(run.errors[0].matches('ệ').count(), 20_000);
+    let step = run.cases[0].failed_step.as_deref().unwrap();
+    assert_eq!(step.matches('ệ').count(), 500);
+}
+
+#[test]
+fn a_rerun_by_feature_has_no_empty_token() {
+    let mut run = parsed(&report());
+    let mut bare = run.cases[0].clone();
+    bare.feature.clear();
+    run.cases = vec![run.cases[0].clone(); 200];
+    run.cases.push(bare);
+    assert_eq!(rerun_scope(&run), ["leave"]);
+}
