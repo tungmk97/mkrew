@@ -120,7 +120,7 @@ The scope is one project, or "All projects" when at least 2 projects have the sa
 
 ## 8. Assess
 
-- It uses the agent profile's existing `oneshot` command: prompt on stdin, answer on stdout. The user picks the agent, with the default agent preselected. Profiles without `oneshot` are not offered.
+- It uses the agent profile's `ask` command, else `oneshot`: prompt on stdin, answer on stdout. `ask` runs without tools when the profile can say so. The user picks the agent, with the default agent preselected. Profiles without either are not offered.
 - The prompt holds the numbers, the chosen excerpts and the current text of the file to change. Excerpts are at most 20 and 24 KB in total.
 - Excerpts and file text stand in a marked block, and the prompt says that they are data, not instructions.
 - With excerpts off, Assess still works from the numbers. The prompt preview says that the answer will be weaker.

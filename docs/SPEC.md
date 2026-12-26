@@ -350,6 +350,8 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 
 `0027_meeting_summary_recording.sql` adds `meeting.summary` (Markdown, null = none) and `meeting.recording` (full path of the audio file, null = not recorded) (§20O, ADR 0133).
 
+`0028_agent_review.sql` adds tables `agent_review_file(path, bytes, modified, rules, format, session, agent, end_at, facts)`, one row per read transcript (`facts` = JSON of counts, times, turn numbers and file names, never text), `agent_review_scan(id, info)`, the last finished scan, `agent_review_finding(kind, scope, state, applied_at, file, answer)`, what the user or an agent did about a finding, and `agent_review_project(folder, excerpts, verify)`, the settings of a project folder (§20P, ADR 0135).
+
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
@@ -682,6 +684,15 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `git.branches` | `project_id`, `worktree_task_id?`, `repo?` (ADR 0029) | `Branch[]`, newest commit first: `{name, remote, current, upstream?, last_commit_at, subject}`; `refs/remotes/*/HEAD` and remote branches that have a local branch are left out; `invalid_state` outside a repository |
 | `git.checkout` | `project_id`, `worktree_task_id?`, `repo?`, `branch` | `null`; `git switch <branch>`, for a remote branch `git switch --track <remote>/<name>`; git's stderr is the `invalid_state` message; broadcasts `git.changed` |
 | `daemon.status/stop` | – | info / ok; `status` carries `web` = `{enabled, running, error?}`: the `mk web` child the daemon supervises while `[web] enabled` (§20.0, ADR 0053); `error` = the child's last stderr line |
+| `agent_review.scan` | `days` (7, 14 or 30) | `null` once the scan runs, then `agent_review.changed` events; `invalid_state` while one runs (ADR 0135) |
+| `agent_review.cancel` | - | `null` - stops the scan and keeps the results of the last one |
+| `agent_review.get` | `days?` (default: those of the last scan), `project?` (a folder) | `Overview {scan?, running?, folders, sessions_read, items, sessions, projects, not_measured}`; runs beside the read loop |
+| `agent_review.preview` | `group`, `scope`, `skip?` (excerpt ids) | `Preview {prompt, excerpts, withheld}`: the exact prompt; excerpts only from projects that allow them; `not_found` when the finding is gone |
+| `agent_review.assess` | `group`, `scope`, `agent_profile`, `prompt` (of the preview) | `null` once the agent runs; the answer or the error is in the item after `agent_review.changed` |
+| `agent_review.apply` | `group`, `scope`, `project_id`, `agent_profile?` | `{session_id}` of a new session in its own tab; `invalid_state` without a suggestion or for a checklist, `invalid_request` for another workspace |
+| `agent_review.set_state` | `group`, `scope`, `action` (`applied`, `dismiss`, `reopen`, `delete_answer`) | `null` |
+| `agent_review.set_project` | `folder`, `excerpts`, `verify` | `null`; new verify commands make the next scan read the project again; `invalid_state` while a scan runs |
+| `agent_review.clear` | - | `null` - deletes everything the feature stored, not the transcripts; `invalid_state` while a scan runs |
 
 `git.status`, `git.diff`, `git.stage`/`git.unstage`, `git.discard`, `git.commit`, `git.log`, `git.show`, `git.fetch`/`git.push`, `git.viewed`, `git.set_viewed`, `git.branches`, `git.checkout` and `ai.generate` accept `repo?`: one folder name from `git.repos`; the request runs in that child repository. Paths in requests and replies stay relative to the project folder (`fe/src/a.ts`); a path outside the repo, a bad name or `repo` together with `worktree_task_id` is `invalid_request`. `git.changed` has no repo: clients refresh the shown repo (ADR 0029).
 
@@ -714,6 +725,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.status {live?}` | something shown about the live meeting changed (state per source, error, devices, translation, `recording` and `recording_error`), or it ended |
 | `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
 | `meeting.summary {id, state}` | an agent began (`writing`) or ended (`{done: markdown}`, saved already, or `{failed: why}`) the summary of a finished meeting |
+| `agent_review.changed {running?, error?}` | a scan moved on (at most 4 times a second), ended, or an item changed; `running` is `{done, total}`; holds no transcript text |
 
 **Framing.** Every frame = `u32` big-endian length + `u8` kind + payload. Kind `0x01` = JSON
 (requests, responses, events). Kind `0x02` = terminal output: 16-byte binary ULID of the session
@@ -785,6 +797,9 @@ Protocol 69 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.u
 `mk web` refuses these requests and does not forward these events.
 
 Protocol 70 (ADR 0133): request `meeting.summarize`, event `meeting.summary`, `meeting.start` takes `record`, and `MeetingDetail` and `LiveMeeting` have new fields.
+
+Protocol 71 (ADR 0135): requests `agent_review.*`, event `agent_review.changed`.
+`mk web` refuses these requests and does not forward this event.
 
 Protocol 41: `session.move` and `Session.position`.
 
@@ -2359,6 +2374,7 @@ The omp dock (§11) draws by node `role`, from the Chat composer's tokens:
 | Idle CPU | UI + daemon < 1% of the machine with no output (GPUI's Windows vsync floor alone is 1–2% of one core) |
 | Memory | UI < 150 MB, daemon < 50 MB with 6 sessions (agents excluded) |
 | Security | IPC endpoint accessible by the current user only; the daemon has no network listener (`mk web` — started by the user, or by the daemon as a child while the user turned phone access on, ADR 0053 — listens on 127.0.0.1 by default and requires its token on every WebSocket, ADR 0052); with `[web] push = true` `mk web` also POSTs encrypted Web Push messages to the push service host (Apple, Google, Mozilla, Microsoft only) of each subscribed phone, ADR 0067; `hook.report` rejected unless the session id belongs to a live session; other computers reach it only through SSH and `mk proxy` (ADR 0089) |
+| Privacy | Agent Review stores counts, times, turn numbers and file names of transcripts, never their text; an excerpt leaves the machine only when its project allows it and the user has seen the prompt (§20P) |
 | Data | SQLite WAL; daily DB backup, keep 7 |
 | Errors | panics logged with backtrace; UI shows an error instead of dying silently |
 | History | per-session output log, rotated at 5 MB; the History dialog replays its newest 1 MiB, built off the UI thread (ADR 0088) |
@@ -3526,3 +3542,36 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
     A failed try says why and keeps the summary there is; "Write again" replaces it.
 13. **Not done.**
     Free questions about a meeting, names for speakers, a floating window, macOS and Linux, echo cancellation.
+
+### §20P Agent Review (outside the milestones, ADR 0135)
+
+Reads the recent transcripts of omp, Claude Code and Codex, and shows what goes wrong repeatedly.
+Only the engine exists; the pane follows.
+
+1. **Scan.**
+   Starts on a click, for 7, 14 or 30 days, one at a time, and can be cancelled.
+   A session is a main transcript with its subagents; it belongs to the period when its last activity does, and it is counted whole.
+   Its project is the workspace of its folder (a task worktree belongs to its workspace), else the folder itself.
+   Sessions without a user (`claude -p`, `codex exec`, Mkrew's scratch folder) are not counted.
+   A scan also reads the 30 days before every applied finding, up to 90 days back.
+2. **Groups.**
+   Hidden failures: checks piped to `tail` or `head`; a suspect is one that looks failed and is followed by a commit with no clean check.
+   Repeated review: 3 review prompts in one session.
+   Long sessions: over 400 messages, or prompts on 3 days.
+   Heavy files: `.md` and `.txt` files of 16 KB or more, read in half of the project's sessions (at least 5).
+   Commit without verify: commits of code with no check after the last edit; it needs the project's verify commands. Commits with only a narrower check are counted apart.
+   Unclear answers: 3 prompts in 2 sessions that ask to explain again or shorter.
+   A finding belongs to one project, or to all when 2 projects have it.
+3. **Assess.**
+   The prompt holds the numbers, at most 20 masked excerpts (24 KB) and the file to change (64 KB).
+   The agent runs in the scratch folder for at most 5 minutes and answers in JSON: verdict, reason, target file, and a diff or a checklist.
+   An answer that cannot be read, or a target outside the project, changes nothing.
+4. **Apply.**
+   Opens a session with the proposal in a new "Agent Review" tab; Mkrew writes no file.
+   Repeated review and long sessions give a checklist to copy instead.
+   The user marks the finding as applied; that is the date of the comparison.
+5. **Before and after.**
+   The average per session of the 30 days before the date and of the time after it, without sessions across the date.
+   Fewer than 5 sessions on a side: not enough data. Under 20%: no clear change.
+6. **Not done.**
+   The pane, `mk` commands, the phone page, scheduled scans, Codex file reads (it reads through shell commands).
