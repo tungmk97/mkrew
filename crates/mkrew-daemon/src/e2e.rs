@@ -1,0 +1,514 @@
+//! The `e2e-kit` harness of a workspace (spec 2026-12-26 §6): where it and its reports are, and
+//! reading them. Everything here blocks; callers use `spawn_blocking`.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
+use mkrew_core::e2e as kit;
+use mkrew_protocol::{E2eRun, E2eRunRow};
+
+use crate::git::GitBackend;
+
+const RUNS_MAX: usize = 50;
+const REPORT_BYTES_MAX: u64 = 8 * 1024 * 1024;
+
+/// The harness of one target folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Harness {
+    /// The target's own `e2e/`: its cases, specs and runner.
+    pub e2e: PathBuf,
+    /// `reports/` of the main worktree's `e2e/`, which every worktree writes to. It may not
+    /// exist yet.
+    pub reports: PathBuf,
+}
+
+impl Harness {
+    pub fn find(git: &dyn GitBackend, target: &Path) -> Option<Harness> {
+        let e2e = target.join("e2e");
+        if !e2e.join("e2e.config.ts").is_file() {
+            return None;
+        }
+        let shared = shared_dir(git, &e2e).unwrap_or_else(|| e2e.clone());
+        Some(Harness {
+            reports: shared.join("reports"),
+            e2e,
+        })
+    }
+
+    /// The folder that shows a change of the reports without looking into the runs.
+    pub fn watched(&self) -> &Path {
+        match self.reports.parent() {
+            Some(shared) if !self.reports.is_dir() => shared,
+            _ => &self.reports,
+        }
+    }
+}
+
+/// The same folder in the main worktree: the rule of the kit's `sharedDir()`.
+fn shared_dir(git: &dyn GitBackend, e2e: &Path) -> Option<PathBuf> {
+    let repo = git.repo(e2e).ok()??;
+    // A linked worktree's git dir names the common one, relative to itself.
+    let common = match std::fs::read_to_string(repo.git_dir.join("commondir")) {
+        Ok(path) => dunce::canonicalize(repo.git_dir.join(path.trim())).ok()?,
+        Err(_) => repo.git_dir.clone(),
+    };
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    let parts = repo.prefix.split('/').filter(|part| !part.is_empty());
+    let main = parts.fold(common.parent()?.to_path_buf(), |dir, part| dir.join(part));
+    main.is_dir().then_some(main)
+}
+
+/// `e2e/cases/<feature>.yaml`, sorted.
+pub fn features(harness: &Harness) -> Vec<String> {
+    let mut names: Vec<String> = (std::fs::read_dir(harness.e2e.join("cases")))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let feature = name.strip_suffix(".yaml")?;
+            kit::valid_token(feature).then(|| feature.to_owned())
+        })
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// The screenshot `path` of `run`, only when it really is a `.png` file under that run's
+/// `shots/`.
+pub fn shot_file(harness: &Harness, run: &str, path: &str) -> Option<PathBuf> {
+    let relative = Path::new(path);
+    let plain = (relative.components()).all(|part| matches!(part, Component::Normal(_)));
+    // `:` names a drive or an alternate data stream (`trace.zip:x.png`).
+    if !kit::is_run_name(run) || !plain || path.contains(':') || !path.ends_with(".png") {
+        return None;
+    }
+    let folder = harness.reports.join(run);
+    if !folder.join("results.json").is_file() {
+        return None;
+    }
+    // Built from the real `reports/`, so a run folder or a `shots/` that is a link or a
+    // junction is refused. Both sides are verbatim paths: `dunce` would keep that form for
+    // only one of them past the Windows path limit.
+    let mut shots = std::fs::canonicalize(&harness.reports).ok()?;
+    shots.extend([run, "shots"]);
+    let file = std::fs::canonicalize(folder.join(relative)).ok()?;
+    let png = (file.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    (png && file.starts_with(&shots) && file.is_file()).then_some(file)
+}
+
+type Parsed = Arc<Result<E2eRun, String>>;
+
+/// Parsed reports, kept while their file is unchanged.
+#[derive(Default)]
+pub struct Reports {
+    cache: Mutex<HashMap<PathBuf, (u64, SystemTime, Parsed)>>,
+}
+
+impl Reports {
+    /// The newest runs that wrote a report.
+    pub fn list(&self, harness: &Harness) -> Vec<E2eRunRow> {
+        let mut names: Vec<String> = (std::fs::read_dir(&harness.reports))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| kit::is_run_name(name))
+            .collect();
+        // The stamp makes the name's order the time's.
+        names.sort_unstable_by(|a, b| b.cmp(a));
+        let rows: Vec<E2eRunRow> = (names.into_iter())
+            .filter_map(|run| {
+                let parsed = self.parsed(harness, &run)?;
+                Some(match parsed.as_ref() {
+                    Ok(read) => E2eRunRow {
+                        run,
+                        ..read.row.clone()
+                    },
+                    Err(problem) => E2eRunRow {
+                        run,
+                        problem: Some(problem.clone()),
+                        ..E2eRunRow::default()
+                    },
+                })
+            })
+            .take(RUNS_MAX)
+            .collect();
+        // Runs that fell off the list or were deleted leave the cache.
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.retain(|dir, _| {
+            dir.parent() != Some(&harness.reports)
+                || rows
+                    .iter()
+                    .any(|row| dir.file_name() == Some(row.run.as_ref()))
+        });
+        rows
+    }
+
+    pub fn read(&self, harness: &Harness, run: &str) -> Result<E2eRun, String> {
+        if !kit::is_run_name(run) {
+            return Err(format!("{run:?} is not a run"));
+        }
+        let parsed =
+            (self.parsed(harness, run)).ok_or_else(|| format!("run {run} has no report"))?;
+        let mut read = parsed.as_ref().clone()?;
+        read.row.run = run.to_owned();
+        read.dir = (harness.reports.join(run).to_string_lossy()).replace('\\', "/");
+        for case in &mut read.cases {
+            let spec = kit::spec_path(case);
+            let file = harness.e2e.join(spec.strip_prefix("e2e/").unwrap_or(&spec));
+            case.spec = file.is_file().then_some(spec);
+        }
+        Ok(read)
+    }
+
+    /// `None` when the run has no `results.json`.
+    fn parsed(&self, harness: &Harness, run: &str) -> Option<Parsed> {
+        let dir = harness.reports.join(run);
+        let file = dir.join("results.json");
+        let meta = std::fs::metadata(&file).ok()?;
+        let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let lock = || self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((size, time, parsed)) = lock().get(&dir)
+            && (*size, *time) == (meta.len(), changed)
+        {
+            return Some(Arc::clone(parsed));
+        }
+        // Read without the lock: a large report does not hold up another target.
+        let parsed: Parsed = Arc::new(if meta.len() > REPORT_BYTES_MAX {
+            Err("This report is too large to show".to_owned())
+        } else {
+            std::fs::read_to_string(&file)
+                .map_err(|e| format!("Cannot read this report: {e}"))
+                .and_then(|text| kit::parse(&text))
+        });
+        lock().insert(dir, (meta.len(), changed, Arc::clone(&parsed)));
+        Some(parsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::GitCli;
+
+    fn harness(root: &Path) -> Harness {
+        std::fs::create_dir_all(root.join("e2e/reports")).unwrap();
+        std::fs::write(root.join("e2e/e2e.config.ts"), "").unwrap();
+        Harness::find(&GitCli, root).unwrap()
+    }
+
+    fn report(harness: &Harness, run: &str, text: &str) {
+        let dir = harness.reports.join(run);
+        std::fs::create_dir_all(dir.join("shots/A-001/v")).unwrap();
+        std::fs::write(dir.join("results.json"), text).unwrap();
+        std::fs::write(dir.join("shots/A-001/v/01-x.png"), b"png").unwrap();
+        std::fs::write(dir.join("trace.zip"), b"zip").unwrap();
+    }
+
+    fn good(run: &str) -> String {
+        format!(
+            r#"{{"run":"{run}","status":"passed","cases":[{{"id":"A-001","feature":"a","result":"PASS"}}]}}"#
+        )
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    #[test]
+    fn no_config_means_no_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("e2e")).unwrap();
+        assert!(Harness::find(&GitCli, dir.path()).is_none());
+    }
+
+    #[test]
+    fn a_worktree_reads_the_reports_of_the_main_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, tree) = (dir.path().join("main"), dir.path().join("tree"));
+        std::fs::create_dir_all(main.join("web/e2e")).unwrap();
+        std::fs::write(main.join("web/e2e/e2e.config.ts"), "").unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", "one"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                tree.to_str().unwrap(),
+            ],
+        );
+        // The project is a subfolder of the repository.
+        let found = Harness::find(&GitCli, &tree.join("web")).unwrap();
+        let same = |a: &Path, b: &Path| {
+            assert_eq!(
+                dunce::canonicalize(a).unwrap(),
+                dunce::canonicalize(b).unwrap()
+            );
+        };
+        same(found.reports.parent().unwrap(), &main.join("web/e2e"));
+        same(&found.e2e, &tree.join("web/e2e"));
+    }
+
+    #[test]
+    fn runs_are_listed_newest_first_and_at_most_fifty() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        for n in 10..65 {
+            let run = format!("2026-12-26-1402{n}-smoke");
+            report(&harness, &run, &good(&run));
+        }
+        std::fs::create_dir(harness.reports.join("2026-12-26-150000-running")).unwrap();
+        std::fs::create_dir(harness.reports.join("stack")).unwrap();
+        let rows = Reports::default().list(&harness);
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0].run, "2026-12-26-140264-smoke");
+    }
+
+    #[test]
+    fn a_broken_report_keeps_its_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        report(&harness, "2026-12-26-140210-smoke", "{\"run\": \"2026-");
+        report(
+            &harness,
+            "2026-12-26-140209-smoke",
+            &good("2026-12-26-140209-smoke"),
+        );
+        let reports = Reports::default();
+        let rows = reports.list(&harness);
+        assert_eq!(rows[0].run, "2026-12-26-140210-smoke");
+        assert!(
+            rows[0]
+                .problem
+                .as_deref()
+                .unwrap()
+                .contains("Cannot read this report")
+        );
+        assert_eq!(rows[1].problem, None);
+        // A report written again is read again.
+        report(
+            &harness,
+            "2026-12-26-140210-smoke",
+            &good("2026-12-26-140210-smoke"),
+        );
+        assert_eq!(reports.list(&harness)[0].problem, None);
+    }
+
+    #[test]
+    fn a_run_names_its_folder_and_the_specs_that_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let run = "2026-12-26-140210-smoke";
+        report(&harness, run, &good(run));
+        let reports = Reports::default();
+        assert_eq!(reports.read(&harness, run).unwrap().cases[0].spec, None);
+        std::fs::create_dir_all(harness.e2e.join("features/a")).unwrap();
+        std::fs::write(harness.e2e.join("features/a/A-001.spec.ts"), "").unwrap();
+        let read = reports.read(&harness, run).unwrap();
+        assert_eq!(
+            read.cases[0].spec.as_deref(),
+            Some("e2e/features/a/A-001.spec.ts")
+        );
+        assert!(
+            read.dir.ends_with(run) && !read.dir.contains('\\'),
+            "{}",
+            read.dir
+        );
+        assert!(reports.read(&harness, "latest").is_err());
+    }
+
+    #[test]
+    fn only_pngs_of_a_listed_run_are_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let run = "2026-12-26-140210-smoke";
+        report(&harness, run, &good(run));
+        std::fs::write(dir.path().join("secret.png"), b"x").unwrap();
+        assert!(shot_file(&harness, run, "shots/A-001/v/01-x.png").is_some());
+        for (run, path) in [
+            (run, "trace.zip"),
+            (run, "results.json"),
+            (run, "shots/../trace.zip"),
+            (run, "shots/../../../../secret.png"),
+            (run, "/shots/A-001/v/01-x.png"),
+            (run, "shots/A-001/v/gone.png"),
+            ("latest", "shots/A-001/v/01-x.png"),
+            ("..", "shots/A-001/v/01-x.png"),
+        ] {
+            assert!(shot_file(&harness, run, path).is_none(), "{run} {path}");
+        }
+        let absolute = dir.path().join("secret.png");
+        assert!(shot_file(&harness, run, absolute.to_str().unwrap()).is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_out_of_the_run_is_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let run = "2026-12-26-140210-smoke";
+        report(&harness, run, &good(run));
+        std::fs::write(dir.path().join("secret.png"), b"x").unwrap();
+        let link = harness.reports.join(run).join("shots/link.png");
+        std::os::unix::fs::symlink(dir.path().join("secret.png"), link).unwrap();
+        assert!(shot_file(&harness, run, "shots/link.png").is_none());
+    }
+
+    #[test]
+    fn features_are_the_case_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        assert!(features(&harness).is_empty());
+        std::fs::create_dir(harness.e2e.join("cases")).unwrap();
+        for name in ["leave.yaml", "auth.yaml", "notes.md", "bad name.yaml"] {
+            std::fs::write(harness.e2e.join("cases").join(name), "").unwrap();
+        }
+        assert_eq!(features(&harness), ["auth", "leave"]);
+    }
+
+    fn run_with_secret(dir: &Path) -> (Harness, &'static str) {
+        let harness = harness(dir);
+        let run = "2026-12-26-140210-smoke";
+        report(&harness, run, &good(run));
+        std::fs::create_dir(dir.join("outside")).unwrap();
+        std::fs::write(dir.join("outside/secret.png"), b"x").unwrap();
+        (harness, run)
+    }
+
+    /// A junction needs no special right, unlike a symlink.
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        use std::os::windows::process::CommandExt;
+        let native = |path: &Path| path.to_str().unwrap().replace('/', "\\");
+        let done = std::process::Command::new("cmd")
+            .raw_arg(format!(
+                r#"/c mklink /J "{}" "{}""#,
+                native(link),
+                native(target)
+            ))
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_junction_out_of_the_run_is_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let (harness, run) = run_with_secret(dir.path());
+        let outside = dir.path().join("outside");
+        let folder = harness.reports.join(run);
+        junction(&folder.join("shots/out"), &outside);
+        assert!(shot_file(&harness, run, "shots/out/secret.png").is_none());
+        // `shots` itself leads elsewhere.
+        std::fs::remove_dir_all(folder.join("shots")).unwrap();
+        junction(&folder.join("shots"), &outside);
+        assert!(shot_file(&harness, run, "shots/secret.png").is_none());
+        // So does the whole run folder.
+        let other = "2026-12-26-140211-smoke";
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("shots")).unwrap();
+        std::fs::write(elsewhere.join("results.json"), good(other)).unwrap();
+        std::fs::write(elsewhere.join("shots/secret.png"), b"x").unwrap();
+        junction(&harness.reports.join(other), &elsewhere);
+        assert!(shot_file(&harness, other, "shots/secret.png").is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_path_tricks_are_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let (harness, run) = run_with_secret(dir.path());
+        let shots = harness.reports.join(run).join("shots");
+        std::fs::write(shots.join("t.zip"), b"zip").unwrap();
+        // Alternate data streams that do exist.
+        std::fs::write(shots.join("t.zip:s.png"), b"x").unwrap();
+        std::fs::write(shots.join("A-001/v/01-x.png:s.png"), b"x").unwrap();
+        for path in [
+            "shots/t.zip:s.png",
+            "shots/A-001/v/01-x.png:s.png",
+            r"shots\..\..\..\..\..\outside\secret.png",
+            r"C:shots\A-001\v\01-x.png",
+            r"\shots\A-001\v\01-x.png",
+            r"\\localhost\c$\secret.png",
+            "//localhost/c$/secret.png",
+        ] {
+            assert!(shot_file(&harness, run, path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_png_file_under_shots_of_a_reported_run_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let (harness, run) = run_with_secret(dir.path());
+        let folder = harness.reports.join(run);
+        std::fs::write(folder.join("top.png"), b"x").unwrap();
+        std::fs::create_dir(folder.join("shots/folder.png")).unwrap();
+        assert!(shot_file(&harness, run, "top.png").is_none());
+        assert!(shot_file(&harness, run, "shots/folder.png").is_none());
+        std::fs::remove_file(folder.join("results.json")).unwrap();
+        assert!(shot_file(&harness, run, "shots/A-001/v/01-x.png").is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_a_trace_is_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let (harness, run) = run_with_secret(dir.path());
+        let shots = harness.reports.join(run).join("shots");
+        std::fs::write(shots.join("video.webm"), b"x").unwrap();
+        std::os::unix::fs::symlink(shots.join("video.webm"), shots.join("video.png")).unwrap();
+        assert!(shot_file(&harness, run, "shots/video.png").is_none());
+    }
+
+    #[test]
+    fn a_shot_past_the_windows_path_limit_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let (harness, run) = run_with_secret(dir.path());
+        let path = format!("shots/{0}/{0}/01-x.png", "v".repeat(120));
+        // Verbatim, so writing it needs no long-path setting.
+        let file = std::fs::canonicalize(harness.reports.join(run)).unwrap();
+        let file = path.split('/').fold(file, |dir, part| dir.join(part));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"png").unwrap();
+        assert!(shot_file(&harness, run, &path).is_some());
+    }
+
+    #[test]
+    fn a_report_over_the_cap_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let run = "2026-12-26-140210-smoke";
+        let pad = " ".repeat(usize::try_from(REPORT_BYTES_MAX).unwrap());
+        report(&harness, run, &(good(run) + &pad));
+        let rows = Reports::default().list(&harness);
+        assert_eq!(
+            rows[0].problem.as_deref(),
+            Some("This report is too large to show")
+        );
+    }
+}
