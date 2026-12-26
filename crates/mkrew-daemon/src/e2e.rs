@@ -3,13 +3,14 @@
 
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use mkrew_core::e2e as kit;
-use mkrew_protocol::{E2eRun, E2eRunRow, E2eTarget};
+use mkrew_protocol::{E2eRun, E2eRunRow, E2eTarget, Event};
+use tokio::sync::broadcast;
 use ulid::Ulid;
 
 use crate::emulator::Emulator;
@@ -221,10 +222,22 @@ fn read_capped(file: &Path, len: u64) -> std::io::Result<Vec<u8>> {
 #[derive(Default)]
 pub struct E2eHub {
     pub reports: Reports,
-    /// By target, with the folder watched.
-    watches: Mutex<HashMap<E2eTarget, (PathBuf, Watch)>>,
+    watches: Mutex<Watches>,
     /// By reports folder: the kit runs one at a time there.
     active: Mutex<HashMap<PathBuf, Active>>,
+}
+
+#[derive(Default)]
+struct Watches {
+    live: HashMap<E2eTarget, Watched>,
+    /// How often each target was released.
+    released: HashMap<E2eTarget, u64>,
+}
+
+struct Watched {
+    /// The reports folder the target reads; several targets may share one.
+    reports: PathBuf,
+    _watch: Watch,
 }
 
 /// A run Mkrew started and that has not left a report yet.
@@ -235,36 +248,63 @@ pub struct Active {
     /// The end of its run folder's name.
     pub name: String,
     pub started_at: i64,
+    /// Stop sent its Ctrl+C: a second one could cost the report.
+    pub stopping: bool,
 }
 
 impl E2eHub {
     /// Watches the harness's reports for `target`, or its `e2e/` until `reports/` exists. The
-    /// client asks `e2e.runs` after each change, which moves the watch.
+    /// client asks `e2e.runs` after each change, which watches anew: the folder may be another
+    /// one by then, also under the same path. `asked` is the target's [`E2eHub::generation`]
+    /// when that request was read: a release read since then wins.
     pub fn watch(
         &self,
         target: E2eTarget,
         harness: &Harness,
+        asked: u64,
         on_change: impl Fn() + Send + 'static,
     ) {
         let dir = harness.watched();
-        let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
-        if watches
-            .get(&target)
-            .is_some_and(|(watched, _)| watched == dir)
-        {
+        let mut watches = self.watches();
+        if watches.released.get(&target).copied().unwrap_or(0) != asked {
             return;
         }
         match watch_dir(dir, on_change) {
             Ok(watch) => {
-                watches.insert(target, (dir.to_path_buf(), watch));
+                let watched = Watched {
+                    reports: harness.reports.clone(),
+                    _watch: watch,
+                };
+                watches.live.insert(target, watched);
             }
             Err(e) => tracing::warn!(dir = %dir.display(), "e2e reports are not watched: {e}"),
         }
     }
 
+    /// `e2e.changed` to every watched target that reads `reports`, and to `origin`, which may
+    /// not be watched. Each once, `origin` last.
+    pub fn announce(&self, events: &broadcast::Sender<Event>, reports: &Path, origin: E2eTarget) {
+        let others: Vec<E2eTarget> = (self.watches().live.iter())
+            .filter(|(target, watched)| **target != origin && watched.reports == reports)
+            .map(|(target, _)| *target)
+            .collect();
+        for target in others.into_iter().chain([origin]) {
+            let _ = events.send(Event::E2eChanged(target));
+        }
+    }
+
+    pub fn generation(&self, target: &E2eTarget) -> u64 {
+        self.watches().released.get(target).copied().unwrap_or(0)
+    }
+
     pub fn release(&self, target: &E2eTarget) {
-        let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
-        watches.remove(target);
+        let mut watches = self.watches();
+        watches.live.remove(target);
+        *watches.released.entry(*target).or_default() += 1;
+    }
+
+    fn watches(&self) -> MutexGuard<'_, Watches> {
+        self.watches.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn active(&self, harness: &Harness) -> Option<Active> {
@@ -277,12 +317,26 @@ impl E2eHub {
         active.insert(harness.reports.clone(), run);
     }
 
-    /// Forgets the run of `session_id`; a newer run that replaced it stays.
-    pub fn clear_active(&self, harness: &Harness, session_id: Ulid) {
+    /// Marks the run of `session_id` as being stopped; `false` when a Stop already did.
+    pub fn begin_stop(&self, harness: &Harness, session_id: Ulid) -> bool {
         let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
-        if (active.get(&harness.reports)).is_some_and(|run| run.session_id == session_id) {
+        match active.get_mut(&harness.reports) {
+            Some(run) if run.session_id == session_id => {
+                !std::mem::replace(&mut run.stopping, true)
+            }
+            _ => false,
+        }
+    }
+
+    /// Forgets the run of `session_id`; a newer run that replaced it stays. `false` when
+    /// there was nothing to forget.
+    pub fn clear_active(&self, harness: &Harness, session_id: Ulid) -> bool {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let ours = (active.get(&harness.reports)).is_some_and(|run| run.session_id == session_id);
+        if ours {
             active.remove(&harness.reports);
         }
+        ours
     }
 }
 
@@ -303,11 +357,21 @@ pub fn reported(harness: &Harness, name: &str) -> bool {
 
 /// The last `count` lines a session's terminal showed, from its log.
 pub fn last_lines(log: &Path, count: usize) -> Vec<String> {
-    const TAIL: usize = 64 * 1024;
-    let bytes = std::fs::read(log).unwrap_or_default();
+    const TAIL: u64 = 64 * 1024;
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = File::open(log) {
+        let size = file.metadata().map_or(0, |meta| meta.len());
+        // A failed seek or read leaves the lines out; there is nothing better to show.
+        if file
+            .seek(SeekFrom::Start(size.saturating_sub(TAIL)))
+            .is_ok()
+        {
+            let _ = file.take(TAIL).read_to_end(&mut bytes);
+        }
+    }
     // Drawn again, so escape codes and rewritten lines read as the user saw them.
     let mut screen = Emulator::new(200, 60);
-    screen.advance(&bytes[bytes.len().saturating_sub(TAIL)..]);
+    screen.advance(&bytes);
     screen.last_lines(count)
 }
 
@@ -315,6 +379,7 @@ pub fn last_lines(log: &Path, count: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::git::GitCli;
+    use std::time::Duration;
 
     fn harness(root: &Path) -> Harness {
         std::fs::create_dir_all(root.join("e2e/reports")).unwrap();
@@ -689,6 +754,7 @@ mod tests {
             scope: vec!["smoke".to_owned()],
             name: "mkrew-x".to_owned(),
             started_at: 0,
+            stopping: false,
         };
         let (old, new) = (Ulid::new(), Ulid::new());
         hub.set_active(&harness, run(old));
@@ -697,5 +763,56 @@ mod tests {
         assert_eq!(hub.active(&harness).map(|r| r.session_id), Some(new));
         hub.clear_active(&harness, new);
         assert!(hub.active(&harness).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reports_folder_made_again_is_watched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let hub = E2eHub::default();
+        let target = E2eTarget {
+            project_id: Ulid::new(),
+            worktree_task_id: None,
+        };
+        hub.watch(target, &harness, 0, || {});
+        std::fs::remove_dir(&harness.reports).unwrap();
+        std::fs::create_dir(&harness.reports).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        hub.watch(target, &harness, 0, move || {
+            let _ = tx.send(());
+        });
+        std::fs::create_dir(harness.reports.join("new")).unwrap();
+        let told = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        assert_eq!(told, Ok(Some(())));
+    }
+
+    #[test]
+    fn the_last_lines_of_a_long_log_are_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("s.log");
+        let text: String = (0..20_000).map(|n| format!("line {n}\r\n")).collect();
+        std::fs::write(&log, text).unwrap();
+        assert_eq!(last_lines(&log, 2), ["line 19998", "line 19999"]);
+    }
+
+    #[tokio::test]
+    async fn a_release_is_not_undone_by_an_older_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let hub = E2eHub::default();
+        let target = E2eTarget {
+            project_id: Ulid::new(),
+            worktree_task_id: None,
+        };
+        // `e2e.runs` was read, then `e2e.release`, then the job of the first one ran.
+        let asked = hub.generation(&target);
+        hub.release(&target);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        hub.watch(target, &harness, asked, move || {
+            let _ = tx.send(());
+        });
+        // A watch that was not installed drops its callback at once.
+        let told = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        assert_eq!(told, Ok(None));
     }
 }

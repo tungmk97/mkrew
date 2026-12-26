@@ -14,7 +14,7 @@ const ERROR_MAX: usize = 20_000;
 /// A failed step, a diagnostic or an error's first line.
 const LINE_MAX: usize = 500;
 const PROMPT_ERROR_MAX: usize = 4_000;
-const RERUN_MAX: usize = 200;
+pub const RERUN_MAX: usize = 200;
 const FIX_ALL_MAX: usize = 10;
 /// The kit's status words in the order of its count line.
 const STATUSES: [&str; 7] = [

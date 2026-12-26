@@ -10,18 +10,20 @@ use mkrew_protocol::{
     E2eActive, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted, E2eTarget, ErrorCode, Event,
     FS_READ_BYTES_MAX, Outcome, Project, Request,
 };
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
 use ulid::Ulid;
 
 use super::db::Job;
 use super::target::Target;
 use super::{Daemon, Start, now_ms, ok};
-use crate::e2e::{self, Active, Harness};
-use crate::session::Command;
+use crate::e2e::{self, Active, E2eHub, Harness};
+use crate::session::{Command, Hub};
 use crate::{files, session_log};
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
 const LAST_LINES: usize = 20;
+/// The longest line typed for a run; shells cut or refuse much longer ones.
+const TYPED_MAX: usize = 4_000;
 
 fn done(outcome: Outcome) -> Job {
     Box::pin(std::future::ready(outcome))
@@ -112,6 +114,8 @@ impl Daemon {
             Arc::clone(&self.hub),
         );
         let logs = self.paths.sessions_dir();
+        // Taken on the read loop: a release read after this request is newer.
+        let asked = hub.generation(&params.target);
         // The watch starts from inside the runtime; the blocking thread has its handle.
         blocking(move || {
             let Some(harness) = Harness::find(&*git, &dir) else {
@@ -128,7 +132,7 @@ impl Daemon {
             let target = params.target;
             let events = sessions.events.clone();
             // Before the list: a report that lands in between is announced.
-            hub.watch(target, &harness, move || {
+            hub.watch(target, &harness, asked, move || {
                 let _ = events.send(Event::E2eChanged(target));
             });
             answer.branch = (git.current_branch(&dir).ok().flatten()).map(|branch| {
@@ -139,7 +143,9 @@ impl Daemon {
             answer.active = hub.active(&harness).and_then(|run| {
                 let live = sessions.sender(run.session_id).is_some();
                 if !live && e2e::reported(&harness, &run.name) {
-                    hub.clear_active(&harness, run.session_id);
+                    if hub.clear_active(&harness, run.session_id) {
+                        hub.announce(&sessions.events, &harness.reports, target);
+                    }
                     return None;
                 }
                 Some(E2eActive {
@@ -164,6 +170,10 @@ impl Daemon {
                 ErrorCode::InvalidRequest,
                 "the scope is not a list of plain names",
             );
+        }
+        if params.scope.len() > kit::RERUN_MAX {
+            let message = format!("a run takes at most {} names", kit::RERUN_MAX);
+            return refuse(ErrorCode::InvalidRequest, &message);
         }
         if params.cols == 0 || params.rows == 0 {
             return refuse(ErrorCode::InvalidRequest, "cols and rows must be > 0");
@@ -193,6 +203,10 @@ impl Daemon {
             &kit::command(&params.scope, &name),
             true,
         );
+        if typed.len() > TYPED_MAX {
+            let message = "the scope is too long for one command; pick fewer cases or a feature";
+            return refuse(ErrorCode::InvalidRequest, message);
+        }
         // Before the start, so a run that ends at once is not missed.
         let events = self.hub.events.subscribe();
         let started = self.start_session(Start {
@@ -221,12 +235,16 @@ impl Daemon {
             scope: params.scope,
             name,
             started_at: now_ms(),
+            stopping: false,
         };
         self.e2e.set_active(&harness, active);
-        let _ = self.hub.events.send(Event::E2eChanged(params.target));
+        self.e2e
+            .announce(&self.hub.events, &harness.reports, params.target);
         tokio::spawn(announce_exit(
             events,
-            self.hub.events.clone(),
+            Arc::clone(&self.hub),
+            Arc::clone(&self.e2e),
+            harness.reports,
             session_id,
             params.target,
         ));
@@ -245,9 +263,13 @@ impl Daemon {
         let Some(input) = self.hub.input(session_id) else {
             // It ended: Stop also dismisses its last lines.
             self.e2e.clear_active(&harness, session_id);
-            let _ = self.hub.events.send(Event::E2eChanged(target));
+            self.e2e
+                .announce(&self.hub.events, &harness.reports, target);
             return ok(&());
         };
+        if !self.e2e.begin_stop(&harness, session_id) {
+            return ok(&());
+        }
         let (hub, e2e) = (Arc::clone(&self.hub), Arc::clone(&self.e2e));
         tokio::spawn(async move {
             let _ = input.lock().await.send(vec![3]).await;
@@ -265,7 +287,7 @@ impl Daemon {
             // Before the kill: its exit event makes clients ask, and nothing failed to start.
             e2e.clear_active(&seen.0, session_id);
             // The session may have exited already: its exit was announced before the clear.
-            let _ = hub.events.send(Event::E2eChanged(target));
+            e2e.announce(&hub.events, &seen.0.reports, target);
             hub.command(session_id, Command::Kill { force: false });
         });
         ok(&())
@@ -281,8 +303,10 @@ impl Daemon {
 
 /// Tells clients that the run's session ended (a refused run changes no report).
 async fn announce_exit(
-    mut events: tokio::sync::broadcast::Receiver<Event>,
-    out: tokio::sync::broadcast::Sender<Event>,
+    mut events: broadcast::Receiver<Event>,
+    hub: Arc<Hub>,
+    e2e: Arc<E2eHub>,
+    reports: PathBuf,
     session_id: Ulid,
     target: E2eTarget,
 ) {
@@ -291,11 +315,9 @@ async fn announce_exit(
             Ok(Event::SessionExited(exited)) if exited.session_id == session_id => break,
             Ok(_) => {}
             // The exit may be among the lost ones: say so once, clients ask for the truth.
-            Err(RecvError::Lagged(_)) => {
-                let _ = out.send(Event::E2eChanged(target));
-            }
+            Err(RecvError::Lagged(_)) => e2e.announce(&hub.events, &reports, target),
             Err(RecvError::Closed) => return,
         }
     }
-    let _ = out.send(Event::E2eChanged(target));
+    e2e.announce(&hub.events, &reports, target);
 }

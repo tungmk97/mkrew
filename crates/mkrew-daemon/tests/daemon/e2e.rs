@@ -11,23 +11,38 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(3);
 const at = args.indexOf('--name');
 const [scope, name] = [args.slice(0, at), args[at + 1]];
+function report(status) {
+  const run = `2026-12-26-140210-${name}`;
+  mkdirSync(`reports/${run}/shots/A-001/v`, { recursive: true });
+  writeFileSync(`reports/${run}/shots/A-001/v/01-x.png`, 'png');
+  writeFileSync(`reports/${run}/results.json`, JSON.stringify({
+    run, status, scope: { tokens: scope },
+    cases: [{ id: 'A-001', feature: 'a', result: 'FAIL', expected: ['x'], viewports: { v: 'FAIL' },
+              shots: ['shots/A-001/v/01-x.png'] }],
+  }));
+  mkdirSync('reports/latest', { recursive: true });
+}
 if (scope[0] === 'refuse') {
   console.log('add to e2e/.env: ADMIN_PASSWORD');
   process.exit(1);
 }
 if (scope[0] === 'hang') {
-  console.log('hanging');
+  // Like the kit: the first Ctrl+C writes the report, a second one loses it. The marks are
+  // in `lib/`, which no watch looks into.
+  let stopping = false;
+  process.on('SIGINT', () => {
+    if (stopping) process.exit(130);
+    stopping = true;
+    writeFileSync('lib/stopping', '');
+    setTimeout(() => { report('interrupted'); process.exit(130); }, 1500);
+  });
+  writeFileSync('lib/running', '');
+  setInterval(() => {}, 1000);
+} else if (scope[0] === 'mute') {
+  // Runs until killed and never writes anything.
   setInterval(() => {}, 1000);
 } else {
-  const run = `2026-12-26-140210-${name}`;
-  mkdirSync(`reports/${run}/shots/A-001/v`, { recursive: true });
-  writeFileSync(`reports/${run}/shots/A-001/v/01-x.png`, 'png');
-  writeFileSync(`reports/${run}/results.json`, JSON.stringify({
-    run, status: 'failed', scope: { tokens: scope },
-    cases: [{ id: 'A-001', feature: 'a', result: 'FAIL', expected: ['x'], viewports: { v: 'FAIL' },
-              shots: ['shots/A-001/v/01-x.png'] }],
-  }));
-  mkdirSync('reports/latest', { recursive: true });
+  report('failed');
 }
 "#;
 
@@ -81,6 +96,27 @@ fn start(target: E2eTarget, scope: &str) -> Request {
         cols: 120,
         rows: 30,
     })
+}
+
+fn wait_file(path: &Path) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "no {}", path.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A directory link: a junction on Windows, which needs no extra rights.
+fn link_dir(link: &Path, to: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let line = format!(r#"/c mklink /J "{}" "{}""#, link.display(), to.display());
+        let done = Command::new("cmd").raw_arg(line).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
 }
 
 /// Polls `e2e.runs` until `wanted` holds.
@@ -243,16 +279,20 @@ fn one_run_at_a_time_and_stop_ends_it() {
     let started: E2eStarted = client.call(start(target, "hang")).into_result().unwrap();
     let again = client.call(start(target, "smoke"));
     assert_eq!(error_code(again), ErrorCode::InvalidState);
-    client
-        .attach(started.session_id)
-        .into_result::<SessionAttachResult>()
-        .unwrap();
-    client
-        .call(Request::E2eStop(target))
-        .into_result::<()>()
-        .unwrap();
+    wait_file(&repo.join("e2e/lib/running"));
+    let stop = |client: &mut Client| {
+        let done = client.call(Request::E2eStop(target));
+        done.into_result::<()>().unwrap();
+    };
+    stop(&mut client);
+    // The kit is writing its report: a second Stop must not interrupt it again.
+    wait_file(&repo.join("e2e/lib/stopping"));
+    stop(&mut client);
     client.wait_state(started.session_id, SessionState::Exited);
-    wait_runs(&mut client, target, |got| got.active.is_none());
+    // Only the Ctrl+C makes the fake kit write a report.
+    let got = wait_runs(&mut client, target, |got| got.active.is_none());
+    assert_eq!(got.runs.len(), 1, "{got:?}");
+    assert_eq!(got.runs[0].status, "interrupted");
     client.stop();
 }
 
@@ -275,5 +315,151 @@ fn a_start_without_node_modules_is_refused() {
         rows: 30,
     });
     assert_eq!(error_code(client.call(empty)), ErrorCode::InvalidRequest);
+    client.stop();
+}
+
+#[test]
+fn a_replaced_latest_link_is_announced() {
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let reports = repo.join("e2e/reports");
+    for run in ["one", "two"] {
+        std::fs::create_dir_all(reports.join(run)).unwrap();
+    }
+    let latest = reports.join("latest");
+    link_dir(&latest, &reports.join("one"));
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    runs(&mut client, target);
+    client.events.clear();
+    std::fs::remove_dir(&latest).unwrap();
+    link_dir(&latest, &reports.join("two"));
+    client.wait_event(&Event::E2eChanged(target));
+    client.stop();
+}
+
+#[test]
+fn an_oversized_scope_is_refused() {
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    // Too many names, then few enough names that still make too long a line.
+    for scope in [vec!["a".to_owned(); 201], vec!["a".repeat(60); 100]] {
+        let refused = client.call(Request::E2eStart(E2eStartParams {
+            target,
+            scope,
+            cols: 120,
+            rows: 30,
+        }));
+        assert_eq!(error_code(refused), ErrorCode::InvalidRequest);
+    }
+    client.stop();
+}
+
+#[test]
+fn a_run_is_not_resumed_after_a_restart() {
+    if !node() {
+        return;
+    }
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (mut daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    let started: E2eStarted = client.call(start(target, "mute")).into_result().unwrap();
+    client.stop();
+    daemon.wait_exit();
+
+    let (_daemon, mut client) = env.start();
+    let sessions: Vec<Session> = client
+        .call(Request::SessionList(SessionListParams::default()))
+        .into_result()
+        .unwrap();
+    assert!(
+        sessions.iter().all(|s| s.state == SessionState::Exited
+            && (s.id == started.session_id || s.title.as_deref() != Some("e2e:mute"))),
+        "{sessions:?}"
+    );
+    assert_eq!(runs(&mut client, target).active, None);
+    client.stop();
+}
+
+#[test]
+fn every_target_of_a_shared_reports_folder_is_told() {
+    let env = Env::new();
+    let scenario = env.dir.path().join("ask.toml");
+    std::fs::write(&scenario, "[[step]]\naction = \"ask\"\n").unwrap();
+    env.write_fake_profile_as("wt", &format!("['--scenario', '{}']", scenario.display()));
+    let repo = env.repo();
+    kit(&repo);
+    init_repo(&repo);
+
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let task: Task = client
+        .call(Request::TaskCreate(TaskCreateParams {
+            project_id: project.id,
+            title: "Look".into(),
+            prompt: String::new(),
+            agent_profile: Some("wt".into()),
+            position: None,
+            worktree: true,
+        }))
+        .into_result()
+        .unwrap();
+    let agent: SessionSpawnResult = client.call(run_task(task.id)).into_result().unwrap();
+    client.wait_state(agent.session_id, SessionState::NeedsInput);
+    let task = wait_task(&mut client, task.id, |t| t.worktree_path.is_some());
+    let kill = Request::SessionKill(SessionKillParams {
+        session_id: agent.session_id,
+        force: true,
+    });
+    client.call(kill).into_result::<()>().unwrap();
+    client.wait_state(agent.session_id, SessionState::Exited);
+    let root = PathBuf::from(task.worktree_path.unwrap());
+    std::fs::create_dir(root.join("e2e/node_modules")).unwrap();
+
+    let main = target(&project);
+    let tree = E2eTarget {
+        project_id: project.id,
+        worktree_task_id: Some(task.id),
+    };
+    assert!(runs(&mut client, main).harness && runs(&mut client, tree).harness);
+    let both = |client: &mut Client| {
+        for target in [main, tree] {
+            client.wait_event(&Event::E2eChanged(target));
+        }
+    };
+    // Nothing is written under `e2e/`, so only the daemon's own announcements arrive.
+    client.events.clear();
+    let started: E2eStarted = client.call(start(main, "mute")).into_result().unwrap();
+    both(&mut client);
+    client.events.clear();
+    let stop = Request::E2eStop(main);
+    client.call(stop.clone()).into_result::<()>().unwrap();
+    client.wait_state(started.session_id, SessionState::Exited);
+    both(&mut client);
+
+    // A removed worktree's watch goes with it.
+    let remove = Request::TaskRemoveWorktree(TaskConfirmParams {
+        task_id: task.id,
+        confirm: true,
+    });
+    let _: RemoveWorktreeResult = client.call(remove).into_result().unwrap();
+    client.events.clear();
+    let started = client.call(start(main, "mute"));
+    started.into_result::<E2eStarted>().unwrap();
+    // The asking target is told last: the others have arrived by then.
+    client.wait_event(&Event::E2eChanged(main));
+    let stale = client.events.contains(&Event::E2eChanged(tree));
+    assert!(!stale, "{:?}", client.events);
+    client.call(stop).into_result::<()>().unwrap();
+    wait_runs(&mut client, main, |got| got.active.is_none());
     client.stop();
 }
