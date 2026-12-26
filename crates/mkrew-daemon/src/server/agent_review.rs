@@ -37,8 +37,10 @@ const PROMPT_MAX: usize = suggest::EXCERPT_BYTES + suggest::FILE_BYTES + 32 * 10
 type Key = (Group, Scope);
 
 /// An assessment that runs, or why the last one failed.
+#[derive(Clone)]
 enum Assessment {
-    Running,
+    /// Which run: after "Clear all data" an older one may still answer.
+    Running(ulid::Ulid),
     Failed(String),
 }
 
@@ -163,7 +165,7 @@ impl Reviews {
         // Facts older than this are forgotten: do not read them on every scan.
         let since = since.max(now - KEEP_MS);
         let projects = Projects::new(&self.paths, &stored.workspaces, &stored.settings);
-        let found = scan::find(&scan::folders(), since);
+        let found = scan::find(&scan::folders(), since, cancel);
         let progress = scan::throttled(|progress| {
             if let Some((running, _)) = lock(&self.scan).as_mut() {
                 *running = progress;
@@ -185,20 +187,24 @@ impl Reviews {
         store.save_review_scan(&read.files, &info, now - KEEP_MS)
     }
 
-    fn cancel_scan(&self) -> Outcome {
+    pub(super) fn cancel_scan(&self) {
         if let Some((_, cancel)) = lock(&self.scan).as_ref() {
             cancel.store(true, Ordering::Relaxed);
         }
-        ok(&())
     }
 
     // ---- reading ----
 
     fn overview(&self, params: &GetParams) -> Result<Overview, StoreError> {
-        let stored = self.stored()?;
+        // Together, as `save_answer` changes them: else an answer saved in between is neither
+        // running nor there.
+        let (stored, assessments) = {
+            let assessments = lock(&self.assessments);
+            (self.stored()?, assessments.clone())
+        };
         let projects = Projects::new(&self.paths, &stored.workspaces, &stored.settings);
         let all = scan::sessions(&stored.files, &projects);
-        let sessions = in_period(&all, &stored, params);
+        let sessions = in_period(&all, &stored, params.project.as_deref());
         let mut found: BTreeMap<Key, Finding> = find(&sessions)
             .into_iter()
             .map(|finding| ((finding.group, finding.scope.clone()), finding))
@@ -206,7 +212,6 @@ impl Reviews {
 
         let mut items = Vec::new();
         {
-            let assessments = lock(&self.assessments);
             let mut item = |key: Key, finding: Option<Finding>, saved: Option<&SavedFinding>| {
                 let applied_at = saved.and_then(|s| s.applied_at);
                 let file = saved.and_then(|s| s.file.as_deref());
@@ -217,7 +222,7 @@ impl Reviews {
                     state: state(saved),
                     applied_at,
                     answer: saved.and_then(|s| s.answer.clone()),
-                    assessing: matches!(assessment, Some(Assessment::Running)),
+                    assessing: matches!(assessment, Some(Assessment::Running(_))),
                     error: match assessment {
                         Some(Assessment::Failed(error)) => Some(error.clone()),
                         _ => None,
@@ -234,8 +239,10 @@ impl Reviews {
                     (None, _) => true,
                 };
                 let finding = found.remove(&key);
-                // An open finding that is gone from the period says nothing any more.
-                if wanted && (finding.is_some() || saved.state != State::Open) {
+                // An open finding that is gone from the period says nothing any more. With an
+                // answer it stays: the user may have made the change and not marked it yet.
+                let used = saved.state != State::Open || saved.answer.is_some();
+                if wanted && (finding.is_some() || used) {
                     item(key, finding, Some(saved));
                 }
             }
@@ -274,7 +281,7 @@ impl Reviews {
         let stored = self.stored().map_err(failed)?;
         let projects = Projects::new(&self.paths, &stored.workspaces, &stored.settings);
         let all = scan::sessions(&stored.files, &projects);
-        let sessions = in_period(&all, &stored, &GetParams::default());
+        let sessions = in_period(&all, &stored, None);
         let finding = find(&sessions)
             .into_iter()
             .find(|finding| finding.group == group && finding.scope == *scope)
@@ -375,20 +382,34 @@ impl Reviews {
             Action::Applied => self.heavy_file(params.group, &params.scope),
             _ => None,
         };
+        let mut unknown = false;
         let changed = self.update(params.group, &params.scope, |finding| match params.action {
             Action::Applied => {
+                let saved = finding.file.take();
+                // The document the answer is about, else the heavy one of today.
+                finding.file = if finding.answer.is_some() {
+                    saved.or(file)
+                } else {
+                    file.or(saved)
+                };
+                if params.group == Group::HeavyFiles && finding.file.is_none() {
+                    unknown = true;
+                    return;
+                }
                 finding.state = State::Applied;
                 finding.applied_at = Some(now_ms());
-                finding.file = finding.file.take().or(file);
             }
             Action::Dismiss => finding.state = State::Dismissed,
             Action::Reopen => {
                 finding.state = State::Open;
+                // The document stays: it may be too small to be found again.
                 finding.applied_at = None;
-                finding.file = None;
             }
             Action::DeleteAnswer => finding.answer = None,
         });
+        if unknown {
+            return refuse("There is no document to compare any more.");
+        }
         if changed.is_ok() {
             self.tell_item();
         }
@@ -462,7 +483,7 @@ impl Reviews {
         Some(finding.files.first()?.path.clone())
     }
 
-    fn save_answer(&self, key: &Key, output: Result<String, String>) {
+    fn save_answer(&self, key: &Key, run: ulid::Ulid, output: Result<String, String>) {
         let answer = output
             .and_then(|output| suggest::parse(key.0, &output))
             .and_then(|mut answer| {
@@ -480,13 +501,14 @@ impl Reviews {
             // Held while saving, so "Clear all data" comes before or after it as a whole.
             let mut assessments = lock(&self.assessments);
             // Cleared during the run: the answer belongs to nothing.
-            if !matches!(assessments.remove(key), Some(Assessment::Running)) {
+            if !matches!(assessments.get(key), Some(Assessment::Running(id)) if *id == run) {
                 return;
             }
+            assessments.remove(key);
             let saved = answer.and_then(|answer| {
                 self.update(key.0, &key.1, |finding| {
                     finding.answer = Some(answer);
-                    finding.file = finding.file.take().or(file);
+                    finding.file = file.or(finding.file.take());
                 })
                 .map_err(|e| e.to_string())
             });
@@ -508,17 +530,15 @@ fn state(saved: Option<&SavedFinding>) -> State {
     }
 }
 
-fn in_period(all: &[Session], stored: &Stored, params: &GetParams) -> Vec<Session> {
-    let days = params
-        .days
-        .or(stored.scan.map(|scan| scan.days))
-        .unwrap_or(PERIODS[1]);
+/// The sessions of the last scan's period, of one project or of all.
+fn in_period(all: &[Session], stored: &Stored, project: Option<&str>) -> Vec<Session> {
+    let days = stored.scan.map_or(PERIODS[1], |scan| scan.days);
     // From the scan, not from now: the same scan shows the same findings tomorrow.
     let until = stored.scan.map_or_else(now_ms, |scan| scan.at);
     let since = until - i64::from(days) * DAY_MS;
     all.iter()
         .filter(|session| session.end().is_some_and(|end| end >= since))
-        .filter(|session| (params.project.as_ref()).is_none_or(|p| session.project == *p))
+        .filter(|session| project.is_none_or(|project| session.project == project))
         .cloned()
         .collect()
 }
@@ -637,8 +657,8 @@ fn rules_files() -> Vec<String> {
     .collect()
 }
 
-/// A link inside the project must not lead the change out of it. Checked on the nearest folder
-/// that exists, because the file may be new.
+/// The target is a file, and no link or short name (`GIT~1`) leads it out of the project or
+/// into `.git`. Checked on the nearest part that exists, because the file may be new.
 fn stays_inside(scope: &Scope, path: &str) -> bool {
     let Scope::Project(project) = scope else {
         return true;
@@ -646,11 +666,20 @@ fn stays_inside(scope: &Scope, path: &str) -> bool {
     let Ok(root) = dunce::canonicalize(project) else {
         return false;
     };
-    Path::new(project)
-        .join(path)
-        .ancestors()
-        .find_map(|path| dunce::canonicalize(path).ok())
-        .is_some_and(|real| real.starts_with(root))
+    let path = Path::new(project).join(path);
+    if path.is_dir() {
+        return false;
+    }
+    path.ancestors()
+        // A link to nothing exists too, and cannot be resolved.
+        .find(|path| path.symlink_metadata().is_ok())
+        .and_then(|path| dunce::canonicalize(path).ok())
+        .is_some_and(|real| {
+            real.strip_prefix(&root).is_ok_and(|inside| {
+                let mut parts = inside.components();
+                parts.all(|part| !part.as_os_str().eq_ignore_ascii_case(".git"))
+            })
+        })
 }
 
 /// The file the prompt shows: the heaviest document, or the rules the agent reads.
@@ -721,7 +750,10 @@ impl Daemon {
                 let outcome = self.agent_review_assess(params);
                 return Ok(Box::pin(async move { outcome }));
             }
-            Request::AgentReviewCancel => Box::new(move || reviews.cancel_scan()),
+            Request::AgentReviewCancel => Box::new(move || {
+                reviews.cancel_scan();
+                ok(&())
+            }),
             Request::AgentReviewGet(params) => {
                 Box::new(move || store_outcome(reviews.overview(&params)))
             }
@@ -771,18 +803,19 @@ impl Daemon {
             return refuse(format!("agent profile {} has an empty command", profile.id));
         };
         let key = (params.group, params.scope);
+        let run = ulid::Ulid::new();
         {
             let mut assessments = lock(&self.reviews.assessments);
-            if matches!(assessments.get(&key), Some(Assessment::Running)) {
+            if matches!(assessments.get(&key), Some(Assessment::Running(_))) {
                 return refuse("The agent is already reading this finding.");
             }
-            assessments.insert(key.clone(), Assessment::Running);
+            assessments.insert(key.clone(), Assessment::Running(run));
         }
         self.reviews.tell_item();
         let reviews = Arc::clone(&self.reviews);
         tokio::spawn(async move {
             let output = ai::run(command, &params.prompt, ASSESS_TIMEOUT).await;
-            let saved = tokio::task::spawn_blocking(move || reviews.save_answer(&key, output));
+            let saved = tokio::task::spawn_blocking(move || reviews.save_answer(&key, run, output));
             if let Err(e) = saved.await {
                 tracing::error!("saving an agent review answer failed: {e}");
             }
@@ -881,5 +914,27 @@ impl Daemon {
         ok(&SessionSpawnResult {
             session_id: session,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_is_a_file_inside_the_project_and_not_in_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/A.md"), "x").unwrap();
+        let scope = Scope::Project(slashes(&root.to_string_lossy()));
+        for inside in ["docs/A.md", "docs/new.md", "new/folder/A.md"] {
+            assert!(stays_inside(&scope, inside), "{inside}");
+        }
+        // Reached as `GIT~1` or through a link, the text of the path does not show it.
+        for refused in ["docs", ".git/hooks/pre-commit", "../other.md"] {
+            assert!(!stays_inside(&scope, refused), "{refused}");
+        }
     }
 }

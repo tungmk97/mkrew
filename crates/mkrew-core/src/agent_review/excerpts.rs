@@ -73,7 +73,7 @@ impl ExcerptReader {
                         _ => false,
                     };
                     if wanted {
-                        self.keep(at, &start(&prompt, TEXT_MAX));
+                        self.keep(at, &prompt);
                     }
                 }
                 Line::Tool(call) => {
@@ -124,15 +124,13 @@ impl ExcerptReader {
             .flatten()
             .any(|at| self.times.contains(&at));
         if wanted {
+            // Masked before the cut: the rest of an address no longer looks like one.
             let text = format!(
                 "$ {}\n{}",
-                start(&command, TEXT_MAX - OUTPUT_MAX),
-                end(output, OUTPUT_MAX)
+                start(&mask(&command), TEXT_MAX - OUTPUT_MAX),
+                end(&mask(output), OUTPUT_MAX)
             );
-            self.pieces.push(Piece {
-                hit,
-                text: mask(&text),
-            });
+            self.pieces.push(Piece { hit, text });
         }
     }
 
@@ -142,7 +140,7 @@ impl ExcerptReader {
                 turn: self.turn,
                 at,
             },
-            text: mask(text),
+            text: start(&mask(text), TEXT_MAX),
         });
     }
 }
@@ -217,6 +215,38 @@ mod tests {
         );
         assert!(read(Group::HiddenFailures, &[hit(1, 9)]).is_empty());
         assert!(read(Group::HeavyFiles, &[hit(1, 2)]).is_empty());
+    }
+
+    #[test]
+    fn a_cut_leaves_no_part_of_a_secret() {
+        let line = |second: u32, message: Value| {
+            let time = format!("2026-01-01T00:00:{second:02}.000Z");
+            serde_json::json!({"type": "message", "timestamp": time, "message": message})
+                .to_string()
+        };
+        // The last 500 characters begin inside the address.
+        let output = format!("https://x.example/reset?key=abc123def{}", " y".repeat(240));
+        let lines = [
+            line(
+                1,
+                serde_json::json!({"role": "assistant", "content": [{"type": "toolCall",
+                    "id": "c", "name": "bash", "arguments": {"command": "cargo test | tail"}}]}),
+            ),
+            line(
+                2,
+                serde_json::json!({"role": "toolResult", "toolCallId": "c", "isError": false,
+                    "content": [{"type": "text", "text": output}]}),
+            ),
+        ];
+        let hits = [hit(0, 1)];
+        let mut reader =
+            ExcerptReader::new(&UsageFormat::OmpJsonl, Group::HiddenFailures, &hits).unwrap();
+        for line in lines {
+            reader.line(line.as_bytes());
+        }
+        let pieces = reader.finish();
+        assert_eq!(pieces.len(), 1);
+        assert!(!pieces[0].text.contains("abc123def"), "{}", pieces[0].text);
     }
 
     #[test]

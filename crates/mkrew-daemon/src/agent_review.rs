@@ -107,11 +107,14 @@ pub fn folders() -> Vec<(UsageFormat, PathBuf)> {
 
 /// The transcripts of every session with activity since `since` (unix ms), with all the
 /// subagents of such a session.
-pub fn find(folders: &[(UsageFormat, PathBuf)], since: i64) -> Vec<Found> {
+pub fn find(folders: &[(UsageFormat, PathBuf)], since: i64, cancel: &AtomicBool) -> Vec<Found> {
     let mut sessions: BTreeMap<(usize, String), Vec<Found>> = BTreeMap::new();
     for (at, (format, folder)) in folders.iter().enumerate() {
         let mut stack = vec![folder.clone()];
         while let Some(dir) = stack.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
             // A missing folder: that agent is not used here.
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -214,6 +217,10 @@ pub fn read(
                 out.unreadable += 1;
             }
         }
+    }
+    // Also when it was set before the first file.
+    if cancel.load(Ordering::Relaxed) {
+        return None;
     }
     progress(Progress { done: total, total });
     Some(out)
@@ -345,7 +352,7 @@ mod tests {
     }
 
     fn scan(folders: &[(UsageFormat, PathBuf)], known: &[ReviewFile]) -> Read {
-        let found = find(folders, 0);
+        let found = find(folders, 0, &AtomicBool::new(false));
         read(&found, known, &projects(), &AtomicBool::new(false), |_| {}).unwrap()
     }
 
@@ -396,16 +403,16 @@ mod tests {
             .set_modified(old)
             .unwrap();
         let since = unix_ms(SystemTime::now()) - 86_400_000;
-        assert_eq!(find(&folders, since).len(), 2);
-        assert!(find(&folders, since + 2 * 86_400_000).is_empty());
+        assert_eq!(find(&folders, since, &AtomicBool::new(false)).len(), 2);
+        assert!(find(&folders, since + 2 * 86_400_000, &AtomicBool::new(false)).is_empty());
         let nowhere = [(UsageFormat::CodexJsonl, dir.path().join("none"))];
-        assert!(find(&nowhere, 0).is_empty());
+        assert!(find(&nowhere, 0, &AtomicBool::new(false)).is_empty());
     }
 
     #[test]
     fn a_cancelled_scan_gives_nothing() {
         let (_dir, folders) = transcripts();
-        let found = find(&folders, 0);
+        let found = find(&folders, 0, &AtomicBool::new(false));
         let cancel = AtomicBool::new(false);
         // Set after the first file, as a click would.
         let read = read(&found, &[], &projects(), &cancel, |progress| {
@@ -417,7 +424,7 @@ mod tests {
     #[test]
     fn a_file_that_is_gone_is_counted() {
         let (dir, folders) = transcripts();
-        let found = find(&folders, 0);
+        let found = find(&folders, 0, &AtomicBool::new(false));
         std::fs::remove_file(dir.path().join("sessions/-repo/one.jsonl")).unwrap();
         let read = read(&found, &[], &projects(), &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!((read.files.len(), read.unreadable), (1, 1));

@@ -686,7 +686,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `daemon.status/stop` | – | info / ok; `status` carries `web` = `{enabled, running, error?}`: the `mk web` child the daemon supervises while `[web] enabled` (§20.0, ADR 0053); `error` = the child's last stderr line |
 | `agent_review.scan` | `days` (7, 14 or 30) | `null` once the scan runs, then `agent_review.changed` events; `invalid_state` while one runs (ADR 0135) |
 | `agent_review.cancel` | - | `null` - stops the scan and keeps the results of the last one |
-| `agent_review.get` | `days?` (default: those of the last scan), `project?` (a folder) | `Overview {scan?, running?, folders, sessions_read, items, sessions, projects, not_measured}`; runs beside the read loop |
+| `agent_review.get` | `project?` (a folder); the period is that of the last scan | `Overview {scan?, running?, folders, sessions_read, items, sessions, projects, not_measured}`; runs beside the read loop |
 | `agent_review.preview` | `group`, `scope`, `skip?` (excerpt ids) | `Preview {prompt, excerpts, withheld}`: the exact prompt; excerpts only from projects that allow them; `not_found` when the finding is gone |
 | `agent_review.assess` | `group`, `scope`, `agent_profile`, `prompt` (of the preview) | `null` once the agent runs; the answer or the error is in the item after `agent_review.changed` |
 | `agent_review.apply` | `group`, `scope`, `project_id`, `agent_profile?` | `{session_id}` of a new session in its own tab; `invalid_state` without a suggestion or for a checklist, `invalid_request` for another workspace |
@@ -3561,11 +3561,12 @@ Only the engine exists; the pane follows.
    Heavy files: `.md` and `.txt` files of 16 KB or more, read in half of the project's sessions (at least 5).
    Commit without verify: commits of code with no check after the last edit; it needs the project's verify commands. Commits with only a narrower check are counted apart.
    Unclear answers: 3 prompts in 2 sessions that ask to explain again or shorter.
-   A finding belongs to one project, or to all when 2 projects have it.
+   A finding belongs to one project, or to all when 2 projects have it; a heavy file always belongs to its project.
 3. **Assess.**
    The prompt holds the numbers, at most 20 masked excerpts (24 KB) and the file to change (64 KB).
    The agent runs in the scratch folder for at most 5 minutes and answers in JSON: verdict, reason, target file, and a diff or a checklist.
-   An answer that cannot be read, or a target outside the project, changes nothing.
+   An answer that cannot be read, or a target that is outside the project, a folder or in `.git`, changes nothing.
+   A finding with an answer stays in the list when it is no longer found, until the user marks it, dismisses it or deletes the answer.
 4. **Apply.**
    Opens a session with the proposal in a new "Agent Review" tab; Mkrew writes no file.
    Repeated review and long sessions give a checklist to copy instead.

@@ -27,5 +27,6 @@ The design is `docs/superpowers/specs/2026-12-26-agent-review-design.md`; its ru
 - A new version of the rules reads every transcript again.
 - Facts are deleted 90 days after the last activity of a session.
 - Sessions without a user are not counted. For Codex this rests on `source: "exec"`, which nobody could check here.
+- Stopping the daemon cancels a scan; an answer that comes after "Clear all data" is dropped.
 - Masking is an extra layer. Names of people and clients can stay in an excerpt, so the app must not call it anonymous.
 - `mk web` refuses the requests and does not forward the event.

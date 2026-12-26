@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use mkrew_protocol::agent_review::{Answer, Excerpt, Finding, Group, Scope};
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use super::facts::{inside, slashes};
 
@@ -33,16 +33,27 @@ pub fn mask(text: &str) -> String {
                 r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b",
                 "<guid>",
             ),
-            // At least 24 characters without a separator of words, with a digit in it.
-            (r"\b[A-Za-z_-]{0,64}\d[\w-]{23,}\b", "<token>"),
         ]
         .into_iter()
         .filter_map(|(rule, name)| Some((Regex::new(rule).ok()?, name)))
         .collect()
     });
-    RULES.iter().fold(text.to_owned(), |text, (rule, name)| {
+    static LONG: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_-]{24,}").ok());
+    let text = RULES.iter().fold(text.to_owned(), |text, (rule, name)| {
         rule.replace_all(&text, *name).into_owned()
+    });
+    let Some(long) = LONG.as_ref() else {
+        return text;
+    };
+    // Without a digit it is a long name in the code.
+    long.replace_all(&text, |found: &Captures<'_>| {
+        if found[0].contains(|c: char| c.is_ascii_digit()) {
+            "<token>".to_owned()
+        } else {
+            found[0].to_owned()
+        }
     })
+    .into_owned()
 }
 
 /// The first excerpts that fit the limits.
@@ -185,9 +196,12 @@ pub fn allowed_target(scope: &Scope, target: &str, global: &[String]) -> Option<
             let local = !path.is_empty()
                 && !path.starts_with(['/', '~'])
                 && !path.contains(':')
-                && path.split('/').all(|part| !part.is_empty() && part != "..")
-                // `.git` holds commands that Git runs.
-                && !path.split('/').any(|part| part.to_lowercase() == ".git");
+                && path.split('/').all(|part| {
+                    // Windows drops the dots and spaces at the end: `.git.` is `.git`, which
+                    // holds commands that Git runs.
+                    let name = part.trim_end_matches(['.', ' ']);
+                    !name.is_empty() && !name.eq_ignore_ascii_case(".git")
+                });
             local.then(|| path.to_owned())
         }
     }
@@ -237,6 +251,9 @@ mod tests {
             ("see https://x.example/a?b=c.", "see <url>"),
             ("id 01234567-89ab-cdef-0123-456789abcdef!", "id <guid>!"),
             ("key sk-abc123DEF456ghi789JKL012mno", "key <token>"),
+            // Few characters after the first digit.
+            ("sk-abcdefghijklmnopqrstuvwxyz0123456789", "<token>"),
+            ("token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_1", "<token>"),
             (
                 "cargo test -p mkrew-core --lib agent_review::facts",
                 "cargo test -p mkrew-core --lib agent_review::facts",
@@ -313,6 +330,10 @@ mod tests {
             "~/x",
             "C:/other/x.md",
             ".git/hooks/pre-commit",
+            // Windows drops the dots and spaces at the end of a name.
+            ".git./hooks/pre-commit",
+            ".GIT /hooks/pre-commit",
+            ".",
             "C:/repo",
         ] {
             assert_eq!(allowed(outside), None, "{outside}");

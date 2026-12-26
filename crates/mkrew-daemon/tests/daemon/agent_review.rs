@@ -188,7 +188,7 @@ fn assess(client: &mut Client, agent: &str, group: Group, scope: &Scope) -> Item
 #[test]
 fn a_scan_finds_reads_only_changes_and_stores_no_text() {
     let env = Env::new();
-    let (_daemon, mut client) = env.start();
+    let (mut daemon, mut client) = env.start();
     let project = client.add_project(&env.repo());
     let never = get(&mut client);
     assert_eq!((never.scan, never.items.len()), (None, 0));
@@ -219,8 +219,18 @@ fn a_scan_finds_reads_only_changes_and_stores_no_text() {
     std::fs::write(&path, text).unwrap();
     assert_eq!(scan(&mut client).scan.unwrap().read, 1);
 
-    client.stop();
+    stop(&mut daemon, &mut client);
     assert_no_text(&env, &client);
+}
+
+/// Stops the daemon and waits for its end: killed earlier, it leaves its agents running.
+fn stop(daemon: &mut Daemon, client: &mut Client) {
+    client.stop();
+    let deadline = Instant::now() + TIMEOUT;
+    while daemon.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the daemon did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// No transcript text is in the database, the logs or an event. The daemon must be stopped.
@@ -347,7 +357,7 @@ fn an_answer_is_saved_applied_and_deleted() {
     write_answering_agent(&env, "broken", &["no idea"]);
     let outside = r#"{"verdict":"real","reason":"why","target":"../x.md","change":"+rule"}"#;
     write_answering_agent(&env, "outside", &[outside]);
-    let (_daemon, mut client) = env.start();
+    let (mut daemon, mut client) = env.start();
     let project = client.add_project(&env.repo());
     write_session(&env, &project, "one");
     scan(&mut client);
@@ -400,7 +410,7 @@ fn an_answer_is_saved_applied_and_deleted() {
 
     set_state(&mut client, group, &scope, Action::DeleteAnswer);
     assert_eq!(item(&get(&mut client), group).answer, None);
-    client.stop();
+    stop(&mut daemon, &mut client);
     assert_no_text(&env, &client);
 }
 
@@ -482,25 +492,34 @@ fn a_document_made_smaller_is_still_compared() {
     client.stop();
 }
 
+/// An agent that answers `reason` after `ms`.
+fn write_slow_agent(env: &Env, id: &str, ms: u32, reason: &str) {
+    let scenario = env.dir.path().join(format!("{id}-scenario.toml"));
+    let answer =
+        json!({"verdict": "real", "reason": reason, "target": "AGENTS.md", "change": "+rule"});
+    let steps = format!(
+        "[[step]]\naction = \"sleep\"\nms = {ms}\n\n[[step]]\naction = \"print\"\ntext = '{answer}'\n"
+    );
+    std::fs::write(&scenario, steps).unwrap();
+    env.write_oneshot_profile(id, &scenario);
+}
+
 #[test]
 fn an_answer_that_comes_after_clear_is_dropped() {
     let env = Env::new();
-    let answer = r#"{"verdict":"real","reason":"why","target":"AGENTS.md","change":"+rule"}"#;
-    let scenario = env.dir.path().join("slow-scenario.toml");
-    let steps = format!(
-        "[[step]]\naction = \"sleep\"\nms = 2000\n\n[[step]]\naction = \"print\"\ntext = '{answer}'\n"
-    );
-    std::fs::write(&scenario, steps).unwrap();
-    env.write_oneshot_profile("slow", &scenario);
+    write_slow_agent(&env, "first", 1_500, "first");
+    write_slow_agent(&env, "second", 4_000, "second");
     let (_daemon, mut client) = env.start();
     let project = client.add_project(&env.repo());
     write_session(&env, &project, "one");
     scan(&mut client);
+    let group = Group::HiddenFailures;
+    let scope = Scope::Project(folder(&project));
     client
         .call(Request::AgentReviewAssess(AssessParams {
-            group: Group::HiddenFailures,
-            scope: Scope::Project(folder(&project)),
-            agent_profile: "slow".into(),
+            group,
+            scope: scope.clone(),
+            agent_profile: "first".into(),
             prompt: "x".into(),
         }))
         .into_result::<()>()
@@ -509,8 +528,125 @@ fn an_answer_that_comes_after_clear_is_dropped() {
         .call(Request::AgentReviewClear)
         .into_result::<()>()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(4));
-    let found = item(&scan(&mut client), Group::HiddenFailures);
-    assert_eq!((found.state, found.answer), (State::Open, None));
+    let cleared = item(&scan(&mut client), group);
+    assert_eq!((cleared.state, cleared.answer), (State::Open, None));
+    // The first agent answers while the second one works on the same finding.
+    let answered = assess(&mut client, "second", group, &scope);
+    assert_eq!(answered.answer.unwrap().reason, "second");
+    client.stop();
+}
+
+/// A finding is either being read or shows the result; many sessions make `get` slow enough for
+/// an answer to come in the middle of it.
+#[test]
+fn an_answer_is_there_as_soon_as_the_agent_is_done() {
+    let env = Env::new();
+    let answer = r#"{"verdict":"real","reason":"why","target":"AGENTS.md","change":"+rule"}"#;
+    write_answering_agent(&env, "good", &[answer]);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    for n in 0..300 {
+        write_session(&env, &project, &format!("s{n}"));
+    }
+    scan(&mut client);
+    let group = Group::HiddenFailures;
+    let scope = Scope::Project(folder(&project));
+    for round in 0..20 {
+        client
+            .call(Request::AgentReviewAssess(AssessParams {
+                group,
+                scope: scope.clone(),
+                agent_profile: "good".into(),
+                prompt: "x".into(),
+            }))
+            .into_result::<()>()
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        let done = loop {
+            let found = item(&get(&mut client), group);
+            if !found.assessing {
+                break found;
+            }
+            assert!(Instant::now() < deadline, "the assessment did not end");
+        };
+        assert!(done.answer.is_some(), "round {round}: {:?}", done.error);
+        set_state(&mut client, group, &scope, Action::DeleteAnswer);
+    }
+    client.stop();
+}
+
+#[test]
+fn an_answered_document_stays_until_the_user_is_done() {
+    let env = Env::new();
+    let answer = r#"{"verdict":"real","reason":"why","target":"AGENTS.md","change":"+rule"}"#;
+    write_answering_agent(&env, "good", &[answer]);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let group = Group::HeavyFiles;
+    let scope = Scope::Project(folder(&project));
+    for n in 0..5 {
+        write_session(&env, &project, &format!("s{n}"));
+    }
+    scan(&mut client);
+    // No document is known: there would be nothing to compare.
+    let nothing = client.call(Request::AgentReviewSetState(SetStateParams {
+        group,
+        scope: scope.clone(),
+        action: Action::Applied,
+    }));
+    assert_eq!(error_code(nothing), ErrorCode::InvalidState);
+
+    let first = env.repo().join("AGENTS.md");
+    std::fs::write(&first, "x".repeat(20 * 1024)).unwrap();
+    assess(&mut client, "good", group, &scope);
+    // The user makes the change by hand.
+    std::fs::write(&first, "short").unwrap();
+    let kept = item(&get(&mut client), group);
+    assert_eq!((kept.state, kept.finding), (State::Suggested, None));
+    let applied = |client: &mut Client| {
+        set_state(client, group, &scope, Action::Applied);
+        item(&get(client), group).comparison.unwrap().before
+    };
+    // "rules" was read once in each session.
+    assert_eq!(applied(&mut client), 5.0);
+    set_state(&mut client, group, &scope, Action::Reopen);
+    assert_eq!(item(&get(&mut client), group).state, State::Suggested);
+    assert_eq!(applied(&mut client), 5.0);
+    set_state(&mut client, group, &scope, Action::Reopen);
+
+    // Now another document is the heavy one, and the new answer is about it.
+    std::fs::write(env.repo().join("B.md"), "x".repeat(20 * 1024)).unwrap();
+    for n in 0..5 {
+        let path = write_session(&env, &project, &format!("t{n}"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text
+            .replace("AGENTS.md", "B.md")
+            .replace("\"rules\"", "\"longer rules\"");
+        std::fs::write(&path, text).unwrap();
+    }
+    scan(&mut client);
+    assess(&mut client, "good", group, &scope);
+    // 12 characters in 5 of 10 sessions.
+    assert_eq!(applied(&mut client), 6.0);
+    client.stop();
+}
+
+#[test]
+fn stopping_the_daemon_stops_the_scan() {
+    let env = Env::new();
+    let (mut daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let path = write_session(&env, &project, "one");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&"{\"type\":\"message\",\"message\":{}}\n".repeat(1_000_000));
+    std::fs::write(&path, text).unwrap();
+    client
+        .call(Request::AgentReviewScan(ScanParams { days: 14 }))
+        .into_result::<()>()
+        .unwrap();
+    stop(&mut daemon, &mut client);
+    // A scan that ran to its end would have been saved.
+    let (_daemon, mut client) = env.start();
+    assert_eq!(get(&mut client).scan, None);
     client.stop();
 }

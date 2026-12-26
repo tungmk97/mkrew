@@ -130,7 +130,9 @@ pub fn findings(sessions: &[Session], context: &Context<'_>) -> Vec<Finding> {
                 finding(group, project, &sessions, context)
             })
             .collect();
-        let total = (found.len() > 1).then(|| Finding {
+        // A document belongs to one project: there is nothing to change for all of them.
+        let shared = found.len() > 1 && group != Group::HeavyFiles;
+        let total = shared.then(|| Finding {
             group,
             scope: Scope::All,
             count: found.iter().map(|f| f.count).sum(),
@@ -428,6 +430,31 @@ mod tests {
                 (Scope::Project("q".into()), 2),
                 (Scope::All, 3)
             ]
+        );
+    }
+
+    /// A document belongs to one project: no agent may change it for all of them.
+    #[test]
+    fn heavy_files_are_never_about_all_projects() {
+        let sessions: Vec<Session> = ["p", "q"]
+            .into_iter()
+            .flat_map(|project| (0..5).map(move |n| (project, format!("{project}{n}"))))
+            .map(|(project, id)| {
+                let read = Reads {
+                    hits: vec![hit(1)],
+                    chars: 20_000,
+                };
+                let facts = FileFacts {
+                    reads: [("docs/A.md".to_owned(), read)].into(),
+                    ..FileFacts::default()
+                };
+                session(&id, project, facts)
+            })
+            .collect();
+        let scopes: Vec<_> = run(&sessions).into_iter().map(|f| f.scope).collect();
+        assert_eq!(
+            scopes,
+            [Scope::Project("p".into()), Scope::Project("q".into())]
         );
     }
 

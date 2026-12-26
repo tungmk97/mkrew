@@ -157,6 +157,8 @@ impl Daemon {
         self.autostart_runs().await;
         let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
         Arc::clone(&self).accept(listener).await;
+        // The runtime waits for its blocking threads; a scan can take minutes.
+        self.reviews.cancel_scan();
         // Awaited, so no schedule starts a session after the hub shut down.
         schedules.abort();
         let _ = schedules.await;

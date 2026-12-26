@@ -106,6 +106,7 @@ Rules in detail:
 
 A finding is identified by its group and scope.
 The scope is one project, or "All projects" when at least 2 projects have the same finding.
+Heavy files never get "All projects": a document belongs to one project, so there is nothing to change for all of them.
 
 ## 7. Privacy
 

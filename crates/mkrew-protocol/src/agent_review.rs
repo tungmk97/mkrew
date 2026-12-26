@@ -251,9 +251,6 @@ pub struct ScanParams {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetParams {
-    /// Default: the period of the last scan.
-    #[serde(default)]
-    pub days: Option<u32>,
     /// One project folder; `None` = every project.
     #[serde(default)]
     pub project: Option<String>,
@@ -370,6 +367,11 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<Request>(get).unwrap(),
             Request::AgentReviewGet(GetParams::default())
+        );
+        // No period: a client that asks for another one than was scanned gets half the truth.
+        assert_eq!(
+            serde_json::to_value(GetParams::default()).unwrap(),
+            json!({"project": null})
         );
         assert_eq!(serde_json::to_value(Scope::All).unwrap(), json!("all"));
     }
