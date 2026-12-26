@@ -360,6 +360,7 @@ fn anchor(position: &Value) -> Option<PrAnchor> {
 
 /// GitLab's name of a diff line: `<sha1 of the path>_<old>_<new>`, the diff's two counters at
 /// that line, also for the side an added or removed line is not on.
+#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 fn line_code(path: &str, (old, new): (u32, u32)) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, path.as_bytes());
     let mut code = String::new();
@@ -371,6 +372,7 @@ fn line_code(path: &str, (old, new): (u32, u32)) -> String {
     code
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 fn put_line(to: &mut Value, line: LineRef) {
     if let Some(old) = line.old {
         to["old_line"] = old.into();
@@ -381,6 +383,7 @@ fn put_line(to: &mut Value, line: LineRef) {
 }
 
 /// The `position` of a comment. An unchanged line has both numbers, others one.
+#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 pub fn position(anchor: &PrAnchor, base: &str, start: &str, head: &str) -> Value {
     let mut at = json!({
         "position_type": "text", "base_sha": base, "start_sha": start, "head_sha": head,

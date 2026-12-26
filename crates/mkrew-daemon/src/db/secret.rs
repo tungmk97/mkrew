@@ -19,6 +19,11 @@ pub fn db_account(id: Ulid) -> String {
     format!("db/{id}")
 }
 
+/// The keyring user of a GitHub or GitLab token; existing entries depend on it.
+pub fn forge_account(id: Ulid) -> String {
+    format!("forge/{id}")
+}
+
 /// The OS keyring, unless `MKREW_SECRETS=memory`. Secrets in memory are gone when the daemon
 /// stops.
 pub fn open() -> Arc<dyn SecretStore> {

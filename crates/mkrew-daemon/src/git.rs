@@ -105,10 +105,9 @@ pub trait GitBackend: Send + Sync {
     fn fetch(&self, dir: &Path) -> io::Result<()>;
 
     /// The remotes of the repo containing `dir` as (name, fetch URL after `insteadOf`).
-    // No caller yet for these three: `expect` fails the build once there is one; drop it then.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the pull request engine"))]
     fn remotes(&self, dir: &Path) -> io::Result<Vec<(String, String)>>;
 
+    // No caller yet for this one and the next: `expect` fails the build once there is one.
     /// Fetches `refspecs` from `remote` (network) and changes nothing the user sees: HEAD,
     /// branches, remote-tracking refs, tags, index, files and `FETCH_HEAD` stay. The
     /// destinations are meant to be under `refs/mkrew/pr/` (ADR 0135). SSH runs in batch mode

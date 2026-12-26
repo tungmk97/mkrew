@@ -42,6 +42,7 @@ mod comment;
 mod db;
 mod doc;
 mod fanout;
+mod forge;
 mod fork;
 mod fs;
 mod git;
@@ -79,6 +80,8 @@ pub struct Daemon {
     meetings: Arc<crate::meeting::hub::Meetings>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
+    /// GitHub and GitLab accounts (ADR 0135).
+    forge: Arc<crate::forge::Accounts>,
 }
 
 /// Where and to what `task.undo` resets (ADR 0005).
@@ -106,7 +109,9 @@ impl Daemon {
         let hub = Arc::new(Hub::new(store));
         let secrets = crate::db::secret::open();
         let meetings = crate::meeting::hub::Meetings::new(Arc::clone(&hub), Arc::clone(&secrets));
+        let forge = crate::forge::Accounts::new(Arc::clone(&hub), Arc::clone(&secrets));
         Arc::new(Self {
+            forge,
             git: Arc::clone(&hub.git),
             hub,
             settings: Arc::new(SettingsHolder::load(paths.settings_file())),
@@ -151,7 +156,11 @@ impl Daemon {
         self.resume_sessions().await;
         self.autostart_runs().await;
         let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
+        let pull_requests = tokio::spawn(crate::forge::sync::run(Arc::clone(&self.forge)));
         Arc::clone(&self).accept(listener).await;
+        // The flag also ends a round that is already on a blocking thread.
+        self.forge.stop();
+        pull_requests.abort();
         // Awaited, so no schedule starts a session after the hub shut down.
         schedules.abort();
         let _ = schedules.await;
@@ -266,6 +275,10 @@ impl Daemon {
                     // Not `or_else`: clippy objects to a closure whose `Err` is a whole request.
                     let job = match self.db_job(request) {
                         Err(request) => self.meeting_job(request),
+                        job => job,
+                    };
+                    let job = match job {
+                        Err(request) => self.forge_job(request),
                         job => job,
                     };
                     match job {
@@ -602,11 +615,11 @@ impl Daemon {
             Request::TspSnapshot(params) => (self.tsp_snapshot(params).await, After::Continue),
             Request::TspEvent(params) => (self.tsp_event(params).await, After::Continue),
             request if request.is_forge() => {
-                let outcome = Outcome::error(
-                    ErrorCode::InvalidRequest,
-                    "pull requests are not available yet",
-                );
-                (outcome, After::Continue)
+                let message = "forge requests are answered by `forge_job`";
+                (
+                    Outcome::error(ErrorCode::Internal, message),
+                    After::Continue,
+                )
             }
             other => {
                 let message = format!("{} is not implemented yet", method_name(&other));

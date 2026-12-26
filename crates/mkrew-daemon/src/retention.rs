@@ -24,6 +24,8 @@ pub struct Purged {
     /// `db_pane` rows that no saved layout shows (the pane was closed or its tab deleted).
     pub db_panes: usize,
     pub schedule_runs: usize,
+    /// Closed pull requests without an unsent review.
+    pub prs: usize,
 }
 
 /// One retention pass at `now_ms`. A file that cannot be deleted is logged and retried next
@@ -46,6 +48,7 @@ pub fn run(store: &Store, sessions_dir: &Path, now_ms: i64) -> Result<Purged, St
     purged.events = store.prune_session_events(before, &PRUNED_EVENT_KINDS)?;
     purged.db_panes = prune_db_panes(store)?;
     purged.schedule_runs = store.prune_schedule_runs(KEEP_RUNS)?;
+    purged.prs = store.prune_prs(before)?;
     Ok(purged)
 }
 

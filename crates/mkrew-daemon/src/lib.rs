@@ -13,7 +13,6 @@ mod docs;
 mod emulator;
 mod file_ops;
 mod files;
-#[expect(dead_code, reason = "called from Task 8, the account hub, on")]
 mod forge;
 mod git;
 mod git_view;
@@ -86,6 +85,12 @@ fn serve(paths: &Paths) -> anyhow::Result<()> {
         .context("mark interrupted meetings")?;
     if interrupted > 0 {
         tracing::info!(interrupted, "a meeting was live when the daemon stopped");
+    }
+    let unknown = store
+        .interrupted_sends()
+        .context("mark interrupted reviews")?;
+    if unknown > 0 {
+        tracing::info!(unknown, "a review was being sent when the daemon stopped");
     }
     // Retention before anyone connects, then reclaim what it freed (ADR 0060).
     match retention::run(&store, &paths.sessions_dir(), server::now_ms()) {

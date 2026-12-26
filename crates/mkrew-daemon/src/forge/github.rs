@@ -42,6 +42,7 @@ const DETAIL: &str = "query($owner: String!, $name: String!, $number: Int!, $ask
         comments(first: 100) { nodes { fullDatabaseId state body createdAt author { login } } } } } } } \
   asked: search(type: ISSUE, first: 100, query: $asked) { nodes { ... on PullRequest { number } } } }";
 
+#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 const HEAD: &str = "query($owner: String!, $name: String!, $number: Int!) { \
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } } }";
 
