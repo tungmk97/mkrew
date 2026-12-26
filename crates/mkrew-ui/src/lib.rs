@@ -99,6 +99,7 @@ pub mod preview_select;
 pub mod prompt_picker;
 pub mod prompts_page;
 pub mod redraw;
+pub mod review_view;
 pub mod router;
 pub mod run;
 pub mod run_setup;
