@@ -83,6 +83,9 @@ pub(crate) struct TspUi {
     /// The composer field Mkrew edits itself (ADR 0113); `None` while omp edits its own (another
     /// focus, a modal, vim mode, a read-only surface).
     editor: Option<tsp::LocalEditor>,
+    /// The scroll of that field, and whether the next frame brings its caret into view.
+    field_scroll: ScrollHandle,
+    field_reveal: Rc<Cell<bool>>,
     /// The attachment chip (`#n`) whose preview is open, and where that chip was painted.
     chip_open: Option<String>,
     chip_at: Rc<Cell<Bounds<Pixels>>>,
@@ -90,22 +93,25 @@ pub(crate) struct TspUi {
 
 /// Keeps the composer field Mkrew edits in step with omp's editor of the shown surface, for as
 /// long as omp has a composer (keys reach it only while `tsp::local_editor_node` says so).
-fn sync_editor(mirror: Option<&Mirror>, editor: &mut Option<tsp::LocalEditor>) {
+/// `true` when omp's text replaced the field's.
+fn sync_editor(mirror: Option<&Mirror>, editor: &mut Option<tsp::LocalEditor>) -> bool {
     let node = mirror
         .and_then(Mirror::shown)
         .filter(|(meta, _)| !meta.read_only)
         .and_then(|(_, doc)| tsp::composer_editor(doc));
     let Some(node) = node else {
         *editor = None;
-        return;
+        return false;
     };
     let cursor = (node.props.get("cursor").and_then(Value::as_u64))
         .and_then(|units| usize::try_from(units).ok());
     let text = str_prop(node, "text").unwrap_or("");
     let field = editor.get_or_insert_with(tsp::LocalEditor::default);
-    if field.sync(&node.id, text, cursor) {
+    let replaced = field.sync(&node.id, text, cursor);
+    if replaced {
         tracing::debug!(node = %node.id, len = text.len(), "omp changed the composer text");
     }
+    replaced
 }
 
 /// One growing list's scroll and the item it last scrolled to.
@@ -159,6 +165,8 @@ impl TspUi {
             lists: RefCell::new(HashMap::new()),
             pickers: RefCell::new(HashMap::new()),
             editor: None,
+            field_scroll: ScrollHandle::new(),
+            field_reveal: Rc::default(),
             chip_open: None,
             chip_at: Rc::new(Cell::new(Bounds::default())),
         }
@@ -341,7 +349,9 @@ impl Shell {
                 match reply {
                     Ok(snapshot) => {
                         ui.mirror = Some(Mirror::from_snapshot(snapshot));
-                        sync_editor(ui.mirror.as_ref(), &mut ui.editor);
+                        if sync_editor(ui.mirror.as_ref(), &mut ui.editor) {
+                            ui.field_reveal.set(true);
+                        }
                         ui.prune();
                         ui.sync_rows(None, &HashSet::new());
                         ui.failures = 0;
@@ -392,7 +402,9 @@ impl Shell {
         {
             dirty.extend(tsp::image_rows(doc, blobs));
         }
-        sync_editor(ui.mirror.as_ref(), &mut ui.editor);
+        if sync_editor(ui.mirror.as_ref(), &mut ui.editor) {
+            ui.field_reveal.set(true);
+        }
         if (ui.chip_open.as_deref())
             .is_some_and(|id| !ui.mirror.as_ref().is_some_and(|m| m.has_node(id)))
         {
@@ -757,7 +769,11 @@ impl Shell {
         let pasted = (key == tsp::ComposeKey::Paste)
             .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
             .flatten();
-        let Some(field) = (self.tsps.get_mut(&session)).and_then(|ui| ui.editor.as_mut()) else {
+        let Some(ui) = self.tsps.get_mut(&session) else {
+            return false;
+        };
+        ui.field_reveal.set(true);
+        let Some(field) = ui.editor.as_mut() else {
             return false;
         };
         let local = match key {
@@ -818,7 +834,9 @@ impl Shell {
         else {
             return false;
         };
-        if let Some(edit) = field.type_text(text) {
+        let edit = field.type_text(text);
+        ui.field_reveal.set(true);
+        if let Some(edit) = edit {
             self.tsp_emit(session, edit, cx);
         }
         true
@@ -827,8 +845,11 @@ impl Shell {
     /// A press or drag in the composer field Mkrew edits: the caret goes to byte `at` (omp gets
     /// it with the next edit or key).
     fn tsp_caret(&mut self, session: Ulid, caret: mkrew_ui::field::Caret) {
-        if let Some(field) = (self.tsps.get_mut(&session)).and_then(|ui| ui.editor.as_mut()) {
+        if let Some(ui) = self.tsps.get_mut(&session)
+            && let Some(field) = ui.editor.as_mut()
+        {
             field.input.click(caret.at, caret.extend, caret.clicks);
+            ui.field_reveal.set(true);
         }
     }
 
@@ -3041,6 +3062,13 @@ impl Shell {
                 }),
             );
         let el = if local.is_some() {
+            let el = el.child(super::meeting_notes::reveal_caret(
+                Rc::clone(&p.ui.field_reveal),
+                p.ui.field_scroll.clone(),
+                layout.clone(),
+                map.to_shown(cursor),
+                0.0,
+            ));
             mkrew_ui::field::caret_mouse(
                 el,
                 &cx.entity(),
@@ -3682,6 +3710,7 @@ impl Shell {
             .cursor(CursorStyle::IBeam)
             .max_h(px(theme::COMPOSER_MAX_HEIGHT))
             .overflow_y_scroll()
+            .track_scroll(&p.ui.field_scroll)
             .text_size(font_size::BODY)
             .text_color(rgb(theme.text))
             .children(line);

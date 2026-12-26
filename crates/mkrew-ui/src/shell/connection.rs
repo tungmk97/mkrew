@@ -447,6 +447,7 @@ impl Shell {
             typing_target: Rc::default(),
             voice: voice::State::default(),
             composer_scroll: ScrollHandle::new(),
+            composer_reveal: Rc::default(),
             views: HashMap::new(),
             docs: HashMap::new(),
             comment_focus: cx.focus_handle(),

@@ -1155,7 +1155,11 @@ pub(crate) fn typing_input_for(
             window.handle_input(&focus, typing, cx);
         },
     )
+    // Pinned: with no inset it would sit below the field's text and add its height to a
+    // scrolling field's content, which scrolls the typed text out of view.
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 
@@ -1253,7 +1257,11 @@ pub(crate) fn caret_field_bare(
 /// A field's frame: `layer[0]` fill, 1 px `layer[1]` ring, `INPUT_HEIGHT` at least; while `focused`
 /// the accent border and the focus halo. An I-beam pointer. A multi-line field adds its own
 /// vertical padding and height.
-fn field_frame(id: &'static str, focused: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn field_frame(
+    id: &'static str,
+    focused: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .relative()
