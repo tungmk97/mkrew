@@ -974,6 +974,8 @@ pub enum PaneIcon {
     Db,
     /// A Meeting pane.
     Meeting,
+    /// An E2E pane.
+    E2e,
 }
 
 /// What a tab chip shows in front of its title.
@@ -1015,6 +1017,7 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session]) -> TabIcons {
         PaneKey::Web(_) => Some(PaneIcon::Web),
         PaneKey::Db(_) => Some(PaneIcon::Db),
         PaneKey::Meeting(_) => Some(PaneIcon::Meeting),
+        PaneKey::E2e(_) => Some(PaneIcon::E2e),
     });
     TabIcons { status, pane }
 }
@@ -1073,6 +1076,14 @@ pub fn db_label(tab: &Tab) -> Option<Ulid> {
 pub fn meeting_label(tab: &Tab) -> Option<Ulid> {
     match tab.focused()? {
         PaneKey::Meeting(id) if has_default_title(tab) => Some(*id),
+        _ => None,
+    }
+}
+
+/// The E2E pane that names the tab, like [`db_label`].
+pub fn e2e_label(tab: &Tab) -> Option<Ulid> {
+    match tab.focused()? {
+        PaneKey::E2e(id) if has_default_title(tab) => Some(*id),
         _ => None,
     }
 }

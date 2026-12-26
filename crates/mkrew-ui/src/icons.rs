@@ -99,6 +99,7 @@ icons! {
         Layers => "layers",
         Lightbulb => "lightbulb",
         Link => "link",
+        ListChecks => "list-checks",
         ListFilter => "list-filter",
         Lock => "lock",
         Maximize2 => "maximize-2",
