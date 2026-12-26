@@ -255,6 +255,9 @@ They missed every path, request forgery, scripting and redirect problem.
 - In Python they follow the parameters of a FastAPI route function (path, query, body model, form, header, cookie, upload name) and `Request`. A parameter typed as a number, boolean, UUID, date or enum is safe. A `Depends(...)` parameter is not request data by itself.
 - Python calls: `subprocess` and `os.system`; `open`, `pathlib`, `shutil` and `FileResponse`; `text()` and string queries of SQLAlchemy, asyncpg, psycopg, pyodbc and sqlite; `eval` and `exec`; `httpx`, `requests` and `aiohttp`; `HTMLResponse` and unescaped Jinja2; `RedirectResponse`.
 - A check clears the data only if it really limits it. A scheme test, a blocklist, a `startsWith` on a path that is not resolved, or a check that only logs does not count.
+- Source files over 300 KB are not scanned, because one bundled file made a scan take minutes. The coverage view lists them as not scanned.
+  With this limit all rules with data paths took 37 seconds on a project with 744 source files.
+- Known limits: data that goes through FastAPI `BackgroundTasks`, a React `useState` value, a property from one component to another, or a TypeScript constructor property is not followed.
 - They work with `require` and `import`, and they know the usual safe forms: bound parameters, `path.basename`, argument lists without a shell, allowlists.
 - They live in `crates/mkrew-daemon/security-rules/mkrew/`, one file per category, and are shipped as files beside the third-party set.
 - They are written from scratch. No rule text is copied from a set whose license forbids it.

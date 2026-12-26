@@ -3,7 +3,7 @@
 //! Needs a real Opengrep: set `MKREW_TEST_OPENGREP` to its executable, or the tests only print
 //! that they were skipped. Nothing here uses the network.
 //!
-//! Samples: `security-rules/samples/<set>/**/<category>/{vuln,safe}_*.{js,jsx,ts,tsx}`, one
+//! Samples: `security-rules/samples/<set>/**/<category>/{vuln,safe}_*.{py,js,jsx,ts,tsx}`, one
 //! problem per file at most. The set `practice` was written with the rules in view and must be
 //! perfect. Every set `gate-*` was written without seeing them and must reach the spec's limits.
 
@@ -20,15 +20,18 @@ use serde_json::Value;
 
 const ENV_OPENGREP: &str = "MKREW_TEST_OPENGREP";
 
-/// Sample folder and the rule that must find its `vuln_*` files.
+const LANGUAGES: [&str; 3] = ["py", "js", "ts"];
+
+/// Sample folder and the rule that must find its `vuln_*` files: `mkrew-<name>`, for Python
+/// `mkrew-fastapi-<name>`.
 const CATEGORIES: [(&str, &str); 7] = [
-    ("command", "mkrew-command-injection"),
-    ("path", "mkrew-path-traversal"),
-    ("sql", "mkrew-sql-injection"),
-    ("code", "mkrew-code-injection"),
-    ("ssrf", "mkrew-server-side-request-forgery"),
-    ("xss", "mkrew-cross-site-scripting"),
-    ("redirect", "mkrew-open-redirect"),
+    ("command", "command-injection"),
+    ("path", "path-traversal"),
+    ("sql", "sql-injection"),
+    ("code", "code-injection"),
+    ("ssrf", "server-side-request-forgery"),
+    ("xss", "cross-site-scripting"),
+    ("redirect", "open-redirect"),
 ];
 
 #[derive(Default)]
@@ -40,7 +43,7 @@ struct Tally {
 }
 
 struct Score {
-    /// By language (`js` with `jsx`, `ts` with `tsx`) and category.
+    /// By language (`py`, `js` with `jsx`, `ts` with `tsx`) and category.
     tallies: BTreeMap<(&'static str, &'static str), Tally>,
     missed: Vec<String>,
     flagged: Vec<String>,
@@ -70,8 +73,11 @@ impl Score {
                 t.found, t.vulnerable, t.flagged, t.safe
             );
         }
-        for language in ["js", "ts"] {
+        for language in LANGUAGES {
             let t = self.language(language);
+            if t.vulnerable + t.safe == 0 {
+                continue;
+            }
             let _ = writeln!(
                 text,
                 "| {language} | all | {}/{} | {}/{} |",
@@ -174,15 +180,18 @@ fn score(opengrep: &Path, set: &str) -> Score {
             .find(|(category, _)| *category == folder)
             .unwrap_or_else(|| panic!("{path}: unknown category"));
         let language = match name.rsplit('.').next() {
+            Some("py") => "py",
             Some("js" | "jsx") => "js",
             Some("ts" | "tsx") => "ts",
             _ => panic!("{path}: unknown language"),
         };
+        let family = if language == "py" { "fastapi-" } else { "" };
+        let rule = format!("mkrew-{family}{rule}");
         let hit = hits.get(&path);
         let tally = score.tallies.entry((language, category)).or_default();
         if name.starts_with("vuln_") {
             tally.vulnerable += 1;
-            if hit.is_some_and(|rules| rules.contains(rule)) {
+            if hit.is_some_and(|rules| rules.contains(&rule)) {
                 tally.found += 1;
             } else {
                 score.missed.push(path);
@@ -225,13 +234,18 @@ fn gate_samples_reach_the_limits() {
         let score = score(&opengrep, set);
         let report = score.report(set);
         println!("{report}");
-        for language in ["js", "ts"] {
+        // Rounds 1 and 2 had no Python and half as many files.
+        let (languages, each) = match set {
+            "gate-1" | "gate-2" => (&LANGUAGES[1..], 4),
+            _ => (&LANGUAGES[..], 8),
+        };
+        for &language in languages {
             for (category, _) in CATEGORIES {
                 let tally = score.tallies.get(&(language, category));
                 let tally = tally.unwrap_or_else(|| panic!("{set}: no {language} {category}"));
                 assert_eq!(
                     (tally.vulnerable, tally.safe),
-                    (4, 4),
+                    (each, each),
                     "{language} {category}"
                 );
                 assert!(tally.found >= 2, "{language} {category}\n{report}");
