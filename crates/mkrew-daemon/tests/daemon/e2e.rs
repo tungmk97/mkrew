@@ -7,10 +7,15 @@ use mkrew_protocol::{
 };
 
 const CLI: &str = r#"
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(3);
 const at = args.indexOf('--name');
 const [scope, name] = [args.slice(0, at), args[at + 1]];
+// A program in a session outlives `daemon.stop` on Windows: a fake run that waits ends once
+// its test removed this file.
+function linger() {
+  setInterval(() => existsSync('lib/cli.ts') || process.exit(0), 100);
+}
 function report(status) {
   const run = `2026-12-26-140210-${name}`;
   mkdirSync(`reports/${run}/shots/A-001/v`, { recursive: true });
@@ -37,10 +42,10 @@ if (scope[0] === 'hang') {
     setTimeout(() => { report('interrupted'); process.exit(130); }, 1500);
   });
   writeFileSync('lib/running', '');
-  setInterval(() => {}, 1000);
+  linger();
 } else if (scope[0] === 'mute') {
   // Runs until killed and never writes anything.
-  setInterval(() => {}, 1000);
+  linger();
 } else {
   report('failed');
 }
@@ -388,6 +393,7 @@ fn a_run_is_not_resumed_after_a_restart() {
     );
     assert_eq!(runs(&mut client, target).active, None);
     client.stop();
+    std::fs::remove_file(repo.join("e2e/lib/cli.ts")).unwrap();
 }
 
 #[test]
