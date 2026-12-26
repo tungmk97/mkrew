@@ -2666,7 +2666,8 @@ fn a_review_survives_reopening_and_goes_with_its_account() {
     assert_eq!(bodies, ["one, better", "two"]);
     assert_eq!(stored.server_ids[&second.id], "77");
     assert_eq!(stored.summary_server_id.as_deref(), Some("78"));
-    assert_eq!(store.forge_draft_count(account.id).unwrap(), 2);
+    // Two comments and the unsent summary.
+    assert_eq!(store.forge_draft_count(account.id).unwrap(), 3);
     store.remove_forge_account(account.id).unwrap();
     assert_eq!(store.forge_draft_count(account.id).unwrap(), 0);
     assert!(matches!(

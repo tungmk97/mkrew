@@ -1,5 +1,6 @@
-//! `forge.*` handlers (ADR 0135). All of them are jobs beside the connection's read loop: they
-//! wait for the host, git, gh or the keyring.
+//! `forge.*` handlers (ADR 0135). Those on the unsent review only touch the store and are
+//! answered in request order, so a later save of the same text wins. The others are jobs beside
+//! the connection's read loop: they wait for the host, git, gh or the keyring.
 
 use std::sync::Arc;
 
@@ -29,12 +30,23 @@ fn invalid(message: impl Into<String>) -> Outcome {
     Outcome::error(ErrorCode::InvalidRequest, message)
 }
 
+/// Answered by [`Daemon::forge_now`].
+fn in_order(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::ForgeReview(_)
+            | Request::ForgeReviewSet(_)
+            | Request::ForgeDraftSave(_)
+            | Request::ForgeDraftRemove(_)
+    )
+}
+
 impl Daemon {
-    /// The job for `request` if it is a `forge.*` one, else the request back.
+    /// The job for `request` if it is a `forge.*` one that waits, else the request back.
     // ponytail: the `Err` is the request handed back untouched; boxing it only adds noise.
     #[allow(clippy::result_large_err)]
     pub(super) fn forge_job(&self, request: Request) -> Result<Job, Request> {
-        if !request.is_forge() {
+        if !request.is_forge() || in_order(&request) {
             return Err(request);
         }
         let accounts = Arc::clone(&self.forge);
@@ -45,6 +57,32 @@ impl Daemon {
                     Outcome::error(ErrorCode::Internal, format!("request failed: {e}"))
                 })
         }))
+    }
+
+    /// The `forge.*` requests on the unsent review. The store only: it runs on the read loop.
+    pub(super) fn forge_now(&self, request: Request) -> Outcome {
+        match request {
+            Request::ForgeReview(pr) => {
+                store_outcome(self.store().pr_review(&pr).map(|r| r.review))
+            }
+            Request::ForgeReviewSet(p) => {
+                store_outcome(self.store().set_pr_review(&p.pr, &p.summary, p.verdict))
+            }
+            Request::ForgeDraftSave(p) => {
+                if p.draft.body.chars().count() > BODY_MAX {
+                    return invalid("The comment is longer than 60,000 characters.");
+                }
+                if (p.draft.anchor.as_ref()).is_some_and(|a| a.start.side() != a.end.side()) {
+                    return invalid("The first and the last line must be on the same side.");
+                }
+                let saved = self.store().save_pr_draft(&p.pr, &p.draft);
+                store_outcome(saved.map(|()| p.draft))
+            }
+            Request::ForgeDraftRemove(p) => {
+                store_outcome(self.store().remove_pr_draft(&p.pr, p.id))
+            }
+            _ => Outcome::error(ErrorCode::Internal, "answered by `forge_job`"),
+        }
     }
 }
 
@@ -79,28 +117,6 @@ fn answer(accounts: &Accounts, request: Request) -> Outcome {
             }
         }
         Request::ForgePr(p) => outcome(sync::pr(accounts, &p.pr, p.refresh)),
-        Request::ForgeReview(pr) => {
-            store_outcome(accounts.hub.store().pr_review(&pr).map(|r| r.review))
-        }
-        Request::ForgeReviewSet(p) => store_outcome(
-            accounts
-                .hub
-                .store()
-                .set_pr_review(&p.pr, &p.summary, p.verdict),
-        ),
-        Request::ForgeDraftSave(p) => {
-            if p.draft.body.chars().count() > BODY_MAX {
-                return invalid("The comment is longer than 60,000 characters.");
-            }
-            if (p.draft.anchor.as_ref()).is_some_and(|a| a.start.side() != a.end.side()) {
-                return invalid("The first and the last line must be on the same side.");
-            }
-            let saved = accounts.hub.store().save_pr_draft(&p.pr, &p.draft);
-            store_outcome(saved.map(|()| p.draft))
-        }
-        Request::ForgeDraftRemove(p) => {
-            store_outcome(accounts.hub.store().remove_pr_draft(&p.pr, p.id))
-        }
         _ => outcome::<()>(Err(ForgeError::Refused("not available yet".into()))),
     }
 }
@@ -145,7 +161,10 @@ fn remove(accounts: &Accounts, params: ForgeRemoveParams) -> Outcome {
             Err(e) => return store_outcome::<()>(Err(e)),
         }
     }
-    store_outcome(accounts.remove(params.account_id))
+    match accounts.remove(params.account_id) {
+        Ok(removed) => store_outcome(removed),
+        Err(e) => outcome::<()>(Err(e)),
+    }
 }
 
 fn link(accounts: &Accounts, params: mkrew_protocol::ForgeLinkParams) -> Outcome {

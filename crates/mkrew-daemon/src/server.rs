@@ -614,13 +614,7 @@ impl Daemon {
             },
             Request::TspSnapshot(params) => (self.tsp_snapshot(params).await, After::Continue),
             Request::TspEvent(params) => (self.tsp_event(params).await, After::Continue),
-            request if request.is_forge() => {
-                let message = "forge requests are answered by `forge_job`";
-                (
-                    Outcome::error(ErrorCode::Internal, message),
-                    After::Continue,
-                )
-            }
+            request if request.is_forge() => (self.forge_now(request), After::Continue),
             other => {
                 let message = format!("{} is not implemented yet", method_name(&other));
                 (

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
 use mkrew_core::forge::parse_remote;
@@ -38,8 +38,12 @@ fn hostname(text: &str) -> Option<String> {
     Some(line.trim().to_ascii_lowercase())
 }
 
-/// The remotes of `dir` that name a repository on a host.
-pub fn of(git: &dyn GitBackend, aliases: &Aliases, dir: &Path) -> io::Result<Vec<ForgeRemote>> {
+/// The remotes of `dir` that name a repository on a host, each with whether it goes over SSH.
+pub fn of(
+    git: &dyn GitBackend,
+    aliases: &Aliases,
+    dir: &Path,
+) -> io::Result<Vec<(ForgeRemote, bool)>> {
     let remotes = git.remotes(dir)?;
     Ok(remotes
         .into_iter()
@@ -50,25 +54,32 @@ pub fn of(git: &dyn GitBackend, aliases: &Aliases, dir: &Path) -> io::Result<Vec
             } else {
                 url.host
             };
-            Some(ForgeRemote {
+            let remote = ForgeRemote {
                 name,
                 host,
                 path: url.path,
-            })
+            };
+            Some((remote, url.ssh))
         })
         .collect())
 }
 
 /// Logins of gh on github.com; empty without gh or a sign-in.
 pub fn gh_logins() -> Vec<String> {
-    logins(&output("gh", &["auth", "status", "--hostname", "github.com"]).unwrap_or_default())
+    // gh exits with 1 when any account is broken, and then may write to stderr.
+    let status = run("gh", &["auth", "status", "--hostname", "github.com"]);
+    status.map_or_else(Vec::new, |out| {
+        let text = [out.stdout, out.stderr].concat();
+        logins(&String::from_utf8_lossy(&text))
+    })
 }
 
 /// The logins in the text of `gh auth status`.
 fn logins(status: &str) -> Vec<String> {
     status
         .lines()
-        .filter_map(|l| l.split_once("account ")?.1.split_whitespace().next())
+        .filter_map(|l| l.split_once("Logged in to ")?.1.split_once("account "))
+        .filter_map(|(_, rest)| rest.split_whitespace().next())
         .filter(|login| valid_login(login))
         .map(str::to_owned)
         .collect()
@@ -80,7 +91,7 @@ pub fn valid_login(login: &str) -> bool {
         && !login.starts_with('-')
         && login
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 pub fn gh_token(login: &str) -> Option<Secret> {
@@ -93,8 +104,17 @@ pub fn gh_token(login: &str) -> Option<Secret> {
     (!token.is_empty()).then(|| Secret(token.to_owned()))
 }
 
-/// Stdout of a program that succeeds; the output is never logged.
+/// Stdout of a program that succeeds.
 fn output(program: &str, args: &[&str]) -> Option<String> {
+    let output = run(program, args)?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// What a program printed, whatever its exit code; it is never logged.
+fn run(program: &str, args: &[&str]) -> Option<Output> {
     // As for git: on macOS the daemon's own `PATH` lacks Homebrew.
     let login_path = mkrew_core::login_path::path();
     let found = login_path.and_then(|_| mkrew_core::lookup::find(OsStr::new(program)));
@@ -102,20 +122,13 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
     if let Some(path) = login_path {
         command.env("PATH", path);
     }
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
+    command.args(args).stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let output = command.output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    command.output().ok()
 }
 
 #[cfg(test)]
@@ -133,6 +146,12 @@ mod tests {
           \x20 - Active account: false\n";
         assert_eq!(logins(text), ["minh-dev", "lan"]);
         assert_eq!(logins("You are not logged into any GitHub hosts."), [""; 0]);
+        // One broken account beside a healthy one.
+        let broken = "github.com\n\
+          \x20 X Failed to log in to github.com account old (keyring)\n\
+          \x20 - The token in keyring is invalid.\n\
+          \x20 ✓ Logged in to github.com account name_company (keyring)\n";
+        assert_eq!(logins(broken), ["name_company"]);
         for bad in ["", "-h", "a b", "a;b"] {
             assert!(!valid_login(bad), "{bad:?}");
         }

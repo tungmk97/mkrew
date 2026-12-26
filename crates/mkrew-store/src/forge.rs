@@ -129,7 +129,8 @@ impl Store {
 
     pub fn forge_draft_count(&self, id: Ulid) -> Result<u32> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM pr_draft WHERE account_id = ?1",
+            "SELECT (SELECT COUNT(*) FROM pr_draft WHERE account_id = ?1)
+               + (SELECT COUNT(*) FROM pr_review WHERE account_id = ?1 AND summary <> '')",
             [id.to_string()],
             |r| r.get(0),
         )?)

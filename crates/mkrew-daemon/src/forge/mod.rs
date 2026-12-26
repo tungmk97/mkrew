@@ -8,8 +8,8 @@ pub mod http;
 pub mod remotes;
 pub mod sync;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use mkrew_core::forge::host_of;
@@ -213,7 +213,10 @@ struct Live {
 #[derive(Default, Clone)]
 struct Status {
     state: AccountState,
-    message: Option<String>,
+    /// Why the state is not `ok`.
+    error: Option<ForgeError>,
+    /// The number of the last failure, see [`Accounts::mark`].
+    failed: u64,
     synced_at: Option<i64>,
     /// Failures in a row, for the back-off.
     failures: u32,
@@ -263,19 +266,21 @@ fn build(
 
 /// The connected accounts, their clients and states. Blocking: call it in `spawn_blocking`.
 ///
-/// Lock order: a `loading` lock or `connecting` comes first; the store and the other maps are
-/// each taken alone, never one inside another, and none is held over a request.
+/// Lock order: a `loading` lock, then `connecting`, then `live`, then `status`. The store and
+/// the other maps are each taken alone. No lock but `loading` is held over a request.
 pub struct Accounts {
     pub hub: Arc<Hub>,
     secrets: Arc<dyn SecretStore>,
     live: Mutex<HashMap<Ulid, Live>>,
     status: Mutex<HashMap<Ulid, Status>>,
     pub aliases: remotes::Aliases,
-    /// Whether an account reads a repository path, once the host said.
-    readable: Mutex<HashMap<(Ulid, String), bool>>,
+    /// The repository paths an account was found to read. A "no" is asked again.
+    readable: Mutex<HashSet<(Ulid, String)>>,
     loading: Mutex<Loading>,
-    /// Two sign-ins of one login must not make two accounts.
+    /// One at a time: sign-ins, removals and the making of clients, so none sees an account
+    /// half made or half removed.
     connecting: Mutex<()>,
+    failures_seen: AtomicU64,
     fresh_ms: i64,
     stopping: AtomicBool,
 }
@@ -296,33 +301,51 @@ impl Accounts {
             readable: Mutex::default(),
             loading: Mutex::default(),
             connecting: Mutex::default(),
+            failures_seen: AtomicU64::new(0),
             fresh_ms,
             stopping: AtomicBool::new(false),
         })
     }
 
     /// Runs `call` with the client of `account` and records what its error says about it.
+    /// While a rate limit of the account runs, nothing is sent.
     pub fn run<T>(&self, account: Ulid, call: impl FnOnce(&dyn Forge) -> Result<T>) -> Result<T> {
-        let result = self.client(account).and_then(|live| {
-            let _permit = live.permits.take();
-            call(&*live.client)
-        });
-        self.note(account, result.as_ref().err());
+        let live = self.client(account)?;
+        let _permit = live.permits.take();
+        // Asked here: a limit may have started while this one waited for its turn.
+        if let Some(limited) = self.down(account, u64::MAX) {
+            return Err(limited);
+        }
+        let result = call(&*live.client);
+        self.note(account, Some(&live), result.as_ref().err());
         result
     }
 
     /// Records what `error` says about the account; tells the clients when its state changed.
-    fn note(&self, account: Ulid, error: Option<&ForgeError>) {
+    /// An answer to a client that was replaced or removed meanwhile (`from`) says nothing.
+    fn note(&self, account: Ulid, from: Option<&Live>, error: Option<&ForgeError>) {
         let now = now_ms();
         let changed = {
+            let mut live = lock(&self.live);
+            if let Some(from) = from {
+                let current = live.get(&account);
+                if !current.is_some_and(|l| Arc::ptr_eq(&l.permits, &from.permits)) {
+                    return;
+                }
+            }
+            // The client keeps its token; the next request reads it again.
+            if matches!(error, Some(ForgeError::SignedOut(_))) {
+                live.remove(&account);
+            }
             let mut all = lock(&self.status);
             let status = all.entry(account).or_default();
             let before = status.state;
             match error.and_then(|e| Some((e, e.account_state()?))) {
                 Some((e, state)) => {
                     status.failures += 1;
+                    status.failed = self.failures_seen.fetch_add(1, Ordering::Relaxed) + 1;
                     status.state = state;
-                    status.message = Some(e.to_string());
+                    status.error = Some(e.clone());
                     status.wait_until = match e {
                         ForgeError::Limited { until, .. } => *until,
                         ForgeError::SignedOut(_) => i64::MAX,
@@ -339,13 +362,26 @@ impl Accounts {
             }
             before != status.state
         };
-        // The client keeps its token; the next request reads it again.
-        if matches!(error, Some(ForgeError::SignedOut(_))) {
-            lock(&self.live).remove(&account);
-        }
         if changed {
             self.changed(account);
         }
+    }
+
+    /// A point in time for [`Self::down`].
+    fn mark(&self) -> u64 {
+        self.failures_seen.load(Ordering::Relaxed)
+    }
+
+    /// Why `account` is not to be asked: its rate limit runs, or a request after `mark` did not
+    /// reach it.
+    fn down(&self, account: Ulid, mark: u64) -> Option<ForgeError> {
+        let all = lock(&self.status);
+        let status = all.get(&account)?;
+        let limited = matches!(&status.error,
+            Some(ForgeError::Limited { until, .. }) if *until > now_ms());
+        (limited || status.failed > mark)
+            .then(|| status.error.clone())
+            .flatten()
     }
 
     fn changed(&self, account_id: Ulid) {
@@ -369,6 +405,10 @@ impl Accounts {
         if let Some(live) = lock(&self.live).get(&id) {
             return Ok(live.clone());
         }
+        let _one = lock(&self.connecting);
+        if let Some(live) = lock(&self.live).get(&id) {
+            return Ok(live.clone());
+        }
         let account = self.account(id)?;
         let token = match account.source {
             TokenSource::Keyring => self
@@ -377,8 +417,12 @@ impl Accounts {
                 .map_err(|e| ForgeError::Refused(e.to_string()))?,
             TokenSource::Gh => remotes::gh_token(&account.login),
         };
-        let token =
-            token.ok_or_else(|| ForgeError::SignedOut(host_of(&account.base_url).to_owned()))?;
+        // A keyring or store failure above is no answer of the host; a missing token is one.
+        let Some(token) = token else {
+            let signed_out = ForgeError::SignedOut(host_of(&account.base_url).to_owned());
+            self.note(id, None, Some(&signed_out));
+            return Err(signed_out);
+        };
         let client = build(
             account.kind,
             &account.base_url,
@@ -390,7 +434,8 @@ impl Accounts {
             client,
             permits: Arc::new(Permits(Mutex::new(PERMITS), Condvar::new())),
         };
-        Ok(lock(&self.live).entry(id).or_insert(live).clone())
+        lock(&self.live).insert(id, live.clone());
+        Ok(live)
     }
 
     /// The stored accounts with their states.
@@ -400,18 +445,11 @@ impl Accounts {
         for account in &mut all {
             if let Some(status) = status.get(&account.id) {
                 account.state = status.state;
-                account.message.clone_from(&status.message);
+                account.message = status.error.as_ref().map(ToString::to_string);
                 account.synced_at = status.synced_at;
             }
         }
         Ok(all)
-    }
-
-    /// The last request of `account` did not fail for a reason of the account.
-    fn healthy(&self, account: Ulid) -> bool {
-        lock(&self.status)
-            .get(&account)
-            .is_none_or(|s| s.state == AccountState::Ok)
     }
 
     /// Whether the background task may ask `account` at `now`.
@@ -424,11 +462,13 @@ impl Accounts {
     /// Whether the account reads `path`; asked once.
     fn can_read(&self, account: Ulid, path: &str) -> Result<bool> {
         let key = (account, path.to_owned());
-        if let Some(&can) = lock(&self.readable).get(&key) {
-            return Ok(can);
+        if lock(&self.readable).contains(&key) {
+            return Ok(true);
         }
         let can = self.run(account, |c| c.can_read(path))?;
-        lock(&self.readable).insert(key, can);
+        if can {
+            lock(&self.readable).insert(key);
+        }
         Ok(can)
     }
 
@@ -498,7 +538,6 @@ impl Accounts {
                 .secrets
                 .set(&key, &token)
                 .map_err(|e| ForgeError::Refused(e.to_string()))?,
-            TokenSource::Gh if known.is_some() => self.forget_secret(account.id),
             TokenSource::Gh => {}
         }
         let saved = self.hub.store().add_forge_account(&account);
@@ -506,6 +545,10 @@ impl Accounts {
             self.forget_secret(account.id);
         }
         stored(saved)?;
+        // Only now: a failed save keeps the sign-in that worked.
+        if source == TokenSource::Gh && known.is_some() {
+            self.forget_secret(account.id);
+        }
         self.forget(account.id);
         lock(&self.status).insert(
             account.id,
@@ -519,20 +562,33 @@ impl Accounts {
     }
 
     /// Deletes the account with its cached PRs, unsent reviews and token.
-    pub fn remove(&self, id: Ulid) -> Result<(), StoreError> {
-        self.hub.store().remove_forge_account(id)?;
-        self.forget_secret(id);
+    /// The outer error is the keyring's: then the account stays.
+    pub fn remove(&self, id: Ulid) -> Result<Result<(), StoreError>> {
+        let _one = lock(&self.connecting);
+        // The token first: while it may still be there, the account stays to be removed again.
+        self.secrets
+            .delete(&secret::forge_account(id))
+            .map_err(|e| {
+                ForgeError::Refused(format!(
+                    "the account is kept, its token could not be deleted: {e}"
+                ))
+            })?;
+        if let Err(e) = self.hub.store().remove_forge_account(id) {
+            return Ok(Err(e));
+        }
         self.forget(id);
         self.changed(id);
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Drops what memory holds about an account.
     fn forget(&self, id: Ulid) {
         lock(&self.live).remove(&id);
         lock(&self.status).remove(&id);
-        lock(&self.readable).retain(|(account, _), _| *account != id);
-        lock(&self.loading).retain(|(account, ..), _| *account != id);
+        lock(&self.readable).retain(|(account, _)| *account != id);
+        // A lock in use stays, so a load that runs now is not doubled.
+        lock(&self.loading)
+            .retain(|(account, ..), one| *account != id || Arc::strong_count(one) > 1);
     }
 
     fn forget_secret(&self, id: Ulid) {

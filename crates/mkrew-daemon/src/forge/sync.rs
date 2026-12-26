@@ -32,7 +32,11 @@ fn repos_of(git: &dyn GitBackend, root: &Path) -> Vec<String> {
 }
 
 /// The path the API knows: an http remote of an install below a folder starts with the folder.
-fn api_path<'a>(base_url: &str, path: &'a str) -> &'a str {
+/// An SSH path never does.
+fn api_path<'a>(base_url: &str, path: &'a str, ssh: bool) -> &'a str {
+    if ssh {
+        return path;
+    }
     let folder = base_url
         .split_once("://")
         .and_then(|(_, rest)| rest.split_once('/'));
@@ -55,8 +59,13 @@ fn link(
     } else {
         root.join(&at.repo)
     };
-    let remotes = remotes::of(&*accounts.hub.git, &accounts.aliases, &folder)
+    let found = remotes::of(&*accounts.hub.git, &accounts.aliases, &folder)
         .map_err(|e| ForgeError::Refused(format!("could not read the remotes: {e}")))?;
+    let over_ssh: Vec<String> = (found.iter())
+        .filter(|(_, ssh)| *ssh)
+        .map(|(remote, _)| remote.name.clone())
+        .collect();
+    let remotes: Vec<ForgeRemote> = found.into_iter().map(|(remote, _)| remote).collect();
     let (chosen_remote, chosen_account) = stored(accounts.hub.store().forge_link(&at))?;
     let on = |host: &str| {
         let host = host.to_owned();
@@ -79,7 +88,8 @@ fn link(
     if let Some(remote) = picked {
         let found: Vec<&ForgeAccount> = on(&remote.host).collect();
         candidates = found.iter().map(|a| a.id).collect();
-        let path_on = |a: &ForgeAccount| api_path(&a.base_url, &remote.path).to_owned();
+        let ssh = over_ssh.contains(&remote.name);
+        let path_on = |a: &ForgeAccount| api_path(&a.base_url, &remote.path, ssh).to_owned();
         let saved = found.iter().find(|a| Some(a.id) == chosen_account);
         // An account with a cached list could read it: no request, also while offline.
         let cached = |a: &&&ForgeAccount| {
@@ -156,14 +166,24 @@ pub fn list(accounts: &Accounts, projects: &[Project], refresh: bool) -> Result<
     let mut lists = Vec::new();
     let mut failure = None;
     let mut news: HashMap<Ulid, Vec<News>> = HashMap::new();
+    // An account that cannot be reached is tried once; its other lists come from the cache.
+    let mark = accounts.mark();
+    let may_ask = |account| !accounts.stopping() && accounts.down(account, mark).is_none();
     if !all.is_empty() {
-        for project in projects {
-            for (repo, path) in links(accounts, &all, project, |_| true) {
+        'projects: for project in projects {
+            for (repo, path) in links(accounts, &all, project, may_ask) {
+                if accounts.stopping() {
+                    break 'projects;
+                }
                 let (Some(account), Some(path)) = (repo.account_id, path) else {
+                    let mut asked = repo.accounts.iter();
+                    if let Some(e) = asked.find_map(|&a| accounts.down(a, mark)) {
+                        failure = Some(e);
+                    }
                     continue;
                 };
                 let out = news.entry(account).or_default();
-                match refresh_list(accounts, repo.at, account, path, refresh, out) {
+                match refresh_list(accounts, repo.at, account, path, refresh, mark, out) {
                     Ok(list) => lists.push(list),
                     Err(e) => failure = Some(e),
                 }
@@ -179,13 +199,15 @@ pub fn list(accounts: &Accounts, projects: &[Project], refresh: bool) -> Result<
     }
 }
 
-/// The cached list unless `force` and it is old; a failed load answers with the cached one.
+/// The cached list unless `force` and it is old; a failed load answers with the cached one, and
+/// so does an account that is down since `mark`.
 fn refresh_list(
     accounts: &Accounts,
     at: RepoRef,
     account: Ulid,
     path: String,
     force: bool,
+    mark: u64,
     news: &mut Vec<News>,
 ) -> Result<PrList> {
     // Two repositories of one path and account share one request.
@@ -204,12 +226,17 @@ fn refresh_list(
     {
         return Ok(list(prs.clone(), *at_ms, path));
     }
-    match accounts.run(account, |c| c.list(account, &path)) {
+    let answer = match accounts.down(account, mark) {
+        Some(e) => Err(e),
+        None => accounts.run(account, |c| c.list(account, &path)),
+    };
+    match answer {
         Ok(prs) => {
             let old = cached.as_ref().map(|(prs, _)| prs.as_slice());
-            news.extend(list_news(old, &prs));
             let now = now_ms();
             stored(accounts.hub.store().save_pr_list(account, &path, &prs, now))?;
+            // Only what was saved is news, else the next load would report it again.
+            news.extend(list_news(old, &prs));
             if old != Some(prs.as_slice()) {
                 changed(accounts, account, None);
             }
@@ -250,8 +277,8 @@ fn refresh_detail(
         Err(e) => return cached.ok_or(e),
     };
     let login = accounts.account(pr.account_id)?.login;
-    news.extend(detail_news(cached.as_ref(), &detail, &login));
     stored(accounts.hub.store().save_pr_detail(&detail))?;
+    news.extend(detail_news(cached.as_ref(), &detail, &login));
     // The store keeps these two beside the answer of the host.
     let same = cached.is_some_and(|mut old| {
         detail.reviewed_head.clone_from(&old.reviewed_head);
@@ -297,41 +324,44 @@ fn round(accounts: &Accounts) -> HashMap<Ulid, Vec<News>> {
     if all.is_empty() {
         return news;
     }
-    // Their other repositories wait for the next round.
-    let mut failed = HashSet::new();
+    // After a failure of an account its other repositories wait for the next round.
+    let mark = accounts.mark();
+    let may_ask =
+        |account| accounts.due(account, now_ms()) && accounts.down(account, mark).is_none();
     let mut seen = HashSet::new();
-    let due = |account| accounts.due(account, now_ms());
     for project in projects.iter().filter(|p| !p.archived) {
-        for (repo, path) in links(accounts, &all, project, due) {
+        for (repo, path) in links(accounts, &all, project, may_ask) {
             if accounts.stopping() {
                 return news;
             }
             let (Some(account), Some(path)) = (repo.account_id, path) else {
                 continue;
             };
-            if failed.contains(&account) || !due(account) || !seen.insert((account, path.clone())) {
+            if !may_ask(account) || !seen.insert((account, path.clone())) {
                 continue;
             }
             let loaded = accounts.hub.store().pr_list(account, &path);
-            if matches!(&loaded, Ok(Some((_, at))) if now_ms() - at < STALE_MS) {
-                continue;
-            }
             let out = news.entry(account).or_default();
-            let list = refresh_list(accounts, repo.at, account, path, true, out);
-            if !accounts.healthy(account) {
-                failed.insert(account);
-                continue;
-            }
-            for summary in list.map(|l| l.prs).unwrap_or_default() {
-                if accounts.stopping() || !moved(accounts, &summary) {
+            let prs = match loaded {
+                // A young list only spares its own request: a PR may be older than it.
+                Ok(Some((prs, at))) if now_ms() - at < STALE_MS => prs,
+                _ => match refresh_list(accounts, repo.at, account, path, true, mark, out) {
+                    Ok(list) => list.prs,
+                    Err(e) => {
+                        tracing::debug!("pull requests not loaded: {e}");
+                        continue;
+                    }
+                },
+            };
+            for summary in prs {
+                if accounts.stopping() || !may_ask(account) {
+                    break;
+                }
+                if !moved(accounts, &summary) {
                     continue;
                 }
                 if let Err(e) = refresh_detail(accounts, &summary.pr, true, out) {
                     tracing::debug!("pull request not loaded: {e}");
-                }
-                if !accounts.healthy(account) {
-                    failed.insert(account);
-                    break;
                 }
             }
         }
@@ -340,12 +370,12 @@ fn round(accounts: &Accounts) -> HashMap<Ulid, Vec<News>> {
 }
 
 /// The background task loads this PR: it asks for the user or is theirs, or they wrote in one
-/// of its threads, and it moved since it was cached.
+/// of its threads, and its cached detail is older than the list says.
 fn moved(accounts: &Accounts, summary: &PrSummary) -> bool {
     let concerns = summary.needs_me || summary.mine;
     match accounts.hub.store().pr_detail(&summary.pr) {
         Ok(Some(old)) => {
-            old.summary.updated_at != summary.updated_at
+            old.summary.updated_at < summary.updated_at
                 && (concerns
                     || old
                         .threads
@@ -375,128 +405,4 @@ pub async fn run(accounts: Arc<Accounts>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use mkrew_core::forge::NewsKind;
-    use mkrew_protocol::{ForgeKind, Secret, TokenSource};
-    use mkrew_store::Store;
-    use serde_json::json;
-
-    use super::*;
-    use crate::db::secret::{MemoryStore, SecretStore, forge_account};
-    use crate::forge::fake::{Asked, Host, Say};
-    use crate::session::Hub;
-
-    const MRS: &str = "/api/v4/projects/acme%2Fshop/merge_requests";
-
-    fn note(id: u64, author: &str) -> serde_json::Value {
-        json!({"id": id, "body": "x", "system": false, "resolvable": true, "resolved": false,
-            "created_at": "2026-12-01T10:00:00.000Z", "author": {"username": author}})
-    }
-
-    /// Merge request 13 of someone else, with `notes` in one thread.
-    fn gitlab(updated: &str, notes: serde_json::Value, asked: &Asked) -> Say {
-        let mr = json!({"iid": 13, "title": "Retry", "web_url": "u", "state": "opened",
-            "draft": false, "updated_at": updated, "source_branch": "retry",
-            "target_branch": "main", "sha": "h1", "author": {"username": "minh"},
-            "description": "", "user": {"can_merge": false},
-            "diff_refs": {"base_sha": "b1", "start_sha": "s1", "head_sha": "h1"}});
-        let path = asked.path.split('?').next().unwrap();
-        let one = format!("{MRS}/13");
-        let body = match path {
-            p if p == MRS && asked.path.contains("reviewer_username") => json!([]),
-            p if p == MRS => json!([mr]),
-            p if p == one => mr,
-            p if p == format!("{one}/discussions") => {
-                json!([{"id": "d1", "individual_note": false, "notes": notes}])
-            }
-            p if p == format!("{one}/approvals") => json!({}),
-            p if p == format!("{one}/reviewers") || p == format!("{one}/commits") => json!([]),
-            "/api/v4/projects/acme%2Fshop" => json!({"merge_method": "ff"}),
-            _ => return Say::Json(404, json!({})),
-        };
-        Say::Json(200, body)
-    }
-
-    #[test]
-    fn an_answer_in_a_thread_of_the_user_is_news_of_the_background_round() {
-        let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let later = Arc::clone(&second);
-        let host = Host::start(move |asked| {
-            if later.load(std::sync::atomic::Ordering::SeqCst) {
-                let notes = json!([note(1, "lan"), note(2, "minh")]);
-                gitlab("2026-12-02T10:00:00.000Z", notes, asked)
-            } else {
-                gitlab("2026-12-01T10:00:00.000Z", json!([note(1, "lan")]), asked)
-            }
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let url = format!("{}/acme/shop.git", host.url);
-        std::fs::create_dir(&repo).unwrap();
-        for args in [vec!["init", "-q"], vec!["remote", "add", "origin", &url]] {
-            let done = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(done.success());
-        }
-        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
-        store.add_project(&repo, None).unwrap();
-        let account = ForgeAccount {
-            id: Ulid::new(),
-            kind: ForgeKind::Gitlab,
-            base_url: host.url.clone(),
-            login: "lan".into(),
-            version: None,
-            source: TokenSource::Keyring,
-            created_at: 1,
-            state: Default::default(),
-            message: None,
-            synced_at: None,
-        };
-        store.add_forge_account(&account).unwrap();
-        let secrets = Arc::new(MemoryStore::default());
-        secrets
-            .set(&forge_account(account.id), &Secret("t".into()))
-            .unwrap();
-        let accounts = Accounts::new(Arc::new(Hub::new(store)), secrets);
-        let thirteen = PrRef {
-            account_id: account.id,
-            path: "acme/shop".into(),
-            number: 13,
-        };
-        // The user looked at it once: its detail is cached, its list is old.
-        pr(&accounts, &thirteen, false).unwrap();
-        accounts
-            .hub
-            .store()
-            .save_pr_list(account.id, "acme/shop", &[], 0)
-            .unwrap();
-        second.store(true, std::sync::atomic::Ordering::SeqCst);
-        // The detail is younger than the 10 s window of a request.
-        let mut detail = accounts.hub.store().pr_detail(&thirteen).unwrap().unwrap();
-        detail.loaded_at = 0;
-        accounts.hub.store().save_pr_detail(&detail).unwrap();
-
-        let news = round(&accounts);
-        let kinds: Vec<_> = news[&account.id]
-            .iter()
-            .map(|n| (n.kind, n.thread.as_deref()))
-            .collect();
-        assert_eq!(kinds, [(NewsKind::Answered, Some("d1"))]);
-        // The list is fresh now: the next round asks nothing.
-        let asked = host.asked().len();
-        assert!(round(&accounts).is_empty());
-        assert_eq!(host.asked().len(), asked);
-    }
-
-    #[test]
-    fn the_folder_of_an_install_is_not_part_of_a_repository_path() {
-        let base = "https://example.com/gitlab";
-        assert_eq!(api_path(base, "gitlab/acme/shop"), "acme/shop");
-        assert_eq!(api_path(base, "acme/shop"), "acme/shop");
-        assert_eq!(api_path("https://example.com", "acme/shop"), "acme/shop");
-    }
-}
+mod tests;

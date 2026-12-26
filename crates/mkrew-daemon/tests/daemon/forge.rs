@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mkrew_protocol::{
-    AccountState, DiffSide, ForgeAccount, ForgeConnectParams, ForgeDraftSaveParams, ForgeKind,
-    ForgeLinkParams, ForgeListParams, ForgePrParams, ForgeRemoveParams, ForgeRepo, LineRef,
-    PrAnchor, PrDetail, PrDraft, PrList, PrRef, PrReview, RepoRef, Secret, SendState, TokenSource,
-    Verdict,
+    AccountState, DiffSide, ForgeAccount, ForgeConnectParams, ForgeDraftRemoveParams,
+    ForgeDraftSaveParams, ForgeKind, ForgeLinkParams, ForgeListParams, ForgePrParams,
+    ForgeRemoveParams, ForgeRepo, ForgeReviewSetParams, LineRef, PrAnchor, PrDetail, PrDraft,
+    PrList, PrRef, PrReview, RepoRef, Secret, SendState, TokenSource, Verdict,
 };
 
 use super::*;
@@ -65,14 +65,44 @@ fn connect(client: &mut Client, url: &str) -> ForgeAccount {
     client.call(request).into_result().unwrap()
 }
 
+/// No git of these tests, the daemon's included, reads the developer's config.
+fn git_env(env: &Env) -> [(&'static str, PathBuf); 2] {
+    [
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+        ("GIT_CONFIG_GLOBAL", env.dir.path().join("empty.gitconfig")),
+    ]
+}
+
+fn start_with(env: &Env, more: &[(&str, &Path)]) -> (Daemon, Client) {
+    let isolated = git_env(env);
+    let mut vars: Vec<(&str, &Path)> = isolated.iter().map(|(k, v)| (*k, v.as_path())).collect();
+    vars.extend_from_slice(more);
+    env.start_with(&vars)
+}
+
+fn start(env: &Env) -> (Daemon, Client) {
+    start_with(env, &[])
+}
+
+fn git_alone(env: &Env, dir: &Path, args: &[&str]) {
+    let done = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .envs(git_env(env))
+        .status()
+        .unwrap();
+    assert!(done.success(), "git {args:?}");
+}
+
 /// A repository whose `origin` is `acme/shop` on the fake host.
 fn repo_on(env: &Env, url: &str) -> PathBuf {
     let repo = env.repo();
-    init_repo(&repo);
-    git(
-        &repo,
-        &["remote", "add", "origin", &format!("{url}/acme/shop.git")],
-    );
+    git_alone(env, &repo, &["init", "-q", "-b", "main"]);
+    let origin = format!("{url}/acme/shop.git");
+    git_alone(env, &repo, &["remote", "add", "origin", &origin]);
     repo
 }
 
@@ -121,7 +151,7 @@ fn pr_12(account: &ForgeAccount) -> PrRef {
 fn connecting_a_host_shows_the_prs_of_its_workspaces() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     client.add_project(&repo_on(&env, &host.url));
     assert_eq!(list(&mut client, true), []);
     let account = connect(&mut client, &host.url);
@@ -155,7 +185,7 @@ fn connecting_a_host_shows_the_prs_of_its_workspaces() {
 fn a_wrong_token_stores_nothing() {
     let env = Env::new();
     let host = fake::Host::start(|_| fake::Say::Json(401, json!({})));
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     let outcome = client.call(params(ForgeKind::Gitlab, &host.url, Some("x"), None));
     assert_eq!(error_code(outcome), ErrorCode::InvalidState);
     assert_eq!(accounts(&mut client), []);
@@ -165,7 +195,7 @@ fn a_wrong_token_stores_nothing() {
 fn a_sign_in_is_exactly_one_of_a_token_and_a_gh_login() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     let refused = [
         params(ForgeKind::Gitlab, &host.url, Some("t"), Some("lan")),
         params(ForgeKind::Gitlab, &host.url, None, None),
@@ -194,7 +224,7 @@ fn an_unreachable_host_keeps_its_last_list() {
             fake::Say::Cut(Value::Null)
         }
     });
-    let (_daemon, mut client) = env.start_with(&[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
+    let (_daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
     client.add_project(&repo_on(&env, &host.url));
     connect(&mut client, &host.url);
     let good = list(&mut client, true);
@@ -210,12 +240,10 @@ fn an_unreachable_host_keeps_its_last_list() {
 fn a_repository_shows_its_remote_and_account_and_takes_a_choice() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     let repo = repo_on(&env, &host.url);
-    git(
-        &repo,
-        &["remote", "add", "upstream", "https://else.invalid/a/b.git"],
-    );
+    let other = "https://else.invalid/a/b.git";
+    git_alone(&env, &repo, &["remote", "add", "upstream", other]);
     let project = client.add_project(&repo);
     let account = connect(&mut client, &host.url);
     let repos = |client: &mut Client| -> Vec<ForgeRepo> {
@@ -270,7 +298,7 @@ fn a_repository_shows_its_remote_and_account_and_takes_a_choice() {
 fn a_pr_is_loaded_once_and_kept() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     let account = connect(&mut client, &host.url);
     let load = |client: &mut Client, refresh| -> PrDetail {
         let request = Request::ForgePr(ForgePrParams {
@@ -290,7 +318,7 @@ fn a_pr_is_loaded_once_and_kept() {
 fn a_draft_is_kept_within_its_limits() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     let pr = pr_12(&connect(&mut client, &host.url));
     let long = PrDraft {
         body: "x".repeat(60_001),
@@ -356,7 +384,7 @@ fn a_send_cut_off_by_a_stop_is_unknown_at_the_next_start() {
         store.set_pr_review(&pr, "s", Verdict::Comment).unwrap();
         store.begin_send(&pr, "h1", 1).unwrap();
     }
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     let review: PrReview = client.call(Request::ForgeReview(pr)).into_result().unwrap();
     assert_eq!(review.state, SendState::Unknown);
 }
@@ -365,7 +393,7 @@ fn a_send_cut_off_by_a_stop_is_unknown_at_the_next_start() {
 fn removing_an_account_names_its_drafts_first() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);
-    let (_daemon, mut client) = env.start();
+    let (_daemon, mut client) = start(&env);
     client.add_project(&repo_on(&env, &host.url));
     let account = connect(&mut client, &host.url);
     let _: PrDraft = save(&mut client, &pr_12(&account), draft())
@@ -389,4 +417,64 @@ fn removing_an_account_names_its_drafts_first() {
     let _: () = client.call(remove(true)).into_result().unwrap();
     assert_eq!(accounts(&mut client), []);
     assert_eq!(list(&mut client, true), []);
+}
+
+#[test]
+fn saves_sent_without_waiting_are_applied_in_order() {
+    let env = Env::new();
+    let host = fake::Host::start(gitlab);
+    let (_daemon, mut client) = start(&env);
+    let pr = pr_12(&connect(&mut client, &host.url));
+    let (kept, gone) = (draft(), draft());
+    let save = |draft: &PrDraft, body: String| {
+        Request::ForgeDraftSave(ForgeDraftSaveParams {
+            pr: pr.clone(),
+            draft: PrDraft {
+                body,
+                ..draft.clone()
+            },
+        })
+    };
+    client.send(save(&gone, "x".into()));
+    // Fewer requests than the daemon queues replies (256): none is read before all are sent.
+    for i in 0..100 {
+        client.send(save(&kept, i.to_string()));
+        client.send(Request::ForgeReviewSet(ForgeReviewSetParams {
+            pr: pr.clone(),
+            summary: i.to_string(),
+            verdict: Verdict::Comment,
+        }));
+    }
+    client.send(Request::ForgeDraftRemove(ForgeDraftRemoveParams {
+        pr: pr.clone(),
+        id: gone.id,
+    }));
+    let last = client.send(Request::ForgeReview(pr.clone()));
+    let review: PrReview = loop {
+        let (id, outcome) = client.response();
+        if id == last {
+            break outcome.into_result().unwrap();
+        }
+    };
+    let bodies: Vec<_> = review.drafts.iter().map(|d| d.body.as_str()).collect();
+    assert_eq!((bodies, review.summary.as_str()), (vec!["99"], "99"));
+}
+
+#[test]
+fn removing_an_account_counts_an_unsent_summary() {
+    let env = Env::new();
+    let host = fake::Host::start(gitlab);
+    let (_daemon, mut client) = start(&env);
+    let account = connect(&mut client, &host.url);
+    let set = Request::ForgeReviewSet(ForgeReviewSetParams {
+        pr: pr_12(&account),
+        summary: "Looks good".into(),
+        verdict: Verdict::Comment,
+    });
+    let _: () = client.call(set).into_result().unwrap();
+    let outcome = client.call(Request::ForgeRemove(ForgeRemoveParams {
+        account_id: account.id,
+        confirm: false,
+    }));
+    assert_eq!(error_code(outcome), ErrorCode::InvalidState);
 }
