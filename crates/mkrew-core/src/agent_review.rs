@@ -4,6 +4,7 @@
 //! Pure: the caller finds the transcripts, reads their lines and knows the clock. Nothing here
 //! keeps transcript text: facts hold counts, times, turn numbers and file names.
 
+pub mod facts;
 pub mod phrases;
 pub mod shell;
 
