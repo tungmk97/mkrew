@@ -121,7 +121,9 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         Event::MeetingUpdate(_)
         | Event::MeetingStatus(_)
         | Event::MeetingLevel(_)
-        | Event::MeetingSummary(_) => false,
+        | Event::MeetingSummary(_)
+        // The E2E pane notifies itself.
+        | Event::E2eChanged(_) => false,
     }
 }
 
