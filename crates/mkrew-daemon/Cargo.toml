@@ -74,7 +74,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # Same major as mkrew-protocol so `Ulid` types match.
 ulid = "1"
 # Pull requests (ADR 0135). `platform-verifier`: a self-hosted GitLab may have a company CA.
-ureq = { version = "3.4.2", default-features = false, features = ["rustls", "platform-verifier"] }
+# `~`: the wrapper in `forge/http.rs` uses `ureq::unversioned`, which may change in a minor
+# release.
+ureq = { version = "~3.4.2", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [target.'cfg(windows)'.dependencies]
 # Meetings (ADR 0132): the output device's loopback and the microphone. Same version as mkrew-ui.

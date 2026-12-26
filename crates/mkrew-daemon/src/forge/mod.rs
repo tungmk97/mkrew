@@ -127,6 +127,7 @@ pub(super) fn field<T: DeserializeOwned>(host: &str, value: &Value, path: &str) 
 }
 
 pub(super) fn unreadable(host: &str, field: &str) -> ForgeError {
+    tracing::debug!(%host, %field, "forge answer unreadable");
     ForgeError::Unreadable {
         host: host.into(),
         field: field.into(),

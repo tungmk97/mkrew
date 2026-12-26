@@ -4,7 +4,7 @@
 //! connection is probed before use, and a failure on it is reported.
 
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mkrew_protocol::Secret;
 use serde_json::Value;
@@ -13,6 +13,7 @@ use ureq::http::{self, HeaderMap, Uri};
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout};
+use ureq::{AsSendBody, Body};
 
 use super::{ForgeError, Result, unreadable};
 
@@ -51,6 +52,8 @@ pub struct Http {
     agent: ureq::Agent,
     origin: String,
     auth: Auth,
+    /// For the whole call, redirects included.
+    total: Duration,
 }
 
 /// A failure before the first byte of the request: name lookup, connect, TLS handshake.
@@ -165,6 +168,7 @@ impl Http {
             agent,
             origin,
             auth,
+            total: TOTAL,
         })
     }
 
@@ -186,8 +190,12 @@ impl Http {
     ) -> Result<Reply> {
         let body = body.map(|b| b.to_string());
         let mut url = format!("{}{path}", self.origin);
+        let deadline = Instant::now() + self.total;
+        // The first request has the agent's own limit; a redirect gets what is left.
+        let mut left = None;
         for _ in 0..=MAX_REDIRECTS {
-            let (status, headers, answer) = self.once(method, &url, body.as_deref(), intent)?;
+            let (status, headers, answer) =
+                self.once(method, &url, body.as_deref(), left, intent)?;
             if !(300..400).contains(&status) {
                 return self.checked(status, headers, answer, intent);
             }
@@ -196,17 +204,20 @@ impl Http {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or_default();
             let next = if to.starts_with('/') {
-                format!("{}{to}", self.origin)
+                // Relative to scheme and authority, not to the folder of the address.
+                format!("{}{to}", self.root())
             } else {
                 to.to_owned()
             };
             let same_origin = next
                 .strip_prefix(&self.origin)
                 .is_some_and(|rest| rest.starts_with('/'));
+            tracing::debug!(host = %self.host(), status, "forge answered with a redirect");
             if intent == Intent::Write || !same_origin {
                 break;
             }
             url = next;
+            left = Some(deadline.saturating_duration_since(Instant::now()));
         }
         Err(ForgeError::Refused(format!(
             "{} sent the request to another address; check the address of the server",
@@ -214,14 +225,40 @@ impl Http {
         )))
     }
 
+    /// Scheme and authority of `origin`.
+    fn root(&self) -> &str {
+        let start = self.origin.find("://").map_or(0, |i| i + 3);
+        let path = self.origin[start..].find('/');
+        path.map_or(self.origin.as_str(), |i| &self.origin[..start + i])
+    }
+
+    /// Runs `request` with the agent's limits, or within `left`.
+    fn run(
+        &self,
+        request: http::Request<impl AsSendBody>,
+        left: Option<Duration>,
+    ) -> Result<http::Response<Body>, ureq::Error> {
+        match left {
+            None => self.agent.run(request),
+            Some(left) => self.agent.run(
+                self.agent
+                    .configure_request(request)
+                    .timeout_global(Some(left))
+                    .build(),
+            ),
+        }
+    }
+
     fn once(
         &self,
         method: &str,
         url: &str,
         body: Option<&str>,
+        left: Option<Duration>,
         intent: Intent,
     ) -> Result<(u16, HeaderMap, Value)> {
-        // ureq's debug log redacts both of these headers.
+        // ureq's own log redacts both of these headers. `ureq_proto` dumps the raw request at
+        // `trace`, so the daemon caps it (`quiet_libraries` in main.rs).
         let (name, token) = match &self.auth {
             Auth::Bearer(token) => ("authorization", format!("Bearer {}", token.0)),
             Auth::PrivateToken(token) => ("private-token", token.0.clone()),
@@ -236,11 +273,11 @@ impl Http {
         }
         let invalid = |_| ForgeError::Refused("the request has an invalid address or token".into());
         let answer = if method == "GET" && body.is_none() {
-            self.agent.run(request.body(()).map_err(invalid)?)
+            self.run(request.body(()).map_err(invalid)?, left)
         } else {
             // A write without a body still says `Content-Length: 0`.
-            self.agent
-                .run(request.body(body.unwrap_or_default()).map_err(invalid)?)
+            let body = body.unwrap_or_default();
+            self.run(request.body(body).map_err(invalid)?, left)
         };
         let mut answer = answer.map_err(|e| self.transport(&e, intent))?;
         let status = answer.status().as_u16();
@@ -270,6 +307,7 @@ impl Http {
             return Ok(Reply { headers, body });
         }
         let host = self.host();
+        tracing::debug!(%host, status, "forge answered");
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         Err(match status {
             401 => ForgeError::SignedOut(host),
@@ -313,7 +351,9 @@ impl Http {
         tracing::debug!(%host, "forge request failed: {error}");
         match error {
             Error::Other(e) if e.is::<NotSent>() => {
-                if e.downcast_ref::<NotSent>().is_some_and(|n| is_tls(&n.0)) {
+                if e.downcast_ref::<NotSent>()
+                    .is_some_and(|n| is_certificate(&n.0))
+                {
                     ForgeError::Untrusted(host)
                 } else {
                     ForgeError::Offline(host)
@@ -333,12 +373,14 @@ pub(super) fn spent(headers: &HeaderMap) -> bool {
         .any(|name| headers.get(*name).is_some_and(|v| v == "0"))
 }
 
-fn is_tls(error: &ureq::Error) -> bool {
-    match error {
-        ureq::Error::Rustls(_) | ureq::Error::Tls(_) => true,
-        ureq::Error::Io(e) => e.get_ref().is_some_and(|e| e.is::<rustls::Error>()),
-        _ => false,
-    }
+/// The server's certificate was refused; other TLS failures say nothing about trust.
+fn is_certificate(error: &ureq::Error) -> bool {
+    let tls = match error {
+        ureq::Error::Rustls(e) => Some(e),
+        ureq::Error::Io(e) => e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+        _ => None,
+    };
+    matches!(tls, Some(rustls::Error::InvalidCertificate(_)))
 }
 
 /// The host's own words: `message` (a text, or GitLab's map of lists) or `error`.
@@ -535,5 +577,146 @@ mod tests {
             .send("POST", "/x", Some(json!({})), Intent::Write)
             .unwrap_err();
         assert!(matches!(error, ForgeError::Offline(_)), "{error:?}");
+    }
+
+    /// Self-signed for 127.0.0.1 and made for this test only; it protects nothing.
+    const TEST_CERT: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBrTCCAVSgAwIBAgIUBDvQ6e/8vtMtixvtF3TGdzYydDEwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPbWtyZXcgdGVzdCBvbmx5MCAXDTI2MTIyNjExMTkwM1oYDzIx
+MjYxMjAyMTExOTAzWjAaMRgwFgYDVQQDDA9ta3JldyB0ZXN0IG9ubHkwWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAARFDlBtLAwYXWtt9ud2kLfCJ7Yb2MYzmfXKW0Uj
+GTjnFB7Yo5jqQvRzOdSq7DsJKMlKBjWDNYbiaZ6d4aUsDdYko3YwdDAdBgNVHQ4E
+FgQUWtR0ShZpojYRKxB4luUfSdisXh8wHwYDVR0jBBgwFoAUWtR0ShZpojYRKxB4
+luUfSdisXh8wDwYDVR0RBAgwBocEfwAAATAMBgNVHRMBAf8EAjAAMBMGA1UdJQQM
+MAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0cAMEQCIHfHTjXU50E/n9JuT8/wOkLF
+gk0U3Do31UT7Gj/93u7kAiBZ6AUo+/WfyLK4M8i8yNJoJrTiNGV3SLpCnXuM5nbJ
+7Q==
+-----END CERTIFICATE-----
+";
+    const TEST_KEY: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgMMJHm5Mwbm1a2UT0
+/ce/ouXw2nYbvytd2aQ0+bJScFehRANCAARFDlBtLAwYXWtt9ud2kLfCJ7Yb2MYz
+mfXKW0UjGTjnFB7Yo5jqQvRzOdSq7DsJKMlKBjWDNYbiaZ6d4aUsDdYk
+-----END PRIVATE KEY-----
+";
+
+    #[test]
+    fn a_certificate_this_computer_does_not_trust_is_untrusted() {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(TEST_CERT.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(TEST_KEY.as_bytes()).unwrap(),
+            )
+            .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                // Ends with the client's alert.
+                let _ = tls.complete_io(&mut stream);
+                let _ = tls.complete_io(&mut stream);
+            }
+        });
+        let error = http(&url)
+            .send("POST", "/x", Some(json!({})), Intent::Write)
+            .unwrap_err();
+        assert!(matches!(error, ForgeError::Untrusted(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_server_that_speaks_no_tls_is_offline_not_untrusted() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+                let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 400 X\r\n\r\n");
+            }
+        });
+        let error = http(&url).get("/x").unwrap_err();
+        assert!(matches!(error, ForgeError::Offline(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_relative_redirect_starts_at_the_server_not_at_the_folder() {
+        let host = Host::start(|asked| match asked.path.as_str() {
+            "/gitlab/old" => Say::Head(302, vec![("location", "/gitlab/new".into())], json!({})),
+            "/gitlab/away" => Say::Head(302, vec![("location", "/other".into())], json!({})),
+            _ => Say::Json(200, json!({})),
+        });
+        let http = http(&format!("{}/gitlab", host.url));
+        http.get("/old").unwrap();
+        assert!(matches!(http.get("/away"), Err(ForgeError::Refused(_))));
+        let paths: Vec<String> = host.asked().into_iter().map(|a| a.path).collect();
+        assert_eq!(paths, ["/gitlab/old", "/gitlab/new", "/gitlab/away"]);
+    }
+
+    #[test]
+    fn redirects_share_one_time_limit() {
+        let host = Host::start(|asked| {
+            std::thread::sleep(Duration::from_millis(400));
+            match asked.path.as_str() {
+                "/a" => Say::Head(302, vec![("location", "/b".into())], json!({})),
+                _ => Say::Json(200, json!({})),
+            }
+        });
+        let mut http = http(&host.url);
+        http.total = Duration::from_millis(600);
+        assert!(matches!(http.get("/a"), Err(ForgeError::Offline(_))));
+    }
+
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_log_names_host_status_and_field_but_nothing_private() {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        let host = Host::start(|_| Say::Json(404, json!({"message": "private-body"})));
+        let http = http(&host.url);
+        tracing::subscriber::with_default(subscriber, || {
+            // With a second dispatcher, tracing never caches another thread's "nobody listens".
+            let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+            http.get("/private-path?q=private-query").unwrap_err();
+            crate::forge::field::<u32>("h.example", &json!({"a": "private-value"}), "a")
+                .unwrap_err();
+        });
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let ours: String = log
+            .lines()
+            .filter(|line| line.contains("mkrew_daemon::forge"))
+            .collect();
+        for wanted in ["127.0.0.1", "404", "h.example", "field=a"] {
+            assert!(ours.contains(wanted), "{wanted}: {log}");
+        }
+        for secret in ["private-", "tok-123"] {
+            assert!(!ours.contains(secret), "{secret}: {log}");
+        }
     }
 }

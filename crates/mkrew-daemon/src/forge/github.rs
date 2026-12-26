@@ -12,6 +12,10 @@ use super::{
     Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, time, unreadable,
 };
 
+/// ponytail: pages read at most (200 pull requests, 1000 threads); what was read is returned.
+const LIST_PAGES: usize = 4;
+const THREAD_PAGES: usize = 10;
+
 const SUMMARY: &str = "fragment S on PullRequest { number title url state isDraft updatedAt \
   headRefName baseRefName headRefOid baseRefOid author { login } \
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }";
@@ -22,7 +26,7 @@ const LIST: &str = "query($owner: String!, $name: String!, $asked: String!, $aft
     orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...S } pageInfo { hasNextPage endCursor } } } \
   asked: search(type: ISSUE, first: 100, query: $asked) { nodes { ... on PullRequest { number } } } }";
 
-const DETAIL: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { \
+const DETAIL: &str = "query($owner: String!, $name: String!, $number: Int!, $asked: String!, $after: String) { \
   viewer { login } \
   repository(owner: $owner, name: $name) { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
     deleteBranchOnMerge viewerPermission pullRequest(number: $number) { ...S body mergeStateStatus \
@@ -32,10 +36,11 @@ const DETAIL: &str = "query($owner: String!, $name: String!, $number: Int!, $aft
       checks: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
         ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } } \
       comments(last: 100) { nodes { id body createdAt author { login } } } \
-      reviews(last: 100) { nodes { id body createdAt author { login } } } \
+      reviews(last: 100) { nodes { id state body createdAt author { login } } } \
       reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { \
         id isResolved isOutdated path line startLine diffSide startDiffSide \
-        comments(first: 100) { nodes { databaseId body createdAt author { login } } } } } } } }";
+        comments(first: 100) { nodes { fullDatabaseId state body createdAt author { login } } } } } } } \
+  asked: search(type: ISSUE, first: 100, query: $asked) { nodes { ... on PullRequest { number } } } }";
 
 const HEAD: &str = "query($owner: String!, $name: String!, $number: Int!) { \
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } } }";
@@ -86,14 +91,7 @@ impl GitHub {
         field(&host, connection, "pageInfo.endCursor").map(Some)
     }
 
-    fn summary(
-        &self,
-        node: &Value,
-        account: Ulid,
-        path: &str,
-        viewer: &str,
-        needs_me: bool,
-    ) -> Result<PrSummary> {
+    fn summary(&self, node: &Value, account: Ulid, path: &str, viewer: &str) -> Result<PrSummary> {
         let host = self.http.host();
         let text = |key| field::<String>(&host, node, key);
         let author: Option<String> = field(&host, node, "author.login")?;
@@ -118,7 +116,8 @@ impl GitHub {
             updated_at: time(&text("updatedAt")?),
             ci: ci(rollup.as_str()),
             open_threads: None,
-            needs_me,
+            // The caller knows: see `asks`.
+            needs_me: false,
             mine: author.as_deref() == Some(viewer),
             author,
         })
@@ -176,10 +175,8 @@ impl GitHub {
         let comments = self
             .nodes(node, "comments.nodes")?
             .iter()
-            .map(|c| {
-                let id: u64 = field(&host, c, "databaseId")?;
-                self.comment_of(c, id.to_string(), viewer)
-            })
+            .filter(|c| !pending(c))
+            .map(|c| self.comment_of(c, field(&host, c, "fullDatabaseId")?, viewer))
             .collect::<Result<_>>()?;
         Ok(PrThread {
             id: field(&host, node, "id")?,
@@ -201,7 +198,7 @@ impl GitHub {
         let host = self.http.host();
         for path in ["comments.nodes", "reviews.nodes"] {
             for node in self.nodes(pull, path)? {
-                if node["body"].as_str() == Some("") {
+                if node["body"].as_str() == Some("") || pending(node) {
                     continue;
                 }
                 let id: String = field(&host, node, "id")?;
@@ -231,6 +228,9 @@ impl GitHub {
             }
         }
         for node in self.nodes(pull, "latestReviews.nodes")? {
+            if pending(node) {
+                continue;
+            }
             let Some(login) = node["author"]["login"].as_str() else {
                 continue;
             };
@@ -265,6 +265,23 @@ impl GitHub {
             })
             .collect()
     }
+}
+
+/// A review or a comment of one that the viewer has not submitted.
+fn pending(node: &Value) -> bool {
+    node["state"] == "PENDING"
+}
+
+/// The search for what waits for the viewer's review, team requests included. GitHub drops
+/// the request once the user reviews, so this is "not reviewed since asked".
+fn asked_query(path: &str) -> String {
+    format!("repo:{path} is:open is:pr draft:false review-requested:@me")
+}
+
+/// Whether that search found the pull request.
+fn asks(data: &Value, number: u64) -> bool {
+    let found = data["asked"]["nodes"].as_array();
+    found.is_some_and(|all| all.iter().any(|a| a["number"] == number))
 }
 
 /// The state of a commit status or of the roll-up of all checks.
@@ -388,36 +405,35 @@ impl Forge for GitHub {
     fn list(&self, account: Ulid, path: &str) -> Result<Vec<PrSummary>> {
         let (owner, name) = split(path)?;
         let host = self.http.host();
-        // GitHub drops the request once the user reviews, so this is "not reviewed since".
-        let asked = format!("repo:{path} is:open is:pr draft:false review-requested:@me");
+        let asked = asked_query(path);
         let mut prs = Vec::new();
         let mut after = None;
-        loop {
+        for _ in 0..LIST_PAGES {
             let variables = json!({"owner": owner, "name": name, "asked": asked, "after": after});
             let body = self.query(format!("{LIST} {SUMMARY}"), variables, "pullRequests")?;
             let data = &body["data"];
             let viewer: String = field(&host, data, "viewer.login")?;
             let connection = &data["repository"]["pullRequests"];
-            let wanted = &data["asked"]["nodes"];
             for node in self.nodes(connection, "nodes")? {
-                let needs_me = wanted
-                    .as_array()
-                    .is_some_and(|all| all.iter().any(|a| a["number"] == node["number"]));
-                prs.push(self.summary(node, account, path, &viewer, needs_me)?);
+                let mut summary = self.summary(node, account, path, &viewer)?;
+                summary.needs_me = asks(data, summary.pr.number);
+                prs.push(summary);
             }
             after = self.next_page(connection)?;
             if after.is_none() {
-                return Ok(prs);
+                break;
             }
         }
+        Ok(prs)
     }
 
     fn detail(&self, pr: &PrRef) -> Result<PrDetail> {
         let (owner, name) = split(&pr.path)?;
         let host = self.http.host();
+        let asked = asked_query(&pr.path);
         let page = |after: Option<String>| {
-            let variables =
-                json!({"owner": owner, "name": name, "number": pr.number, "after": after});
+            let variables = json!({"owner": owner, "name": name, "number": pr.number,
+                "asked": asked, "after": after});
             self.query(format!("{DETAIL} {SUMMARY}"), variables, "pullRequest")
         };
         let body = page(None)?;
@@ -427,20 +443,24 @@ impl Forge for GitHub {
         let pull = &repo["pullRequest"];
 
         let reviewers = self.reviewers(pull)?;
-        let needs_me = pull["isDraft"] == false
-            && reviewers
-                .iter()
-                .any(|r| r.state == ReviewState::Waiting && r.login == viewer);
-        let mut summary = self.summary(pull, pr.account_id, &pr.path, &viewer, needs_me)?;
+        let mut summary = self.summary(pull, pr.account_id, &pr.path, &viewer)?;
+        summary.needs_me = asks(data, pr.number);
         let start_sha: String = field(&host, pull, "baseRefOid")?;
 
         let mut threads = Vec::new();
         self.general(pull, &viewer, &mut threads)?;
         let mut connection = &pull["reviewThreads"];
         let mut more;
-        loop {
+        for read in 1..=THREAD_PAGES {
             for node in self.nodes(connection, "nodes")? {
-                threads.push(self.thread(node, &viewer)?);
+                let thread = self.thread(node, &viewer)?;
+                // Nothing but the viewer's unsent words.
+                if !thread.comments.is_empty() {
+                    threads.push(thread);
+                }
+            }
+            if read == THREAD_PAGES {
+                break;
             }
             let Some(after) = self.next_page(connection)? else {
                 break;
@@ -562,7 +582,7 @@ mod tests {
         pr["reviewThreads"] = json!({"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [{
             "id": "T1", "isResolved": false, "isOutdated": false, "path": "src/pay.rs",
             "line": 12, "startLine": 11, "diffSide": "RIGHT", "startDiffSide": "RIGHT",
-            "comments": {"nodes": [{"databaseId": 5, "body": "Why?", "createdAt": "2026-12-01T10:00:00Z",
+            "comments": {"nodes": [{"fullDatabaseId": "4294967301", "body": "Why?", "createdAt": "2026-12-01T10:00:00Z",
                 "author": {"login": "lan"}}]}}]});
         json!({"data": {"viewer": {"login": "lan"}, "repository": {
             "mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": false,
@@ -731,5 +751,98 @@ mod tests {
             (anchor.new_path.as_str(), anchor.end.new, anchor.end.old),
             ("src/pay.rs", None, None)
         );
+    }
+
+    /// A page that always says there is another one, at the same place.
+    fn endless(nodes: Value) -> Value {
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "same"}, "nodes": nodes})
+    }
+
+    fn queries(host: &Host) -> usize {
+        host.asked().iter().filter(|a| a.path == "/graphql").count()
+    }
+
+    #[test]
+    fn a_list_stops_after_four_pages() {
+        let (host, github) = client(json!({"data": {"viewer": {"login": "lan"},
+            "repository": {"pullRequests": endless(json!([node(12)]))}, "asked": {"nodes": []}}}));
+        assert_eq!(github.list(pr().account_id, "acme/shop").unwrap().len(), 4);
+        assert_eq!(queries(&host), 4);
+    }
+
+    #[test]
+    fn review_threads_stop_after_ten_pages() {
+        let mut answer = detail();
+        let threads = &mut answer["data"]["repository"]["pullRequest"]["reviewThreads"];
+        *threads = endless(threads["nodes"].take());
+        let (host, github) = client(answer);
+        assert_eq!(github.detail(&pr()).unwrap().threads.len(), 10);
+        assert_eq!(queries(&host), 10);
+    }
+
+    #[test]
+    fn a_comment_id_is_the_full_database_id() {
+        let (host, github) = client(detail());
+        assert_eq!(
+            github.detail(&pr()).unwrap().threads[0].comments[0].id,
+            "4294967301"
+        );
+        let query = host.asked()[0].body["query"].as_str().unwrap().to_owned();
+        assert!(
+            query.contains("fullDatabaseId") && !query.contains(" databaseId"),
+            "{query}"
+        );
+    }
+
+    #[test]
+    fn what_i_have_not_submitted_is_not_shown() {
+        let mut answer = detail();
+        let pull = &mut answer["data"]["repository"]["pullRequest"];
+        let comment = |id: &str, state: &str| {
+            json!({"fullDatabaseId": id, "state": state, "body": "x",
+                "createdAt": "2026-12-01T10:00:00Z", "author": {"login": "lan"}})
+        };
+        pull["reviews"]["nodes"] = json!([{"id": "R1", "state": "PENDING", "body": "not sent",
+            "createdAt": "2026-12-01T10:00:00Z", "author": {"login": "lan"}}]);
+        pull["latestReviews"]["nodes"] = json!([{"author": {"login": "lan"}, "state": "PENDING"}]);
+        let thread = pull["reviewThreads"]["nodes"][0].clone();
+        let mut answered = thread.clone();
+        answered["comments"]["nodes"] = json!([comment("1", "SUBMITTED"), comment("2", "PENDING")]);
+        let mut unsent = thread;
+        unsent["id"] = json!("T2");
+        unsent["comments"]["nodes"] = json!([comment("3", "PENDING")]);
+        pull["reviewThreads"]["nodes"] = json!([answered, unsent]);
+        let (host, github) = client(answer);
+        let got = github.detail(&pr()).unwrap();
+        assert_eq!(got.threads.len(), 1, "{:?}", got.threads);
+        assert_eq!(got.threads[0].comments.len(), 1);
+        assert_eq!(got.summary.open_threads, Some(1));
+        assert_eq!(got.reviewers.len(), 1);
+        let query = host.asked()[0].body["query"].as_str().unwrap().to_owned();
+        assert!(
+            query.contains("reviews(last: 100) { nodes { id state "),
+            "{query}"
+        );
+        assert!(query.contains("fullDatabaseId state "), "{query}");
+    }
+
+    #[test]
+    fn a_detail_needs_me_when_the_search_of_the_list_says_so() {
+        for (found, wanted) in [
+            (json!([{"number": 12}]), true),
+            (json!([{"number": 7}]), false),
+        ] {
+            let mut answer = detail();
+            // Asked through a team: the viewer's login is not among the requests.
+            answer["data"]["repository"]["pullRequest"]["reviewRequests"] =
+                json!({"nodes": [{"requestedReviewer": {"name": "core"}}]});
+            answer["data"]["asked"] = json!({"nodes": found});
+            let (host, github) = client(answer);
+            assert_eq!(github.detail(&pr()).unwrap().summary.needs_me, wanted);
+            assert_eq!(
+                host.asked()[0].body["variables"]["asked"],
+                "repo:acme/shop is:open is:pr draft:false review-requested:@me"
+            );
+        }
     }
 }
