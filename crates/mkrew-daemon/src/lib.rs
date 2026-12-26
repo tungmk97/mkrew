@@ -13,6 +13,8 @@ mod docs;
 mod emulator;
 mod file_ops;
 mod files;
+#[expect(dead_code, reason = "called from Task 8, the account hub, on")]
+mod forge;
 mod git;
 mod git_view;
 pub mod ipc;
