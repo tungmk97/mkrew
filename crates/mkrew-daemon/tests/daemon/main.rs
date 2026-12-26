@@ -52,6 +52,7 @@ mod basics;
 mod comments;
 mod db;
 mod docs;
+mod e2e;
 mod fs_ai;
 mod fs_bytes;
 mod git;

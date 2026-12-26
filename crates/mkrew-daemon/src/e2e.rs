@@ -9,9 +9,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use mkrew_core::e2e as kit;
-use mkrew_protocol::{E2eRun, E2eRunRow};
+use mkrew_protocol::{E2eRun, E2eRunRow, E2eTarget};
+use ulid::Ulid;
 
+use crate::emulator::Emulator;
 use crate::git::GitBackend;
+use crate::settings::{Watch, watch_dir};
 
 const RUNS_MAX: usize = 50;
 const REPORT_BYTES_MAX: u64 = 8 * 1024 * 1024;
@@ -212,6 +215,100 @@ fn read_capped(file: &Path, len: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(usize::try_from(len.min(limit)).unwrap_or(0));
     File::open(file)?.take(limit).read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// What the daemon keeps for `e2e.*`: parsed reports, folder watches and the runs it started.
+#[derive(Default)]
+pub struct E2eHub {
+    pub reports: Reports,
+    /// By target, with the folder watched.
+    watches: Mutex<HashMap<E2eTarget, (PathBuf, Watch)>>,
+    /// By reports folder: the kit runs one at a time there.
+    active: Mutex<HashMap<PathBuf, Active>>,
+}
+
+/// A run Mkrew started and that has not left a report yet.
+#[derive(Debug, Clone)]
+pub struct Active {
+    pub session_id: Ulid,
+    pub scope: Vec<String>,
+    /// The end of its run folder's name.
+    pub name: String,
+    pub started_at: i64,
+}
+
+impl E2eHub {
+    /// Watches the harness's reports for `target`, or its `e2e/` until `reports/` exists. The
+    /// client asks `e2e.runs` after each change, which moves the watch.
+    pub fn watch(
+        &self,
+        target: E2eTarget,
+        harness: &Harness,
+        on_change: impl Fn() + Send + 'static,
+    ) {
+        let dir = harness.watched();
+        let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
+        if watches
+            .get(&target)
+            .is_some_and(|(watched, _)| watched == dir)
+        {
+            return;
+        }
+        match watch_dir(dir, on_change) {
+            Ok(watch) => {
+                watches.insert(target, (dir.to_path_buf(), watch));
+            }
+            Err(e) => tracing::warn!(dir = %dir.display(), "e2e reports are not watched: {e}"),
+        }
+    }
+
+    pub fn release(&self, target: &E2eTarget) {
+        let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
+        watches.remove(target);
+    }
+
+    pub fn active(&self, harness: &Harness) -> Option<Active> {
+        let active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        active.get(&harness.reports).cloned()
+    }
+
+    pub fn set_active(&self, harness: &Harness, run: Active) {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        active.insert(harness.reports.clone(), run);
+    }
+
+    /// Forgets the run of `session_id`; a newer run that replaced it stays.
+    pub fn clear_active(&self, harness: &Harness, session_id: Ulid) {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        if (active.get(&harness.reports)).is_some_and(|run| run.session_id == session_id) {
+            active.remove(&harness.reports);
+        }
+    }
+}
+
+/// The run called `name` wrote its report.
+pub fn reported(harness: &Harness, name: &str) -> bool {
+    (std::fs::read_dir(&harness.reports)
+        .into_iter()
+        .flatten()
+        .flatten())
+    .any(|entry| {
+        let folder = entry.file_name();
+        let folder = folder.to_string_lossy();
+        kit::is_run_name(&folder)
+            && folder.ends_with(&format!("-{name}"))
+            && entry.path().join("results.json").is_file()
+    })
+}
+
+/// The last `count` lines a session's terminal showed, from its log.
+pub fn last_lines(log: &Path, count: usize) -> Vec<String> {
+    const TAIL: usize = 64 * 1024;
+    let bytes = std::fs::read(log).unwrap_or_default();
+    // Drawn again, so escape codes and rewritten lines read as the user saw them.
+    let mut screen = Emulator::new(200, 60);
+    screen.advance(&bytes[bytes.len().saturating_sub(TAIL)..]);
+    screen.last_lines(count)
 }
 
 #[cfg(test)]
@@ -580,5 +677,25 @@ mod tests {
             rows[0].problem.as_deref(),
             Some("This report is too large to show")
         );
+    }
+
+    #[test]
+    fn a_late_clear_leaves_a_newer_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let hub = E2eHub::default();
+        let run = |session_id| Active {
+            session_id,
+            scope: vec!["smoke".to_owned()],
+            name: "mkrew-x".to_owned(),
+            started_at: 0,
+        };
+        let (old, new) = (Ulid::new(), Ulid::new());
+        hub.set_active(&harness, run(old));
+        hub.set_active(&harness, run(new));
+        hub.clear_active(&harness, old);
+        assert_eq!(hub.active(&harness).map(|r| r.session_id), Some(new));
+        hub.clear_active(&harness, new);
+        assert!(hub.active(&harness).is_none());
     }
 }

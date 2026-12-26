@@ -1,0 +1,279 @@
+//! `e2e.*` with a fake kit: a `lib/cli.ts` that writes a report, refuses, or waits.
+
+use super::*;
+use mkrew_protocol::{
+    E2eFileParams, E2eRun, E2eRunParams, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted,
+    E2eTarget,
+};
+
+const CLI: &str = r#"
+import { mkdirSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(3);
+const at = args.indexOf('--name');
+const [scope, name] = [args.slice(0, at), args[at + 1]];
+if (scope[0] === 'refuse') {
+  console.log('add to e2e/.env: ADMIN_PASSWORD');
+  process.exit(1);
+}
+if (scope[0] === 'hang') {
+  console.log('hanging');
+  setInterval(() => {}, 1000);
+} else {
+  const run = `2026-12-26-140210-${name}`;
+  mkdirSync(`reports/${run}/shots/A-001/v`, { recursive: true });
+  writeFileSync(`reports/${run}/shots/A-001/v/01-x.png`, 'png');
+  writeFileSync(`reports/${run}/results.json`, JSON.stringify({
+    run, status: 'failed', scope: { tokens: scope },
+    cases: [{ id: 'A-001', feature: 'a', result: 'FAIL', expected: ['x'], viewports: { v: 'FAIL' },
+              shots: ['shots/A-001/v/01-x.png'] }],
+  }));
+  mkdirSync('reports/latest', { recursive: true });
+}
+"#;
+
+/// The kit runs on Node's own type stripping (22.18 or newer).
+fn node() -> bool {
+    let out = Command::new("node").arg("--version").output();
+    let version = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    let new = version.as_deref().is_ok_and(|v| {
+        let mut parts = v
+            .trim_start_matches('v')
+            .split('.')
+            .map(|n| n.parse().unwrap_or(0));
+        (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (22, 18)
+    });
+    if !new {
+        eprintln!("skipped: needs Node 22.18 or newer, found {version:?}");
+    }
+    new
+}
+
+fn kit(repo: &Path) {
+    for dir in ["lib", "cases", "node_modules"] {
+        std::fs::create_dir_all(repo.join("e2e").join(dir)).unwrap();
+    }
+    std::fs::write(repo.join("e2e/e2e.config.ts"), "").unwrap();
+    std::fs::write(repo.join("e2e/package.json"), r#"{"type":"module"}"#).unwrap();
+    std::fs::write(repo.join("e2e/lib/cli.ts"), CLI).unwrap();
+    std::fs::write(repo.join("e2e/cases/a.yaml"), "").unwrap();
+}
+
+fn target(project: &Project) -> E2eTarget {
+    E2eTarget {
+        project_id: project.id,
+        worktree_task_id: None,
+    }
+}
+
+fn runs(client: &mut Client, target: E2eTarget) -> E2eRuns {
+    (client.call(Request::E2eRuns(E2eRunsParams {
+        target,
+        brief: false,
+    })))
+    .into_result()
+    .unwrap()
+}
+
+fn start(target: E2eTarget, scope: &str) -> Request {
+    Request::E2eStart(E2eStartParams {
+        target,
+        scope: vec![scope.into()],
+        cols: 120,
+        rows: 30,
+    })
+}
+
+/// Polls `e2e.runs` until `wanted` holds.
+fn wait_runs(client: &mut Client, target: E2eTarget, wanted: impl Fn(&E2eRuns) -> bool) -> E2eRuns {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let got = runs(client, target);
+        if wanted(&got) {
+            return got;
+        }
+        assert!(Instant::now() < deadline, "{got:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_workspace_without_a_harness_says_so() {
+    let env = Env::new();
+    let repo = env.repo();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    assert_eq!(runs(&mut client, target(&project)), E2eRuns::default());
+    let refused = client.call(start(target(&project), "smoke"));
+    assert_eq!(error_code(refused), ErrorCode::NotFound);
+    client.stop();
+}
+
+#[test]
+fn a_report_made_elsewhere_is_announced() {
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    let first = runs(&mut client, target);
+    assert!(first.harness && first.installed && first.runs.is_empty());
+    assert_eq!(first.features, ["a"]);
+
+    let changed = |e: &Event| matches!(e, Event::E2eChanged(t) if *t == target);
+    // `reports/` did not exist: its creation is announced too.
+    std::fs::create_dir_all(repo.join("e2e/reports")).unwrap();
+    client.wait_event_where(changed);
+    client.events.clear();
+    runs(&mut client, target);
+    let run = repo.join("e2e/reports/2026-12-26-140210-smoke");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::write(
+        run.join("results.json"),
+        r#"{"run":"2026-12-26-140210-smoke","status":"passed"}"#,
+    )
+    .unwrap();
+    client.wait_event_where(changed);
+    let got = wait_runs(&mut client, target, |got| got.runs.len() == 1);
+    assert_eq!(got.runs[0].status, "passed");
+    client.stop();
+}
+
+#[test]
+fn a_started_run_ends_with_its_report() {
+    if !node() {
+        return;
+    }
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    runs(&mut client, target);
+    let started: E2eStarted = client.call(start(target, "A-001")).into_result().unwrap();
+    let session = client.session(started.session_id);
+    assert_eq!(session.title.as_deref(), Some("e2e:A-001"));
+    // Not a run command: the Run tab is not made.
+    assert!(
+        list_tabs(&mut client, &project)
+            .iter()
+            .all(|tab| tab.title != "Run")
+    );
+
+    let got = wait_runs(&mut client, target, |got| {
+        got.runs.len() == 1 && got.active.is_none()
+    });
+    assert_eq!(got.runs[0].scope, ["A-001"]);
+    assert!(got.runs[0].run.contains("-mkrew-"));
+    let run = got.runs[0].run.clone();
+    let read: E2eRun = (client.call(Request::E2eRun(E2eRunParams {
+        target,
+        run: run.clone(),
+    })))
+    .into_result()
+    .unwrap();
+    let path = read.cases[0].shots[0].path.clone();
+    let file = |path: &str| {
+        Request::E2eFile(E2eFileParams {
+            target,
+            run: run.clone(),
+            path: path.into(),
+            offset: 0,
+            len: 100,
+        })
+    };
+    let bytes: FsBytes = client.call(file(&path)).into_result().unwrap();
+    assert_eq!(bytes.data, b"png");
+    assert_eq!(
+        error_code(client.call(file("results.json"))),
+        ErrorCode::NotFound
+    );
+    client.stop();
+}
+
+#[test]
+fn a_refused_run_shows_its_last_lines() {
+    if !node() {
+        return;
+    }
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    (client.call(start(target, "refuse")))
+        .into_result::<E2eStarted>()
+        .unwrap();
+    let got = wait_runs(&mut client, target, |got| {
+        got.active
+            .as_ref()
+            .is_some_and(|active| active.ended.is_some())
+    });
+    let lines = got.active.unwrap().ended.unwrap();
+    assert!(lines.len() <= 20);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("ADMIN_PASSWORD") && !text.contains('\u{1b}'),
+        "{text}"
+    );
+    client.stop();
+}
+
+#[test]
+fn one_run_at_a_time_and_stop_ends_it() {
+    if !node() {
+        return;
+    }
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    let bad = client.call(start(target, "a;b"));
+    assert_eq!(error_code(bad), ErrorCode::InvalidRequest);
+    // Nothing runs: still ok.
+    client
+        .call(Request::E2eStop(target))
+        .into_result::<()>()
+        .unwrap();
+
+    let started: E2eStarted = client.call(start(target, "hang")).into_result().unwrap();
+    let again = client.call(start(target, "smoke"));
+    assert_eq!(error_code(again), ErrorCode::InvalidState);
+    client
+        .attach(started.session_id)
+        .into_result::<SessionAttachResult>()
+        .unwrap();
+    client
+        .call(Request::E2eStop(target))
+        .into_result::<()>()
+        .unwrap();
+    client.wait_state(started.session_id, SessionState::Exited);
+    wait_runs(&mut client, target, |got| got.active.is_none());
+    client.stop();
+}
+
+#[test]
+fn a_start_without_node_modules_is_refused() {
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    std::fs::remove_dir(repo.join("e2e/node_modules")).unwrap();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let target = target(&project);
+    let refused = client.call(start(target, "smoke"));
+    assert_eq!(error_code(refused), ErrorCode::InvalidState);
+    // An empty scope is refused before anything else is looked at.
+    let empty = Request::E2eStart(E2eStartParams {
+        target,
+        scope: Vec::new(),
+        cols: 120,
+        rows: 30,
+    });
+    assert_eq!(error_code(client.call(empty)), ErrorCode::InvalidRequest);
+    client.stop();
+}
