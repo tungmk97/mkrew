@@ -106,6 +106,13 @@ pub enum Command {
     MeetingStamp,
     /// The keywords of the workspace's meetings.
     MeetingKeywords,
+    /// Show the E2E pane (spec 2026-12-26).
+    E2eOpen,
+    /// Run the smoke cases.
+    E2eSmoke,
+    /// Run the failed cases of the shown run again.
+    E2eRerunFailed,
+    E2eStop,
     /// Lay the active tab out as a preset (SPEC §10), starting the panes it lacks.
     Layout(Preset),
     /// Give every pane of the active tab an equal share.
@@ -490,6 +497,10 @@ impl Command {
             Command::MeetingToggle,
             Command::MeetingStamp,
             Command::MeetingKeywords,
+            Command::E2eOpen,
+            Command::E2eSmoke,
+            Command::E2eRerunFailed,
+            Command::E2eStop,
         ]);
         all.extend(CardKey::ALL.map(Command::Card));
         all
@@ -534,6 +545,10 @@ impl Command {
             Command::MeetingToggle => "meeting_toggle".into(),
             Command::MeetingStamp => "meeting_stamp".into(),
             Command::MeetingKeywords => "meeting_keywords".into(),
+            Command::E2eOpen => "e2e_open".into(),
+            Command::E2eSmoke => "e2e_smoke".into(),
+            Command::E2eRerunFailed => "e2e_rerun_failed".into(),
+            Command::E2eStop => "e2e_stop".into(),
             Command::Layout(preset) => format!("layout_{}", preset.name()),
             Command::EqualizePanes => "equalize_panes".into(),
             Command::Focus(Direction::Left) => "focus_left".into(),
@@ -797,6 +812,10 @@ impl Command {
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingKeywords
+            | Command::E2eOpen
+            | Command::E2eSmoke
+            | Command::E2eRerunFailed
+            | Command::E2eStop
             | Command::TogglePanelSide
             | Command::SplitWindows
             | Command::CombineWindows => String::new(),

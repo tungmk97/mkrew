@@ -1,6 +1,45 @@
 //! E2E panes (spec 2026-12-26): their state, requests and actions.
 
 use crate::*;
+use mkrew_protocol::{
+    E2eRun, E2eRunParams, E2eRunRow, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted, E2eTarget,
+};
+use mkrew_ui::db_view;
+use mkrew_ui::e2e_view::E2ePane;
+
+/// One E2E pane, keyed by its leaf id in `Shell.e2es`.
+pub(crate) struct E2eUi {
+    pub(crate) project: Ulid,
+    /// The task worktree the leaf names.
+    pub(crate) task: Option<Ulid>,
+    pub(crate) model: E2ePane,
+    pub(crate) focus: FocusHandle,
+    /// The keys go to the filter field.
+    pub(crate) typing: bool,
+    pub(crate) list_scroll: ScrollHandle,
+    pub(crate) case_scroll: ScrollHandle,
+    /// The daemon connection was replaced: ask again.
+    pub(crate) restart: bool,
+}
+
+impl E2eUi {
+    pub(crate) fn target(&self) -> E2eTarget {
+        E2eTarget {
+            project_id: self.project,
+            worktree_task_id: self.task,
+        }
+    }
+}
+
+/// A popover of the pane; the payload is the pane id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum E2eMenu {
+    Runs(Ulid),
+    Scope(Ulid),
+    Target(Ulid),
+    /// Fix with agent.
+    Agent(Ulid),
+}
 
 impl Shell {
     /// Opens the E2E pane of a target: on an edge of a pane, else a new tab.
@@ -11,7 +50,27 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.place_new_leaf(Leaf::e2e(task), at, None, window, cx);
+        // The project as `place_new_leaf` picks it, but a task's pane goes to the task's.
+        let Some(project_id) = (at.as_ref().map(|(project, ..)| *project))
+            .or_else(|| task.and_then(|id| self.board.task(id).map(|task| task.project_id)))
+            .or_else(|| self.e2e_project(window))
+        else {
+            return;
+        };
+        if at.is_none() {
+            let open = (self.e2es.iter())
+                .find(|(_, ui)| (ui.project, ui.task) == (project_id, task))
+                .map(|(id, _)| PaneKey::E2e(*id));
+            if let Some(key) = open {
+                return self.show_pane(project_id, &key, window, cx);
+            }
+        }
+        self.place_new_leaf(Leaf::e2e(task), at, Some(project_id), window, cx);
+    }
+
+    /// The workspace of the window's tab, else the shown one (as `place_new_leaf`).
+    fn e2e_project(&self, window: &Window) -> Option<Ulid> {
+        (self.tab_scope(window).map(|(project, _)| project)).or_else(|| self.workspace_in(window))
     }
 
     pub(crate) fn close_e2e_pane(
@@ -27,4 +86,482 @@ impl Shell {
             self.remove_leaf(project_id, key.clone(), window, cx);
         }
     }
+
+    pub(crate) fn e2e_target(&self, id: Ulid) -> Option<E2eTarget> {
+        self.e2es.get(&id).map(E2eUi::target)
+    }
+
+    /// Every E2E leaf has its state and only those (like `sync_meetings`); a target without a
+    /// pane is released.
+    pub(crate) fn sync_e2es(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.ask_harness(window, cx);
+        let mut leaves: HashMap<Ulid, (Ulid, Option<Ulid>)> = HashMap::new();
+        for (project, tabs) in &self.tabs {
+            // Tabs still loading list no leaves yet: their panes keep their state.
+            if self.loading_tabs.contains(project) {
+                continue;
+            }
+            for tab in tabs.tabs() {
+                let Some(layout) = tab.layout() else { continue };
+                for key in tab.keys() {
+                    if let (PaneKey::E2e(id), Some(Leaf::E2e { e2e, .. })) =
+                        (&key, layout.leaf_of(&key))
+                    {
+                        leaves.insert(*id, (*project, *e2e));
+                    }
+                }
+            }
+        }
+        let before: HashSet<E2eTarget> = self.e2es.values().map(E2eUi::target).collect();
+        let (tabs, loading) = (&self.tabs, &self.loading_tabs);
+        self.e2es.retain(|id, ui| {
+            !db_view::pane_is_gone(
+                leaves.contains_key(id),
+                tabs.contains_key(&ui.project),
+                loading.contains(&ui.project),
+            )
+        });
+        for (id, (project, task)) in leaves {
+            if let Some(ui) = self.e2es.get_mut(&id)
+                && (ui.project, ui.task) == (project, task)
+            {
+                if std::mem::take(&mut ui.restart) {
+                    self.load_e2e_runs(id, window, cx);
+                }
+                continue;
+            }
+            // New, or on another target: nothing of the old one stays.
+            let focus = (self.e2es.remove(&id)).map_or_else(|| cx.focus_handle(), |ui| ui.focus);
+            self.e2es.insert(
+                id,
+                E2eUi {
+                    project,
+                    task,
+                    model: E2ePane::default(),
+                    focus,
+                    typing: false,
+                    list_scroll: ScrollHandle::new(),
+                    case_scroll: ScrollHandle::new(),
+                    restart: false,
+                },
+            );
+            self.load_e2e_runs(id, window, cx);
+        }
+        let now: HashSet<E2eTarget> = self.e2es.values().map(E2eUi::target).collect();
+        if let Some(connection) = &self.connection {
+            for target in before.difference(&now) {
+                let released = connection.request(Request::E2eRelease(*target));
+                cx.background_executor()
+                    .spawn(async move { drop(released.await) })
+                    .detach();
+            }
+        }
+    }
+
+    /// Asks once whether the window's workspace has a harness (the `+` row and the palette);
+    /// a failed request is asked again at the next sync.
+    fn ask_harness(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(project_id) = self.e2e_project(window) else {
+            return;
+        };
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if self.e2e_harness.contains_key(&project_id) {
+            return;
+        }
+        // `false` while the answer is out.
+        self.e2e_harness.insert(project_id, false);
+        let call = connection.call::<E2eRuns>(Request::E2eRuns(E2eRunsParams {
+            target: E2eTarget {
+                project_id,
+                worktree_task_id: None,
+            },
+            brief: true,
+        }));
+        cx.spawn_in(window, async move |this, cx| {
+            let got = call.await;
+            let _ = Shell::answer(&this, cx, |shell, _, cx| match got {
+                Ok(runs) if runs.harness => {
+                    shell.e2e_harness.insert(project_id, true);
+                    cx.notify();
+                }
+                Ok(_) => {}
+                // No redraw and no sync here, so a failing daemon is not asked in a loop.
+                Err(error) => {
+                    tracing::warn!("e2e.runs failed: {error:#}");
+                    shell.e2e_harness.remove(&project_id);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_e2e_runs(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let Some(ui) = self.e2es.get_mut(&id) else {
+            return;
+        };
+        let (target, serial) = (ui.target(), ui.model.ask());
+        let params = E2eRunsParams {
+            target,
+            brief: false,
+        };
+        let call = connection.call::<E2eRuns>(Request::E2eRuns(params));
+        cx.spawn_in(window, async move |this, cx| {
+            let got = call.await.map_err(|error| format!("{error:#}"));
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                // The pane may show another target by now.
+                let Some(ui) = (shell.e2es.get_mut(&id)).filter(|ui| ui.target() == target) else {
+                    return;
+                };
+                if let (Ok(runs), None) = (&got, target.worktree_task_id) {
+                    shell.e2e_harness.insert(target.project_id, runs.harness);
+                }
+                if let Some(run) = ui.model.runs_loaded(serial, got) {
+                    shell.load_e2e_run(id, run, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_e2e_run(
+        &mut self,
+        id: Ulid,
+        run: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (Some(connection), Some(target)) = (self.connection.clone(), self.e2e_target(id))
+        else {
+            return;
+        };
+        let params = E2eRunParams {
+            target,
+            run: run.clone(),
+        };
+        let call = connection.call::<E2eRun>(Request::E2eRun(params));
+        cx.spawn_in(window, async move |this, cx| {
+            let got = call.await.map_err(|error| format!("{error:#}"));
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                let Some(ui) = (shell.e2es.get_mut(&id)).filter(|ui| ui.target() == target) else {
+                    return;
+                };
+                ui.model.run_loaded(&run, got);
+                shell.want_e2e_shots(id, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Loads the screenshots of the shown case (Task 8).
+    fn want_e2e_shots(&mut self, _: Ulid, _: &mut Window, _: &mut Context<'_, Self>) {}
+
+    /// `e2e.changed`, or `git.changed` in a target's folder.
+    pub(crate) fn e2e_event(
+        &mut self,
+        event: &Event,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            Event::E2eChanged(target) => {
+                let panes: Vec<Ulid> = (self.e2es.iter())
+                    .filter(|(_, ui)| ui.target() == *target)
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in panes {
+                    self.load_e2e_runs(id, window, cx);
+                }
+            }
+            Event::GitChanged(changed) => {
+                // A harness may have been added.
+                if self.e2e_harness.get(&changed.project_id) == Some(&false) {
+                    self.e2e_harness.remove(&changed.project_id);
+                    self.ask_harness(window, cx);
+                }
+                for ui in self.e2es.values_mut() {
+                    if (ui.project, ui.task) == (changed.project_id, changed.worktree_task_id) {
+                        ui.model.edited_at = Some(status::now_ms());
+                        cx.notify();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A new daemon connection: results stay, answers of the old one are dropped (`ask`).
+    pub(crate) fn restart_e2es(&mut self) {
+        self.e2e_harness.clear();
+        for ui in self.e2es.values_mut() {
+            ui.model.ask();
+            ui.restart = true;
+        }
+    }
+
+    pub(crate) fn start_e2e(
+        &mut self,
+        target: E2eTarget,
+        scope: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        if scope.is_empty() {
+            return;
+        }
+        let call = connection.call::<E2eStarted>(Request::E2eStart(E2eStartParams {
+            target,
+            scope,
+            cols: mkrew_protocol::DEFAULT_COLS,
+            rows: mkrew_protocol::DEFAULT_ROWS,
+        }));
+        cx.spawn_in(window, async move |this, cx| {
+            let started = call.await;
+            let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                if let Err(error) = started {
+                    shell.toast_error(format!("Cannot run E2E: {error:#}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn stop_e2e(&mut self, target: E2eTarget, cx: &mut Context<'_, Self>) {
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let call = connection.call::<()>(Request::E2eStop(target));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = call.await {
+                let _ = this.update(cx, |shell: &mut Shell, cx| {
+                    shell.toast_error(format!("Cannot stop the run: {error:#}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The pane the commands act on: the focused one, else the workspace's oldest.
+    fn e2e_pane_here(&self, window: &Window) -> Option<Ulid> {
+        if let Some(PaneKey::E2e(id)) = self.focused_key(window) {
+            return Some(id);
+        }
+        let project = self.e2e_project(window)?;
+        (self.e2es.iter())
+            .filter(|(_, ui)| ui.project == project)
+            .map(|(id, _)| *id)
+            .min()
+    }
+
+    pub(crate) fn e2e_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let pane = self.e2e_pane_here(window);
+        let target = pane.and_then(|id| self.e2e_target(id));
+        match (command, pane, target) {
+            (Command::E2eOpen, Some(id), Some(target)) => {
+                self.show_pane(target.project_id, &PaneKey::E2e(id), window, cx);
+            }
+            (Command::E2eOpen, ..) => self.open_e2e(None, None, window, cx),
+            (Command::E2eSmoke, _, Some(target)) => {
+                self.start_e2e(target, vec!["smoke".into()], window, cx);
+            }
+            (Command::E2eSmoke, ..) => {
+                let Some(project_id) = self.e2e_project(window) else {
+                    return;
+                };
+                self.open_e2e(None, None, window, cx);
+                let target = E2eTarget {
+                    project_id,
+                    worktree_task_id: None,
+                };
+                self.start_e2e(target, vec!["smoke".into()], window, cx);
+            }
+            (Command::E2eRerunFailed, Some(id), Some(target)) => {
+                let Some(ui) = self.e2es.get(&id) else {
+                    return;
+                };
+                let scope = ui.model.rerun();
+                if scope.is_empty() {
+                    // Too many failures without a feature to name leave nothing to ask for.
+                    let why = if ui.model.failed() == 0 {
+                        "No failed cases in this run"
+                    } else {
+                        "Cannot rerun these cases"
+                    };
+                    return self.toast_info(why, cx);
+                }
+                self.start_e2e(target, scope, window, cx);
+            }
+            (Command::E2eRerunFailed, ..) => self.open_e2e(None, None, window, cx),
+            (Command::E2eStop, _, Some(target)) => self.stop_e2e(target, cx),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn open_e2e_menu(
+        &mut self,
+        menu: E2eMenu,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.begin_menu(window, cx);
+        self.e2e_menu = Some(menu);
+        self.finish_menu(window.last_input_was_keyboard(), window, cx);
+    }
+
+    pub(crate) fn e2e_menu_rows(&self, menu: E2eMenu) -> Rows {
+        let (E2eMenu::Runs(id) | E2eMenu::Scope(id) | E2eMenu::Target(id) | E2eMenu::Agent(id)) =
+            menu;
+        let Some(ui) = self.e2es.get(&id) else {
+            return vec![MenuRow::Note("This pane is gone.".into())];
+        };
+        let target = ui.target();
+        match menu {
+            E2eMenu::Runs(_) => {
+                let mut rows: Rows = (ui.model.rows().into_iter())
+                    .map(|row| {
+                        let run = row.run.clone();
+                        let mut label = e2e_run_label(row);
+                        if ui.model.all_branches
+                            && let Some(branch) = &row.branch
+                        {
+                            label = format!("{label} · {branch}");
+                        }
+                        MenuItem::new(
+                            label,
+                            act(move |shell, window, cx| {
+                                let Some(ui) = shell.e2es.get_mut(&id) else {
+                                    return;
+                                };
+                                ui.model.pick_run(&run);
+                                // The shown run keeps a good report.
+                                if ui.model.report().is_none() {
+                                    shell.load_e2e_run(id, run.clone(), window, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .checked(ui.model.run.as_ref() == Some(&row.run))
+                        .row()
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    rows.push(MenuRow::Separator);
+                }
+                rows.push(
+                    MenuItem::new(
+                        "All branches",
+                        act(move |shell, window, cx| {
+                            let next = shell
+                                .e2es
+                                .get_mut(&id)
+                                .and_then(|ui| ui.model.set_all_branches(!ui.model.all_branches));
+                            if let Some(run) = next {
+                                shell.load_e2e_run(id, run, window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .checked(ui.model.all_branches)
+                    .row(),
+                );
+                rows
+            }
+            E2eMenu::Scope(_) => {
+                let run = |label: &str, scope: Vec<String>| {
+                    MenuItem::new(
+                        label.to_owned(),
+                        act(move |shell, window, cx| {
+                            shell.start_e2e(target, scope.clone(), window, cx);
+                        }),
+                    )
+                    .row()
+                };
+                let mut rows: Rows = vec![run("Run all", vec!["all".into()])];
+                let features = ui
+                    .model
+                    .runs
+                    .as_ref()
+                    .map_or(&[][..], |runs| &runs.features);
+                if !features.is_empty() {
+                    rows.push(MenuRow::Separator);
+                    rows.push(MenuRow::Heading("RUN A FEATURE".into()));
+                    rows.extend(features.iter().map(|name| run(name, vec![name.clone()])));
+                }
+                rows
+            }
+            E2eMenu::Target(_) => {
+                let pick = |label: String, task: Option<Ulid>| {
+                    MenuItem::new(
+                        label,
+                        act(move |shell, window, cx| shell.set_e2e_task(id, task, window, cx)),
+                    )
+                    .checked(ui.task == task)
+                    .row()
+                };
+                let mut rows: Rows = vec![pick("Project".into(), None)];
+                rows.extend(
+                    (self.board.tasks().iter())
+                        .filter(|task| {
+                            task.project_id == ui.project && task.worktree_path.is_some()
+                        })
+                        .map(|task| pick(task.title.clone(), Some(task.id))),
+                );
+                rows
+            }
+            // Task 9 lists the agent sessions.
+            E2eMenu::Agent(_) => vec![MenuRow::Note("No agent sessions".into())],
+        }
+    }
+
+    /// Points the pane at another folder: its leaf changes, `sync_e2es` starts it over.
+    fn set_e2e_task(
+        &mut self,
+        id: Ulid,
+        task: Option<Ulid>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(project_id) = self.e2es.get(&id).map(|ui| ui.project) else {
+            return;
+        };
+        let write = (self.tabs.get_mut(&project_id)).and_then(|tabs| {
+            tabs.update_leaf(&PaneKey::E2e(id), |leaf| {
+                if let Leaf::E2e { e2e, .. } = leaf {
+                    *e2e = task;
+                }
+            })
+        });
+        if let Some(write) = write {
+            self.save_layout(project_id, write, window, cx);
+            self.sync_panes(window, cx);
+        }
+    }
+}
+
+/// `12-26 14:02 smoke`, in the kit's local time (the run folder's stamp).
+pub(crate) fn e2e_run_label(row: &E2eRunRow) -> String {
+    let day = row.run.get(5..10).unwrap_or_default();
+    let time = (row.run.get(11..15))
+        .and_then(|time| Some(format!("{}:{}", time.get(..2)?, time.get(2..)?)))
+        .unwrap_or_default();
+    format!("{day} {time} {}", mkrew_core::e2e::scope_label(&row.scope))
 }

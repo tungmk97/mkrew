@@ -173,6 +173,7 @@ impl Shell {
         self.git_menu = None;
         self.db_menu = None;
         self.meeting_menu = None;
+        self.e2e_menu = None;
         self.schedule_menu = None;
         self.schedule_repeat_menu = false;
         self.db_cell_menu = None;
@@ -404,6 +405,7 @@ impl Shell {
         self.sync_browsers(cx);
         self.sync_dbs(window, cx);
         self.sync_meetings(window, cx);
+        self.sync_e2es(window, cx);
         self.start_db_loads(window, cx);
         let hosted = self.hosted_sessions();
         let here = self.host_of(window);
@@ -565,6 +567,12 @@ impl Shell {
         // of its fields the keys reach.
         if let Some(PaneKey::Db(id)) = self.focused_key(window)
             && let Some(ui) = self.dbs.get(&id)
+        {
+            window.focus(&ui.focus, cx);
+            return;
+        }
+        if let Some(PaneKey::E2e(id)) = self.focused_key(window)
+            && let Some(ui) = self.e2es.get(&id)
         {
             window.focus(&ui.focus, cx);
             return;

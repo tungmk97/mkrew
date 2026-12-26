@@ -858,6 +858,12 @@ struct Shell {
     held_notes: std::cell::RefCell<mkrew_ui::meeting_view::HeldNotes<HostId>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
+    /// E2E panes' state, by leaf id; follows the layouts (`sync_e2es`).
+    e2es: HashMap<Ulid, shell::e2e::E2eUi>,
+    /// Whether a workspace has an E2E harness, once asked.
+    e2e_harness: HashMap<Ulid, bool>,
+    /// The popover of an E2E pane, open.
+    e2e_menu: Option<shell::e2e::E2eMenu>,
     /// A new Meeting pane that opens on the New meeting form.
     meeting_setup: Option<Ulid>,
     /// The device menu of a Meeting pane (the form's, or of a lost device), open.

@@ -461,6 +461,9 @@ impl Shell {
             notes_closing: false,
             held_notes: Default::default(),
             meetings: HashMap::new(),
+            e2es: HashMap::new(),
+            e2e_harness: HashMap::new(),
+            e2e_menu: None,
             meeting_setup: None,
             keywords: None,
             keyword_counts: HashMap::new(),
@@ -921,6 +924,7 @@ impl Shell {
         self.renaming = None;
         self.run_setup = None;
         self.restart_db_panes();
+        self.restart_e2es();
         self.reset_keywords();
         self.restart_meetings();
         self.meeting_reveal = None;
@@ -1083,6 +1087,7 @@ impl Shell {
                             // The last words typed there go out before the panes do.
                             shell.resend_meeting_notes(cx);
                             shell.meetings.retain(|_, ui| known(&ui.project));
+                            shell.e2es.retain(|_, ui| known(&ui.project));
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);
@@ -1549,6 +1554,9 @@ impl Shell {
                     {
                         self.load_git_summary(changed.project_id, cx);
                     }
+                }
+                if event.is_e2e() || matches!(event, Event::GitChanged(_)) {
+                    self.e2e_event(event, window, cx);
                 }
                 if event.is_meeting() {
                     self.meeting_event(event, window, cx);
