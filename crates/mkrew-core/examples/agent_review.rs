@@ -114,10 +114,11 @@ fn main() -> Result<(), Error> {
             }
         };
         println!(
-            "{:?} [{scope}] count {} suspects {} sessions {}",
+            "{:?} [{scope}] count {} suspects {} narrow {} sessions {}",
             finding.group,
             finding.count,
             finding.suspects,
+            finding.narrow,
             finding.sessions()
         );
         if scope == "named" {

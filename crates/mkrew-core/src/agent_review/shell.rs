@@ -136,7 +136,7 @@ pub fn prints_success(output: &str) -> bool {
 pub fn looks_failed(output: &str) -> bool {
     static FAILED: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(
-            r"test result: FAILED|error: could not compile|error\[E\d+\]|\b[1-9]\d* failed\b|npm ERR!|error TS\d+|Build FAILED|^FAIL\b|--- FAIL:",
+            r"test result: FAILED|error: could not compile|error\[E\d+\]|\b[1-9]\d* failed\b|npm ERR!|error TS\d+|Build FAILED|^FAIL\b|--- FAIL:|(?im:\b(?:exit|code|status|verify)(?:[\w-]| code)*\W{1,3}[1-9]\d*\s*$)",
         )
         .ok()
     });
@@ -494,6 +494,8 @@ mod tests {
             "test result: FAILED. 1 passed",
             "== 12 failed, 3 passed ==",
             "error[E0433]: x",
+            "a\nexit 101\nb",
+            "code=1",
             "src/a.ts(1,2): error TS2322: x",
         ] {
             assert!(looks_failed(text), "{text}");

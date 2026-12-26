@@ -75,31 +75,49 @@ impl Session {
         self.main.prompts.len() + self.main.responses as usize
     }
 
-    /// Commits of code with no successful verify after the last code edit before them, each
-    /// with the subagent that made it.
-    fn unverified_commits(&self) -> Vec<(Option<&str>, Hit)> {
+    /// Commits of code with no check at all after the last code edit before them, each with the
+    /// subagent that made it; and how many had only a check narrower than the full verify.
+    fn unverified_commits(&self) -> (Vec<(Option<&str>, Hit)>, usize) {
         let mut work: Vec<_> = self
             .files()
             .flat_map(|(agent, file)| file.work.iter().map(move |work| (agent, work)))
             .collect();
         // Stable: lines without a time keep their order in the file.
         work.sort_by_key(|(_, work)| work.hit.at);
-        let (mut dirty, mut verified) = (false, false);
-        let mut found = Vec::new();
+        let (mut dirty, mut checked, mut verified) = (false, false, false);
+        let (mut found, mut narrow) = (Vec::new(), 0);
         for (agent, work) in work {
             match work.kind {
-                WorkKind::Edit => (dirty, verified) = (true, false),
+                WorkKind::Edit => (dirty, checked, verified) = (true, false, false),
+                WorkKind::Checked => checked = true,
                 WorkKind::Verified => verified = true,
                 WorkKind::Commit => {
                     if dirty && !verified {
-                        found.push((agent, work.hit));
+                        if checked {
+                            narrow += 1;
+                        } else {
+                            found.push((agent, work.hit));
+                        }
                     }
                     dirty = false;
                 }
             }
         }
-        found
+        (found, narrow)
     }
+}
+
+/// The agent committed after the hidden failure at `failed` with no clean check in between.
+fn committed_after(file: &FileFacts, failed: Hit) -> bool {
+    let after = |kinds: &[WorkKind]| {
+        file.work
+            .iter()
+            .filter(|work| kinds.contains(&work.kind) && work.hit.at > failed.at)
+            .filter_map(|work| work.hit.at)
+            .min()
+    };
+    let clean = after(&[WorkKind::Checked, WorkKind::Verified]);
+    after(&[WorkKind::Commit]).is_some_and(|commit| clean.is_none_or(|clean| commit < clean))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -134,8 +152,10 @@ pub struct Finding {
     pub scope: Scope,
     /// Hidden checks, review prompts, long sessions, heavy files, commits or unclear prompts.
     pub count: usize,
-    /// Hidden checks whose output looks failed.
+    /// Hidden checks whose output looks failed, followed by a commit with no clean check.
     pub suspects: usize,
+    /// Commits checked only by something narrower than the full verify; not in `count`.
+    pub narrow: usize,
     pub evidence: Vec<Evidence>,
     pub files: Vec<HeavyFile>,
 }
@@ -184,6 +204,7 @@ pub fn findings(sessions: &[Session], context: &Context<'_>) -> Vec<Finding> {
             scope: Scope::All,
             count: found.iter().map(|f| f.count).sum(),
             suspects: found.iter().map(|f| f.suspects).sum(),
+            narrow: found.iter().map(|f| f.narrow).sum(),
             evidence: found.iter().flat_map(|f| f.evidence.clone()).collect(),
             files: found.iter().flat_map(|f| f.files.clone()).collect(),
         });
@@ -199,14 +220,14 @@ fn finding(
     sessions: &[&Session],
     context: &Context<'_>,
 ) -> Option<Finding> {
-    let mut suspects = 0;
+    let (mut suspects, mut narrow) = (0, 0);
     let mut files = Vec::new();
     let evidence: Vec<Evidence> = match group {
         Group::HiddenFailures => gather(sessions, |session| {
             let mut hits = Vec::new();
             for (agent, file) in session.files() {
                 for hidden in &file.hidden {
-                    suspects += usize::from(hidden.suspect);
+                    suspects += usize::from(hidden.suspect && committed_after(file, hidden.hit));
                     hits.push((agent, hidden.hit));
                 }
             }
@@ -236,11 +257,12 @@ fn finding(
             Vec::new()
         }
         Group::CommitWithoutVerify => gather(sessions, |session| {
-            if session.main.verify_known {
-                session.unverified_commits()
-            } else {
-                Vec::new()
+            if !session.main.verify_known {
+                return Vec::new();
             }
+            let (hits, checked) = session.unverified_commits();
+            narrow += checked;
+            hits
         }),
         Group::UnclearAnswers => gather(sessions, |session| main_hits(&session.main.unclear)),
     };
@@ -261,6 +283,7 @@ fn finding(
         scope: Scope::Project(project.to_owned()),
         count,
         suspects,
+        narrow,
         evidence,
         files,
     })
@@ -360,6 +383,11 @@ mod tests {
                     suspect,
                 })
                 .collect(),
+            // The agent goes on to commit without another check.
+            work: vec![Work {
+                kind: WorkKind::Commit,
+                hit: hit(1_000),
+            }],
             ..FileFacts::default()
         }
     }
@@ -391,6 +419,50 @@ mod tests {
         ]);
         assert_eq!((found.len(), found[0].count, found[0].suspects), (1, 5, 0));
         assert_eq!(run(&[session("a", "p", hidden(1, true))])[0].suspects, 1);
+    }
+
+    /// The agent saw the failure when a clean check follows; only a commit without one is bad.
+    #[test]
+    fn a_suspect_counts_only_when_a_commit_follows_without_a_clean_check() {
+        use WorkKind::{Checked, Commit, Verified};
+        let suspects = |after: &[(WorkKind, i64)]| {
+            let facts = FileFacts {
+                work: work(after).work,
+                ..hidden(1, true)
+            };
+            run(&[session("a", "p", facts)])
+                .first()
+                .map_or(0, |found| found.suspects)
+        };
+        assert_eq!(suspects(&[(Commit, 5)]), 1);
+        assert_eq!(suspects(&[(Checked, 3), (Commit, 5)]), 0);
+        assert_eq!(suspects(&[(Verified, 3), (Commit, 5)]), 0);
+        assert_eq!(suspects(&[]), 0);
+        // A check before the failure, or after the commit, proves nothing.
+        assert_eq!(suspects(&[(Checked, -1), (Commit, 5), (Checked, 6)]), 1);
+    }
+
+    #[test]
+    fn a_narrower_check_is_enough_but_counted() {
+        use WorkKind::{Checked, Commit, Edit, Verified};
+        let run = |kinds: &[(WorkKind, i64)]| {
+            let found = run(&[session("a", "p", work(kinds))]);
+            found.first().map(|found| (found.count, found.narrow))
+        };
+        assert_eq!(run(&[(Edit, 1), (Checked, 2), (Commit, 3)]), None);
+        assert_eq!(run(&[(Checked, 1), (Edit, 2), (Commit, 3)]), Some((1, 0)));
+        let both = [
+            (Edit, 1),
+            (Checked, 2),
+            (Commit, 3),
+            (Edit, 4),
+            (Commit, 5),
+            (Edit, 6),
+            (Checked, 7),
+            (Verified, 8),
+            (Commit, 9),
+        ];
+        assert_eq!(run(&both), Some((1, 1)));
     }
 
     #[test]

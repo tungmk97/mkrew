@@ -2,7 +2,7 @@
 
 - Date: 2026-12-26
 - Plan: `docs/superpowers/plans/2026-12-26-agent-review-1-rules.md`, Task 5.
-- Status: waiting for the user's decisions (last section).
+- Status: decided by the user (last section).
 
 ## Run
 
@@ -76,8 +76,16 @@ The tables above describe the first run.
 - All hits of a subagent are in turn 0, so the pane must show the time of a hit too.
 - A first scan of a long period can take minutes, so progress and cancel matter.
 
-## Decisions for the user
+## Decisions
 
-1. Suspects: accept the proposed change?
-2. Commit without verify: is a narrower check after the last edit enough, or only the full verify?
-3. Repeated review and unclear answers: look at a few own sessions first, or accept both without a check?
+1. A suspect counts only when the same agent commits after it with no clean check in between: accepted.
+2. A narrower check after the last edit is enough; such commits are counted apart as "without the full verify": accepted.
+3. Repeated review and unclear answers: the user judges the matches of their own sessions first.
+
+Counts in Mkrew after decisions 1 and 2, same period:
+
+| | Before | After |
+|---|---|---|
+| Suspects | 72 | 3 |
+| Commits in the finding | 45 | 15 |
+| Commits with only a narrower check | - | 30 |

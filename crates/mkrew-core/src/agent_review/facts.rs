@@ -44,6 +44,9 @@ pub enum WorkKind {
     Edit,
     /// The project's verify command succeeded.
     Verified,
+    /// A build, test or lint command ended with no sign of a failure. A pipe may have hidden
+    /// its exit code: this is weaker than `Verified`.
+    Checked,
     Commit,
 }
 
@@ -242,7 +245,11 @@ impl<'a> FactsReader<'a> {
                 let input: Value = serde_json::from_str(input).ok()?;
                 let mut command = shell::read(&command_text(&input)?, self.verify);
                 if input["run_in_background"] == true {
-                    command.verify = Verify::No;
+                    // Only the start is seen, and it says nothing about the check.
+                    command = shell::Command {
+                        commit: command.commit,
+                        ..shell::Command::default()
+                    };
                 }
                 (command != shell::Command::default()).then_some(Call::Shell(command))
             }
@@ -312,9 +319,14 @@ impl<'a> FactsReader<'a> {
                     Verify::Returned => !is_error,
                     Verify::Printed => !is_error && shell::prints_success(text),
                 };
-                if passed && !shell::looks_failed(text) {
+                if command.check && !is_error && !shell::looks_failed(text) {
                     // The code it proved is the code at its start: keep the call's time.
-                    work(WorkKind::Verified, hit);
+                    let kind = if passed {
+                        WorkKind::Verified
+                    } else {
+                        WorkKind::Checked
+                    };
+                    work(kind, hit);
                 }
                 if command.commit && !is_error {
                     hit.at = at.or(hit.at);
@@ -544,6 +556,25 @@ mod tests {
         };
         assert_eq!(run("exit 0"), [WorkKind::Verified]);
         assert_eq!(run("exit 1"), []);
+    }
+
+    #[test]
+    fn a_clean_check_is_recorded_even_when_a_pipe_hides_its_exit_code() {
+        let run = |command: &str, output: &str, is_error| {
+            kinds(&omp(&[
+                call("1", "bash", serde_json::json!({ "command": command })),
+                result("1", output, is_error),
+            ]))
+        };
+        assert_eq!(run("cargo test -p x", "ok", false), [WorkKind::Checked]);
+        assert_eq!(run("cargo test | tail", "ok", false), [WorkKind::Checked]);
+        assert_eq!(run("cargo test | tail", "2 failed", false), []);
+        assert_eq!(run("cargo test", "", true), []);
+        assert_eq!(run("ls", "ok", false), []);
+        assert_eq!(
+            run("sh scripts/verify.sh", "ok", false),
+            [WorkKind::Verified]
+        );
     }
 
     /// The start of a background command answers without an error; its end is not in the call's
