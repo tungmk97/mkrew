@@ -648,8 +648,19 @@ impl GitBackend for GitCli {
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ if self.commit_of(dir, old)?.is_none() => Ok(false),
-            _ => failed_unless_success(output).map(|_| false),
+            _ => {
+                // Not `commit_of`: it is also `None` when git cannot read the repository.
+                // Exit 1 alone means there is no such commit.
+                let probe = view_git(dir)
+                    .args(["rev-parse", "--verify", "--quiet"])
+                    .arg(format!("{old}^{{commit}}"))
+                    .output()?;
+                if probe.status.code() == Some(1) {
+                    Ok(false)
+                } else {
+                    failed_unless_success(output).map(|_| false)
+                }
+            }
         }
     }
 
@@ -1296,6 +1307,21 @@ mod tests {
             .worktree_add(repo, &dest, "mkrew/review", &head)
             .unwrap();
         assert!(dest.join("new.txt").exists());
+    }
+
+    #[test]
+    fn is_ancestor_reports_a_folder_git_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        // A broken `.git` file: no repository, even if the temp folder is inside one.
+        std::fs::write(dir.path().join(".git"), "gitdir: missing\n").unwrap();
+        let unknown = "1".repeat(40);
+        let error = GitCli
+            .is_ancestor(dir.path(), &unknown, "HEAD")
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("not a git repository"),
+            "{error}"
+        );
     }
 
     #[test]
