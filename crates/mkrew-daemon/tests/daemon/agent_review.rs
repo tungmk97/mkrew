@@ -1,8 +1,8 @@
 //! Agent Review over the socket (spec 2026-12-26), with made-up omp transcripts.
 
 use mkrew_protocol::agent_review::{
-    Action, ChangedEvent, GetParams, Group, Item, Overview, Preview, PreviewParams, ScanParams,
-    Scope, SetProjectParams, SetStateParams, State,
+    Action, Answer, ApplyParams, AssessParams, ChangedEvent, GetParams, Group, Item, Overview,
+    Preview, PreviewParams, ScanParams, Scope, SetProjectParams, SetStateParams, State, Verdict,
 };
 
 use super::*;
@@ -149,6 +149,40 @@ fn preview(client: &mut Client, group: Group, scope: &Scope, skip: &[String]) ->
         }))
         .into_result()
         .unwrap()
+}
+
+/// `<id>.toml`: an agent that answers `lines` to every question.
+fn write_answering_agent(env: &Env, id: &str, lines: &[&str]) {
+    let scenario = env.dir.path().join(format!("{id}-scenario.toml"));
+    let steps: Vec<String> = lines
+        .iter()
+        .map(|line| format!("[[step]]\naction = \"print\"\ntext = '{line}'\n"))
+        .collect();
+    std::fs::write(&scenario, steps.join("\n")).unwrap();
+    env.write_oneshot_profile(id, &scenario);
+}
+
+/// Asks `agent` and waits for the end.
+fn assess(client: &mut Client, agent: &str, group: Group, scope: &Scope) -> Item {
+    let prompt = preview(client, group, scope, &[]).prompt;
+    client
+        .call(Request::AgentReviewAssess(AssessParams {
+            group,
+            scope: scope.clone(),
+            agent_profile: agent.into(),
+            prompt,
+        }))
+        .into_result::<()>()
+        .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let found = item(&get(client), group);
+        if !found.assessing {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "the assessment did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -305,6 +339,72 @@ fn excerpts_are_sent_only_when_allowed_and_not_left_out() {
 }
 
 #[test]
+fn an_answer_is_saved_applied_and_deleted() {
+    let env = Env::new();
+    env.write_fake_profile_with_prompt("typist", "type");
+    let good = r#"{"verdict":"real","reason":"why","target":"AGENTS.md","change":"+rule"}"#;
+    write_answering_agent(&env, "good", &["Here it is:", good]);
+    write_answering_agent(&env, "broken", &["no idea"]);
+    let outside = r#"{"verdict":"real","reason":"why","target":"../x.md","change":"+rule"}"#;
+    write_answering_agent(&env, "outside", &[outside]);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    write_session(&env, &project, "one");
+    scan(&mut client);
+    let scope = Scope::Project(folder(&project));
+    let group = Group::HiddenFailures;
+
+    // A bad answer changes nothing and says why.
+    for agent in ["broken", "outside"] {
+        let after = assess(&mut client, agent, group, &scope);
+        assert_eq!((after.state, after.answer), (State::Open, None), "{agent}");
+        assert!(after.error.is_some(), "{agent}");
+    }
+    let apply = |client: &mut Client, project_id| {
+        client.call(Request::AgentReviewApply(ApplyParams {
+            group,
+            scope: scope.clone(),
+            project_id,
+            agent_profile: Some("typist".into()),
+        }))
+    };
+    assert_eq!(
+        error_code(apply(&mut client, project.id)),
+        ErrorCode::InvalidState
+    );
+
+    set_project(&mut client, &folder(&project), true, &[]);
+    let good = assess(&mut client, "good", group, &scope);
+    assert_eq!((good.state, good.error), (State::Suggested, None));
+    assert_eq!(
+        good.answer,
+        Some(Answer {
+            verdict: Verdict::Real,
+            reason: "why".into(),
+            target: Some("AGENTS.md".into()),
+            change: "+rule".into(),
+        })
+    );
+
+    let other_folder = env.dir.path().join("other");
+    std::fs::create_dir_all(&other_folder).unwrap();
+    let other = client.add_project(&other_folder);
+    assert_eq!(
+        error_code(apply(&mut client, other.id)),
+        ErrorCode::InvalidRequest
+    );
+    let spawned: SessionSpawnResult = apply(&mut client, project.id).into_result().unwrap();
+    assert_eq!(client.session(spawned.session_id).project_id, project.id);
+    let state = |client: &mut Client| item(&get(client), group).state;
+    assert_eq!(state(&mut client), State::InProgress);
+
+    set_state(&mut client, group, &scope, Action::DeleteAnswer);
+    assert_eq!(item(&get(&mut client), group).answer, None);
+    client.stop();
+    assert_no_text(&env, &client);
+}
+
+#[test]
 fn wrong_requests_are_refused() {
     let env = Env::new();
     let (_daemon, mut client) = env.start();
@@ -349,5 +449,68 @@ fn a_running_scan_refuses_another_and_can_be_cancelled() {
         .unwrap();
     let after = wait_scan(&mut client);
     assert_eq!((after.scan, after.items), (before.scan, before.items));
+    client.stop();
+}
+
+#[test]
+fn a_document_made_smaller_is_still_compared() {
+    let env = Env::new();
+    let answer = r#"{"verdict":"real","reason":"why","target":"AGENTS.md","change":"+rule"}"#;
+    write_answering_agent(&env, "good", &[answer]);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let document = env.repo().join("AGENTS.md");
+    std::fs::write(&document, "x".repeat(20 * 1024)).unwrap();
+    for n in 0..5 {
+        write_session(&env, &project, &format!("s{n}"));
+    }
+    let found = item(&scan(&mut client), Group::HeavyFiles);
+    assess(&mut client, "good", Group::HeavyFiles, &found.scope);
+
+    std::fs::write(&document, "short").unwrap();
+    set_state(
+        &mut client,
+        Group::HeavyFiles,
+        &found.scope,
+        Action::Applied,
+    );
+    let applied = item(&get(&mut client), Group::HeavyFiles);
+    assert_eq!(applied.finding, None);
+    let comparison = applied.comparison.unwrap();
+    // "rules" was read once in each session.
+    assert_eq!((comparison.before_sessions, comparison.before), (5, 5.0));
+    client.stop();
+}
+
+#[test]
+fn an_answer_that_comes_after_clear_is_dropped() {
+    let env = Env::new();
+    let answer = r#"{"verdict":"real","reason":"why","target":"AGENTS.md","change":"+rule"}"#;
+    let scenario = env.dir.path().join("slow-scenario.toml");
+    let steps = format!(
+        "[[step]]\naction = \"sleep\"\nms = 2000\n\n[[step]]\naction = \"print\"\ntext = '{answer}'\n"
+    );
+    std::fs::write(&scenario, steps).unwrap();
+    env.write_oneshot_profile("slow", &scenario);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    write_session(&env, &project, "one");
+    scan(&mut client);
+    client
+        .call(Request::AgentReviewAssess(AssessParams {
+            group: Group::HiddenFailures,
+            scope: Scope::Project(folder(&project)),
+            agent_profile: "slow".into(),
+            prompt: "x".into(),
+        }))
+        .into_result::<()>()
+        .unwrap();
+    client
+        .call(Request::AgentReviewClear)
+        .into_result::<()>()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    let found = item(&scan(&mut client), Group::HiddenFailures);
+    assert_eq!((found.state, found.answer), (State::Open, None));
     client.stop();
 }

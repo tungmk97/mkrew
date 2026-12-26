@@ -551,6 +551,7 @@ impl Daemon {
             Request::DbPane(params) => (self.db_pane(params), After::Continue),
             Request::DbPaneSave(params) => (self.db_pane_save(params), After::Continue),
             Request::DbClose(params) => (self.db_close(params), After::Continue),
+            Request::AgentReviewApply(params) => (self.agent_review_apply(params), After::Continue),
             Request::ScheduleList(params) => (self.schedule_list(params), After::Continue),
             Request::ScheduleCreate(params) => (self.schedule_create(params), After::Continue),
             Request::ScheduleUpdate(params) => (self.schedule_update(params), After::Continue),

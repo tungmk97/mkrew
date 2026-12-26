@@ -5,37 +5,49 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use chrono::{Datelike, Local, TimeZone};
 use mkrew_core::agent_review::compare::{BEFORE_MS, compare};
 use mkrew_core::agent_review::facts::slashes;
 use mkrew_core::agent_review::rules::{Context, Session, findings, not_measured};
 use mkrew_core::agent_review::suggest::{self, Target};
-use mkrew_core::{Paths, UsageFormat};
+use mkrew_core::{Paths, PromptMode, UsageFormat};
 use mkrew_protocol::agent_review::{
-    Action, ChangedEvent, Excerpt, Finding, GetParams, Group, Item, NotMeasured, Overview, PERIODS,
-    Preview, PreviewParams, Progress, ProjectInfo, ScanInfo, ScanParams, Scope, SessionInfo,
-    SetProjectParams, SetStateParams, State,
+    Action, ApplyParams, AssessParams, ChangedEvent, Excerpt, Finding, GetParams, Group, Item,
+    NotMeasured, Overview, PERIODS, Preview, PreviewParams, Progress, ProjectInfo, ScanInfo,
+    ScanParams, Scope, SessionInfo, SetProjectParams, SetStateParams, State,
 };
-use mkrew_protocol::{ErrorCode, Event, Outcome, Request};
+use mkrew_protocol::{ErrorCode, Event, Outcome, Request, SessionSpawnResult};
 use mkrew_store::{ReviewFile, ReviewProject, SavedFinding, StoreError};
 
 use super::db::Job;
-use super::{Daemon, now_ms, ok, store_outcome};
+use super::{Daemon, ai, now_ms, ok, store_outcome};
 use crate::agent_review::{self as scan, Projects};
+use crate::launch;
 use crate::session::Hub;
 
 const DAY_MS: i64 = 86_400_000;
 /// Facts are kept this long after a session's last activity.
 const KEEP_MS: i64 = 90 * DAY_MS;
+const ASSESS_TIMEOUT: Duration = Duration::from_secs(300);
+/// Longest prompt `assess` accepts: the excerpts, one file and the frame around them.
+const PROMPT_MAX: usize = suggest::EXCERPT_BYTES + suggest::FILE_BYTES + 32 * 1024;
 
 type Key = (Group, Scope);
+
+/// An assessment that runs, or why the last one failed.
+enum Assessment {
+    Running,
+    Failed(String),
+}
 
 pub(super) struct Reviews {
     hub: Arc<Hub>,
     paths: Paths,
     /// The running scan: its progress and how to stop it.
     scan: Mutex<Option<(Progress, Arc<AtomicBool>)>>,
+    assessments: Mutex<BTreeMap<Key, Assessment>>,
 }
 
 /// Everything the store knows, read under one lock.
@@ -71,6 +83,7 @@ impl Reviews {
             hub,
             paths,
             scan: Mutex::default(),
+            assessments: Mutex::default(),
         }
     }
 
@@ -193,17 +206,22 @@ impl Reviews {
 
         let mut items = Vec::new();
         {
+            let assessments = lock(&self.assessments);
             let mut item = |key: Key, finding: Option<Finding>, saved: Option<&SavedFinding>| {
                 let applied_at = saved.and_then(|s| s.applied_at);
                 let file = saved.and_then(|s| s.file.as_deref());
+                let assessment = assessments.get(&key);
                 items.push(Item {
                     group: key.0,
                     finding,
                     state: state(saved),
                     applied_at,
                     answer: saved.and_then(|s| s.answer.clone()),
-                    assessing: false,
-                    error: None,
+                    assessing: matches!(assessment, Some(Assessment::Running)),
+                    error: match assessment {
+                        Some(Assessment::Failed(error)) => Some(error.clone()),
+                        _ => None,
+                    },
                     comparison: applied_at.map(|at| compare(&all, key.0, &key.1, at, file)),
                     scope: key.1,
                 });
@@ -420,7 +438,14 @@ impl Reviews {
         if lock(&self.scan).is_some() {
             return refuse("Stop the scan first.");
         }
-        let cleared = self.hub.store().clear_review();
+        let cleared = {
+            let mut assessments = lock(&self.assessments);
+            let cleared = self.hub.store().clear_review();
+            if cleared.is_ok() {
+                assessments.clear();
+            }
+            cleared
+        };
         if cleared.is_ok() {
             self.tell_item();
         }
@@ -435,6 +460,42 @@ impl Reviews {
         }
         let (_, finding) = self.current(group, scope).ok()?;
         Some(finding.files.first()?.path.clone())
+    }
+
+    fn save_answer(&self, key: &Key, output: Result<String, String>) {
+        let answer = output
+            .and_then(|output| suggest::parse(key.0, &output))
+            .and_then(|mut answer| {
+                if let Some(target) = &answer.target {
+                    let allowed = suggest::allowed_target(&key.1, target, &rules_files())
+                        .filter(|path| stays_inside(&key.1, path));
+                    answer.target = Some(allowed.ok_or(
+                        "the agent wants to change a file outside the project; nothing was saved",
+                    )?);
+                }
+                Ok(answer)
+            });
+        let file = self.heavy_file(key.0, &key.1);
+        {
+            // Held while saving, so "Clear all data" comes before or after it as a whole.
+            let mut assessments = lock(&self.assessments);
+            // Cleared during the run: the answer belongs to nothing.
+            if !matches!(assessments.remove(key), Some(Assessment::Running)) {
+                return;
+            }
+            let saved = answer.and_then(|answer| {
+                self.update(key.0, &key.1, |finding| {
+                    finding.answer = Some(answer);
+                    finding.file = finding.file.take().or(file);
+                })
+                .map_err(|e| e.to_string())
+            });
+            if let Err(error) = saved {
+                tracing::info!("an agent review assessment failed");
+                assessments.insert(key.clone(), Assessment::Failed(error));
+            }
+        }
+        self.tell_item();
     }
 }
 
@@ -656,6 +717,10 @@ impl Daemon {
             Request::AgentReviewScan(params) => {
                 return Ok(Box::pin(async move { reviews.start_scan(params) }));
             }
+            Request::AgentReviewAssess(params) => {
+                let outcome = self.agent_review_assess(params);
+                return Ok(Box::pin(async move { outcome }));
+            }
             Request::AgentReviewCancel => Box::new(move || reviews.cancel_scan()),
             Request::AgentReviewGet(params) => {
                 Box::new(move || store_outcome(reviews.overview(&params)))
@@ -676,5 +741,145 @@ impl Daemon {
                 Outcome::error(ErrorCode::Internal, format!("request failed: {e}"))
             })
         }))
+    }
+
+    /// Runs the agent in the scratch folder with the prompt the user accepted: its `ask` command,
+    /// which has no tools when the profile can say so, else its `oneshot`.
+    fn agent_review_assess(&self, params: AssessParams) -> Outcome {
+        if params.prompt.trim().is_empty() || params.prompt.len() > PROMPT_MAX {
+            return invalid("The prompt is empty or too long.");
+        }
+        let profile = match self.load_profile(&params.agent_profile) {
+            Ok(profile) => profile,
+            Err(outcome) => return outcome,
+        };
+        let Some(runs) = profile.ask_command(false) else {
+            return refuse(format!(
+                "agent profile {} has no `ask` or `oneshot` command",
+                profile.id
+            ));
+        };
+        let dir = self.paths.scratch_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return refuse(format!("cannot create {}: {e}", dir.display()));
+        }
+        let command = match launch::command(&runs) {
+            Ok(builder) => ai::child_command(&builder, &dir),
+            Err(e) => return refuse(e.to_string()),
+        };
+        let Some(command) = command else {
+            return refuse(format!("agent profile {} has an empty command", profile.id));
+        };
+        let key = (params.group, params.scope);
+        {
+            let mut assessments = lock(&self.reviews.assessments);
+            if matches!(assessments.get(&key), Some(Assessment::Running)) {
+                return refuse("The agent is already reading this finding.");
+            }
+            assessments.insert(key.clone(), Assessment::Running);
+        }
+        self.reviews.tell_item();
+        let reviews = Arc::clone(&self.reviews);
+        tokio::spawn(async move {
+            let output = ai::run(command, &params.prompt, ASSESS_TIMEOUT).await;
+            let saved = tokio::task::spawn_blocking(move || reviews.save_answer(&key, output));
+            if let Err(e) = saved.await {
+                tracing::error!("saving an agent review answer failed: {e}");
+            }
+        });
+        ok(&())
+    }
+
+    /// Opens a normal agent session with the suggestion as its first message, in a tab of its
+    /// own. The user watches it; Mkrew changes no file.
+    pub(super) fn agent_review_apply(&self, params: ApplyParams) -> Outcome {
+        let saved = match self.store().review_findings() {
+            Ok(saved) => saved,
+            Err(e) => return failed(e),
+        };
+        let answer = saved
+            .into_iter()
+            .find(|f| f.group == params.group && f.scope == params.scope)
+            .and_then(|finding| finding.answer);
+        let Some(answer) = answer.filter(|_| !params.group.is_habit()) else {
+            return refuse("There is no suggestion to apply.");
+        };
+        let project = match self.store().get_project(params.project_id) {
+            Ok(project) => project,
+            Err(e) => return failed(e),
+        };
+        if let Scope::Project(folder) = &params.scope
+            && slashes(&project.path) != *folder
+        {
+            return invalid("This suggestion belongs to another workspace.");
+        }
+        let Some(id) = params
+            .agent_profile
+            .or_else(|| project.default_agent.clone())
+        else {
+            return refuse(format!("set a default agent for {} first", project.name));
+        };
+        if let Err(outcome) = self.check_profile_kind(&id, mkrew_core::ProfileKind::Agent) {
+            return outcome;
+        }
+        let mut profile = match self.load_profile(&id) {
+            Ok(profile) => profile,
+            Err(outcome) => return outcome,
+        };
+        if profile.prompt_mode == PromptMode::None {
+            return refuse(format!("agent profile {id} takes no prompt"));
+        }
+        let why = match self.reviews.current(params.group, &params.scope) {
+            Ok((_, finding)) => suggest::describe(&finding),
+            // Gone from the period since the answer: its reason still says why.
+            Err(_) => String::new(),
+        };
+        let typed = super::deliver_prompt(&mut profile, &suggest::apply_prompt(&why, &answer));
+        let session = match self.start_session(super::Start {
+            project,
+            profile,
+            task_id: None,
+            title: Some("Agent Review".into()),
+            color: None,
+            pinned: false,
+            position: 0.0,
+            cols: 120,
+            rows: 30,
+            typed,
+            native_session_id: None,
+            dir: None,
+            banner: None,
+            env: Vec::new(),
+            plan_path: None,
+        }) {
+            Ok(session) => session,
+            Err(outcome) => return outcome,
+        };
+        // The session runs from here on: a tab error must not turn it into a failure.
+        let tab = {
+            let store = self.store();
+            store
+                .create_tab(params.project_id, "Agent Review", None)
+                .and_then(|tab| {
+                    let leaf = serde_json::json!({ "session": session.to_string() });
+                    store.set_tab_layout(tab.id, &leaf)
+                })
+        };
+        match tab {
+            Ok(tab) => {
+                let _ = self.hub.events.send(Event::TabUpdated(tab));
+            }
+            Err(e) => tracing::warn!(%session, "no tab for an agent review session: {e}"),
+        }
+        let started = self.reviews.update(params.group, &params.scope, |finding| {
+            finding.state = State::InProgress;
+        });
+        if let Err(e) = started {
+            tracing::warn!("the state of an agent review finding was not saved: {e}");
+        }
+        self.reviews.tell_item();
+        ok(&SessionSpawnResult {
+            session_id: session,
+        })
     }
 }
