@@ -1,7 +1,7 @@
 # E2E pane (part 1: results, fix with agent, run) - Design
 
 - Date: 2026-12-26
-- Status: scope approved by the user in chat (2026-12-26); written spec awaiting review.
+- Status: approved by the user (2026-12-26). Plan: `docs/superpowers/plans/2026-12-26-e2e-pane.md`, with the changes in section 15.
 - ADR: next free number when the plan starts (0135 is also named by the security scan and pull request specs).
 - Protocol: +1 (`e2e.*`, `Leaf::E2e`), next free number when the plan starts (71 is also named by those two specs). Migration: none.
 - SPEC sections to update with the implementation: a new §20 section (next free letter), §7 (protocol), §10 (`+` row), §13 (commands), §14 (tokens, only if one is missing).
@@ -347,3 +347,15 @@ Manual checks go to HUMAN_CHECKS: dark and light screenshots of every state in 9
 - [ ] A run that is refused early shows its reason in the pane.
 - [ ] A pane on a task worktree runs that worktree's code and shows its results.
 - [ ] A workspace without `e2e/` shows no E2E item in the `+` row.
+
+## 15. Planning amendments
+
+Reading the code for the plan changed these points; where they differ from the sections above, this section wins.
+
+- **Large screenshot (9.3):** it opens in the existing floating preview over the workspace, not at pane width. Zoom, pan, Left, Right and Esc are already there.
+- **Reading images (9.3):** the screenshots of the shown case and viewport are read together when the case is selected, not by scroll position.
+- **Watch (7):** it ends with `e2e.release` or when the daemon stops, like the other folder watches, and not when a client disconnects.
+- **New agent session (10.1):** it is offered only for the project folder, because `session.spawn` cannot start in a task worktree. A worktree pane lists the agents that already work there.
+- **omp (10.2):** in omp's own field the text goes in at the caret, not after the existing text.
+- **Run ended without a report (8.3):** the pane says "The run ended without a report", because the kit may also stop after it started.
+- **`e2e.runs`:** it has a `brief` flag that only says whether the harness exists, for the `+` row and the palette, and its reply also has the target's commit.
