@@ -1,5 +1,9 @@
 use super::*;
-use mkrew_protocol::{Glossary, Meeting, MeetingSource, MeetingState, Segment, SegmentKind, Term};
+use mkrew_protocol::{
+    AccountState, CiState, ForgeAccount, ForgeKind, Glossary, Meeting, MeetingSource, MeetingState,
+    PrDetail, PrDraft, PrLimits, PrRef, PrState, PrSummary, RepoRef, Segment, SegmentKind,
+    SendState, Term, TokenSource, Verdict,
+};
 
 const DOC: CommentContext = CommentContext::Doc;
 
@@ -2554,4 +2558,323 @@ fn migration_0026_adds_the_meeting_tables_to_a_populated_database() {
     let store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
     assert!(store.meetings(project, None).unwrap().is_empty());
+}
+
+fn forge_account(store: &Store) -> ForgeAccount {
+    let account = ForgeAccount {
+        id: Ulid::new(),
+        kind: ForgeKind::Gitlab,
+        base_url: "https://git.example.com".into(),
+        login: "lan".into(),
+        version: Some("17.1.0".into()),
+        source: TokenSource::Keyring,
+        created_at: 5,
+        state: AccountState::Ok,
+        message: None,
+        synced_at: None,
+    };
+    store.add_forge_account(&account).unwrap();
+    account
+}
+
+fn pr_draft(body: &str) -> PrDraft {
+    PrDraft {
+        id: Ulid::new(),
+        author: "user".into(),
+        body: body.into(),
+        finished: true,
+        anchor: None,
+        quote: String::new(),
+        head: "h1".into(),
+        diff_hash: None,
+        outdated: false,
+    }
+}
+
+fn pr_detail(account_id: Ulid, number: u64, loaded_at: i64) -> PrDetail {
+    PrDetail {
+        summary: PrSummary {
+            pr: PrRef {
+                account_id,
+                path: "acme/shop".into(),
+                number,
+            },
+            title: "T".into(),
+            author: None,
+            url: String::new(),
+            state: PrState::Open,
+            draft: false,
+            source_branch: "a".into(),
+            target_branch: "main".into(),
+            head: "h1".into(),
+            updated_at: 0,
+            ci: CiState::None,
+            open_threads: None,
+            needs_me: false,
+            mine: false,
+        },
+        description: String::new(),
+        base_sha: "b".into(),
+        start_sha: "s".into(),
+        reviewers: vec![],
+        jobs: vec![],
+        commits: vec![],
+        threads: vec![],
+        limits: PrLimits::default(),
+        loaded_at,
+        reviewed_head: None,
+        checkout_task: None,
+    }
+}
+
+#[test]
+fn a_review_survives_reopening_and_goes_with_its_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let account = forge_account(&store);
+    let pr = PrRef {
+        account_id: account.id,
+        path: "acme/shop".into(),
+        number: 12,
+    };
+    assert_eq!(store.pr_review(&pr).unwrap().review.drafts, []);
+    let (first, second) = (pr_draft("one"), pr_draft("two"));
+    store.save_pr_draft(&pr, &first).unwrap();
+    store.save_pr_draft(&pr, &second).unwrap();
+    let better = PrDraft {
+        body: "one, better".into(),
+        ..first.clone()
+    };
+    store.save_pr_draft(&pr, &better).unwrap();
+    store
+        .set_pr_review(&pr, "Looks good", Verdict::Approve)
+        .unwrap();
+    store.set_draft_server_id(second.id, Some("77")).unwrap();
+    store.set_summary_server_id(&pr, Some("78")).unwrap();
+    drop(store);
+
+    let store = open(&dir);
+    let stored = store.pr_review(&pr).unwrap();
+    assert_eq!(stored.review.summary, "Looks good");
+    assert_eq!(stored.review.verdict, Verdict::Approve);
+    let bodies: Vec<_> = stored
+        .review
+        .drafts
+        .iter()
+        .map(|d| d.body.as_str())
+        .collect();
+    assert_eq!(bodies, ["one, better", "two"]);
+    assert_eq!(stored.server_ids[&second.id], "77");
+    assert_eq!(stored.summary_server_id.as_deref(), Some("78"));
+    assert_eq!(store.forge_draft_count(account.id).unwrap(), 2);
+    store.remove_forge_account(account.id).unwrap();
+    assert_eq!(store.forge_draft_count(account.id).unwrap(), 0);
+    assert!(matches!(
+        store.remove_forge_account(account.id),
+        Err(StoreError::ForgeAccountNotFound(id)) if id == account.id
+    ));
+}
+
+#[test]
+fn a_review_being_sent_cannot_be_edited_and_a_restart_makes_it_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let pr = PrRef {
+        account_id: forge_account(&store).id,
+        path: "acme/shop".into(),
+        number: 1,
+    };
+    let draft = pr_draft("x");
+    store.save_pr_draft(&pr, &draft).unwrap();
+    store.begin_send(&pr, "h1", 100).unwrap();
+    assert!(matches!(
+        store.save_pr_draft(&pr, &draft),
+        Err(StoreError::PrReviewLocked)
+    ));
+    assert!(matches!(
+        store.remove_pr_draft(&pr, draft.id),
+        Err(StoreError::PrReviewLocked)
+    ));
+    assert!(matches!(
+        store.set_pr_review(&pr, "late", Verdict::Comment),
+        Err(StoreError::PrReviewLocked)
+    ));
+    assert_eq!(store.interrupted_sends().unwrap(), 1);
+    let stored = store.pr_review(&pr).unwrap();
+    assert_eq!(
+        (stored.review.state, stored.started_at),
+        (SendState::Unknown, 100)
+    );
+    // Unknown is locked too: its drafts may be on the host already.
+    assert!(matches!(
+        store.save_pr_draft(&pr, &draft),
+        Err(StoreError::PrReviewLocked)
+    ));
+    // Sending again keeps the time of the first try; partial can be edited.
+    store.begin_send(&pr, "h2", 200).unwrap();
+    store
+        .set_send_state(&pr, SendState::Partial, Some("no verdict"))
+        .unwrap();
+    let stored = store.pr_review(&pr).unwrap();
+    assert_eq!((stored.head.as_str(), stored.started_at), ("h2", 100));
+    assert_eq!(stored.review.message.as_deref(), Some("no verdict"));
+    store.remove_pr_draft(&pr, draft.id).unwrap();
+    store.clear_pr_review(&pr).unwrap();
+    assert_eq!(store.pr_review(&pr).unwrap().review.state, SendState::Draft);
+}
+
+#[test]
+fn a_locked_draft_cannot_be_reached_through_another_pr() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let account_id = forge_account(&store).id;
+    let at = |number| PrRef {
+        account_id,
+        path: "acme/shop".into(),
+        number,
+    };
+    let draft = pr_draft("sent");
+    store.save_pr_draft(&at(1), &draft).unwrap();
+    store.begin_send(&at(1), "h1", 100).unwrap();
+    let changed = PrDraft {
+        body: "changed".into(),
+        ..draft.clone()
+    };
+    store.save_pr_draft(&at(2), &changed).unwrap();
+    store.remove_pr_draft(&at(2), draft.id).unwrap();
+    assert_eq!(store.pr_review(&at(1)).unwrap().review.drafts, [draft]);
+}
+
+#[test]
+fn old_closed_prs_go_but_not_those_with_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let account = forge_account(&store).id;
+    for number in [1, 2, 3] {
+        let mut detail = pr_detail(account, number, 1_000);
+        detail.summary.state = if number == 3 {
+            PrState::Open
+        } else {
+            PrState::Closed
+        };
+        store.save_pr_detail(&detail).unwrap();
+    }
+    let kept = PrRef {
+        account_id: account,
+        path: "acme/shop".into(),
+        number: 2,
+    };
+    store.save_pr_draft(&kept, &pr_draft("x")).unwrap();
+    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
+    assert!(store.pr_detail(&kept).unwrap().is_some());
+}
+
+#[test]
+fn a_reload_keeps_the_reviewed_head_and_the_list_is_cached_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let account = forge_account(&store).id;
+    let detail = pr_detail(account, 1, 10);
+    let pr = &detail.summary.pr;
+    store.save_pr_detail(&detail).unwrap();
+    store.set_reviewed_head(pr, "h1").unwrap();
+    store.save_pr_draft(pr, &pr_draft("x")).unwrap();
+    store.save_pr_detail(&detail).unwrap();
+    let read = store.pr_detail(pr).unwrap().unwrap();
+    assert_eq!(read.reviewed_head.as_deref(), Some("h1"));
+    assert_eq!(store.pr_review(pr).unwrap().review.drafts.len(), 1);
+
+    assert_eq!(store.pr_list(account, "acme/shop").unwrap(), None);
+    let list = vec![detail.summary.clone()];
+    store.save_pr_list(account, "acme/shop", &list, 20).unwrap();
+    assert_eq!(
+        store.pr_list(account, "acme/shop").unwrap(),
+        Some((list, 20))
+    );
+}
+
+#[test]
+fn a_task_a_pr_points_at_can_still_be_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let project = store.add_project(dir.path(), None).unwrap();
+    let task = store
+        .create_task(project.id, "review", "", None, None, false)
+        .unwrap();
+    let detail = pr_detail(forge_account(&store).id, 1, 10);
+    store.save_pr_detail(&detail).unwrap();
+    store
+        .set_checkout_task(&detail.summary.pr, task.id)
+        .unwrap();
+    let read = store.pr_detail(&detail.summary.pr).unwrap().unwrap();
+    assert_eq!(read.checkout_task, Some(task.id));
+    store.delete_task(task.id).unwrap();
+    let read = store.pr_detail(&detail.summary.pr).unwrap().unwrap();
+    assert_eq!(read.checkout_task, None);
+}
+
+#[test]
+fn accounts_and_repo_links_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let project = store.add_project(dir.path(), None).unwrap();
+    let account = forge_account(&store);
+    // Connecting the same login again keeps the row.
+    store
+        .add_forge_account(&ForgeAccount {
+            source: TokenSource::Gh,
+            version: None,
+            ..account.clone()
+        })
+        .unwrap();
+    store.set_forge_version(account.id, Some("17.2.0")).unwrap();
+    let expected = ForgeAccount {
+        source: TokenSource::Gh,
+        version: Some("17.2.0".into()),
+        ..account.clone()
+    };
+    assert_eq!(store.forge_accounts().unwrap(), [expected]);
+
+    let at = RepoRef {
+        project_id: project.id,
+        repo: "api".into(),
+    };
+    assert_eq!(store.forge_link(&at).unwrap(), (None, None));
+    store
+        .set_forge_link(&at, Some("origin"), Some(account.id))
+        .unwrap();
+    assert_eq!(
+        store.forge_link(&at).unwrap(),
+        (Some("origin".into()), Some(account.id))
+    );
+    store.remove_forge_account(account.id).unwrap();
+    assert_eq!(
+        store.forge_link(&at).unwrap(),
+        (Some("origin".into()), None)
+    );
+}
+
+#[test]
+fn a_corrupt_cached_pr_or_draft_keeps_its_text_out_of_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let detail = pr_detail(forge_account(&store).id, 1, 10);
+    let pr = &detail.summary.pr;
+    store.save_pr_detail(&detail).unwrap();
+    store.save_pr_draft(pr, &pr_draft("x")).unwrap();
+    // serde_json quotes a value of the wrong type in its own message.
+    store
+        .conn
+        .execute_batch(
+            r#"UPDATE pr_cache SET json = '{"summary":"private words"}';
+               UPDATE pr_draft SET json = '{"finished":"private words"}';"#,
+        )
+        .unwrap();
+    for error in [
+        store.pr_detail(pr).unwrap_err(),
+        store.pr_review(pr).unwrap_err(),
+    ] {
+        assert!(matches!(error, StoreError::Corrupt { .. }), "{error}");
+        assert!(!error.to_string().contains("private"), "{error}");
+    }
 }

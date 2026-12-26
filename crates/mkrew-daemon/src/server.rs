@@ -1970,10 +1970,11 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::DbConnectionNotFound(_)
                 | StoreError::ScheduleNotFound(_)
                 | StoreError::MeetingNotFound(_)
+                | StoreError::ForgeAccountNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
-                StoreError::TaskHasLiveSession(_) | StoreError::MeetingLive(_) => {
-                    ErrorCode::InvalidState
-                }
+                StoreError::TaskHasLiveSession(_)
+                | StoreError::MeetingLive(_)
+                | StoreError::PrReviewLocked => ErrorCode::InvalidState,
                 _ => {
                     tracing::error!("store error: {e}");
                     ErrorCode::Internal
