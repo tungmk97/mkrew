@@ -595,11 +595,23 @@ impl Shell {
             window.focus(&self.git_focus, cx);
             return;
         }
+        // The keyboard moved to another session: the handed-off composer lets go of it. Not
+        // when this window does not show that composer's pane.
+        if let Some(to) = self.focused_session(window)
+            && let Some(from) = self.handed_off.get()
+            && from != to
+            && (self.tab_of_session(from))
+                .and_then(|(project, tab)| self.terminal_host(project, tab))
+                == Some(self.host_of(window))
+        {
+            self.handed_off.set(None);
+        }
         // A pane in Chat mode keeps its terminal out of the tree: the keys go to its composer.
         // So does a composer that just got a draft from outside (`handed_off`).
         if let Some(session) = self.focused_session(window)
             && (self.chat_session(session)
-                || (self.handed_off == Some(session) && self.composer_focus.is_focused(window)))
+                || (self.handed_off.get() == Some(session)
+                    && self.composer_focus.is_focused(window)))
             && self.composers.shown(session).is_some()
         {
             window.focus(&self.composer_focus, cx);

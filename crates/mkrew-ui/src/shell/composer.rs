@@ -61,6 +61,7 @@ impl Shell {
                 cx.notify();
             }
             Some(DialogKey::Cancel) => {
+                self.handed_off.set(None);
                 self.composers.hide(session);
                 self.focus_pane(window, cx);
                 cx.notify();
@@ -303,6 +304,7 @@ impl Shell {
         let Some(params) = self.composers.begin_send(session) else {
             return;
         };
+        self.handed_off.set(None);
         cx.notify();
         let sent = connection.request(Request::SessionSend(params));
         cx.spawn_in(window, async move |this, cx| {

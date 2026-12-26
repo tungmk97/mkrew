@@ -1119,6 +1119,7 @@ pub(crate) fn typing_input_for(
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
+            let bounds = mkrew_ui::field::input_anchor(bounds, window.content_mask().bounds);
             // Voice input types into the field that has the keyboard (§20G), ringed while it
             // listens.
             if focus.is_focused(window) {

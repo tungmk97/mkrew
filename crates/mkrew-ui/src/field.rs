@@ -255,6 +255,17 @@ pub fn caret_over(
     (shown.into_any_element(), layout)
 }
 
+/// Where the IME anchors for a field whose input layer, as big as the field, is drawn at
+/// `layer` and clipped to `mask`: a field that scrolls its own text moves the layer up with it,
+/// so the field itself (`mask`) is the anchor then. Any other field keeps `layer`.
+pub fn input_anchor(layer: Bounds<Pixels>, mask: Bounds<Pixels>) -> Bounds<Pixels> {
+    if layer.top() < mask.top() && mask.size.height <= layer.size.height {
+        mask
+    } else {
+        layer
+    }
+}
+
 /// `runs` with the bytes of `range` on `bg` (runs cut at its ends): a selection over text that
 /// has its own runs (colors, fonts).
 pub fn highlight_runs(runs: Vec<TextRun>, range: Range<usize>, bg: Hsla) -> Vec<TextRun> {
@@ -386,6 +397,20 @@ pub fn caret_mouse<V: 'static, E: InteractiveElement>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_input_anchor_stays_in_a_scrolled_field() {
+        let bounds =
+            |y: f32, h: f32| Bounds::new(gpui::point(px(0.0), px(y)), size(px(100.0), px(h)));
+        let field = bounds(500.0, 120.0);
+        // Its own text scrolled the layer up, partly or far out.
+        assert_eq!(input_anchor(bounds(460.0, 120.0), field), field);
+        assert_eq!(input_anchor(bounds(-900.0, 120.0), field), field);
+        // Not scrolled, or a one-line field cut off by a scrolling dialog: left alone.
+        assert_eq!(input_anchor(field, field), field);
+        let cut = bounds(490.0, 32.0);
+        assert_eq!(input_anchor(cut, bounds(500.0, 400.0)), cut);
+    }
 
     fn ranges(text: &str, selection: Option<Range<usize>>) -> Vec<(Range<usize>, bool, bool)> {
         let lit = Hsla::from(gpui::rgb(0x112233));

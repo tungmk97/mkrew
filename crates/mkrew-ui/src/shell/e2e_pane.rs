@@ -193,30 +193,51 @@ impl Shell {
                         })),
                 )
             })
-            .child(div().flex_1())
-            .child(self.e2e_run_button(("e2e-rerun", label), rerun, false, target, theme, cx))
-            .child(self.e2e_run_button(
-                ("e2e-smoke", "Run smoke".into()),
-                smoke,
-                true,
-                target,
-                theme,
-                cx,
-            ))
-            .child(match model.cannot_run() {
-                None => {
-                    self.e2e_dropdown("e2e-scope", "More".into(), E2eMenu::Scope(id), theme, cx)
-                }
-                Some(why) => div().flex_none().child(
-                    disabled_button(
-                        "e2e-scope",
-                        chevron_label("More".into(), theme),
-                        theme,
+            // One group: it moves to the next line as a whole and stays at the right.
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .items_center()
+                    .gap(px(space::S))
+                    .ml_auto()
+                    .child(self.e2e_run_button(
+                        ("e2e-rerun", label),
+                        rerun,
                         false,
-                    )
-                    .tooltip(tooltip(theme, why, "")),
-                ),
-            });
+                        target,
+                        theme,
+                        cx,
+                    ))
+                    .child(self.e2e_run_button(
+                        ("e2e-smoke", "Run smoke".into()),
+                        smoke,
+                        true,
+                        target,
+                        theme,
+                        cx,
+                    ))
+                    // "More" also holds "Fix all failed", which needs no run.
+                    .child(match model.cannot_run().filter(|_| model.failed() < 2) {
+                        None => self.e2e_dropdown(
+                            "e2e-scope",
+                            "More".into(),
+                            E2eMenu::Scope(id),
+                            theme,
+                            cx,
+                        ),
+                        Some(why) => div().flex_none().child(
+                            disabled_button(
+                                "e2e-scope",
+                                chevron_label("More".into(), theme),
+                                theme,
+                                false,
+                            )
+                            .tooltip(tooltip(theme, why, "")),
+                        ),
+                    }),
+            );
         let facts = row.filter(|row| row.problem.is_none()).map(|row| {
             let counts = (row.counts.iter())
                 .filter(|(_, n)| *n > 0)

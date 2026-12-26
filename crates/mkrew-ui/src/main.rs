@@ -549,7 +549,7 @@ struct Shell {
     starting_pane: Option<SessionKind>,
     /// The session whose composer got a draft from outside its pane. While it has the keyboard
     /// it keeps it: the pane attaches and the layout echoes after the draft was written.
-    handed_off: Option<Ulid>,
+    handed_off: Cell<Option<Ulid>>,
     /// Which session frames go to a pane, and buffering while attaches are in flight.
     router: Router,
     /// Attached panes of the sessions on screen.

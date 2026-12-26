@@ -8,6 +8,7 @@ use mkrew_ui::composer;
 use mkrew_ui::db_view;
 use mkrew_ui::e2e_view::{E2ePane, shot_key};
 use mkrew_ui::media;
+use std::borrow::Cow;
 
 /// One E2E pane, keyed by its leaf id in `Shell.e2es`.
 pub(crate) struct E2eUi {
@@ -56,16 +57,63 @@ pub(crate) enum E2eFix {
 
 impl Shell {
     /// The live agents that work in the pane's folder, the last active first.
-    fn e2e_agents(&self, ui: &E2eUi) -> Vec<(Ulid, String)> {
+    fn e2e_agents(&self, ui: &E2eUi) -> Vec<&Session> {
         let mut agents: Vec<&Session> = (self.sidebar.sessions().iter())
             .filter(|s| s.project_id == ui.project && s.kind == SessionKind::Agent)
             .filter(|s| s.state != SessionState::Exited)
-            .filter(|s| (self.link_scope(s.id)).is_some_and(|(_, task, _)| task == ui.task))
+            .filter(|s| self.session_worktree(s).map(|(task, _)| task) == ui.task)
             .collect();
         agents.sort_by_key(|s| std::cmp::Reverse(s.state_changed_at));
-        (agents.into_iter())
-            .map(|s| (s.id, mkrew_ui::history::label(s)))
-            .collect()
+        agents
+    }
+
+    /// The menu rows that hand `fixes` to an agent: the case's menu and the header's "More".
+    fn e2e_fix_rows(&self, id: Ulid, ui: &E2eUi, fixes: &[(&'static str, E2eFix)]) -> Rows {
+        let agents = self.e2e_agents(ui);
+        // A new session starts in the project folder, so not for a worktree.
+        if ui.task.is_some() && agents.is_empty() {
+            return vec![MenuRow::Note("No agent works in this worktree".into())];
+        }
+        let names: Vec<String> = (agents.iter())
+            .map(|s| mkrew_ui::history::label(s))
+            .collect();
+        let now = status::now_ms();
+        let mut rows: Rows = Vec::new();
+        for &(heading, fix) in fixes {
+            if fix == E2eFix::All && ui.model.failed() < 2 {
+                continue;
+            }
+            if !rows.is_empty() {
+                rows.push(MenuRow::Separator);
+            }
+            rows.push(MenuRow::Heading(heading.into()));
+            rows.extend(agents.iter().zip(&names).map(|(agent, name)| {
+                let session = agent.id;
+                let label = if names.iter().filter(|other| *other == name).count() > 1 {
+                    // The age, not the state: two waiting agents have the same state.
+                    let age = status::format_duration(now - agent.started_at);
+                    format!("{name} · started {age} ago")
+                } else {
+                    name.clone()
+                };
+                MenuItem::new(
+                    label,
+                    act(move |shell, window, cx| shell.e2e_draft(id, fix, session, window, cx)),
+                )
+                .row()
+            }));
+            if ui.task.is_none() {
+                rows.push(
+                    MenuItem::new(
+                        "New agent session",
+                        act(move |shell, window, cx| shell.e2e_new_agent(id, fix, window, cx)),
+                    )
+                    .lead(Lead::Icon(Icon::Plus))
+                    .row(),
+                );
+            }
+        }
+        rows
     }
 
     /// The draft for the shown run, without the control characters a report may carry.
@@ -102,14 +150,24 @@ impl Shell {
             .any(|s| s.id == session && s.state != SessionState::Exited);
         if !live {
             self.toast_error("That agent session has ended", cx);
-            return self.open_e2e_menu(E2eMenu::Agent(id), window, cx);
+            // "More" is always drawn; the case's button is not for every selection.
+            let menu = match fix {
+                E2eFix::Case => E2eMenu::Agent(id),
+                E2eFix::All => E2eMenu::Scope(id),
+            };
+            return self.open_e2e_menu(menu, window, cx);
         }
         self.open_session_of(project, session, window, cx);
         // Into omp's own field while Mkrew edits it, else into the composer; never into a
         // terminal, where a line break would send it.
         if self.composers.shown(session).is_none() {
-            self.tsp_end_selection(session);
-            if self.tsp_type_in_field(session, &text, cx) {
+            let gap = self.tsp_start_block(session);
+            let typed = if gap.is_empty() {
+                Cow::Borrowed(text.as_str())
+            } else {
+                Cow::Owned(format!("{gap}{text}"))
+            };
+            if self.tsp_type_in_field(session, &typed, cx) {
                 return cx.notify();
             }
         }
@@ -127,7 +185,7 @@ impl Shell {
     ) {
         self.composers.append(session, text);
         self.composer_scroll.scroll_to_bottom();
-        self.handed_off = Some(session);
+        self.handed_off.set(Some(session));
         let host = (self.tab_of_session(session))
             .and_then(|(project, tab)| self.terminal_host(project, tab));
         if let Some(host) = host {
@@ -166,6 +224,8 @@ impl Shell {
         self.starting_pane = Some(SessionKind::Agent);
         let params = lifecycle::spawn_params(project, Some(tab), SessionKind::Agent, None);
         let call = connection.call::<SessionSpawnResult>(Request::SessionSpawn(params));
+        // Where the keyboard is now: it follows the new pane only if it is still there.
+        let at_click = (window.focused(cx), self.focused_key(window));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let spawned = call.await;
@@ -174,6 +234,8 @@ impl Shell {
                 match spawned {
                     Ok(spawned) => {
                         let session = spawned.session_id;
+                        let now = (window.focused(cx), shell.focused_key(window));
+                        let moved = now != at_click;
                         shell.place_session_at(
                             (project, tab),
                             session,
@@ -184,7 +246,21 @@ impl Shell {
                         );
                         shell.sync_panes(window, cx);
                         // The agent is still starting: the draft waits in the composer.
-                        shell.e2e_compose(session, &text, window, cx);
+                        if !moved {
+                            shell.e2e_compose(session, &text, window, cx);
+                        } else {
+                            shell.composers.append(session, &text);
+                            // Placing the pane took the keyboard: it goes back.
+                            let (focus, pane) = now;
+                            if let (Some(pane), Some((shown, _))) = (pane, shell.tab_scope(window))
+                            {
+                                shell.focus_pane_key(shown, &pane);
+                                shell.sync_panes(window, cx);
+                            }
+                            if let Some(focus) = focus {
+                                window.focus(&focus, cx);
+                            }
+                        }
                     }
                     Err(error) => shell.toast_error(format!("Cannot start agent: {error:#}"), cx),
                 }
@@ -204,7 +280,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        let mut agents = self.e2e_agents(ui);
+        let agents = self.e2e_agents(ui);
         let framed = div()
             .flex()
             .flex_none()
@@ -212,7 +288,7 @@ impl Shell {
             .rounded(px(radius::MEDIUM))
             .border_1()
             .border_color(rgb(theme.border));
-        let (Some((session, name)), true) = (agents.pop(), agents.is_empty()) else {
+        let [agent] = agents.as_slice() else {
             return framed.child(self.e2e_dropdown(
                 "e2e-fix",
                 "Fix with agent".into(),
@@ -221,6 +297,7 @@ impl Shell {
                 cx,
             ));
         };
+        let (session, name) = (agent.id, mkrew_ui::history::label(agent));
         let tip = format!("Put the failure in the composer of {name}");
         framed
             .child(
@@ -775,6 +852,8 @@ impl Shell {
                 rows
             }
             E2eMenu::Scope(_) => {
+                // A fix needs no run: it stays usable while the run rows cannot.
+                let why = ui.model.cannot_run();
                 let run = |label: &str, scope: Vec<String>| {
                     MenuItem::new(
                         label.to_owned(),
@@ -782,9 +861,18 @@ impl Shell {
                             shell.start_e2e(target, scope.clone(), window, cx);
                         }),
                     )
+                    .enabled(why.is_none())
                     .row()
                 };
-                let mut rows: Rows = vec![run("Run all", vec!["all".into()])];
+                let mut rows: Rows = Vec::new();
+                if ui.model.failed() >= 2 {
+                    rows = self.e2e_fix_rows(id, ui, &[("FIX ALL FAILED", E2eFix::All)]);
+                    rows.push(MenuRow::Separator);
+                }
+                if let Some(why) = why {
+                    rows.push(MenuRow::Note(why.into()));
+                }
+                rows.push(run("Run all", vec!["all".into()]));
                 let features = ui
                     .model
                     .runs
@@ -816,47 +904,11 @@ impl Shell {
                 );
                 rows
             }
-            E2eMenu::Agent(_) => {
-                let agents = self.e2e_agents(ui);
-                // A new session starts in the project folder, so not for a worktree.
-                if ui.task.is_some() && agents.is_empty() {
-                    return vec![MenuRow::Note("No agent works in this worktree".into())];
-                }
-                let mut rows: Rows = Vec::new();
-                for (heading, fix) in [("THIS CASE", E2eFix::Case), ("FIX ALL FAILED", E2eFix::All)]
-                {
-                    if fix == E2eFix::All && ui.model.failed() < 2 {
-                        continue;
-                    }
-                    if !rows.is_empty() {
-                        rows.push(MenuRow::Separator);
-                    }
-                    rows.push(MenuRow::Heading(heading.into()));
-                    rows.extend(agents.iter().map(|(session, name)| {
-                        let session = *session;
-                        MenuItem::new(
-                            name.clone(),
-                            act(move |shell, window, cx| {
-                                shell.e2e_draft(id, fix, session, window, cx);
-                            }),
-                        )
-                        .row()
-                    }));
-                    if ui.task.is_none() {
-                        rows.push(
-                            MenuItem::new(
-                                "New agent session",
-                                act(move |shell, window, cx| {
-                                    shell.e2e_new_agent(id, fix, window, cx);
-                                }),
-                            )
-                            .lead(Lead::Icon(Icon::Plus))
-                            .row(),
-                        );
-                    }
-                }
-                rows
-            }
+            E2eMenu::Agent(_) => self.e2e_fix_rows(
+                id,
+                ui,
+                &[("THIS CASE", E2eFix::Case), ("FIX ALL FAILED", E2eFix::All)],
+            ),
         }
     }
 

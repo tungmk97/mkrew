@@ -325,7 +325,7 @@ impl Shell {
             reveal: None,
             running_warned: HashSet::new(),
             starting_pane: None,
-            handed_off: None,
+            handed_off: Cell::new(None),
             router: Router::default(),
             panes: HashMap::new(),
             attach_errors: HashMap::new(),

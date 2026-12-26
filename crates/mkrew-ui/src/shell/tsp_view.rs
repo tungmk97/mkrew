@@ -824,11 +824,11 @@ impl Shell {
         true
     }
 
-    /// Ends a selection in the field Mkrew edits, so text typed next is added, not put over it.
-    pub(crate) fn tsp_end_selection(&mut self, session: Ulid) {
-        if let Some(field) = (self.tsps.get_mut(&session)).and_then(|ui| ui.editor.as_mut()) {
-            field.input.click(field.input.cursor(), false, 1);
-        }
+    /// [`tsp::LocalEditor::start_block`] of the field Mkrew edits.
+    pub(crate) fn tsp_start_block(&mut self, session: Ulid) -> &'static str {
+        (self.tsps.get_mut(&session))
+            .and_then(|ui| ui.editor.as_mut())
+            .map_or("", tsp::LocalEditor::start_block)
     }
 
     /// A press or drag in the composer field Mkrew edits: the caret goes to byte `at` (omp gets
