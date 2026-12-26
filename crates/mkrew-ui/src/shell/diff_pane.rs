@@ -34,13 +34,18 @@ impl Shell {
     /// A Diff leaf of `host`'s workspace is drawn: in that Space window's tab in front, or in
     /// the tab a visible detached window shows.
     pub(crate) fn diff_on_screen(&self, host: HostId) -> bool {
+        self.leaf_on_screen(host, &PaneKey::Diff)
+    }
+
+    /// [`Self::diff_on_screen`] for any leaf.
+    pub(crate) fn leaf_on_screen(&self, host: HostId, key: &PaneKey) -> bool {
         let Some(project_id) = self.workspace_of(host) else {
             return false;
         };
         let Some(tabs) = self.tabs.get(&project_id) else {
             return false;
         };
-        let holds = |tab: &Tab| tab.shown().contains(&PaneKey::Diff);
+        let holds = |tab: &Tab| tab.shown().contains(key);
         let in_front = self.view(host) == View::Terminals && tabs.active().is_some_and(holds);
         in_front
             || (self.detached.visible_tabs().into_iter()).any(

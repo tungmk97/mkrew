@@ -62,6 +62,8 @@ pub struct Context {
     pub meeting_notes: bool,
     /// A meeting is live: "Meeting: Start / end" says which of the two it does.
     pub meeting_live: bool,
+    /// The focused pane is Agent Review: what works on its selected finding.
+    pub review: Option<crate::review_view::Can>,
     /// A terminal pane had the keyboard (copy, paste, find… act on it).
     pub terminal: bool,
     /// The Git list's selected file can be discarded (unstaged or untracked).
@@ -686,6 +688,16 @@ pub fn title(command: Command) -> String {
         Command::MeetingToggle => "Meeting: Start / end".into(),
         Command::MeetingStamp => "Meeting: Insert the time in the notes".into(),
         Command::MeetingKeywords => "Meeting: Keywords".into(),
+        Command::ReviewOpen => "Global: Agent Review".into(),
+        Command::ReviewScan => "Agent Review: Scan, or cancel the scan".into(),
+        Command::ReviewAssess => "Agent Review: Assess the finding…".into(),
+        Command::ReviewApply => "Agent Review: Apply the suggestion with an agent".into(),
+        Command::ReviewCopy => "Agent Review: Copy the suggestion".into(),
+        Command::ReviewApplied => "Agent Review: Mark the suggestion as applied".into(),
+        Command::ReviewDismiss => "Agent Review: Dismiss or reopen the finding".into(),
+        Command::ReviewDeleteAnswer => "Agent Review: Delete the suggestion".into(),
+        Command::ReviewProjects => "Agent Review: Projects and settings".into(),
+        Command::ReviewClear => "Agent Review: Clear all data…".into(),
         Command::Layout(preset) => format!("Panes: Layout {}", preset.label()),
         Command::EqualizePanes => "Panes: Equalize pane sizes".into(),
         Command::Focus(d) => format!("Panes: Move focus {}", direction(d)),
@@ -857,6 +869,16 @@ pub fn available(command: Command, context: &Context) -> bool {
             context.meetings
         }
         Command::MeetingStamp => context.meeting_notes,
+        Command::ReviewOpen => context.workspace,
+        Command::ReviewScan | Command::ReviewProjects | Command::ReviewClear => {
+            context.review.is_some()
+        }
+        Command::ReviewAssess => context.review.is_some_and(|can| can.assess),
+        Command::ReviewApply => context.review.is_some_and(|can| can.apply),
+        Command::ReviewCopy => context.review.is_some_and(|can| can.copy),
+        Command::ReviewApplied => context.review.is_some_and(|can| can.applied),
+        Command::ReviewDismiss => context.review.is_some_and(|can| can.dismiss || can.reopen),
+        Command::ReviewDeleteAnswer => context.review.is_some_and(|can| can.delete),
         Command::RenameTab
         | Command::CloseTab
         | Command::Focus(_)

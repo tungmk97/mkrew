@@ -63,6 +63,8 @@ pub enum PaneKey {
     Db(Ulid),
     /// A Meeting pane, by its leaf's own id (ADR 0132).
     Meeting(Ulid),
+    /// The Agent Review pane (ADR 0135).
+    Review,
 }
 
 impl PaneKey {
@@ -74,7 +76,8 @@ impl PaneKey {
             | PaneKey::Diff
             | PaneKey::Web(_)
             | PaneKey::Db(_)
-            | PaneKey::Meeting(_) => None,
+            | PaneKey::Meeting(_)
+            | PaneKey::Review => None,
         }
     }
 }
@@ -124,6 +127,8 @@ pub enum Leaf {
         meeting: Option<Ulid>,
         id: Ulid,
     },
+    /// The Agent Review pane (ADR 0135). `review` is always `true` on the wire.
+    Review { review: bool },
 }
 
 /// `""` for none.
@@ -198,6 +203,10 @@ impl Leaf {
         }
     }
 
+    pub fn review() -> Leaf {
+        Leaf::Review { review: true }
+    }
+
     pub fn key(&self) -> PaneKey {
         match self {
             Leaf::Session { session, .. } => PaneKey::Session(*session),
@@ -206,6 +215,7 @@ impl Leaf {
             Leaf::Web { id, .. } => PaneKey::Web(*id),
             Leaf::Db { id, .. } => PaneKey::Db(*id),
             Leaf::Meeting { id, .. } => PaneKey::Meeting(*id),
+            Leaf::Review { .. } => PaneKey::Review,
         }
     }
 
@@ -216,7 +226,7 @@ impl Leaf {
             (Leaf::File { file, task, .. }, PaneKey::File(key)) => {
                 *file == key.path && *task == key.task
             }
-            (Leaf::Diff { .. }, PaneKey::Diff) => true,
+            (Leaf::Diff { .. }, PaneKey::Diff) | (Leaf::Review { .. }, PaneKey::Review) => true,
             (Leaf::Web { id, .. }, PaneKey::Web(key)) => id == key,
             (Leaf::Db { id, .. }, PaneKey::Db(key)) => id == key,
             (Leaf::Meeting { id, .. }, PaneKey::Meeting(key)) => id == key,
@@ -228,8 +238,8 @@ impl Leaf {
     /// know or is broken by hand. `{"diff": false}` is never written, so it is broken too.
     fn from_json(value: &serde_json::Value) -> Option<Leaf> {
         match Leaf::deserialize(value) {
-            Ok(Leaf::Diff { diff: false }) => {
-                tracing::warn!(%value, "dropping a layout leaf: `diff` is not true");
+            Ok(Leaf::Diff { diff: false } | Leaf::Review { review: false }) => {
+                tracing::warn!(%value, "dropping a layout leaf: its flag is not true");
                 None
             }
             Ok(leaf) => Some(leaf),
@@ -577,7 +587,8 @@ impl Node {
             | Leaf::Diff { .. }
             | Leaf::Web { .. }
             | Leaf::Db { .. }
-            | Leaf::Meeting { .. } => None,
+            | Leaf::Meeting { .. }
+            | Leaf::Review { .. } => None,
         }
     }
 
@@ -589,7 +600,8 @@ impl Node {
             | Leaf::Diff { .. }
             | Leaf::Web { .. }
             | Leaf::Db { .. }
-            | Leaf::Meeting { .. } => None,
+            | Leaf::Meeting { .. }
+            | Leaf::Review { .. } => None,
         }
     }
 
@@ -1660,6 +1672,18 @@ mod tests {
         assert_eq!(PaneKey::Session(id).session(), Some(id));
         assert_eq!(PaneKey::File(FileKey::project("a")).session(), None);
         assert_eq!(PaneKey::Diff.session(), None);
+    }
+
+    #[test]
+    fn a_review_leaf_round_trips_and_a_broken_one_is_dropped() {
+        let leaf = Leaf::review();
+        assert_eq!(leaf.key(), PaneKey::Review);
+        assert!(leaf.has_key(&PaneKey::Review) && !leaf.has_key(&PaneKey::Diff));
+        assert_eq!(PaneKey::Review.session(), None);
+        let json = serde_json::to_value(&leaf).unwrap();
+        assert_eq!(json, json!({"review": true}));
+        assert_eq!(Leaf::from_json(&json), Some(leaf));
+        assert_eq!(Leaf::from_json(&json!({"review": false})), None);
     }
 
     #[test]

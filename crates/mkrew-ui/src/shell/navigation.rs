@@ -369,6 +369,7 @@ impl Shell {
                 self.meeting_notes_typable(id) && self.shows_live_meeting(&PaneKey::Meeting(id))
             }),
             meeting_live: self.live.live().is_some(),
+            review: self.review_focused(window).then(|| self.review.state.can()),
             terminal: terminal.is_some(),
             discard,
             git: self.git_shown(self.space_host(window)),

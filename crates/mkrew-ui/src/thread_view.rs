@@ -52,6 +52,13 @@ impl Page {
         let skipped = self.turns.len().saturating_sub(count);
         (skipped, &self.turns[skipped..])
     }
+
+    /// Key of the turn that ran at `at` (epoch ms); `None` when it is older than every kept one.
+    pub fn turn_at(&self, at: i64) -> Option<u64> {
+        let index = (self.turns.iter())
+            .rposition(|turn| turn.started_at.is_some_and(|started| started <= at))?;
+        Some(self.first_turn + index as u64)
+    }
 }
 
 /// The reader of one shown session's transcript, fed with what `session.transcript` returns.
@@ -177,6 +184,23 @@ mod tests {
 
     fn prompts(file: &ThreadFile) -> Vec<String> {
         file.page().turns.into_iter().map(|t| t.prompt).collect()
+    }
+
+    #[test]
+    fn a_moment_belongs_to_the_turn_that_ran_then() {
+        let turn = |started_at| PageTurn {
+            started_at,
+            ..PageTurn::default()
+        };
+        let page = Page {
+            turns: vec![turn(Some(10)), turn(None), turn(Some(30))],
+            first_turn: 7,
+            ..Page::default()
+        };
+        assert_eq!(page.turn_at(9), None);
+        assert_eq!(page.turn_at(10), Some(7));
+        assert_eq!(page.turn_at(29), Some(7));
+        assert_eq!(page.turn_at(99), Some(9));
     }
 
     #[test]

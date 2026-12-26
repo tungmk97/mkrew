@@ -118,9 +118,9 @@ use mkrew_ui::split::{Axis, Direction, Divider, Edge, FileKey, Leaf, PaneKey, Pr
 use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
-    FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label, diff_label,
-    double_click_renames, file_label, meeting_label, newest_unplaced, on_screen, rename_params,
-    session_label, tab_icons, web_label, web_place,
+    FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label,
+    double_click_renames, file_label, fixed_label, meeting_label, newest_unplaced, on_screen,
+    rename_params, session_label, tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -872,6 +872,8 @@ struct Shell {
     meeting_key_refused: Option<String>,
     /// The workspace whose live meeting is shown once its tabs load (a click on the chip).
     meeting_reveal: Option<Ulid>,
+    /// Agent Review (ADR 0135): every pane of it shows this.
+    review: shell::review::ReviewUi,
     /// What the daemon says about the one live meeting.
     live: mkrew_ui::meeting_view::LiveState,
     /// Every saved connection of every workspace, as `db.list` last said (`set_db_connections`,

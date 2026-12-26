@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 pub use mkrew_protocol::agent_review::PERIODS;
 use mkrew_protocol::agent_review::{
-    Answer, AssessParams, ChangedEvent, Comparison, Finding, Group, Item, Overview, Preview,
-    PreviewParams, Progress, ProjectInfo, ScanInfo, Scope, SetProjectParams, State, Trend, Verdict,
+    AssessParams, ChangedEvent, Comparison, Finding, Group, Item, Overview, Preview, PreviewParams,
+    Progress, ProjectInfo, ScanInfo, Scope, SetProjectParams, State, Trend, Verdict,
 };
 use ulid::Ulid;
 
@@ -91,6 +91,16 @@ pub struct ProjectDraft {
     pub verify: TextBox,
 }
 
+/// A turn with hits of a finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    pub n: u32,
+    /// A check in it looks failed.
+    pub suspect: bool,
+    /// Its first hit.
+    pub at: Option<i64>,
+}
+
 /// One transcript behind a finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceRow {
@@ -100,11 +110,19 @@ pub struct EvidenceRow {
     pub at: Option<i64>,
     /// The Mkrew session, when there is one.
     pub known: Option<Ulid>,
-    /// Each turn once, and whether a check in it looks failed.
-    pub turns: Vec<(u32, bool)>,
+    /// Each turn once.
+    pub turns: Vec<Turn>,
 }
 
 impl EvidenceRow {
+    /// A name for a session without a title.
+    pub fn short_name(&self) -> String {
+        // omp and Codex put a time before the id: its end tells sessions apart.
+        let skip = self.session.chars().count().saturating_sub(8);
+        let end: String = self.session.chars().skip(skip).collect();
+        format!("Session {end}")
+    }
+
     /// What the copy button gives for a turn Mkrew cannot open.
     pub fn reference(&self, turn: u32) -> String {
         match &self.agent {
@@ -526,9 +544,15 @@ impl Review {
         let mut rows: Vec<EvidenceRow> = (finding.evidence.iter())
             .map(|evidence| {
                 let info = (overview.sessions.iter()).find(|s| s.id == evidence.session);
-                let mut turns: BTreeMap<u32, bool> = BTreeMap::new();
+                let mut turns: BTreeMap<u32, Turn> = BTreeMap::new();
                 for (at, hit) in evidence.hits.iter().enumerate() {
-                    *turns.entry(hit.turn).or_default() |= at < evidence.suspects;
+                    let turn = turns.entry(hit.turn).or_insert(Turn {
+                        n: hit.turn,
+                        suspect: false,
+                        at: hit.at,
+                    });
+                    turn.suspect |= at < evidence.suspects;
+                    turn.at = [turn.at, hit.at].into_iter().flatten().min();
                 }
                 EvidenceRow {
                     session: evidence.session.clone(),
@@ -537,7 +561,7 @@ impl Review {
                     agent: evidence.agent.clone(),
                     at: info.and_then(|s| s.end.or(s.start)),
                     known: info.and_then(|s| s.session_id),
-                    turns: turns.into_iter().collect(),
+                    turns: turns.into_values().collect(),
                 }
             })
             .collect();
@@ -702,11 +726,6 @@ pub fn comparison_text(comparison: &Comparison) -> (&'static str, String) {
         Trend::Lower => ("Lower", values()),
         Trend::Higher => ("Higher", values()),
     }
-}
-
-/// `answer` is a checklist or names no file: there is no diff to color.
-pub fn is_diff(answer: &Answer) -> bool {
-    answer.target.is_some()
 }
 
 #[cfg(test)]

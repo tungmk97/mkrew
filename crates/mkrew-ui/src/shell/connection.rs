@@ -468,6 +468,7 @@ impl Shell {
             meeting_key_refused: None,
             meeting_reveal: None,
             meeting_menu: None,
+            review: shell::review::ReviewUi::new(cx),
             live: Default::default(),
             db_connections: None,
             db_cell_menu: None,
@@ -923,6 +924,7 @@ impl Shell {
         self.restart_db_panes();
         self.reset_keywords();
         self.restart_meetings();
+        self.review.reset();
         self.meeting_reveal = None;
         self.meeting_ending = None;
         self.db_picker = None;
@@ -1373,6 +1375,7 @@ impl Shell {
                 modal: self.modal_open(),
                 all_board: self.all_board_shown(host),
                 diff: self.diff_on_screen(host),
+                review: self.leaf_on_screen(host, &PaneKey::Review),
             })
             .collect()
     }
@@ -1552,6 +1555,12 @@ impl Shell {
                 }
                 if event.is_meeting() {
                     self.meeting_event(event, window, cx);
+                }
+                if let Event::AgentReviewChanged(changed) = event {
+                    self.review_event(changed, window, cx);
+                    if self.event_shown(event, &mut shown_now, window) {
+                        cx.notify();
+                    }
                 }
                 if let Event::ScheduleChanged(changed) = event {
                     self.schedules_event(changed.project_id, window, cx);

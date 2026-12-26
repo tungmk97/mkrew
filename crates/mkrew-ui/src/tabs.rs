@@ -978,6 +978,8 @@ pub enum PaneIcon {
     Db,
     /// A Meeting pane.
     Meeting,
+    /// The Agent Review pane.
+    Review,
 }
 
 /// What a tab chip shows in front of its title.
@@ -1017,6 +1019,7 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
         PaneKey::Web(_) => Some(PaneIcon::Web),
         PaneKey::Db(_) => Some(PaneIcon::Db),
         PaneKey::Meeting(_) => Some(PaneIcon::Meeting),
+        PaneKey::Review => Some(PaneIcon::Review),
     });
     TabIcons { status, pane }
 }
@@ -1045,14 +1048,20 @@ pub fn session_label<'a>(tab: &Tab, sessions: &'a [Session]) -> Option<&'a str> 
         .and_then(crate::history::title)
 }
 
-/// The title a tab shows while its focused pane is the diff and it keeps its default name (a
-/// name the user gave the tab always wins), like [`session_label`].
-pub fn diff_label(tab: &Tab) -> Option<&'static str> {
-    (tab.focused() == Some(&PaneKey::Diff) && has_default_title(tab)).then_some("Diff")
+/// The title a tab shows while its focused pane is one with a fixed name (the diff, Agent
+/// Review) and it keeps its default name (a name the user gave the tab always wins), like
+/// [`session_label`].
+pub fn fixed_label(tab: &Tab) -> Option<&'static str> {
+    let name = match tab.focused()? {
+        PaneKey::Diff => "Diff",
+        PaneKey::Review => "Agent Review",
+        _ => return None,
+    };
+    has_default_title(tab).then_some(name)
 }
 
 /// The browser pane whose page names the tab: the focused pane is a browser and the tab keeps
-/// its default name (a name the user gave the tab always wins), like [`diff_label`]. The
+/// its default name (a name the user gave the tab always wins), like [`fixed_label`]. The
 /// caller looks the page title up.
 pub fn web_label(tab: &Tab) -> Option<Ulid> {
     match tab.focused()? {

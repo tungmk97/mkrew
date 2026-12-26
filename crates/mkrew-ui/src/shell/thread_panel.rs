@@ -20,6 +20,8 @@ pub(crate) struct ThreadRead {
     /// Only a Chat pane off screen wants it: the poll waits (no read) and the page stays, so
     /// the pane comes back on screen with its page and scroll, then reads on from where it was.
     parked: bool,
+    /// The page reaches the end of the file: a turn missing from it is older than it.
+    pub(crate) whole: bool,
     /// omp's newest recap of the session, as the last `session.transcript` reply said (ADR
     /// 0105); `None` for the other agents.
     pub(crate) recap: Option<mkrew_protocol::Recap>,
@@ -77,6 +79,7 @@ impl Shell {
                         _poll: poll,
                         page: None,
                         parked: false,
+                        whole: false,
                         recap: None,
                     },
                 );
@@ -204,6 +207,13 @@ impl Shell {
                         && read.recap != recap
                     {
                         read.recap = recap;
+                        cx.notify();
+                    }
+                    if let Some(read) = shell.reads.get_mut(&key.0).filter(|r| r.key == key)
+                        && file.is_some()
+                        && read.whole == more
+                    {
+                        read.whole = !more;
                         cx.notify();
                     }
                     let arrived = match (page, shell.reads.get_mut(&key.0).filter(|r| r.key == key))

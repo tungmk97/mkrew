@@ -1,4 +1,4 @@
-use mkrew_protocol::agent_review::{Evidence, Hit, SessionInfo};
+use mkrew_protocol::agent_review::{Answer, Evidence, Hit, SessionInfo};
 
 use super::*;
 
@@ -310,20 +310,20 @@ fn copying_again_keeps_the_date() {
 
 #[test]
 fn evidence_names_turns_once() {
-    let hit = |turn| Hit { turn, at: Some(5) };
+    let hit = |turn, at| Hit { turn, at: Some(at) };
     let mut item = item_of(HIDDEN, project("a"));
     item.finding.as_mut().unwrap().evidence = vec![
         Evidence {
             session: "old".into(),
             agent: Some("Scout".into()),
             suspects: 0,
-            hits: vec![hit(0), hit(0)],
+            hits: vec![hit(0, 5), hit(0, 4)],
         },
         Evidence {
             session: "new".into(),
             agent: None,
             suspects: 1,
-            hits: vec![hit(9), hit(2), hit(2)],
+            hits: vec![hit(9, 9), hit(2, 3), hit(2, 2)],
         },
     ];
     let mut overview = overview(vec![item]);
@@ -344,7 +344,13 @@ fn evidence_names_turns_once() {
         (new.session.as_str(), new.known),
         ("new", Some(Ulid::nil()))
     );
-    assert_eq!(new.turns, [(2, false), (9, true)]);
+    let turn = |n, suspect, at| Turn {
+        n,
+        suspect,
+        at: Some(at),
+    };
+    assert_eq!(new.turns, [turn(2, false, 2), turn(9, true, 9)]);
+    assert_eq!(new.short_name(), "Session new");
     assert_eq!(new.reference(9), "session new, turn 9");
     let old = &rows[1];
     assert_eq!((old.turns.len(), old.agent.as_deref()), (1, Some("Scout")));

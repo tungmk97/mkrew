@@ -575,6 +575,21 @@ impl Shell {
             // Handled at the top of `run`.
             Command::VoiceInput => {}
             Command::AskAi => self.open_ask(window, cx),
+            Command::ReviewOpen => self.open_review(window, cx),
+            // A user's key can press these anywhere; the palette lists them with the pane only.
+            Command::ReviewScan
+            | Command::ReviewAssess
+            | Command::ReviewApply
+            | Command::ReviewCopy
+            | Command::ReviewApplied
+            | Command::ReviewDismiss
+            | Command::ReviewDeleteAnswer
+            | Command::ReviewProjects
+            | Command::ReviewClear => {
+                if self.review_focused(window) {
+                    self.run_review(*command, window, cx);
+                }
+            }
             Command::ContextMenu | Command::FocusSidebar => {}
             // Only bound while the Git list or diff has focus.
             Command::GitToggleMode => self.git_key(git_view::Key::ToggleMode, window, cx),
