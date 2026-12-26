@@ -10,4 +10,4 @@ pub mod rules;
 pub mod shell;
 
 /// Part of the cache key of stored facts: raise it when a rule that fills them changes.
-pub const RULES_VERSION: u32 = 1;
+pub const RULES_VERSION: u32 = 2;

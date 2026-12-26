@@ -3,6 +3,7 @@
 //!
 //! No async runtime here: the codec works on byte slices so any transport can drive it.
 
+pub mod agent_review;
 pub mod db;
 pub mod files;
 pub mod frame;

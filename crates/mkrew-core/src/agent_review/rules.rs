@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use mkrew_protocol::agent_review::{Evidence, Finding, Group, HeavyFile, Hit, Scope};
 
-use super::facts::{FileFacts, Hit, WorkKind};
+use super::facts::{FileFacts, WorkKind};
 use crate::profile::UsageFormat;
 
 pub const HIDDEN_MIN: usize = 5;
@@ -17,32 +17,10 @@ pub const HEAVY_BYTES: u64 = 16 * 1024;
 pub const UNCLEAR_MIN: usize = 3;
 pub const UNCLEAR_SESSIONS: usize = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Group {
-    HiddenFailures,
-    RepeatedReview,
-    LongSessions,
-    HeavyFiles,
-    CommitWithoutVerify,
-    UnclearAnswers,
-}
-
-impl Group {
-    pub const ALL: [Self; 6] = [
-        Self::HiddenFailures,
-        Self::RepeatedReview,
-        Self::LongSessions,
-        Self::HeavyFiles,
-        Self::CommitWithoutVerify,
-        Self::UnclearAnswers,
-    ];
-
-    /// Why `format` cannot show this group; `None` when it can.
-    pub fn not_measured(self, format: &UsageFormat) -> Option<&'static str> {
-        (self == Self::HeavyFiles && *format == UsageFormat::CodexJsonl)
-            .then_some("Codex reads files through shell commands")
-    }
+/// Why sessions of `format` cannot show `group`; `None` when they can.
+pub fn not_measured(group: Group, format: &UsageFormat) -> Option<&'static str> {
+    (group == Group::HeavyFiles && *format == UsageFormat::CodexJsonl)
+        .then_some("Codex reads files through shell commands")
 }
 
 /// One session: the main transcript and its subagents'.
@@ -60,7 +38,7 @@ pub struct Session {
 
 impl Session {
     /// Every transcript, the main one first, with the subagent's name.
-    fn files(&self) -> impl Iterator<Item = (Option<&str>, &FileFacts)> {
+    pub(super) fn files(&self) -> impl Iterator<Item = (Option<&str>, &FileFacts)> {
         let subagents = self.subagents.iter();
         std::iter::once((None, &self.main))
             .chain(subagents.map(|(name, facts)| (Some(name.as_str()), facts)))
@@ -77,7 +55,7 @@ impl Session {
 
     /// Commits of code with no check at all after the last code edit before them, each with the
     /// subagent that made it; and how many had only a check narrower than the full verify.
-    fn unverified_commits(&self) -> (Vec<(Option<&str>, Hit)>, usize) {
+    pub fn unverified_commits(&self) -> (Vec<(Option<&str>, Hit)>, usize) {
         let mut work: Vec<_> = self
             .files()
             .flat_map(|(agent, file)| file.work.iter().map(move |work| (agent, work)))
@@ -120,53 +98,6 @@ fn committed_after(file: &FileFacts, failed: Hit) -> bool {
     after(&[WorkKind::Commit]).is_some_and(|commit| clean.is_none_or(|clean| commit < clean))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Scope {
-    Project(String),
-    All,
-}
-
-/// The turns of one transcript behind a finding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Evidence {
-    pub session: String,
-    /// The subagent whose transcript it is; `None` for the main one.
-    pub agent: Option<String>,
-    pub hits: Vec<Hit>,
-}
-
-/// A document that costs context in many sessions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeavyFile {
-    pub path: String,
-    pub sessions: usize,
-    /// Characters returned to the agent, over all sessions.
-    pub chars: u64,
-    pub bytes: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Finding {
-    pub group: Group,
-    pub scope: Scope,
-    /// Hidden checks, review prompts, long sessions, heavy files, commits or unclear prompts.
-    pub count: usize,
-    /// Hidden checks whose output looks failed, followed by a commit with no clean check.
-    pub suspects: usize,
-    /// Commits checked only by something narrower than the full verify; not in `count`.
-    pub narrow: usize,
-    pub evidence: Vec<Evidence>,
-    pub files: Vec<HeavyFile>,
-}
-
-impl Finding {
-    /// How many sessions the evidence comes from.
-    pub fn sessions(&self) -> usize {
-        sessions_of(&self.evidence)
-    }
-}
-
 fn sessions_of(evidence: &[Evidence]) -> usize {
     let ids: BTreeSet<&str> = evidence.iter().map(|e| e.session.as_str()).collect();
     ids.len()
@@ -194,7 +125,7 @@ pub fn findings(sessions: &[Session], context: &Context<'_>) -> Vec<Finding> {
                 let sessions: Vec<&Session> = sessions
                     .iter()
                     .copied()
-                    .filter(|session| group.not_measured(&session.format).is_none())
+                    .filter(|session| not_measured(group, &session.format).is_none())
                     .collect();
                 finding(group, project, &sessions, context)
             })
@@ -220,15 +151,15 @@ fn finding(
     sessions: &[&Session],
     context: &Context<'_>,
 ) -> Option<Finding> {
-    let (mut suspects, mut narrow) = (0, 0);
+    let mut narrow = 0;
     let mut files = Vec::new();
     let evidence: Vec<Evidence> = match group {
         Group::HiddenFailures => gather(sessions, |session| {
             let mut hits = Vec::new();
             for (agent, file) in session.files() {
                 for hidden in &file.hidden {
-                    suspects += usize::from(hidden.suspect && committed_after(file, hidden.hit));
-                    hits.push((agent, hidden.hit));
+                    let suspect = hidden.suspect && committed_after(file, hidden.hit);
+                    hits.push((agent, hidden.hit, suspect));
                 }
             }
             hits
@@ -250,11 +181,16 @@ fn finding(
                 .collect();
             let long = session.messages() > LONG_MESSAGES || days.len() >= LONG_DAYS;
             let last = session.main.prompts.last().copied().unwrap_or_default();
-            long.then_some((None, last)).into_iter().collect()
+            long.then_some((None, last, false)).into_iter().collect()
         }),
         Group::HeavyFiles => {
             files = heavy_files(project, sessions, context);
-            Vec::new()
+            gather(sessions, |session| {
+                let reads = files
+                    .iter()
+                    .filter_map(|file| session.main.reads.get(&file.path));
+                main_hits(reads.flat_map(|reads| &reads.hits))
+            })
         }
         Group::CommitWithoutVerify => gather(sessions, |session| {
             if !session.main.verify_known {
@@ -262,10 +198,13 @@ fn finding(
             }
             let (hits, checked) = session.unverified_commits();
             narrow += checked;
-            hits
+            hits.into_iter()
+                .map(|(agent, hit)| (agent, hit, false))
+                .collect()
         }),
         Group::UnclearAnswers => gather(sessions, |session| main_hits(&session.main.unclear)),
     };
+    let suspects = evidence.iter().map(|e| e.suspects).sum();
     let count = if group == Group::HeavyFiles {
         files.len()
     } else {
@@ -289,29 +228,38 @@ fn finding(
     })
 }
 
-/// The hits of each session, one entry per transcript.
+/// A hit with its subagent, and whether it is a suspect.
+type MarkedHit<'a> = (Option<&'a str>, Hit, bool);
+
+/// The hits of each session, one entry per transcript, the suspects first.
 fn gather<'a>(
     sessions: &[&'a Session],
-    mut hits: impl FnMut(&'a Session) -> Vec<(Option<&'a str>, Hit)>,
+    mut hits: impl FnMut(&'a Session) -> Vec<MarkedHit<'a>>,
 ) -> Vec<Evidence> {
     let mut all = Vec::new();
     for session in sessions {
-        let mut by_agent: BTreeMap<Option<&str>, Vec<Hit>> = BTreeMap::new();
-        for (agent, hit) in hits(session) {
-            by_agent.entry(agent).or_default().push(hit);
+        let mut by_agent: BTreeMap<Option<&str>, (Vec<Hit>, Vec<Hit>)> = BTreeMap::new();
+        for (agent, hit, suspect) in hits(session) {
+            let (suspects, others) = by_agent.entry(agent).or_default();
+            if suspect { suspects } else { others }.push(hit);
         }
-        all.extend(by_agent.into_iter().map(|(agent, hits)| Evidence {
-            session: session.id.clone(),
-            agent: agent.map(str::to_owned),
-            hits,
-        }));
+        all.extend(
+            by_agent
+                .into_iter()
+                .map(|(agent, (suspects, others))| Evidence {
+                    session: session.id.clone(),
+                    agent: agent.map(str::to_owned),
+                    suspects: suspects.len(),
+                    hits: [suspects, others].concat(),
+                }),
+        );
     }
     all
 }
 
 /// Hits in the main transcript.
-fn main_hits(hits: &[Hit]) -> Vec<(Option<&'static str>, Hit)> {
-    hits.iter().map(|hit| (None, *hit)).collect()
+fn main_hits<'a>(hits: impl IntoIterator<Item = &'a Hit>) -> Vec<MarkedHit<'a>> {
+    hits.into_iter().map(|hit| (None, *hit, false)).collect()
 }
 
 /// Documents read in at least half of the sessions, the most expensive first.
@@ -330,6 +278,7 @@ fn heavy_files(project: &str, sessions: &[&Session], context: &Context<'_>) -> V
         .filter_map(|(path, (count, chars))| {
             let bytes = (context.bytes)(project, path).filter(|bytes| *bytes >= HEAVY_BYTES)?;
             Some(HeavyFile {
+                project: project.to_owned(),
                 path: path.to_owned(),
                 sessions: count,
                 chars,
@@ -508,7 +457,14 @@ mod tests {
     #[test]
     fn heavy_files_are_read_in_half_of_the_sessions_and_still_exist() {
         let reads = |path: &str| FileFacts {
-            reads: [(path.to_owned(), Reads { count: 1, chars: 7 })].into(),
+            reads: [(
+                path.to_owned(),
+                Reads {
+                    hits: vec![hit(1)],
+                    chars: 7,
+                },
+            )]
+            .into(),
             ..FileFacts::default()
         };
         let sessions = |path: &str, with: usize, without: usize| -> Vec<Session> {
@@ -522,6 +478,9 @@ mod tests {
             (found[0].files[0].sessions, found[0].files[0].chars),
             (5, 35)
         );
+        // The finding leads to the reads, and names the project of the file.
+        assert_eq!(found[0].evidence.len(), 5);
+        assert_eq!(found[0].files[0].project, "p");
         assert!(run(&sessions("P.md", 5, 6)).is_empty());
         assert!(run(&sessions("P.md", 4, 0)).is_empty());
         assert!(run(&sessions("gone.md", 5, 0)).is_empty());
