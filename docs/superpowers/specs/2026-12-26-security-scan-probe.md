@@ -122,7 +122,7 @@ Check the exit code before reading the file.
 
 ## Limits found
 
-- **Skipped folders:** without an ignore file, Opengrep skipped `test`, `tests`, `vendor`, `node_modules`, `dist`, `build` and `.venv`, and files over 1 MB, with exit 0. An empty ignore file under Mkrew's own name brings the folders back.
+- **Skipped folders:** without an ignore file, Opengrep skipped `test`, `tests`, `vendor`, `node_modules`, `dist`, `build` and `.venv`, and files over 1 MB, with exit 0. Naming a folder as an extra target brings it back without writing to the repo, and `--max-target-bytes` raises the size limit.
 - **False positives** were not really measured. `path.join` with `path.basename` is flagged, and the reviewer saw more safe patterns flagged, such as Python `subprocess` with an argument list.
 - **Data path:** 1 of 12 results had one, and it did not reach the request. The Finding pane must look complete without it.
 - **`.gitleaksignore`** cannot be switched off. An absolute path to scan makes its relative entries match nothing, but an entry with the user's exact folder still hides a secret.
