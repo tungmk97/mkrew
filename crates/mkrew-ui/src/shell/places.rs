@@ -68,6 +68,42 @@ impl Shell {
         self.focus_file_pane(project_id, &file, window, cx);
     }
 
+    /// Puts a new pane's `leaf` on an edge of a pane (`at`), else in a new tab of `project`
+    /// (`None`: the workspace of `window`), hopping to a window that shows it first.
+    pub(crate) fn place_new_leaf(
+        &mut self,
+        leaf: Leaf,
+        at: Option<(Ulid, PaneKey, Edge)>,
+        project: Option<Ulid>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(project_id) = (at.as_ref().map(|(project, ..)| *project))
+            .or(project)
+            .or_else(|| self.tab_scope(window).map(|(project, _)| project))
+            .or(self.workspace_in(window))
+        else {
+            return;
+        };
+        let place = match at {
+            Some((_, key, edge)) => documents::Place::Split(key, edge),
+            None => {
+                if !self.acts_here(project_id, window) {
+                    return self.in_workspace(project_id, window, cx, move |shell, window, cx| {
+                        shell.place_new_leaf(leaf, None, Some(project_id), window, cx);
+                    });
+                }
+                self.views.insert(project_id, View::Terminals);
+                if self.workspace_in(window) != Some(project_id) {
+                    self.activate_workspace(self.space_host(window), project_id, window, cx);
+                }
+                documents::Place::NewTab
+            }
+        };
+        self.place_leaf(project_id, leaf, place, window, cx);
+        cx.notify();
+    }
+
     /// Puts `leaf` in the layouts as `place` resolves (`documents::resolve_place`): it is
     /// focused where it is open already, replaces the preview tab, opens a new tab right after
     /// the active one, or splits a pane at an edge. Saves the layout.
