@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mkrew_core::agent_review::RULES_VERSION;
+use mkrew_core::agent_review::excerpts::{ExcerptReader, Piece};
 use mkrew_core::agent_review::facts::{FactsReader, FileFacts, inside, slashes};
 use mkrew_core::agent_review::rules::Session;
 use mkrew_core::{Paths, UsageFormat};
 use mkrew_protocol::Project;
-use mkrew_protocol::agent_review::Progress;
+use mkrew_protocol::agent_review::{Group, Hit, Progress};
 use mkrew_store::{ReviewFile, ReviewProject};
 
 use crate::usage;
@@ -284,6 +285,22 @@ pub fn sessions(files: &[ReviewFile], projects: &Projects) -> Vec<Session> {
         }
     }
     found.into_values().collect()
+}
+
+/// The masked pieces of a stored transcript behind `hits`; none when it is gone.
+pub fn excerpts(file: &ReviewFile, group: Group, hits: &[Hit]) -> Vec<Piece> {
+    let format = UsageFormat::parse(&file.format);
+    let Some(mut reader) = ExcerptReader::new(&format, group, hits) else {
+        return Vec::new();
+    };
+    let read = lines(Path::new(&file.path), |line| {
+        reader.line(line);
+        true
+    });
+    match read {
+        Ok(_) => reader.finish(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Passes at most one progress every 250 ms, and always the first one.

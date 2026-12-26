@@ -1,7 +1,8 @@
 //! Agent Review over the socket (spec 2026-12-26), with made-up omp transcripts.
 
 use mkrew_protocol::agent_review::{
-    ChangedEvent, GetParams, Group, Item, Overview, ScanParams, Scope,
+    Action, ChangedEvent, GetParams, Group, Item, Overview, Preview, PreviewParams, ScanParams,
+    Scope, SetProjectParams, SetStateParams, State,
 };
 
 use super::*;
@@ -117,6 +118,39 @@ fn judges_commits(overview: &Overview) -> bool {
     items.any(|item| item.group == Group::CommitWithoutVerify)
 }
 
+fn set_project(client: &mut Client, folder: &str, excerpts: bool, verify: &[&str]) {
+    client
+        .call(Request::AgentReviewSetProject(SetProjectParams {
+            folder: folder.into(),
+            excerpts,
+            verify: verify.iter().map(|v| (*v).to_owned()).collect(),
+        }))
+        .into_result::<()>()
+        .unwrap();
+}
+
+fn set_state(client: &mut Client, group: Group, scope: &Scope, action: Action) {
+    client
+        .call(Request::AgentReviewSetState(SetStateParams {
+            group,
+            scope: scope.clone(),
+            action,
+        }))
+        .into_result::<()>()
+        .unwrap();
+}
+
+fn preview(client: &mut Client, group: Group, scope: &Scope, skip: &[String]) -> Preview {
+    client
+        .call(Request::AgentReviewPreview(PreviewParams {
+            group,
+            scope: scope.clone(),
+            skip: skip.to_vec(),
+        }))
+        .into_result()
+        .unwrap()
+}
+
 #[test]
 fn a_scan_finds_reads_only_changes_and_stores_no_text() {
     let env = Env::new();
@@ -186,6 +220,91 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn other_verify_commands_read_the_transcripts_again() {
+    let env = Env::new();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    write_session(&env, &project, "one");
+    assert!(!judges_commits(&scan(&mut client)));
+    // The file is the same, but its facts were made without the command.
+    set_project(&mut client, &folder(&project), false, &["sh verify.sh"]);
+    let judged = scan(&mut client);
+    assert_eq!(judged.scan.unwrap().read, 1);
+    assert!(judges_commits(&judged));
+    assert_eq!(judged.projects[0].verify, ["sh verify.sh"]);
+    set_project(&mut client, &folder(&project), true, &["sh verify.sh"]);
+    assert_eq!(scan(&mut client).scan.unwrap().read, 0);
+    client.stop();
+}
+
+#[test]
+fn states_are_kept_until_everything_is_cleared() {
+    let env = Env::new();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    write_session(&env, &project, "one");
+    scan(&mut client);
+    let scope = Scope::Project(folder(&project));
+    let group = Group::RepeatedReview;
+
+    set_state(&mut client, group, &scope, Action::Applied);
+    let applied = item(&get(&mut client), group);
+    assert_eq!(applied.state, State::Applied);
+    assert!(applied.applied_at.is_some());
+    let comparison = applied.comparison.unwrap();
+    assert_eq!((comparison.before_sessions, comparison.before), (1, 3.0));
+    set_state(&mut client, group, &scope, Action::Reopen);
+    let reopened = item(&get(&mut client), group);
+    assert_eq!((reopened.state, reopened.applied_at), (State::Open, None));
+    set_state(&mut client, group, &scope, Action::Dismiss);
+    assert_eq!(item(&scan(&mut client), group).state, State::Dismissed);
+
+    client
+        .call(Request::AgentReviewClear)
+        .into_result::<()>()
+        .unwrap();
+    let cleared = get(&mut client);
+    assert_eq!((cleared.scan, cleared.items.len()), (None, 0));
+    client.stop();
+}
+
+#[test]
+fn excerpts_are_sent_only_when_allowed_and_not_left_out() {
+    let env = Env::new();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    write_session(&env, &project, "one");
+    scan(&mut client);
+    let scope = Scope::Project(folder(&project));
+
+    let closed = preview(&mut client, Group::RepeatedReview, &scope, &[]);
+    assert!(closed.withheld && closed.excerpts.is_empty());
+    assert!(!closed.prompt.contains(MARKER));
+
+    set_project(&mut client, &folder(&project), true, &[]);
+    let open = preview(&mut client, Group::RepeatedReview, &scope, &[]);
+    assert_eq!((open.withheld, open.excerpts.len()), (false, 3));
+    assert!(open.prompt.contains("review again 1 ZEBRA-MARKER <email>"));
+
+    let skip = vec![open.excerpts[1].id.clone()];
+    let less = preview(&mut client, Group::RepeatedReview, &scope, &skip);
+    assert_eq!(less.excerpts.len(), 3, "the user can take it back");
+    assert!(!less.prompt.contains("review again 1"));
+    assert!(less.prompt.contains("review again 2"));
+
+    let hidden = preview(&mut client, Group::HiddenFailures, &scope, &[]);
+    assert_eq!(hidden.excerpts.len(), 1);
+    assert!(hidden.prompt.contains("test result: FAILED"));
+    let gone = client.call(Request::AgentReviewPreview(PreviewParams {
+        group: Group::HeavyFiles,
+        scope,
+        skip: Vec::new(),
+    }));
+    assert_eq!(error_code(gone), ErrorCode::NotFound);
+    client.stop();
+}
+
+#[test]
 fn wrong_requests_are_refused() {
     let env = Env::new();
     let (_daemon, mut client) = env.start();
@@ -195,6 +314,12 @@ fn wrong_requests_are_refused() {
         .call(Request::AgentReviewCancel)
         .into_result::<()>()
         .unwrap();
+    let empty = client.call(Request::AgentReviewSetProject(SetProjectParams {
+        folder: " ".into(),
+        excerpts: true,
+        verify: Vec::new(),
+    }));
+    assert_eq!(error_code(empty), ErrorCode::InvalidRequest);
     client.stop();
 }
 
@@ -216,6 +341,8 @@ fn a_running_scan_refuses_another_and_can_be_cancelled() {
         .unwrap();
     let again = client.call(Request::AgentReviewScan(ScanParams { days: 7 }));
     assert_eq!(error_code(again), ErrorCode::InvalidState);
+    let clear = client.call(Request::AgentReviewClear);
+    assert_eq!(error_code(clear), ErrorCode::InvalidState);
     client
         .call(Request::AgentReviewCancel)
         .into_result::<()>()

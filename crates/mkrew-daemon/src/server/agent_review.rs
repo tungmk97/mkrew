@@ -1,8 +1,8 @@
 //! `agent_review.*` handlers (spec 2026-12-26). They read files and many rows, so all of them
 //! are jobs beside the connection's read loop. No transcript text reaches a log or an event.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -10,10 +10,12 @@ use chrono::{Datelike, Local, TimeZone};
 use mkrew_core::agent_review::compare::{BEFORE_MS, compare};
 use mkrew_core::agent_review::facts::slashes;
 use mkrew_core::agent_review::rules::{Context, Session, findings, not_measured};
+use mkrew_core::agent_review::suggest::{self, Target};
 use mkrew_core::{Paths, UsageFormat};
 use mkrew_protocol::agent_review::{
-    ChangedEvent, Finding, GetParams, Group, Item, NotMeasured, Overview, PERIODS, Progress,
-    ProjectInfo, ScanInfo, ScanParams, Scope, SessionInfo, State,
+    Action, ChangedEvent, Excerpt, Finding, GetParams, Group, Item, NotMeasured, Overview, PERIODS,
+    Preview, PreviewParams, Progress, ProjectInfo, ScanInfo, ScanParams, Scope, SessionInfo,
+    SetProjectParams, SetStateParams, State,
 };
 use mkrew_protocol::{ErrorCode, Event, Outcome, Request};
 use mkrew_store::{ReviewFile, ReviewProject, SavedFinding, StoreError};
@@ -59,6 +61,10 @@ fn invalid(message: impl Into<String>) -> Outcome {
     Outcome::error(ErrorCode::InvalidRequest, message.into())
 }
 
+fn failed(error: StoreError) -> Outcome {
+    store_outcome::<()>(Err(error))
+}
+
 impl Reviews {
     pub(super) fn new(hub: Arc<Hub>, paths: Paths) -> Self {
         Self {
@@ -71,6 +77,13 @@ impl Reviews {
     fn tell(&self, running: Option<Progress>, error: Option<String>) {
         let event = ChangedEvent { running, error };
         let _ = self.hub.events.send(Event::AgentReviewChanged(event));
+    }
+
+    /// An item changed; a running scan goes on.
+    fn tell_item(&self) {
+        // Sent under the lock: "no scan" must not arrive after the first progress of a new one.
+        let scan = lock(&self.scan);
+        self.tell(scan.as_ref().map(|(progress, _)| *progress), None);
     }
 
     fn stored(&self) -> Result<Stored, StoreError> {
@@ -237,6 +250,192 @@ impl Reviews {
             items,
         })
     }
+
+    /// The finding as the pane shows it: over every project, in the last scan's period.
+    fn current(&self, group: Group, scope: &Scope) -> Result<(Stored, Finding), Outcome> {
+        let stored = self.stored().map_err(failed)?;
+        let projects = Projects::new(&self.paths, &stored.workspaces, &stored.settings);
+        let all = scan::sessions(&stored.files, &projects);
+        let sessions = in_period(&all, &stored, &GetParams::default());
+        let finding = find(&sessions)
+            .into_iter()
+            .find(|finding| finding.group == group && finding.scope == *scope)
+            .ok_or_else(|| {
+                Outcome::error(ErrorCode::NotFound, "This finding is no longer there.")
+            })?;
+        Ok((stored, finding))
+    }
+
+    fn preview(&self, params: &PreviewParams) -> Result<Preview, Outcome> {
+        let (stored, finding) = self.current(params.group, &params.scope)?;
+        let projects = Projects::new(&self.paths, &stored.workspaces, &stored.settings);
+        let owner: HashMap<String, String> = scan::sessions(&stored.files, &projects)
+            .into_iter()
+            .map(|session| (session.id, session.project))
+            .collect();
+        let allowed: BTreeSet<&str> = stored
+            .settings
+            .iter()
+            .filter(|project| project.excerpts)
+            .map(|project| project.folder.as_str())
+            .collect();
+        let mut withheld = false;
+        let mut evidence = finding.evidence.clone();
+        // Those that look failed first: the limit may leave the others out.
+        evidence.sort_by_key(|e| std::cmp::Reverse(e.suspects));
+        let mut excerpts = Vec::new();
+        for e in &evidence {
+            let project = owner.get(&e.session).map(String::as_str);
+            if !project.is_some_and(|project| allowed.contains(project)) {
+                withheld = true;
+                continue;
+            }
+            // Read no more transcripts than the prompt can hold.
+            if excerpts.len() >= suggest::EXCERPTS_MAX {
+                break;
+            }
+            let file = stored
+                .files
+                .iter()
+                .find(|file| file.session == e.session && file.agent == e.agent);
+            let hits = if e.suspects > 0 {
+                &e.hits[..e.suspects.min(e.hits.len())]
+            } else {
+                &e.hits[..]
+            };
+            let pieces = file.map(|file| scan::excerpts(file, params.group, hits));
+            for (n, piece) in pieces.into_iter().flatten().enumerate() {
+                let agent = e.agent.as_deref().unwrap_or("main");
+                excerpts.push(Excerpt {
+                    id: format!("{}/{agent}/{n}", e.session),
+                    text: piece.text,
+                });
+            }
+        }
+        let excerpts = suggest::fitting(&excerpts).to_vec();
+        let kept: Vec<Excerpt> = excerpts
+            .iter()
+            .filter(|excerpt| !params.skip.contains(&excerpt.id))
+            .cloned()
+            .collect();
+        let target = target(&finding);
+        Ok(Preview {
+            prompt: suggest::prompt(&finding, &kept, target.as_ref()),
+            excerpts,
+            withheld,
+        })
+    }
+
+    // ---- changing ----
+
+    /// Changes the saved part of a finding.
+    fn update(
+        &self,
+        group: Group,
+        scope: &Scope,
+        change: impl FnOnce(&mut SavedFinding),
+    ) -> Result<(), StoreError> {
+        let store = self.hub.store();
+        let saved = store.review_findings()?;
+        let mut finding = saved
+            .into_iter()
+            .find(|f| f.group == group && f.scope == *scope)
+            .unwrap_or_else(|| SavedFinding {
+                group,
+                scope: scope.clone(),
+                state: State::Open,
+                applied_at: None,
+                file: None,
+                answer: None,
+            });
+        change(&mut finding);
+        store.save_review_finding(&finding)
+    }
+
+    fn set_state(&self, params: &SetStateParams) -> Outcome {
+        let file = match params.action {
+            Action::Applied => self.heavy_file(params.group, &params.scope),
+            _ => None,
+        };
+        let changed = self.update(params.group, &params.scope, |finding| match params.action {
+            Action::Applied => {
+                finding.state = State::Applied;
+                finding.applied_at = Some(now_ms());
+                finding.file = finding.file.take().or(file);
+            }
+            Action::Dismiss => finding.state = State::Dismissed,
+            Action::Reopen => {
+                finding.state = State::Open;
+                finding.applied_at = None;
+                finding.file = None;
+            }
+            Action::DeleteAnswer => finding.answer = None,
+        });
+        if changed.is_ok() {
+            self.tell_item();
+        }
+        store_outcome(changed)
+    }
+
+    fn set_project(&self, params: SetProjectParams) -> Outcome {
+        // Its facts would be saved with the old commands after this.
+        if lock(&self.scan).is_some() {
+            return refuse("Stop the scan first.");
+        }
+        let project = ReviewProject {
+            folder: slashes(params.folder.trim()),
+            excerpts: params.excerpts,
+            verify: params
+                .verify
+                .iter()
+                .map(|command| command.trim().to_owned())
+                .filter(|command| !command.is_empty())
+                .collect(),
+        };
+        if project.folder.is_empty() {
+            return invalid("A project folder is required.");
+        }
+        let saved = self.stored().and_then(|stored| {
+            let old = stored.settings.iter().find(|p| p.folder == project.folder);
+            let same = old.map(|p| p.verify.as_slice()).unwrap_or_default() == project.verify;
+            // With the new settings: a folder may become a project only now.
+            let mut settings = stored.settings.clone();
+            settings.retain(|p| p.folder != project.folder);
+            settings.push(project.clone());
+            let projects = Projects::new(&self.paths, &stored.workspaces, &settings);
+            let stale: Vec<String> = if same {
+                Vec::new()
+            } else {
+                stale(&stored.files, &projects, &project.folder)
+            };
+            self.hub.store().save_review_project(&project, &stale)
+        });
+        if saved.is_ok() {
+            self.tell_item();
+        }
+        store_outcome(saved)
+    }
+
+    fn clear(&self) -> Outcome {
+        if lock(&self.scan).is_some() {
+            return refuse("Stop the scan first.");
+        }
+        let cleared = self.hub.store().clear_review();
+        if cleared.is_ok() {
+            self.tell_item();
+        }
+        store_outcome(cleared)
+    }
+
+    /// The document a heavy file finding is about. Kept with the answer and the date: after the
+    /// change the file may be too small to be found again.
+    fn heavy_file(&self, group: Group, scope: &Scope) -> Option<String> {
+        if group != Group::HeavyFiles {
+            return None;
+        }
+        let (_, finding) = self.current(group, scope).ok()?;
+        Some(finding.files.first()?.path.clone())
+    }
 }
 
 /// `Open` with an answer is `Suggested`.
@@ -347,6 +546,106 @@ fn project_infos(all: &[Session], sessions: &[Session], stored: &Stored) -> Vec<
         .collect()
 }
 
+/// The transcripts of `folder`'s project, subagents included.
+fn stale(files: &[ReviewFile], projects: &Projects, folder: &str) -> Vec<String> {
+    let sessions: BTreeSet<String> = scan::sessions(files, projects)
+        .into_iter()
+        .filter(|session| session.project == folder)
+        .map(|session| session.id)
+        .collect();
+    files
+        .iter()
+        .filter(|file| sessions.contains(&file.session))
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+/// The user's own rules files, the shared one first.
+fn rules_files() -> Vec<String> {
+    let Some(home) = std::env::home_dir() else {
+        return Vec::new();
+    };
+    [
+        ".agents/AGENTS.md",
+        ".claude/CLAUDE.md",
+        ".codex/AGENTS.md",
+        ".omp/agent/AGENTS.md",
+    ]
+    .iter()
+    .map(|file| slashes(&home.join(file).to_string_lossy()))
+    .collect()
+}
+
+/// A link inside the project must not lead the change out of it. Checked on the nearest folder
+/// that exists, because the file may be new.
+fn stays_inside(scope: &Scope, path: &str) -> bool {
+    let Scope::Project(project) = scope else {
+        return true;
+    };
+    let Ok(root) = dunce::canonicalize(project) else {
+        return false;
+    };
+    Path::new(project)
+        .join(path)
+        .ancestors()
+        .find_map(|path| dunce::canonicalize(path).ok())
+        .is_some_and(|real| real.starts_with(root))
+}
+
+/// The file the prompt shows: the heaviest document, or the rules the agent reads.
+fn target(finding: &Finding) -> Option<Target> {
+    if finding.group.is_habit() {
+        return None;
+    }
+    let read = |path: &Path| {
+        let bytes = std::fs::read(path).ok()?;
+        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        if text.len() > suggest::FILE_BYTES {
+            let end = (0..=suggest::FILE_BYTES)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(0);
+            text.truncate(end);
+            text.push_str("\n[file cut]\n");
+        }
+        Some(text)
+    };
+    if finding.group == Group::HeavyFiles {
+        let file = finding.files.first()?;
+        let inside = Scope::Project(file.project.clone());
+        if !stays_inside(&inside, &file.path) {
+            return None;
+        }
+        return Some(Target {
+            text: read(&Path::new(&file.project).join(&file.path)),
+            path: file.path.clone(),
+        });
+    }
+    let candidates: Vec<(String, PathBuf)> = match &finding.scope {
+        Scope::All => rules_files()
+            .into_iter()
+            .map(|file| (file.clone(), PathBuf::from(file)))
+            .collect(),
+        Scope::Project(project) => ["AGENTS.md", "CLAUDE.md"]
+            .into_iter()
+            .map(|file| (file.to_owned(), Path::new(project).join(file)))
+            .collect(),
+    };
+    let found = candidates
+        .iter()
+        .find_map(|(name, path)| Some((name.clone(), read(path)?)));
+    match found {
+        Some((path, text)) => Some(Target {
+            path,
+            text: Some(text),
+        }),
+        None => candidates
+            .into_iter()
+            .next()
+            .map(|(path, _)| Target { path, text: None }),
+    }
+}
+
 impl Daemon {
     /// The job for an `agent_review.*` request, else the request back.
     // ponytail: the `Err` is the request handed back untouched; boxing it only adds noise.
@@ -361,6 +660,15 @@ impl Daemon {
             Request::AgentReviewGet(params) => {
                 Box::new(move || store_outcome(reviews.overview(&params)))
             }
+            Request::AgentReviewPreview(params) => {
+                Box::new(move || match reviews.preview(&params) {
+                    Ok(preview) => ok(&preview),
+                    Err(outcome) => outcome,
+                })
+            }
+            Request::AgentReviewSetState(params) => Box::new(move || reviews.set_state(&params)),
+            Request::AgentReviewSetProject(params) => Box::new(move || reviews.set_project(params)),
+            Request::AgentReviewClear => Box::new(move || reviews.clear()),
             other => return Err(other),
         };
         Ok(Box::pin(async move {
