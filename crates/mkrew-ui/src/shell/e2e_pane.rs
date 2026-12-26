@@ -113,7 +113,7 @@ impl Shell {
         (name, label): (&'static str, String),
         scope: Result<Vec<String>, &'static str>,
         primary: bool,
-        target: mkrew_protocol::E2eTarget,
+        (id, target): (Ulid, mkrew_protocol::E2eTarget),
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -126,7 +126,7 @@ impl Shell {
                     base.focus_stop(theme)
                 };
                 base.on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.start_e2e(target, scope.clone(), window, cx);
+                    shell.start_e2e(Some(id), target, scope.clone(), window, cx);
                 }))
             }
             Err(why) => {
@@ -206,7 +206,7 @@ impl Shell {
                         ("e2e-rerun", label),
                         rerun,
                         false,
-                        target,
+                        (id, target),
                         theme,
                         cx,
                     ))
@@ -214,7 +214,7 @@ impl Shell {
                         ("e2e-smoke", "Run smoke".into()),
                         smoke,
                         true,
-                        target,
+                        (id, target),
                         theme,
                         cx,
                     ))
@@ -360,10 +360,18 @@ impl Shell {
                                 .child("The run ended without a report")
                                 .child(div().flex_1())
                                 .child(
-                                    quiet_button("e2e-again", "Run again", theme)
+                                    // It starts in this pane's folder, which need not be the one the ended
+                                    // run had: panes of one reports folder can start other code.
+                                    quiet_button("e2e-again", "Run again here", theme)
                                         .focus_stop(theme)
                                         .on_click(cx.listener(move |shell, _, window, cx| {
-                                            shell.start_e2e(target, again.clone(), window, cx);
+                                            shell.start_e2e(
+                                                Some(id),
+                                                target,
+                                                again.clone(),
+                                                window,
+                                                cx,
+                                            );
                                         })),
                                 )
                                 // Stop on an ended run clears it.
@@ -679,7 +687,7 @@ impl Shell {
                 ("e2e-run-case", "Run this case".into()),
                 run,
                 false,
-                ui.target(),
+                (id, ui.target()),
                 theme,
                 cx,
             ))

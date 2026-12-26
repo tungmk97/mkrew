@@ -32,6 +32,14 @@ pub struct E2ePane {
     /// Unix ms of the last change in the target's folder, seen while the pane is open.
     pub edited_at: Option<i64>,
     serial: u64,
+    /// The answer of `serial` is still out.
+    waiting: bool,
+    /// Something changed while it was: ask once more after it.
+    again: bool,
+    /// How often the user picked a run.
+    picks: u64,
+    /// The session of a run this pane started: its result is selected even over a picked run.
+    follow_next: Option<Ulid>,
 }
 
 impl E2ePane {
@@ -43,10 +51,38 @@ impl E2ePane {
         }
     }
 
-    /// A new `e2e.runs`; only its answer counts from now on.
-    pub fn ask(&mut self) -> u64 {
+    /// The number of a new `e2e.runs`, or `None` while one is out: then
+    /// [`Self::take_again`] asks for one more after its answer.
+    pub fn ask(&mut self) -> Option<u64> {
+        if self.waiting {
+            self.again = true;
+            return None;
+        }
+        self.waiting = true;
         self.serial += 1;
-        self.serial
+        Some(self.serial)
+    }
+
+    pub fn take_again(&mut self) -> bool {
+        !self.waiting && std::mem::take(&mut self.again)
+    }
+
+    /// The connection was replaced: no answer still out counts.
+    pub fn drop_answers(&mut self) {
+        self.serial += 1;
+        (self.waiting, self.again) = (false, false);
+    }
+
+    /// What [`Self::started`] needs from the time of the start.
+    pub fn picks(&self) -> u64 {
+        self.picks
+    }
+
+    /// A run this pane started is under way, unless the user picked a run since the click.
+    pub fn started(&mut self, picks: u64, session_id: Ulid) {
+        if self.picks == picks {
+            self.follow_next = Some(session_id);
+        }
     }
 
     /// The answer of request `serial`. Returns the run whose report has to be loaded.
@@ -54,6 +90,7 @@ impl E2ePane {
         if serial != self.serial {
             return None;
         }
+        self.waiting = false;
         match got {
             Err(error) => {
                 self.error = Some(error);
@@ -62,9 +99,18 @@ impl E2ePane {
             Ok(runs) => {
                 self.error = None;
                 let before = self.newest();
+                let ended = (runs.active.as_ref())
+                    .filter(|active| active.ended.is_some())
+                    .map(|active| active.session_id);
                 self.runs = Some(runs);
-                let load = self.follow();
                 // Run names start with a time stamp, so a later run compares greater.
+                if self.follow_next.is_some() && self.newest() > before {
+                    (self.pinned, self.follow_next) = (false, None);
+                } else if ended.is_some() && ended == self.follow_next {
+                    // It ended without a report: the next new run is not this pane's.
+                    self.follow_next = None;
+                }
+                let load = self.follow();
                 let after = self.newest();
                 self.fresh |= self.pinned && after != self.run && after > before;
                 load
@@ -105,6 +151,8 @@ impl E2ePane {
     }
 
     pub fn pick_run(&mut self, run: &str) {
+        self.picks += 1;
+        self.follow_next = None;
         let newest = self.rows().first().is_some_and(|row| row.run == run);
         // An active run's result must not take the place of a picked one.
         self.pinned = !newest || self.running().is_some();
@@ -387,7 +435,7 @@ mod tests {
     }
 
     fn load(pane: &mut E2ePane, rows: Vec<E2eRunRow>) -> Option<String> {
-        let serial = pane.ask();
+        let serial = pane.ask().unwrap();
         pane.runs_loaded(serial, Ok(runs(rows)))
     }
 
@@ -459,8 +507,9 @@ mod tests {
     #[test]
     fn an_answer_of_an_older_request_is_dropped() {
         let mut pane = shown(vec![case("A-001", "PASS")]);
-        let old = pane.ask();
-        let new = pane.ask();
+        let old = pane.ask().unwrap();
+        pane.drop_answers();
+        let new = pane.ask().unwrap();
         assert_eq!(pane.runs_loaded(old, Ok(runs(vec![]))), None);
         assert_eq!(pane.rows().len(), 1);
         // A failure keeps what is shown and says why.
@@ -737,7 +786,7 @@ mod tests {
     #[test]
     fn a_new_target_does_not_take_an_answer_of_the_old_one() {
         let mut old = E2ePane::default();
-        let late = old.ask();
+        let late = old.ask().unwrap();
         // A to B to A: two new models.
         let mut pane = old.retargeted().retargeted();
         pane.ask();
@@ -773,7 +822,7 @@ mod tests {
     fn a_disabled_run_button_says_why() {
         let mut pane = E2ePane::default();
         assert_eq!(pane.cannot_run(), Some("The results are still loading"));
-        let serial = pane.ask();
+        let serial = pane.ask().unwrap();
         pane.runs_loaded(serial, Err("gone".into()));
         assert_eq!(pane.cannot_run(), Some("Cannot read the e2e folder"));
         let mut pane = shown(vec![case("A-001", "PASS")]);
@@ -834,5 +883,86 @@ mod tests {
         assert_eq!(pane.case().unwrap().id, "A-001");
         pane.filter.insert("nothing");
         assert_eq!(pane.step(1), None);
+    }
+
+    /// r2 and r1, r1 picked and shown.
+    fn on_an_older_run() -> E2ePane {
+        let mut pane = E2ePane::default();
+        load(&mut pane, vec![row("r2", "main"), row("r1", "main")]);
+        pane.pick_run("r1");
+        pane.run_loaded("r1", report(vec![case("A-001", "FAIL")]));
+        pane
+    }
+
+    fn three() -> Vec<E2eRunRow> {
+        vec![row("r3", "main"), row("r2", "main"), row("r1", "main")]
+    }
+
+    #[test]
+    fn it_selects_the_run_it_started_from_an_older_one() {
+        let mut pane = on_an_older_run();
+        pane.started(pane.picks(), Ulid::new());
+        // No newer run yet: it does not jump to the newest one that exists.
+        load(&mut pane, vec![row("r2", "main"), row("r1", "main")]);
+        assert_eq!(pane.run.as_deref(), Some("r1"));
+        assert_eq!(load(&mut pane, three()).as_deref(), Some("r3"));
+        assert!(!pane.fresh);
+    }
+
+    #[test]
+    fn a_pick_meanwhile_keeps_the_picked_run() {
+        // After the start answered, and between the click and its answer.
+        for before_the_answer in [false, true] {
+            let mut pane = on_an_older_run();
+            let picks = pane.picks();
+            if before_the_answer {
+                pane.pick_run("r1");
+                pane.started(picks, Ulid::new());
+            } else {
+                pane.started(picks, Ulid::new());
+                pane.pick_run("r1");
+            }
+            assert_eq!(load(&mut pane, three()), None);
+            assert_eq!((pane.run.as_deref(), pane.fresh), (Some("r1"), true));
+        }
+    }
+
+    #[test]
+    fn a_run_that_ends_without_a_report_changes_nothing() {
+        let mut pane = on_an_older_run();
+        let session_id = Ulid::new();
+        pane.started(pane.picks(), session_id);
+        let mut ended = runs(vec![row("r2", "main"), row("r1", "main")]);
+        ended.active = Some(E2eActive {
+            session_id,
+            scope: vec!["smoke".into()],
+            started_at: 0,
+            ended: Some(Vec::new()),
+        });
+        let serial = pane.ask().unwrap();
+        pane.runs_loaded(serial, Ok(ended));
+        assert_eq!(pane.run.as_deref(), Some("r1"));
+        // A later run, say from a terminal, is not the one this pane started.
+        load(&mut pane, three());
+        assert_eq!((pane.run.as_deref(), pane.fresh), (Some("r1"), true));
+    }
+
+    #[test]
+    fn one_request_is_out_and_one_more_follows_it() {
+        let mut pane = E2ePane::default();
+        let first = pane.ask().unwrap();
+        assert_eq!((pane.ask(), pane.ask()), (None, None));
+        pane.runs_loaded(first, Ok(runs(vec![])));
+        assert!(pane.take_again());
+        assert!(!pane.take_again());
+        let second = pane.ask().unwrap();
+        pane.runs_loaded(second, Err("gone".into()));
+        assert!(!pane.take_again(), "nothing came meanwhile");
+        // A lost connection forgets what was out and waited for.
+        let lost = pane.ask().unwrap();
+        pane.ask();
+        pane.drop_answers();
+        assert!(!pane.take_again());
+        assert!(pane.ask().is_some_and(|serial| serial != lost));
     }
 }
