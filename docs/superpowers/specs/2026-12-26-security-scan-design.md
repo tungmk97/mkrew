@@ -234,7 +234,12 @@ A Fixed finding that comes back opens again.
 
 ### 8.6 Mkrew's own rules
 
-They cover JavaScript and TypeScript, including `.jsx` and `.tsx`, because the free set is weak there.
+The scan is for the projects the user opens in Mkrew, not for Mkrew's own code.
+Those projects are mainly FastAPI back ends with React and Next.js front ends, so the rules and their samples put these three first.
+
+The rules cover Python (FastAPI), and JavaScript and TypeScript including `.jsx` and `.tsx`, because the free set is weak there.
+On 11 small FastAPI files with one problem each, the free Python rules found 4, and none of them names FastAPI.
+They missed every path, request forgery, scripting and redirect problem.
 
 | Category | CWE | Reaches |
 |---|---|---|
@@ -246,7 +251,10 @@ They cover JavaScript and TypeScript, including `.jsx` and `.tsx`, because the f
 | Cross-site scripting | 79 | `innerHTML`, `dangerouslySetInnerHTML`, unescaped responses |
 | Open redirect | 601 | `redirect` |
 
-- The rules follow data from a request (Express, Koa, Fastify, Next.js) or, for cross-site scripting, also from the page address, to a dangerous call.
+- In JavaScript and TypeScript the rules follow data from a request (Next.js route handlers, server actions and page props first, then Express, Koa, Fastify) or, for cross-site scripting and redirects, also from the page address, to a dangerous call.
+- In Python they follow the parameters of a FastAPI route function (path, query, body model, form, header, cookie, upload name) and `Request`. A parameter typed as a number, boolean, UUID, date or enum is safe. A `Depends(...)` parameter is not request data by itself.
+- Python calls: `subprocess` and `os.system`; `open`, `pathlib`, `shutil` and `FileResponse`; `text()` and string queries of SQLAlchemy, asyncpg, psycopg, pyodbc and sqlite; `eval` and `exec`; `httpx`, `requests` and `aiohttp`; `HTMLResponse` and unescaped Jinja2; `RedirectResponse`.
+- A check clears the data only if it really limits it. A scheme test, a blocklist, a `startsWith` on a path that is not resolved, or a check that only logs does not count.
 - They work with `require` and `import`, and they know the usual safe forms: bound parameters, `path.basename`, argument lists without a shell, allowlists.
 - They live in `crates/mkrew-daemon/security-rules/mkrew/`, one file per category, and are shipped as files beside the third-party set.
 - They are written from scratch. No rule text is copied from a set whose license forbids it.
@@ -255,10 +263,13 @@ They cover JavaScript and TypeScript, including `.jsx` and `.tsx`, because the f
 **Quality gate**, before any other work on the engine:
 
 - One agent writes the rules with its own practice samples. Another agent, which never sees the rules, writes the test samples from the table above.
-- Test samples per language: 4 vulnerable and 4 safe files per category, half with `require` and half with `import`. That is 28 vulnerable and 28 safe.
-- To pass, each language needs at least 80% of the vulnerable files found, at least 2 of 4 in every category, and at most 10% of the safe files flagged.
-- After a failed run the rules may be changed, but the next run needs new test samples from an agent that has not seen the rules.
-- After two failed runs: stop and bring the numbers to the user.
+- Rounds 1 and 2 used 4 vulnerable and 4 safe files per category for JavaScript and TypeScript, and both failed. See `2026-12-26-security-rules-gate.md`.
+- Round 3 is the last one. It has 8 vulnerable and 8 safe files per category for each of Python, JavaScript and TypeScript: 56 vulnerable and 56 safe per language, 336 in all.
+- Python samples use FastAPI. At least 6 of 8 JavaScript and TypeScript samples of each kind use React or Next.js.
+- In each category at least 3 vulnerable files hold a check that is weak or unrelated, and at least 2 safe files hold ordinary code that looks similar, such as an API client with a fixed host.
+- To pass, each language needs at least 80% of the vulnerable files found, at least 4 of 8 in every category, and at most 10% of the safe files flagged.
+- The rules are committed before the samples are written, and the samples before the first score.
+- A language that fails round 3 is left out of the source scan, and the app says that its source is not scanned. Secrets and dependencies are still scanned.
 - The numbers count for these samples only. The app never shows them as a detection rate.
 - The samples stay in the repo as a regression test.
 
