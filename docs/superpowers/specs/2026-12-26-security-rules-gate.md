@@ -1,9 +1,100 @@
 # Security rules: quality gate
 
-**Verdict: STOP after two rounds.** Each language missed one limit by one file.
-The user decides how to go on.
+**Verdict after round 3: JavaScript passes. Python and TypeScript fail.**
+By spec section 8.6 the two failed languages stay out of the source scan unless the user decides otherwise.
+Rounds 1 and 2 are kept below as they were written.
 
 Plan: `docs/superpowers/plans/2026-12-26-security-scan-2-rules.md`. Spec: `docs/superpowers/specs/2026-12-26-security-scan-design.md`, section 8.6.
+
+## Round 3: JavaScript passes, Python and TypeScript fail
+
+The user's projects are mainly FastAPI with React and Next.js, so this round added Python rules and a Python gate.
+The set is twice as large per language, and 98 of 112 JavaScript and 88 of 112 TypeScript files match React or Next.js code.
+All 112 Python files use FastAPI.
+
+| Language | Found (at least 80%) | Safe flagged (at most 10%) | Result |
+|---|---|---|---|
+| Python | 53 of 56 (94.6%) | 11 of 56 (19.6%) | fails |
+| JavaScript | 49 of 56 (87.5%) | 4 of 56 (7.1%) | passes |
+| TypeScript | 42 of 56 (75.0%) | 3 of 56 (5.4%) | fails |
+
+Every category reached 4 of 8. Each cell shows found, then safe files flagged.
+
+| Category | Python | JavaScript | TypeScript |
+|---|---|---|---|
+| command | 8/8, 0/8 | 7/8, 0/8 | 6/8, 0/8 |
+| path | 7/8, 2/8 | 8/8, 0/8 | 7/8, 1/8 |
+| sql | 8/8, 0/8 | 7/8, 0/8 | 7/8, 0/8 |
+| code | 7/8, 1/8 | 5/8, 0/8 | 4/8, 0/8 |
+| ssrf | 7/8, 1/8 | 7/8, 0/8 | 6/8, 0/8 |
+| xss | 8/8, 3/8 | 7/8, 1/8 | 7/8, 0/8 |
+| redirect | 8/8, 4/8 | 8/8, 3/8 | 5/8, 2/8 |
+
+All 7 vulnerable NestJS files were missed. Without the NestJS files TypeScript found 42 of 49 (86%).
+This slice was made after the score, so it explains the result and does not change it.
+
+| File | Result | Cause |
+|---|---|---|
+| `js/code/vuln_4.jsx` | missed | `ejs.render` is not a known call |
+| `js/code/vuln_5.js` | missed | `pug.compile` is not a known call |
+| `js/code/vuln_8.js` | missed | lodash `template` is not a known call |
+| `js/command/vuln_8.js` | missed | a promisified `execFile` with `shell: true` |
+| `js/sql/vuln_6.js` | missed | missed; the cause was not looked up |
+| `js/ssrf/vuln_3.js` | missed | a helper that ends in `.includes(...)` on a string is taken for an allowlist |
+| `js/xss/vuln_8.js` | missed | one `replace` of `<` counts as escaping |
+| `py/code/vuln_5.py` | missed | `orders.query(...)` of pandas is not a known call |
+| `py/path/vuln_4.py` | missed | `pd.read_csv` is not a known file call |
+| `py/ssrf/vuln_4.py` | missed | `self.base` is taken for a fixed host, but it holds input |
+| `ts/code/vuln_3.ts` | missed | `ejs.render` is not a known call |
+| `ts/code/vuln_6.ts` | missed | lodash `template` is not a known call |
+| `ts/code/vuln_7.ts` | missed | `pug.render` is not a known call |
+| `ts/code/vuln_8.ts` | missed | NestJS decorators (`@Body`, `@Query`, `@Param`) are not a known source |
+| `ts/command/vuln_6.ts` | missed | a promisified `execFile` with `shell: true` |
+| `ts/command/vuln_7.ts` | missed | NestJS decorators (`@Body`, `@Query`, `@Param`) are not a known source |
+| `ts/path/vuln_8.ts` | missed | NestJS decorators (`@Body`, `@Query`, `@Param`) are not a known source |
+| `ts/redirect/vuln_4.tsx` | missed | missed; the cause was not looked up |
+| `ts/redirect/vuln_5.tsx` | missed | TanStack Router `beforeLoad` search data and `redirect({ href })` are not known |
+| `ts/redirect/vuln_8.ts` | missed | NestJS decorators (`@Body`, `@Query`, `@Param`) are not a known source |
+| `ts/sql/vuln_7.ts` | missed | NestJS decorators (`@Body`, `@Query`, `@Param`) are not a known source |
+| `ts/ssrf/vuln_6.ts` | missed | an axios instance with a `baseURL` accepts a full address |
+| `ts/ssrf/vuln_7.ts` | missed | NestJS decorators (`@Body`, `@Query`, `@Param`) are not a known source |
+| `ts/xss/vuln_8.ts` | missed | NestJS decorators (`@Body`, `@Query`, `@Param`) are not a known source |
+| `js/redirect/safe_1.js` | flagged | `candidate.origin === origin` assigns to another variable |
+| `js/redirect/safe_3.jsx` | flagged | the origin check is stored in a variable first |
+| `js/redirect/safe_5.js` | flagged | an allowlist `Set` in a `? :` expression; the cause was not looked up |
+| `js/xss/safe_5.jsx` | flagged | the protocol check is in a helper |
+| `py/code/safe_4.py` | flagged | `SandboxedEnvironment` is not known as safe |
+| `py/path/safe_1.py` | flagged | the check is joined with `or` |
+| `py/path/safe_5.py` | flagged | the regular expression is compiled first |
+| `py/redirect/safe_2.py` | flagged | the check is in a helper that returns a fixed path |
+| `py/redirect/safe_3.py` | flagged | the check is joined with `or`, and `parts.geturl()` is used |
+| `py/redirect/safe_5.py` | flagged | `request.url_for` is not known as safe |
+| `py/redirect/safe_8.py` | flagged | the fixed prefix starts with a variable part |
+| `py/ssrf/safe_7.py` | flagged | the check is joined with `or`, and the address is rebuilt |
+| `py/xss/safe_2.py` | flagged | a template of an autoescaping environment |
+| `py/xss/safe_3.py` | flagged | `Markup(...).format` escapes |
+| `py/xss/safe_7.py` | flagged | pandas `to_html` escapes by default |
+| `ts/path/safe_4.ts` | flagged | a zod `regex` schema |
+| `ts/redirect/safe_2.ts` | flagged | a zod `enum` schema |
+| `ts/redirect/safe_5.tsx` | flagged | a zod `uuid` schema, and `redirect({ to })` with a fixed route |
+
+The causes come from reading the files. Only a repair and a new run would prove them.
+
+The rules (tree `cf64923f388008a1916964cde3e080f818c35c3b`) were last changed at 22:11:50, and the first sample was written at 22:15:51.
+They were committed a few minutes after the writers started, because the first commit left them out by mistake.
+Three agents wrote the samples and three others checked the labels; none of them opened the rules.
+Two labels were corrected before the score: `py/redirect/vuln_6.py` and `py/xss/vuln_6.py` took their input from a JSON body, which another site cannot send.
+
+The free rule set finds something in 16 Python, 6 JavaScript and 8 TypeScript vulnerable files of this set.
+It adds one file that Mkrew's rules miss, `ts/code/vuln_8.ts`.
+Together both sets flag 15 of 56 safe Python files, 7 JavaScript and 5 TypeScript.
+
+### On the user's own projects
+
+Before the freeze the rules ran on 34 projects with 4836 files and gave 46 findings; 21 projects had none.
+Only counts and call shapes were printed, so it is not known which of them are real.
+The run showed 19 likely false alarms, a key lookup taken for SQL and a `const location` taken for a redirect, and both were repaired.
+61 projects were not reached and 2 ran out of time. Files over 300 KB caused that, so they are now left out.
 
 ## Round 1: RETRY
 
