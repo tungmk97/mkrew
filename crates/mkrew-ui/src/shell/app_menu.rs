@@ -2,8 +2,9 @@
 //! (SPEC §20L, ADR 0100). The menu items themselves are `mkrew_ui::app_menu`.
 
 use mkrew_ui::app_menu::{
-    self, About, CheckForUpdates, Hide, HideOthers, Minimize, Quit, ShowAll, Zoom,
+    self, About, CheckForUpdates, Hide, HideOthers, Minimize, Quit, QuitAll, Restart, ShowAll, Zoom,
 };
+use mkrew_ui::exit::Way;
 
 use crate::*;
 
@@ -75,6 +76,14 @@ fn with_active(cx: &mut App, f: impl FnOnce(&mut Window) + 'static) {
 /// question.
 pub(crate) fn register(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| with_primary(cx, |shell, window, cx| shell.quit_ui(window, cx)));
+    cx.on_action(|_: &QuitAll, cx| {
+        with_primary(cx, |shell, window, cx| shell.leave(Way::Quit, window, cx));
+    });
+    cx.on_action(|_: &Restart, cx| {
+        with_primary(cx, |shell, window, cx| {
+            shell.leave(Way::Restart, window, cx)
+        });
+    });
     cx.on_action(|_: &CheckForUpdates, cx| {
         with_primary(cx, |shell, window, cx| {
             shell.check_updates(true, window, cx)

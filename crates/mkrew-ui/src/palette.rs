@@ -187,6 +187,9 @@ pub enum Extra {
     InstallUpdate,
     AddMachine,
     InstallMkCommand,
+    /// Both with the daemon and every session (ADR 0134).
+    Restart,
+    Quit,
     /// The Appearance gallery's two buttons (ADR 0101), for the keyboard.
     NewThemeFromCurrent,
     OpenThemesFolder,
@@ -197,7 +200,7 @@ pub enum Extra {
 }
 
 impl Extra {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 54] = [
         Self::ViewTaskChanges,
         Self::MergeBack,
         Self::RemoveWorktree,
@@ -246,6 +249,8 @@ impl Extra {
         Self::InstallUpdate,
         Self::AddMachine,
         Self::InstallMkCommand,
+        Self::Restart,
+        Self::Quit,
         Self::NewThemeFromCurrent,
         Self::OpenThemesFolder,
         Self::SidebarRemoveIdle,
@@ -305,6 +310,8 @@ impl Extra {
             Self::InstallUpdate => "Global: Install update",
             Self::AddMachine => "Machine: Add…",
             Self::InstallMkCommand => "Global: Install mk command",
+            Self::Restart => "Global: Restart Mkrew",
+            Self::Quit => "Global: Quit Mkrew",
             Self::NewThemeFromCurrent => "Theme: New theme from current",
             Self::OpenThemesFolder => "Theme: Open themes folder",
             Self::SidebarRemoveIdle => "Sidebar: Remove idle agents and terminals",
@@ -378,7 +385,11 @@ impl Extra {
                 in_view(View::Terminals) && context.agent_pane && context.plan_linked
             }
             Self::AgentImprove => in_view(View::Terminals) && context.composer_open,
-            Self::PhoneAccess | Self::CheckUpdates | Self::AddMachine => !context.machine,
+            Self::PhoneAccess
+            | Self::CheckUpdates
+            | Self::AddMachine
+            | Self::Restart
+            | Self::Quit => !context.machine,
             Self::Ports
             | Self::ManagePrompts
             | Self::NewThemeFromCurrent

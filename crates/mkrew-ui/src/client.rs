@@ -435,12 +435,13 @@ async fn connect(socket: &str) -> io::Result<Stream> {
 
 /// Stops the daemon on `socket` that speaks `protocol_version`: an older daemon refuses this
 /// UI's own `hello`. `hello` and `daemon.stop` have kept their wire form since protocol 1.
-/// Returns once the daemon accepted; it exits on its own after stopping its sessions.
+/// Returns once the daemon accepted; it exits on its own after stopping its sessions. A daemon
+/// that hangs is an error after [`STOP_ANSWER`].
 pub fn stop_daemon(socket: &str, protocol_version: u32) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
+    let stop = async {
         let (mut rx, mut tx) = connect(socket).await?.split();
         let mut decoder = FrameDecoder::new();
         greet(&mut rx, &mut tx, &mut decoder, protocol_version).await?;
@@ -466,8 +467,16 @@ pub fn stop_daemon(socket: &str, protocol_version: u32) -> anyhow::Result<()> {
             }
             decoder.push(&buf[..n]);
         }
+    };
+    runtime.block_on(async {
+        tokio::time::timeout(STOP_ANSWER, stop)
+            .await
+            .unwrap_or_else(|_| bail!("the daemon does not answer"))
     })
 }
+
+/// How long a daemon gets to accept `daemon.stop`.
+const STOP_ANSWER: Duration = Duration::from_secs(10);
 
 async fn greet<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     rx: &mut R,

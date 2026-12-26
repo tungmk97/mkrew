@@ -308,6 +308,7 @@ impl Shell {
             connection: None,
             update: None,
             updating: false,
+            leaving: false,
             sidebar: Sidebar::default(),
             refreshing: false,
             refresh_again: false,
@@ -657,6 +658,9 @@ impl Shell {
     /// then schedules an automatic retry (never after a version mismatch: nothing changes
     /// until the user updates).
     fn start_connect(&mut self, cx: &mut Context<'_, Self>) {
+        if self.leaving {
+            return;
+        }
         let machine = match &self.target {
             Target::Local => None,
             Target::Machine(machine) => Some(machine.clone()),

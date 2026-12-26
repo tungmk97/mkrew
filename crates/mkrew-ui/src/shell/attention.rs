@@ -81,6 +81,7 @@ impl Shell {
                 self.notification_clicked(session, project, window, cx);
             }
             TrayEvent::Quit => self.quit_ui(window, cx),
+            TrayEvent::Leave(way) => self.leave(way, window, cx),
             TrayEvent::TaskbarRestarted => self.desktop.reapply_badge(),
         }
         cx.notify();

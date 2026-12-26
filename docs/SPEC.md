@@ -3203,7 +3203,7 @@ sidebar chip's count (§10, ADR 0036): needs input, plus finished and not yet vi
    nothing works or waits, a dot in the working color while an agent works, a dot in the needs-input
    color while something needs you; tooltip `Mkrew · 2 need you · 1 working`. Right-click menu: up to
    8 sessions that need you (asking for input first, then newest first), `agent · workspace — state, age` (a click shows the window
-   and opens that pane); a greyed `● N working`; `Open Mkrew`; `Quit UI (agents keep running)`. A
+   and opens that pane); a greyed `● N working`; `Open Mkrew`; `Quit UI (agents keep running)`; `Restart Mkrew`; `Quit Mkrew` (item 8). A
    left click opens the window.
 4. **Close to tray (Windows; macOS in §20L).** `[ui] close_to_tray = true` (default): ✕ and Alt+F4 hide the window
    instead of closing it (no pane is attached while hidden, §10). The tray menu, an OS notification click and
@@ -3221,6 +3221,15 @@ sidebar chip's count (§10, ADR 0036): needs input, plus finished and not yet vi
    sessions were marked unread survive a UI restart in `<data_dir>/ui_viewed.json`, written only
    when it changes and pruned to the listed sessions. A missing or corrupt file is an empty state;
    the daemon never reads it.
+8. **Quit Mkrew and Restart Mkrew (ADR 0134).**
+   In the tray menu, the palette ("Global: Quit Mkrew", "Global: Restart Mkrew", no key) and the macOS menu (§20L); not in a machine window.
+   Unlike `Quit UI`, they stop the daemon and every session.
+   Unsaved work is asked about first; then, if sessions run, one confirmation says how many agents and terminals stop; then a live meeting asks "End meeting" or Cancel.
+   Cancel at any question stops nothing more.
+   The last saves are sent (at most 2 s), the daemon stops (§8), then the UI ends; Restart starts the same exe again once the old process is gone.
+   Agents resume as after any daemon stop (§8); shells and run commands without autostart do not.
+   If the daemon does not stop, Mkrew stays open and a toast says why.
+   Other computers' daemons (ADR 0089) are not stopped.
 
 ### §20K In-app update (outside the milestones, ADR 0071)
 
@@ -3268,7 +3277,7 @@ What a Mac user expects of an app around its windows and the Dock.
 macOS only unless a line says "every OS".
 
 1. **Menu bar.**
-   `Mkrew`: About Mkrew (the standard panel, from the bundle's Info.plist), Settings…, Check for Updates… (not in a machine window), Services, Hide Mkrew, Hide Others, Show All, Quit Mkrew.
+   `Mkrew`: About Mkrew (the standard panel, from the bundle's Info.plist), Settings…, Check for Updates… (not in a machine window), Services, Hide Mkrew, Hide Others, Show All, Quit UI (Agents Keep Running), Restart Mkrew, Quit Mkrew (a machine window has only Quit Mkrew, which closes that window).
    `Edit`: Copy, Paste.
    `View`: Enter Full Screen.
    `Window`: Minimize, Zoom.
@@ -3276,7 +3285,8 @@ macOS only unless a line says "every OS".
    Quit (Cmd+Q), Hide (Cmd+H), Hide Others (Option+Cmd+H) and Minimize (Cmd+M) are menu-only keys; a key bound in `keymap.toml` wins.
    Copy and Paste act in terminals only: the Files editor and text fields take key events, not menu actions (their keys work).
 2. **Quit.**
-   Cmd+Q and Quit Mkrew run "Quit UI" (§20J): unsaved Files changes and prompt drafts are asked first, the machine windows are asked to quit, the daemon and the agents keep running.
+   Restart Mkrew and Quit Mkrew stop the daemon too (§20J item 8).
+   Cmd+Q and Quit UI run "Quit UI" (§20J): unsaved Files changes and prompt drafts are asked first, the machine windows are asked to quit, the daemon and the agents keep running.
    Dock → Quit and log-out end Mkrew without a question (gpui cannot veto them): the window places are saved, the machine windows are asked to quit, unsaved Files changes are lost.
 3. **Close.**
    While `[ui] close_to_tray` is on (default), the red button hides the app like Cmd+H; a click on the Dock icon, or Cmd+Tab, shows it again with its state (panes, unsaved Files changes, detached windows).

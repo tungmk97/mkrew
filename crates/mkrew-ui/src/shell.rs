@@ -66,6 +66,7 @@ mod dialogs;
 mod focus;
 mod history;
 mod jira;
+mod leave;
 mod limits;
 mod machines;
 pub(crate) mod meeting;

@@ -17,6 +17,10 @@ actions!(
         CheckForUpdates,
         /// Quit UI (asks about unsaved Files changes first).
         Quit,
+        /// Quit Mkrew with its daemon and every session.
+        QuitAll,
+        /// [`QuitAll`], then start Mkrew again.
+        Restart,
         /// Hide the app (Cmd+H).
         Hide,
         /// Hide the other apps.
@@ -31,7 +35,8 @@ actions!(
 );
 
 /// The menu bar of `os`: empty off macOS. `local` = this computer's window; a machine window
-/// has no update check (the update belongs to this computer's Mkrew).
+/// has no update check (the update belongs to this computer's Mkrew) and only closes itself (the
+/// daemon is the other computer's).
 pub fn menus(os: Os, local: bool) -> Vec<Menu> {
     if os != Os::Mac {
         return Vec::new();
@@ -52,8 +57,17 @@ pub fn menus(os: Os, local: bool) -> Vec<Menu> {
         MenuItem::action("Hide Others", HideOthers),
         MenuItem::action("Show All", ShowAll),
         MenuItem::separator(),
-        MenuItem::action("Quit Mkrew", Quit),
     ]);
+    if local {
+        app.extend([
+            MenuItem::action("Quit UI (Agents Keep Running)", Quit),
+            MenuItem::separator(),
+            MenuItem::action("Restart Mkrew", Restart),
+            MenuItem::action("Quit Mkrew", QuitAll),
+        ]);
+    } else {
+        app.push(MenuItem::action("Quit Mkrew", Quit));
+    }
     vec![
         Menu::new("Mkrew").items(app),
         Menu::new("Edit").items([
@@ -158,6 +172,9 @@ mod tests {
                 "Hide Others",
                 "Show All",
                 "-",
+                "Quit UI (Agents Keep Running)",
+                "-",
+                "Restart Mkrew",
                 "Quit Mkrew"
             ]
         );
@@ -167,9 +184,10 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_window_has_no_update_check() {
+    fn a_machine_window_has_no_update_check_and_no_restart() {
         let bar = menus(Os::Mac, false);
         assert!(!names(&bar[0]).contains(&"Check for Updates…".to_owned()));
+        assert!(!names(&bar[0]).contains(&"Restart Mkrew".to_owned()));
         assert!(names(&bar[0]).contains(&"Quit Mkrew".to_owned()));
     }
 

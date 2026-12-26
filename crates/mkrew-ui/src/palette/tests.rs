@@ -288,6 +288,7 @@ fn phone_access_and_updates_are_not_offered_in_a_machine_window() {
     };
     assert!(!Extra::PhoneAccess.available(&machine));
     assert!(!Extra::CheckUpdates.available(&machine));
+    assert!(!Extra::Restart.available(&machine) && !Extra::Quit.available(&machine));
     assert!(Extra::PhoneAccess.available(&context(View::Terminals)));
 }
 
@@ -787,7 +788,9 @@ fn workspace_extras_need_an_active_workspace() {
 
 fn extras(context: &Context) -> Vec<Extra> {
     // Listed by the "workspace extras" test and the single-action tests below.
-    const SEPARATE: [Extra; 16] = [
+    const SEPARATE: [Extra; 18] = [
+        Extra::Restart,
+        Extra::Quit,
         Extra::RunSetup,
         Extra::Ports,
         Extra::PhoneAccess,

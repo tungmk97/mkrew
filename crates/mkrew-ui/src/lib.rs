@@ -14,7 +14,8 @@
 //! input (microphone and speech to text), the phone-access link, token and QR code and its
 //! dialog model, the toast queue, the media previews of the Files view (image kinds, chunked
 //! reads, decoded-image cache), the scroll bar of the Files editor and the Markdown preview, and
-//! the taskbar / tray attention model, and the in-app update (GitHub releases, install in place).
+//! the taskbar / tray attention model, the in-app update (GitHub releases, install in place), and
+//! the full quit and restart.
 
 pub mod app_menu;
 pub mod arrivals;
@@ -46,6 +47,7 @@ pub mod docs;
 pub mod documents;
 pub mod drop_zone;
 pub mod editor;
+pub mod exit;
 pub mod fanout;
 pub mod field;
 pub mod files_view;

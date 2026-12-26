@@ -1,5 +1,7 @@
 //! Links, file reveal and the palette.
 
+use mkrew_ui::exit::Way;
+
 use crate::*;
 
 impl Shell {
@@ -860,6 +862,8 @@ impl Shell {
             }
             palette::Action::Extra(Extra::InstallUpdate) => self.start_update(window, cx),
             palette::Action::Extra(Extra::InstallMkCommand) => self.install_mk_command(cx),
+            palette::Action::Extra(Extra::Restart) => self.leave(Way::Restart, window, cx),
+            palette::Action::Extra(Extra::Quit) => self.leave(Way::Quit, window, cx),
             palette::Action::Extra(Extra::SidebarRemoveIdle) => {
                 self.remove_idle_agents(window, cx);
             }
@@ -1051,7 +1055,9 @@ impl Shell {
                     Extra::CopyLastError
                     | Extra::DismissToasts
                     | Extra::InstallUpdate
-                    | Extra::InstallMkCommand => {}
+                    | Extra::InstallMkCommand
+                    | Extra::Restart
+                    | Extra::Quit => {}
                     // Handled above: it needs no workspace.
                     Extra::PhoneAccess => self.open_phone_access(window, cx),
                     // Handled above: it needs no workspace.

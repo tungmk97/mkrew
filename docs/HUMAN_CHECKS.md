@@ -21,6 +21,13 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-26 Quit Mkrew and Restart Mkrew (ADR 0134)
+
+- [ ] **Tray menu (Windows):** right-click the tray icon: Quit UI, Restart Mkrew and Quit Mkrew are there; each does what it says with the window shown and with it hidden.
+- [ ] **Real agents:** Restart Mkrew with a real agent in a tab: the pane comes back in the same conversation.
+- [ ] **Live meeting:** Quit Mkrew asks "End the meeting?"; Cancel keeps both going, End meeting saves it and then quits.
+- [ ] **macOS:** the app menu's three items; after Restart Mkrew the new window opens by itself.
+
 ### To verify - 2026-12-26 Meeting summary, audio file and copy (ADR 0133)
 
 Defaults chosen while you were away: the summary starts with a button (not by itself), it is in English, the audio is off by default and saved as WAV.

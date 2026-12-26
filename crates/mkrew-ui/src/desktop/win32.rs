@@ -47,6 +47,7 @@ use crate::status;
 
 use super::TrayEvent;
 use crate::attention::{Icon, TrayMenu};
+use crate::exit::Way;
 use crate::glyph::{self, Bitmap};
 use crate::inbox;
 
@@ -121,6 +122,8 @@ const COPYDATA_TIMEOUT_MS: u32 = 2000;
 const ICON_ID: u32 = 1;
 const CMD_OPEN: i32 = 1;
 const CMD_QUIT: i32 = 2;
+const CMD_RESTART: i32 = 3;
+const CMD_QUIT_ALL: i32 = 4;
 const CMD_SESSION: i32 = 100;
 /// First command id of the machine items (one per machine, `CMD_MACHINE + index`).
 const CMD_MACHINE: i32 = 200;
@@ -334,7 +337,7 @@ impl State {
     }
 
     /// The right-click menu: sessions that need you, `● N working`, one line per machine, Open,
-    /// Quit UI.
+    /// Quit UI, Restart, Quit.
     fn show_menu(&self, hwnd: HWND) {
         let menu = (self.shared.menu.lock())
             .unwrap_or_else(PoisonError::into_inner)
@@ -391,6 +394,8 @@ impl State {
             0 => {}
             CMD_OPEN => self.send(TrayEvent::Open),
             CMD_QUIT => self.send(TrayEvent::Quit),
+            CMD_RESTART => self.send(TrayEvent::Leave(Way::Restart)),
+            CMD_QUIT_ALL => self.send(TrayEvent::Leave(Way::Quit)),
             id if id >= CMD_MACHINE => {
                 if let Ok(index) = u8::try_from(id - CMD_MACHINE)
                     && usize::from(index) < menu.machines.len()

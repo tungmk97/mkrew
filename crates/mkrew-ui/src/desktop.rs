@@ -74,6 +74,8 @@ pub enum TrayEvent {
     Machine(u8),
     /// Quit the UI (the daemon and the agents keep running).
     Quit,
+    /// Quit or restart Mkrew with its daemon and every session.
+    Leave(crate::exit::Way),
     /// Explorer restarted and made the taskbar buttons again: set the badge again.
     TaskbarRestarted,
 }

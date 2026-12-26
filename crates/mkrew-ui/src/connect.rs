@@ -151,7 +151,7 @@ pub fn connect_with(mut launcher: DaemonLauncher, paths: &Paths) -> anyhow::Resu
     if let Some(older) = connected.as_ref().err().and_then(older_daemon) {
         tracing::info!(protocol = older, "an older daemon is running: stopping it");
         connected =
-            stop_older(paths, older).and_then(|()| connect_or_spawn(&mut launcher, TIMEOUT, POLL));
+            stop(paths, older).and_then(|()| connect_or_spawn(&mut launcher, TIMEOUT, POLL));
     }
     let connected = connected.with_context(|| {
         format!(
@@ -194,7 +194,7 @@ fn stop_older(paths: &Paths, protocol: u32) -> anyhow::Result<()> {
             return Err(error.into());
         }
         if Instant::now() >= deadline {
-            bail!("the older daemon did not stop");
+            bail!("the daemon did not stop");
         }
         std::thread::sleep(POLL);
     }

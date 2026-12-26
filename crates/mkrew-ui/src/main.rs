@@ -215,6 +215,7 @@ fn init_logging(paths: &Paths) {
 }
 
 fn main() {
+    mkrew_ui::exit::wait_for_previous();
     // gpui-pre-windows 0.3.7 draws through a topmost DirectComposition visual
     // (directx_renderer.rs:1017), which covers child HWNDs such as the WebView2 page of a
     // browser pane (ADR 0111). Mkrew uses no transparent or blurred window background, so the
@@ -522,6 +523,8 @@ struct Shell {
     update: Option<mkrew_ui::update::Release>,
     /// The update is downloading / being put in place: the button ignores clicks.
     updating: bool,
+    /// Mkrew is stopping its daemon to quit or restart: nothing connects (it would start one).
+    leaving: bool,
     sidebar: Sidebar,
     /// A `project.list` + `session.list` is in flight.
     refreshing: bool,

@@ -17,7 +17,7 @@ use mkrew_protocol::{
     Outcome, PROTOCOL_VERSION, Project, ProjectAddParams, ProjectUpdateParams, Request, encode,
 };
 use mkrew_ui::client::{Connection, Incoming};
-use mkrew_ui::connect::{DaemonLauncher, POLL, TIMEOUT, connect_or_spawn, connect_with};
+use mkrew_ui::connect::{DaemonLauncher, POLL, TIMEOUT, connect_or_spawn, connect_with, stop};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use ulid::Ulid;
 
@@ -155,6 +155,21 @@ fn an_older_daemon_is_stopped_and_replaced() {
     let connection = connect_with(launcher, &paths).unwrap();
     assert!(older.join().unwrap(), "the older daemon was told to stop");
     assert_eq!(connection.hello().protocol_version, PROTOCOL_VERSION);
+}
+
+/// "Quit Mkrew" and "Restart Mkrew": `stop` returns once the lock is free, so the next start
+/// gets a daemon of its own; without a daemon there is nothing to do.
+#[test]
+fn stop_waits_for_the_daemon_to_go_and_accepts_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let _stop = StopOnDrop(paths.clone());
+    let first = connect(&paths);
+    stop(&paths, PROTOCOL_VERSION).unwrap();
+    drop(InstanceLock::acquire(&paths.lock_file()).unwrap());
+    stop(&paths, PROTOCOL_VERSION).unwrap();
+    drop(first);
+    assert_eq!(connect(&paths).hello().protocol_version, PROTOCOL_VERSION);
 }
 
 /// A daemon speaking protocol 1 on `paths`: it refuses any other `hello`; after `daemon.stop`

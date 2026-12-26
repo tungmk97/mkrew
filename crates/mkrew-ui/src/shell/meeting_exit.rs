@@ -13,6 +13,8 @@ use crate::*;
 
 /// "Keep transcribing" first: Enter destroys nothing. Esc is Cancel.
 const LEAVE_ANSWERS: [&str; 3] = ["Keep transcribing", "End meeting", "Cancel"];
+/// The same when the daemon stops too, so nothing could keep transcribing.
+const STOP_ANSWERS: [&str; 2] = ["End meeting", "Cancel"];
 
 impl Shell {
     /// Every question before Mkrew ends; `again` runs the whole way out after an answer.
@@ -24,7 +26,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> bool {
         self.ask_unsaved(Box::new(again), window, cx)
-            || self.ask_live_meeting(Box::new(again), window, cx)
+            || self.ask_live_meeting(Box::new(again), true, window, cx)
     }
 
     /// Since how long `meeting.stop` is out.
@@ -38,15 +40,19 @@ impl Shell {
     }
 
     /// A live meeting asks before the app ends: End meeting, Keep transcribing (the daemon
-    /// goes on without a window) or Cancel.
+    /// goes on without a window; not offered when the daemon stops too, `can_keep` false) or
+    /// Cancel.
     pub(crate) fn ask_live_meeting(
         &mut self,
         then: AfterSave,
+        can_keep: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
         let leaving = self.live.leaving(self.meeting_end_age());
-        if leaving == Leaving::Go {
+        // Without a connection the meeting cannot be ended from here: a daemon that stops saves
+        // its text by itself.
+        if leaving == Leaving::Go || (!can_keep && self.connection.is_none()) {
             return false;
         }
         // Another question is open (Alt+F4 reaches here): answer it first.
@@ -56,7 +62,7 @@ impl Shell {
         match leaving {
             Leaving::Wait => self.wait_for_meeting_end(then, window, cx),
             Leaving::Stuck => self.ask_meeting_stuck(then, window, cx),
-            Leaving::Ask => self.ask_keep_or_end(then, window, cx),
+            Leaving::Ask => self.ask_keep_or_end(then, can_keep, window, cx),
             Leaving::Go => return false,
         }
         true
@@ -65,6 +71,7 @@ impl Shell {
     fn ask_keep_or_end(
         &mut self,
         then: AfterSave,
+        can_keep: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -73,20 +80,28 @@ impl Shell {
         };
         let meeting = live.meeting.id;
         let title = meeting_view::short_title(&live.meeting.title);
-        let detail = if self.connection.is_some() {
+        let detail = if !can_keep {
+            format!("\"{title}\" is live. It ends and is saved before Mkrew stops.")
+        } else if self.connection.is_some() {
             format!("\"{title}\" is live. Mkrew can transcribe without its window.")
         } else {
             format!("\"{title}\" may still be live: Mkrew is not connected to it.")
         };
+        let (question, answers): (&str, &[&str]) = if can_keep {
+            ("Keep the meeting going?", &LEAVE_ANSWERS)
+        } else {
+            ("End the meeting?", &STOP_ANSWERS)
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Keep the meeting going?",
+            question,
             Some(detail.as_str()),
-            &LEAVE_ANSWERS,
+            answers,
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let choice = answer.await.ok();
+            // As an index of `LEAVE_ANSWERS`.
+            let choice = (answer.await.ok()).map(|at| if can_keep { at } else { at + 1 });
             let _ = Shell::answer(&this, cx, |shell, window, cx| match choice {
                 Some(0) => {
                     shell.live.keep_transcribing();
