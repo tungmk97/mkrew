@@ -2687,6 +2687,8 @@ fn a_review_being_sent_cannot_be_edited_and_a_restart_makes_it_unknown() {
     let draft = pr_draft("x");
     store.save_pr_draft(&pr, &draft).unwrap();
     store.begin_send(&pr, "h1", 100).unwrap();
+    store.set_draft_server_id(draft.id, Some("77")).unwrap();
+    store.set_summary_server_id(&pr, Some("78")).unwrap();
     assert!(matches!(
         store.save_pr_draft(&pr, &draft),
         Err(StoreError::PrReviewLocked)
@@ -2710,8 +2712,12 @@ fn a_review_being_sent_cannot_be_edited_and_a_restart_makes_it_unknown() {
         store.save_pr_draft(&pr, &draft),
         Err(StoreError::PrReviewLocked)
     ));
-    // Sending again keeps the time of the first try; partial can be edited.
+    // Sending again keeps the time of the first try and what already arrived.
     store.begin_send(&pr, "h2", 200).unwrap();
+    let stored = store.pr_review(&pr).unwrap();
+    assert_eq!(stored.server_ids[&draft.id], "77");
+    assert_eq!(stored.summary_server_id.as_deref(), Some("78"));
+    // Partial can be edited.
     store
         .set_send_state(&pr, SendState::Partial, Some("no verdict"))
         .unwrap();
@@ -2740,7 +2746,10 @@ fn a_locked_draft_cannot_be_reached_through_another_pr() {
         body: "changed".into(),
         ..draft.clone()
     };
-    store.save_pr_draft(&at(2), &changed).unwrap();
+    assert!(matches!(
+        store.save_pr_draft(&at(2), &changed),
+        Err(StoreError::PrDraftNotFound(id)) if id == draft.id
+    ));
     store.remove_pr_draft(&at(2), draft.id).unwrap();
     assert_eq!(store.pr_review(&at(1)).unwrap().review.drafts, [draft]);
 }
@@ -2759,14 +2768,48 @@ fn old_closed_prs_go_but_not_those_with_drafts() {
         };
         store.save_pr_detail(&detail).unwrap();
     }
-    let kept = PrRef {
+    let at = |number| PrRef {
         account_id: account,
         path: "acme/shop".into(),
-        number: 2,
+        number,
     };
-    store.save_pr_draft(&kept, &pr_draft("x")).unwrap();
+    store.save_pr_draft(&at(2), &pr_draft("x")).unwrap();
     assert_eq!(store.prune_prs(2_000).unwrap(), 1);
-    assert!(store.pr_detail(&kept).unwrap().is_some());
+    assert!(store.pr_detail(&at(1)).unwrap().is_none());
+    assert!(store.pr_detail(&at(2)).unwrap().is_some());
+    assert!(store.pr_detail(&at(3)).unwrap().is_some());
+}
+
+#[test]
+fn only_a_review_with_content_keeps_a_closed_pr() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let account = forge_account(&store).id;
+    let at = |number| PrRef {
+        account_id: account,
+        path: "acme/shop".into(),
+        number,
+    };
+    for number in 1..=4 {
+        let mut detail = pr_detail(account, number, 1_000);
+        detail.summary.state = PrState::Closed;
+        store.save_pr_detail(&detail).unwrap();
+    }
+    // 1: emptied again. 2: a summary. 3: a verdict. 4: a lost answer.
+    let draft = pr_draft("x");
+    store.save_pr_draft(&at(1), &draft).unwrap();
+    store.remove_pr_draft(&at(1), draft.id).unwrap();
+    store
+        .set_pr_review(&at(2), "Looks good", Verdict::Comment)
+        .unwrap();
+    store.set_pr_review(&at(3), "", Verdict::Approve).unwrap();
+    store.begin_send(&at(4), "h1", 100).unwrap();
+    store.interrupted_sends().unwrap();
+    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
+    assert!(store.pr_detail(&at(1)).unwrap().is_none());
+    for number in 2..=4 {
+        assert!(store.pr_detail(&at(number)).unwrap().is_some(), "{number}");
+    }
 }
 
 #[test]
@@ -2806,6 +2849,10 @@ fn a_task_a_pr_points_at_can_still_be_deleted() {
     store
         .set_checkout_task(&detail.summary.pr, task.id)
         .unwrap();
+    let read = store.pr_detail(&detail.summary.pr).unwrap().unwrap();
+    assert_eq!(read.checkout_task, Some(task.id));
+    // A reload keeps the link.
+    store.save_pr_detail(&detail).unwrap();
     let read = store.pr_detail(&detail.summary.pr).unwrap().unwrap();
     assert_eq!(read.checkout_task, Some(task.id));
     store.delete_task(task.id).unwrap();

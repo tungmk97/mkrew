@@ -101,6 +101,8 @@ pub enum StoreError {
     ForgeAccountNotFound(Ulid),
     #[error("this review is being sent; wait until Mkrew has checked what arrived")]
     PrReviewLocked,
+    #[error("draft {0} belongs to another pull request")]
+    PrDraftNotFound(Ulid),
 }
 
 impl StoreError {

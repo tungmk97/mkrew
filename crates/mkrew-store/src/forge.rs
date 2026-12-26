@@ -428,7 +428,7 @@ impl Store {
     pub fn save_pr_draft(&self, pr: &PrRef, draft: &PrDraft) -> Result<()> {
         self.editable(pr)?;
         // The `WHERE` keeps another PR's (maybe locked) draft out of reach.
-        self.conn.execute(
+        let saved = self.conn.execute(
             "INSERT INTO pr_draft (id, account_id, path, number, json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (id) DO UPDATE SET json = excluded.json
@@ -443,6 +443,9 @@ impl Store {
                 now_ms()
             ],
         )?;
+        if saved == 0 {
+            return Err(StoreError::PrDraftNotFound(draft.id));
+        }
         Ok(())
     }
 
@@ -502,13 +505,17 @@ impl Store {
         )?)
     }
 
-    /// Closed PRs last loaded before `before`, except those with an unsent review.
+    /// Closed PRs last loaded before `before`, except those with an unsent review. An emptied
+    /// review (no draft, nothing typed, never sent) does not count.
     pub fn prune_prs(&self, before: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "DELETE FROM pr_cache WHERE number > 0 AND loaded_at < ?1
                AND json_extract(json, '$.summary.state') <> 'open'
                AND NOT EXISTS (SELECT 1 FROM pr_review r WHERE r.account_id = pr_cache.account_id
-                 AND r.path = pr_cache.path AND r.number = pr_cache.number)",
+                 AND r.path = pr_cache.path AND r.number = pr_cache.number
+                 AND (r.summary <> '' OR r.verdict <> 'comment' OR r.state <> 'draft'
+                   OR EXISTS (SELECT 1 FROM pr_draft d WHERE d.account_id = r.account_id
+                     AND d.path = r.path AND d.number = r.number)))",
             [before],
         )?)
     }

@@ -1971,6 +1971,7 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::ScheduleNotFound(_)
                 | StoreError::MeetingNotFound(_)
                 | StoreError::ForgeAccountNotFound(_)
+                | StoreError::PrDraftNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
                 StoreError::TaskHasLiveSession(_)
                 | StoreError::MeetingLive(_)
