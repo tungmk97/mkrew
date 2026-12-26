@@ -116,6 +116,8 @@ pub const REVIEW_WIDE_MIN: f32 = 760.0;
 pub const REVIEW_LIST_WIDTH: f32 = 280.0;
 /// The project name in its header is cut here.
 pub const REVIEW_FILTER_MAX_WIDTH: f32 = 180.0;
+/// The small button of one turn.
+pub const REVIEW_TURN_HEIGHT: f32 = 24.0;
 pub const REVIEW_PROGRESS_HEIGHT: f32 = 2.0;
 /// The verify commands: three lines.
 pub const REVIEW_VERIFY_HEIGHT: f32 = 72.0;

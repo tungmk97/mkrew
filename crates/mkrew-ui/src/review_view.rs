@@ -203,7 +203,7 @@ impl Review {
         self.reading = false;
         self.again = false;
         self.running = None;
-        self.close_page();
+        self.leave_assess();
     }
 
     // ---- the list ----
@@ -249,7 +249,7 @@ impl Review {
     pub fn select(&mut self, key: Key) {
         if self.selected.as_ref() != Some(&key) {
             self.selected = Some(key);
-            self.close_page();
+            self.leave_assess();
         }
     }
 
@@ -280,9 +280,7 @@ impl Review {
             Some(key) => self.select(key),
             None => {
                 self.selected = None;
-                if self.page == Page::Assess {
-                    self.close_page();
-                }
+                self.leave_assess();
             }
         }
     }
@@ -293,12 +291,7 @@ impl Review {
 
     pub fn set_filter(&mut self, folder: Option<String>) {
         self.filter = folder;
-        let page = self.page;
         self.keep_selection();
-        // Picked on the Projects page, which stays.
-        if page == Page::Projects {
-            self.page = page;
-        }
     }
 
     pub fn shows(&self) -> Shows {
@@ -402,6 +395,11 @@ impl Review {
         })
     }
 
+    /// New verify commands make the project's stored facts useless: the daemon drops them.
+    pub fn needs_scan(&self, params: &SetProjectParams) -> bool {
+        (self.project(&params.folder)).is_some_and(|saved| saved.verify != params.verify)
+    }
+
     /// Projects in view without a verify command: their commits are not judged.
     pub fn unjudged(&self) -> usize {
         self.projects()
@@ -443,6 +441,13 @@ impl Review {
         self.page = Page::Finding;
         self.assess = None;
         self.draft = None;
+    }
+
+    /// A prompt is about one finding and one connection; the Projects page is about neither.
+    fn leave_assess(&mut self) {
+        if self.page == Page::Assess {
+            self.close_page();
+        }
     }
 
     pub fn open_projects(&mut self) {
@@ -596,7 +601,7 @@ pub fn counted(finding: &Finding) -> String {
         Group::HiddenFailures => {
             let checks = many(count, "build, test or lint command");
             let mut text = format!(
-                "{checks} in {sessions} ended in `tail` or `head`. That hides the exit code, so \
+                "{checks} in {sessions} ended in \"tail\" or \"head\". That hides the exit code, so \
                  a failure can look like success."
             );
             if finding.suspects > 0 {
@@ -653,12 +658,20 @@ pub fn unit(group: Group) -> &'static str {
 
 /// The number of a list row.
 pub fn number(item: &Item) -> String {
-    match &item.finding {
-        None => "Not found now".into(),
-        Some(finding) if finding.suspects > 0 => {
-            format!("{} · {}", finding.count, many(finding.suspects, "suspect"))
-        }
-        Some(finding) => finding.count.to_string(),
+    let Some(finding) = &item.finding else {
+        return "Not found now".into();
+    };
+    let word = match item.group {
+        Group::HiddenFailures => "command",
+        Group::RepeatedReview | Group::UnclearAnswers => "request",
+        Group::LongSessions => "session",
+        Group::HeavyFiles => "document",
+        Group::CommitWithoutVerify => "commit",
+    };
+    let count = many(finding.count, word);
+    match finding.suspects {
+        0 => count,
+        suspects => format!("{count}, {suspects} looked failed"),
     }
 }
 

@@ -403,7 +403,10 @@ fn an_answer_is_saved_applied_and_deleted() {
         error_code(apply(&mut client, other.id)),
         ErrorCode::InvalidRequest
     );
+    let tabs = list_tabs(&mut client, &project);
     let spawned: SessionSpawnResult = apply(&mut client, project.id).into_result().unwrap();
+    // The app places the pane; a tab from here would show the session twice.
+    assert_eq!(list_tabs(&mut client, &project), tabs);
     assert_eq!(client.session(spawned.session_id).project_id, project.id);
     let state = |client: &mut Client| item(&get(client), group).state;
     assert_eq!(state(&mut client), State::InProgress);

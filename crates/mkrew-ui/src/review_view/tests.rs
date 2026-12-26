@@ -435,8 +435,33 @@ fn verify_commands_are_lines() {
     assert_eq!(params.folder, "C:/a");
     assert!(params.excerpts);
     assert_eq!(params.verify, ["cargo test", "sh verify.sh"]);
+    assert!(review.needs_scan(&params), "the old facts are gone");
+    let only_excerpts = SetProjectParams {
+        verify: vec!["sh verify.sh".into()],
+        ..params
+    };
+    assert!(!review.needs_scan(&only_excerpts));
     review.edit_project("C:/unknown");
     assert_eq!(review.draft, None);
+}
+
+#[test]
+fn the_projects_page_stays_while_the_findings_change() {
+    let mut review = review(vec![item_of(HIDDEN, project("a"))]);
+    review.open_projects();
+    review.edit_project("C:/a");
+    let draft = review.draft.clone();
+    assert!(draft.is_some());
+    // New verify commands take the project's findings away until the scan is done.
+    review.loaded(Ok(overview(vec![item_of(HIDDEN, project("b"))])));
+    assert_eq!((review.page, &review.draft), (Page::Projects, &draft));
+    review.reconnect();
+    assert_eq!((review.page, &review.draft), (Page::Projects, &draft));
+    // A prompt is about its finding.
+    review.close_page();
+    review.open_assess();
+    review.loaded(Ok(overview(vec![item_of(HIDDEN, project("a"))])));
+    assert_eq!((review.page, &review.assess), (Page::Finding, &None));
 }
 
 #[test]
@@ -453,9 +478,9 @@ fn the_period_is_the_picked_one_else_that_of_the_scan() {
 #[test]
 fn the_number_names_suspects_and_a_gone_finding() {
     let mut item = item_of(HIDDEN, Scope::All);
-    assert_eq!(number(&item), "7");
+    assert_eq!(number(&item), "7 commands");
     item.finding.as_mut().unwrap().suspects = 2;
-    assert_eq!(number(&item), "7 · 2 suspects");
+    assert_eq!(number(&item), "7 commands, 2 looked failed");
     item.finding = None;
     assert_eq!(number(&item), "Not found now");
 }

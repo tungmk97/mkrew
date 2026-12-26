@@ -872,7 +872,7 @@ impl Daemon {
             project,
             profile,
             task_id: None,
-            title: Some("Agent Review".into()),
+            title: Some("Apply suggestion".into()),
             color: None,
             pinned: false,
             position: 0.0,
@@ -888,22 +888,8 @@ impl Daemon {
             Ok(session) => session,
             Err(outcome) => return outcome,
         };
-        // The session runs from here on: a tab error must not turn it into a failure.
-        let tab = {
-            let store = self.store();
-            store
-                .create_tab(params.project_id, "Agent Review", None)
-                .and_then(|tab| {
-                    let leaf = serde_json::json!({ "session": session.to_string() });
-                    store.set_tab_layout(tab.id, &leaf)
-                })
-        };
-        match tab {
-            Ok(tab) => {
-                let _ = self.hub.events.send(Event::TabUpdated(tab));
-            }
-            Err(e) => tracing::warn!(%session, "no tab for an agent review session: {e}"),
-        }
+        // The session runs from here on: an error must not turn it into a failure. The app places
+        // its pane.
         let started = self.reviews.update(params.group, &params.scope, |finding| {
             finding.state = State::InProgress;
         });

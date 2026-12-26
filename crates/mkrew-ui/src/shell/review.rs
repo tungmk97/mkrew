@@ -296,6 +296,19 @@ impl Shell {
         );
     }
 
+    /// Id and name of the agent that makes a change in `project`: its default one, else the
+    /// one that assesses.
+    pub(crate) fn review_applier(&self, project: Ulid, window: &Window) -> Option<(String, &str)> {
+        let default = (self.sidebar.projects().iter())
+            .find(|listed| listed.id == project)
+            .and_then(|listed| listed.default_agent.clone());
+        let id = default.or_else(|| self.review_agent(window))?;
+        let name = (self.agent_profiles.iter())
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.name.as_str())?;
+        Some((id, name))
+    }
+
     /// Opens a session that makes the suggested change.
     pub(crate) fn review_apply(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.review.state.can().apply {
@@ -306,19 +319,15 @@ impl Shell {
             return;
         };
         let (group, scope) = (item.group, item.scope.clone());
-        let has_default = (self.sidebar.projects().iter())
-            .any(|project| project.id == project_id && project.default_agent.is_some());
-        let agent_profile = if has_default {
-            None
-        } else {
-            self.review_agent(window)
+        let Some((agent_profile, _)) = self.review_applier(project_id, window) else {
+            return self.toast_error("No installed agent can make the change", cx);
         };
         self.review_request(
             Request::AgentReviewApply(ApplyParams {
                 group,
                 scope,
                 project_id,
-                agent_profile,
+                agent_profile: Some(agent_profile),
             }),
             move |shell, answer: Result<SessionSpawnResult, String>, window, cx| match answer {
                 Ok(spawned) => {
@@ -384,8 +393,21 @@ impl Shell {
 
     pub(crate) fn review_save_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(params) = self.review.state.project_params() {
-            let request = Request::AgentReviewSetProject(params);
-            self.review_send(request, "Cannot save the settings", window, cx);
+            let rescan = self.review.state.needs_scan(&params);
+            self.review_request(
+                Request::AgentReviewSetProject(params),
+                move |shell, answer: Result<IgnoredAny, String>, window, cx| match answer {
+                    Ok(_) if rescan && !shell.review.state.can().cancel => {
+                        shell.review_scan(window, cx);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        shell.toast_error(format!("Cannot save the settings: {error}"), cx);
+                    }
+                },
+                window,
+                cx,
+            );
         }
     }
 

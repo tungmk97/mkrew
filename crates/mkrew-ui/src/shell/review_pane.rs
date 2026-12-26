@@ -88,7 +88,11 @@ impl Shell {
         };
         button.on_press(
             true,
-            cx.listener(move |shell, _, window, cx| act(shell, window, cx)),
+            cx.listener(move |shell, _, window, cx| {
+                // The button can go away with its action, and the keyboard with it.
+                window.focus(&shell.review.focus, cx);
+                act(shell, window, cx);
+            }),
         )
     }
 
@@ -101,7 +105,11 @@ impl Shell {
     ) -> gpui::Stateful<gpui::Div> {
         quiet_button(id, label, theme).focus_stop(theme).on_press(
             true,
-            cx.listener(move |shell, _, window, cx| act(shell, window, cx)),
+            cx.listener(move |shell, _, window, cx| {
+                // The button can go away with its action, and the keyboard with it.
+                window.focus(&shell.review.focus, cx);
+                act(shell, window, cx);
+            }),
         )
     }
 
@@ -205,6 +213,13 @@ impl Shell {
                 theme::ICON_SIZE_SMALL,
                 theme.text_muted,
             ));
+        let status = || {
+            meta(self.review_status(), theme)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+        };
         let running = state.can().cancel;
         let scan = if running {
             Self::review_button(
@@ -221,14 +236,9 @@ impl Shell {
                 "",
             ))
         } else {
-            // Without results the page in the middle has the one primary button.
-            let primary = state.scan().is_some();
-            Self::review_button("review-scan", "Scan", primary, Self::review_scan, theme, cx)
-                .tooltip(tooltip(
-                    theme,
-                    "Read the agents' session files. Uses no tokens",
-                    "",
-                ))
+            Self::review_button("review-scan", "Scan", false, Self::review_scan, theme, cx).tooltip(
+                tooltip(theme, "Read the agents' session files. Uses no tokens", ""),
+            )
         };
         div()
             .flex_none()
@@ -257,15 +267,18 @@ impl Shell {
                     .tooltip(tooltip(theme, "Projects and their settings", "")),
             )
             .child(
-                div().flex_1().min_w_0().flex().justify_end().child(
-                    meta(self.review_status(), theme)
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis(),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_end()
+                    .when(!compact, |el| el.child(status())),
             )
             .child(scan)
+            // Too narrow for one row: it wraps under the buttons.
+            .when(compact && !self.review_status().is_empty(), |el| {
+                el.child(status().w_full())
+            })
     }
 
     /// What the results cover, or how far the scan is.
@@ -613,12 +626,12 @@ impl Shell {
                 theme,
             ))
             .child(counted)
-            .children(self.review_suggestion(item, theme, window, cx))
+            .children(self.review_suggestion(item, theme, window))
             .children(
                 (item.comparison.as_ref())
                     .map(|comparison| self.review_comparison(item, comparison, theme)),
             )
-            .child(self.review_actions(item, theme, cx))
+            .child(self.review_actions(item, theme, window, cx))
             .children(self.review_evidence(theme, cx))
     }
 
@@ -649,13 +662,7 @@ impl Shell {
             .children(files)
     }
 
-    fn review_suggestion(
-        &self,
-        item: &Item,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<gpui::Div> {
+    fn review_suggestion(&self, item: &Item, theme: &Theme, window: &Window) -> Option<gpui::Div> {
         let part = || section("Suggestion", theme);
         if item.assessing {
             let agent = self.review_agent(window);
@@ -667,25 +674,9 @@ impl Shell {
                 theme,
             )));
         }
-        let error = (item.error.as_ref()).map(|error| {
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(space::S))
-                .child(error_note(
-                    format!("The last assessment failed: {error}"),
-                    theme,
-                ))
-                .child(Self::review_button(
-                    "review-again",
-                    "Try again",
-                    false,
-                    Self::review_assess,
-                    theme,
-                    cx,
-                ))
-        });
+        // The Assess button below is the way to try again.
+        let error = (item.error.as_ref())
+            .map(|error| error_note(format!("The last assessment failed: {error}"), theme));
         let answer = item.answer.as_ref();
         if error.is_none() && answer.is_none() {
             return None;
@@ -757,7 +748,7 @@ impl Shell {
             )
             .child(meta(
                 format!(
-                    "{}: {numbers}{}",
+                    "{}. {numbers}{}",
                     view::unit(item.group),
                     applied.unwrap_or_default()
                 ),
@@ -765,11 +756,20 @@ impl Shell {
             ))
     }
 
-    fn review_actions(&self, item: &Item, theme: &Theme, cx: &mut Context<'_, Self>) -> gpui::Div {
+    fn review_actions(
+        &self,
+        item: &Item,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
         let state = &self.review.state;
         let can = state.can();
         let habit = item.group.is_habit();
         let started = item.state == State::InProgress;
+        let agent = (state.target()).and_then(|project| self.review_applier(project, window));
+        let agent = agent.map_or("an agent", |(_, name)| name);
+        let apply_tip = format!("Open a session where {agent} makes this change while you watch");
         let applied: Do = |shell, window, cx| shell.review_set_state(Action::Applied, window, cx);
         let delete: Do =
             |shell, window, cx| shell.review_set_state(Action::DeleteAnswer, window, cx);
@@ -794,7 +794,7 @@ impl Shell {
             "Apply with agent",
             !started,
             Self::review_apply,
-            "Open a session that makes this change while you watch",
+            &apply_tip,
         );
         add(
             can.copy,
@@ -961,6 +961,9 @@ impl Shell {
                     ),
                     theme,
                 )
+                .h(theme::rems_px(theme::REVIEW_TURN_HEIGHT))
+                .px(px(space::XS))
+                .text_size(font_size::META)
                 .focus_stop(theme)
                 .tooltip(tooltip(theme, &tip, ""))
                 .on_press(
@@ -997,7 +1000,9 @@ impl Shell {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(space::XS))
+                    // The icons, not the buttons' edges, line up with the title.
+                    .ml(px(-space::XS - theme::BORDER_WIDTH))
+                    .gap(px(space::S))
                     .children(turns)
                     .when(more > 0, |el| el.child(meta(format!("+{more}"), theme))),
             )
@@ -1026,8 +1031,7 @@ impl Shell {
             .collect();
         let agents = if chips.is_empty() {
             meta(
-                "No installed agent can answer. Add a line like `ask = \"claude -p\"` to an agent \
-                 profile.",
+                "No installed agent can answer. Give an agent profile an \"ask\" command.",
                 theme,
             )
         } else {
@@ -1049,20 +1053,19 @@ impl Shell {
             Some(Err(error)) => div()
                 .flex()
                 .flex_col()
-                .items_start()
                 .gap(px(space::S))
                 .child(error_note(
                     format!("Cannot build the prompt: {error}"),
                     theme,
                 ))
-                .child(Self::review_button(
+                .child(div().flex().child(Self::review_button(
                     "review-ask-again",
                     "Try again",
                     false,
                     Self::review_ask_again,
                     theme,
                     cx,
-                )),
+                ))),
             Some(Ok(preview)) => self.review_preview_page(assess, preview, theme, cx),
         };
         let send = if ready.is_some() {
@@ -1131,6 +1134,7 @@ impl Shell {
                     .items_start()
                     .gap(px(space::S))
                     .p(px(space::XS))
+                    .mx(px(-space::XS))
                     .rounded(px(radius::MEDIUM))
                     .pressable(Look::Row, true, theme)
                     .focus_stop(theme)
@@ -1187,12 +1191,13 @@ impl Shell {
                     .items_start()
                     .child(meta(
                         "This text goes to the agent and nothing else. It holds the numbers, the \
-                         excerpts above and the file to change.",
+                         excerpts you leave in and the file to change.",
                         theme,
                     ))
-                    .child(Self::review_quiet(
+                    .child(Self::review_button(
                         "review-prompt",
                         label,
+                        false,
                         toggle,
                         theme,
                         cx,
@@ -1394,7 +1399,7 @@ impl Shell {
                     .child(field)
                     .child(meta(
                         "The commands that check everything. Without one, commits are not judged. \
-                         A change needs a new scan.",
+                         Saving a change scans again.",
                         theme,
                     ))
                     .when(narrow > 0, |el| {

@@ -355,7 +355,7 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff, web pages, databases or meetings (ADR 0108, 0111, 0123, 0132): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
+Leaves are sessions, files, the diff, web pages, databases, meetings or Agent Review (`{"review": true}`) (ADR 0108, 0111, 0123, 0132, 0135): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
 A key (a session, a file's path with its `task`, the diff, a web page's `id`) appears at most once in a tab, and a file or the diff at most once per workspace; the same path in the project folder and in a worktree are two files.
 The daemon reads only the leaves with a `session` key (`cut`, `layout_sessions`) and keeps the others as they are; a leaf the UI cannot parse is dropped with a warning and the rest of the tab loads.
 
@@ -689,7 +689,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `agent_review.get` | `project?` (a folder); the period is that of the last scan | `Overview {scan?, running?, folders, sessions_read, items, sessions, projects, not_measured}`; runs beside the read loop |
 | `agent_review.preview` | `group`, `scope`, `skip?` (excerpt ids) | `Preview {prompt, excerpts, withheld}`: the exact prompt; excerpts only from projects that allow them; `not_found` when the finding is gone |
 | `agent_review.assess` | `group`, `scope`, `agent_profile`, `prompt` (of the preview) | `null` once the agent runs; the answer or the error is in the item after `agent_review.changed` |
-| `agent_review.apply` | `group`, `scope`, `project_id`, `agent_profile?` | `{session_id}` of a new session in its own tab; `invalid_state` without a suggestion or for a checklist, `invalid_request` for another workspace |
+| `agent_review.apply` | `group`, `scope`, `project_id`, `agent_profile?` | `{session_id}` of a new session, which the app places beside the pane; `invalid_state` without a suggestion or for a checklist, `invalid_request` for another workspace |
 | `agent_review.set_state` | `group`, `scope`, `action` (`applied`, `dismiss`, `reopen`, `delete_answer`) | `null` |
 | `agent_review.set_project` | `folder`, `excerpts`, `verify` | `null`; new verify commands make the next scan read the project again; `invalid_state` while a scan runs |
 | `agent_review.clear` | - | `null` - deletes everything the feature stored, not the transcripts; `invalid_state` while a scan runs |
@@ -1383,7 +1383,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   A tab still named `Terminal` / `Terminal N` shows its focused pane's session title (cut with `…`, full on hover) and follows the focus to another pane.
   A name the user gave the tab always wins.
   A double-click on a default-named tab renames the focused pane, on a named tab the tab.
-  The focused pane decides the chip's title and icon for every kind of leaf (ADR 0108): a session as above; a file shows its file-type icon and file name, `●` while unsaved, and an italic title while it is the preview tab; the Diff pane shows the diff icon and `Diff`.
+  The focused pane decides the chip's title and icon for every kind of leaf (ADR 0108): a session as above; a file shows its file-type icon and file name, `●` while unsaved, and an italic title while it is the preview tab; the Diff pane shows the diff icon and `Diff`; Agent Review a light bulb and its name.
   Only a session pane can be renamed: F2 and a double-click on a tab whose focused pane is a file or the diff rename the tab.
   Without a title an agent pane shows the title its agent gave the terminal, e.g. Claude's conversation summary.
   Everywhere a session is named the order is: user title > terminal title > agent name.
@@ -1851,6 +1851,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Browser pane | Back, Forward, Reload, Open in system browser | command palette only |
 | Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
 | Meeting | Open / Start or end / Keywords (§20O) | command palette only ("Meeting: …") |
+| Agent Review | Open, scan and the actions on the selected finding (§20P) | command palette only ("Global: Agent Review", "Agent Review: …") |
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
@@ -3546,7 +3547,7 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
 ### §20P Agent Review (outside the milestones, ADR 0135)
 
 Reads the recent transcripts of omp, Claude Code and Codex, and shows what goes wrong repeatedly.
-Only the engine exists; the pane follows.
+One Agent Review pane per workspace (leaf `{"review": true}`) shows it; all of them share one state.
 
 1. **Scan.**
    Starts on a click, for 7, 14 or 30 days, one at a time, and can be cancelled.
@@ -3568,11 +3569,24 @@ Only the engine exists; the pane follows.
    An answer that cannot be read, or a target that is outside the project, a folder or in `.git`, changes nothing.
    A finding with an answer stays in the list when it is no longer found, until the user marks it, dismisses it or deletes the answer.
 4. **Apply.**
-   Opens a session with the proposal in a new "Agent Review" tab; Mkrew writes no file.
+   Opens a session "Apply suggestion" with the proposal beside the pane; Mkrew writes no file.
+   Its agent is the workspace's default one, else the one picked on the Assess page; the button's tooltip names it.
+   A finding about all projects asks in which workspace.
    Repeated review and long sessions give a checklist to copy instead.
    The user marks the finding as applied; that is the date of the comparison.
 5. **Before and after.**
    The average per session of the 30 days before the date and of the time after it, without sessions across the date.
    Fewer than 5 sessions on a side: not enough data. Under 20%: no clear change.
-6. **Not done.**
-   The pane, `mk` commands, the phone page, scheduled scans, Codex file reads (it reads through shell commands).
+6. **Pane.**
+   "Global: Agent Review" opens it as a tab, or focuses the one of the workspace.
+   The header has the period of the next scan, the project filter, what the results cover, and Scan or Cancel.
+   The list groups the findings, each with its number and state; under it stand the groups that were not measured and the number of projects without a verify command.
+   The right side shows the finding: what was counted, the suggestion, before and after, the actions, then the sessions and turns (at most 20 sessions with 12 turns each, and how many more).
+   Under 760 px the pane shows the list or the right side, with a back button.
+   A turn of a session Mkrew knows opens that session, in the Chat view at that turn when it has one; else its name goes to the clipboard.
+   The Assess page shows the agents, each excerpt with a check box, and the whole prompt; only "Send to agent" sends it.
+   The Projects page filters the list and has per project "Allow excerpts" and the verify commands, and "Clear all data" with a question.
+   Saving other verify commands scans again, because the old facts are gone.
+   Keys: Up and Down select, Enter shows the finding in a narrow pane, Esc goes back, Tab reaches every control; every action is also a palette command "Agent Review: …".
+7. **Not done.**
+   `mk` commands, the phone page, scheduled scans, Codex file reads (it reads through shell commands).
