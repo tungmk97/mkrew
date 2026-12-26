@@ -28,8 +28,8 @@ fn remotes_of_every_form_give_host_and_path() {
             true,
         ),
         (
-            "git@github-work:acme/shop.git",
-            "github-work",
+            "git@GitHub-Work:acme/shop.git",
+            "GitHub-Work",
             "acme/shop",
             true,
         ),
@@ -51,6 +51,9 @@ fn remotes_of_every_form_give_host_and_path() {
         "file:///srv/shop",
         "https://github.com/",
         "-oProxyCommand=x:acme/shop",
+        "git@a;b:acme/shop",
+        "git@$(x):acme/shop",
+        "git@a b:acme/shop",
     ] {
         assert_eq!(parse_remote(url), None, "{url}");
     }
@@ -170,6 +173,44 @@ fn a_removed_line_is_searched_on_the_old_side() {
     );
     assert_eq!(moved.anchor.unwrap().start, removed);
     assert!(!moved.outdated);
+}
+
+#[test]
+fn a_removed_line_never_moves_to_the_new_side() {
+    let removed = LineRef {
+        old: Some(11),
+        new: None,
+    };
+    // `send();` stays in the file now: it is context, not a removal.
+    let before = draft(removed, removed, "    send();");
+    let mut kept = diff(10);
+    kept.hunks[0].lines[1] = line(DiffLineKind::Context, "    send();", Some(11), Some(11));
+    let after = reanchor(&before, &kept, Some("h2"), "new");
+    assert!(after.outdated);
+    assert_eq!(after.anchor, before.anchor);
+}
+
+#[test]
+fn a_context_line_with_the_same_text_does_not_hide_the_removal() {
+    let removed = LineRef {
+        old: Some(11),
+        new: None,
+    };
+    let mut both = diff(10);
+    both.hunks[0].lines.push(line(
+        DiffLineKind::Context,
+        "    send();",
+        Some(13),
+        Some(13),
+    ));
+    let moved = reanchor(
+        &draft(removed, removed, "    send();"),
+        &both,
+        Some("h2"),
+        "new",
+    );
+    assert!(!moved.outdated);
+    assert_eq!(moved.anchor.unwrap().end, removed);
 }
 
 #[test]
@@ -351,10 +392,29 @@ fn answers_in_my_threads_and_requested_changes_are_news() {
         d.summary.mine = true;
         d
     };
-    let news = detail_news(Some(&mine(old)), &mine(new), "lan");
-    assert!(news.iter().any(|n| n.kind == NewsKind::ChangesRequested));
+    // Owning the PR does not make t2 mine.
+    let news = detail_news(Some(&mine(old.clone())), &mine(new), "lan");
     assert_eq!(
-        news.iter().filter(|n| n.kind == NewsKind::Answered).count(),
-        2
+        news.iter()
+            .map(|n| (n.kind, n.thread.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (NewsKind::Answered, Some("t1")),
+            (NewsKind::ChangesRequested, None)
+        ]
     );
+
+    // My own comment and the host's are not answers.
+    let system = PrComment {
+        system: true,
+        ..comment("6", "minh")
+    };
+    let quiet = detail(
+        vec![thread(
+            "t1",
+            vec![comment("1", "lan"), comment("5", "lan"), system],
+        )],
+        vec![],
+    );
+    assert!(detail_news(Some(&old), &quiet, "lan").is_empty());
 }

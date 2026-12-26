@@ -10,7 +10,8 @@ use mkrew_protocol::{
 #[cfg(test)]
 mod tests;
 
-/// A git remote on a host. `host` may still be an SSH alias when `ssh`.
+/// A git remote on a host. When `ssh`, `host` may still be an alias, so it keeps its case
+/// (SSH `Host` patterns are case-sensitive); an http(s) host is lower case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteUrl {
     pub host: String,
@@ -40,12 +41,18 @@ pub fn parse_remote(url: &str) -> Option<RemoteUrl> {
     let host = authority.rsplit('@').next()?.split(':').next()?;
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    // A leading `-` would become an option of `ssh -G`.
-    if host.is_empty() || host.starts_with('-') || !path.contains('/') {
+    // The host goes to `ssh -G`: a leading `-` would be an option, and other characters can
+    // reach the shell of a `Match exec` in the user's config.
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if host.is_empty() || host.starts_with('-') || !host.chars().all(plain) || !path.contains('/') {
         return None;
     }
     Some(RemoteUrl {
-        host: host.to_ascii_lowercase(),
+        host: if ssh {
+            host.to_owned()
+        } else {
+            host.to_ascii_lowercase()
+        },
         path: path.to_owned(),
         ssh,
     })
@@ -114,7 +121,7 @@ pub fn quote_of(diff: &FileDiff, start: LineRef, end: LineRef) -> Option<String>
 }
 
 /// `draft` at `head`: unmoved when its file's diff is the same text, moved when its quote is in
-/// the new diff exactly once, else outdated at its old place.
+/// the new diff exactly once, ending on the same side, else outdated at its old place.
 pub fn reanchor(draft: &PrDraft, diff: &FileDiff, diff_hash: Option<&str>, head: &str) -> PrDraft {
     let mut next = draft.clone();
     let Some(anchor) = &mut next.anchor else {
@@ -124,11 +131,16 @@ pub fn reanchor(draft: &PrDraft, diff: &FileDiff, diff_hash: Option<&str>, head:
     let same = !draft.outdated && diff_hash.is_some() && draft.diff_hash.as_deref() == diff_hash;
     if !same {
         let quote: Vec<&str> = draft.quote.split('\n').collect();
-        let sides = side_lines(diff, anchor.end.side());
+        let side = anchor.end.side();
+        // The old side also shows context lines, which are on the new side.
+        let sides = side_lines(diff, side);
         let mut found = sides.iter().flat_map(|lines| {
             lines
                 .windows(quote.len())
-                .filter(|w| w.iter().map(|(_, text)| *text).eq(quote.iter().copied()))
+                .filter(|w| {
+                    w[w.len() - 1].0.side() == side
+                        && w.iter().map(|(_, text)| *text).eq(quote.iter().copied())
+                })
                 .map(|w| (w[0].0, w[w.len() - 1].0))
         });
         let (Some((start, end)), None) = (found.next(), found.next()) else {
@@ -187,7 +199,7 @@ pub fn list_news(old: Option<&[PrSummary]>, new: &[PrSummary]) -> Vec<News> {
     out
 }
 
-/// A thread is the user's when they wrote in it or the PR is theirs.
+/// A thread is the user's when they wrote in it.
 pub fn detail_news(old: Option<&PrDetail>, new: &PrDetail, login: &str) -> Vec<News> {
     let Some(old) = old else { return Vec::new() };
     let known: HashSet<&str> = old
@@ -198,7 +210,7 @@ pub fn detail_news(old: Option<&PrDetail>, new: &PrDetail, login: &str) -> Vec<N
         .collect();
     let mut out = Vec::new();
     for thread in &new.threads {
-        let involved = new.summary.mine || thread.comments.iter().any(|c| c.mine);
+        let involved = thread.comments.iter().any(|c| c.mine);
         let answered = thread
             .comments
             .iter()
