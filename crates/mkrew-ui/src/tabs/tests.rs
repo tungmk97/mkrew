@@ -743,15 +743,19 @@ fn a_tab_shows_its_focused_panes_icon() {
     shell.kind = SessionKind::Shell;
     let sessions = [agent, shell];
     let tab = tabs.active().unwrap();
-    assert_eq!(tab_icons(tab, &sessions).pane, Some(PaneIcon::Shell));
+    let viewed = Viewed::default();
+    assert_eq!(
+        tab_icons(tab, &sessions, &viewed).pane,
+        Some(PaneIcon::Shell)
+    );
     tabs.focus(&k(a));
     let tab = tabs.active().unwrap();
     assert_eq!(
-        tab_icons(tab, &sessions).pane,
+        tab_icons(tab, &sessions, &viewed).pane,
         Some(PaneIcon::Agent("fake".into()))
     );
     // A pane no session is known for has no icon.
-    assert_eq!(tab_icons(tab, &[]).pane, None);
+    assert_eq!(tab_icons(tab, &[], &Viewed::default()).pane, None);
     // The fake agent has no brand logo: the chip draws its glyph.
     assert!(crate::icons::AgentLogo::of("fake").is_none());
 }
@@ -763,7 +767,7 @@ fn a_tab_has_no_icon_when_empty_and_a_run_pane_its_own() {
     let mut empty = Tabs::new(project);
     empty.load(vec![wire(project, "new", 1.0, serde_json::Value::Null)]);
     assert_eq!(
-        tab_icons(empty.active().unwrap(), &[]),
+        tab_icons(empty.active().unwrap(), &[], &Viewed::default()),
         TabIcons {
             status: None,
             pane: None
@@ -776,15 +780,15 @@ fn a_tab_has_no_icon_when_empty_and_a_run_pane_its_own() {
     run.kind = SessionKind::Shell;
     run.title = Some(mkrew_core::run::session_title("dev"));
     assert_eq!(
-        tab_icons(tabs.active().unwrap(), &[run]).pane,
+        tab_icons(tabs.active().unwrap(), &[run], &Viewed::default()).pane,
         Some(PaneIcon::Run)
     );
 }
 
-/// The status icon shows only a state to notice: needs input beats a working agent; idle, done,
-/// exited, starting and a live run process show none.
+/// The status shows only a state to notice: needs input beats finished and not viewed, which
+/// beats a working agent; idle, exited, starting and a live run process show none.
 #[test]
-fn a_tab_status_shows_needs_input_then_working_and_nothing_else() {
+fn a_tab_status_shows_needs_input_then_finished_then_working() {
     let (tabs, a, b) = two_panes();
     let project = tabs.project_id();
     let tab = tabs.active().unwrap();
@@ -797,7 +801,7 @@ fn a_tab_status_shows_needs_input_then_working_and_nothing_else() {
             two.kind = SessionKind::Shell;
             two.title = Some(mkrew_core::run::session_title("dev"));
         }
-        tab_icons(tab, &[one, two]).status
+        tab_icons(tab, &[one, two], &Viewed::default()).status
     };
     use SessionState::*;
     assert_eq!(
@@ -808,14 +812,46 @@ fn a_tab_status_shows_needs_input_then_working_and_nothing_else() {
         status(NeedsInput, Working, false),
         Some(TabStatus::NeedsInput)
     );
-    assert_eq!(status(Done, Working, false), Some(TabStatus::Working));
+    assert_eq!(status(Done, NeedsInput, false), Some(TabStatus::NeedsInput));
+    assert_eq!(status(Done, Working, false), Some(TabStatus::Finished(a)));
+    assert_eq!(status(Working, Done, false), Some(TabStatus::Finished(b)));
+    assert_eq!(status(Idle, Working, false), Some(TabStatus::Working));
     assert_eq!(status(Idle, Idle, false), None);
-    assert_eq!(status(Done, Done, false), None);
     assert_eq!(status(Exited, Exited, false), None);
     assert_eq!(status(Idle, Starting, false), None);
     assert_eq!(status(Idle, Idle, true), None, "a live run process");
     // A working shell or run process is not an agent at work.
     assert_eq!(status(Idle, Working, true), None);
+}
+
+/// Viewing the finished pane clears the tab's mark, "Mark unread" brings it back; a pane that
+/// needs input stays marked although it was viewed.
+#[test]
+fn a_tabs_mark_goes_once_its_finished_pane_was_viewed() {
+    let (tabs, a, b) = two_panes();
+    let project = tabs.project_id();
+    let tab = tabs.active().unwrap();
+    let mut done = session(project, SessionState::Done, 1);
+    done.id = a;
+    let mut working = session(project, SessionState::Working, 2);
+    working.id = b;
+    let mut viewed = Viewed::default();
+    let sessions = [done, working];
+    viewed.view(&sessions[1]);
+    let status = |viewed: &Viewed| tab_icons(tab, &sessions, viewed).status;
+    assert_eq!(status(&viewed), Some(TabStatus::Finished(a)));
+    viewed.view(&sessions[0]);
+    assert_eq!(status(&viewed), Some(TabStatus::Working));
+    viewed.mark_unread(&sessions[0]);
+    assert_eq!(status(&viewed), Some(TabStatus::Finished(a)));
+
+    let mut asking = session(project, SessionState::NeedsInput, 3);
+    asking.id = a;
+    viewed.view(&asking);
+    assert_eq!(
+        tab_icons(tab, &[asking], &viewed).status,
+        Some(TabStatus::NeedsInput)
+    );
 }
 
 /// A tab that keeps its default name shows the session title of its focused pane, also among
@@ -1301,7 +1337,10 @@ fn a_tab_whose_focused_pane_is_the_diff_is_titled_diff() {
     assert!(tabs.focus(&PaneKey::Diff));
     let tab = tabs.active().unwrap();
     assert_eq!(diff_label(tab), Some("Diff"));
-    assert_eq!(tab_icons(tab, &[]).pane, Some(PaneIcon::Diff));
+    assert_eq!(
+        tab_icons(tab, &[], &Viewed::default()).pane,
+        Some(PaneIcon::Diff)
+    );
     // A name the user gave the tab wins.
     let mut named = Tabs::new(project);
     named.load(vec![wire(project, "Review", 1.0, json!({"diff": true}))]);
@@ -1325,7 +1364,10 @@ fn a_tab_whose_focused_pane_is_a_browser_is_named_by_it() {
     assert!(tabs.focus(&PaneKey::Web(web)));
     let tab = tabs.active().unwrap();
     assert_eq!(web_label(tab), Some(web));
-    assert_eq!(tab_icons(tab, &[]).pane, Some(PaneIcon::Web));
+    assert_eq!(
+        tab_icons(tab, &[], &Viewed::default()).pane,
+        Some(PaneIcon::Web)
+    );
     let mut named = Tabs::new(project);
     named.load(vec![wire(project, "Review", 1.0, tree)]);
     assert!(named.focus(&PaneKey::Web(web)));
@@ -1351,7 +1393,10 @@ fn a_tab_whose_focused_pane_is_a_meeting_is_named_by_it() {
     assert!(tabs.focus(&PaneKey::Meeting(pane)));
     let tab = tabs.active().unwrap();
     assert_eq!(meeting_label(tab), Some(pane));
-    assert_eq!(tab_icons(tab, &[]).pane, Some(PaneIcon::Meeting));
+    assert_eq!(
+        tab_icons(tab, &[], &Viewed::default()).pane,
+        Some(PaneIcon::Meeting)
+    );
     assert_eq!(web_label(tab), None, "a meeting pane is not a browser");
     // A name the user gave wins.
     let mut named = Tabs::new(project);
@@ -1375,7 +1420,10 @@ fn a_tab_whose_focused_pane_is_a_database_is_named_by_it() {
     assert!(tabs.focus(&PaneKey::Db(db)));
     let tab = tabs.active().unwrap();
     assert_eq!(db_label(tab), Some(db));
-    assert_eq!(tab_icons(tab, &[]).pane, Some(PaneIcon::Db));
+    assert_eq!(
+        tab_icons(tab, &[], &Viewed::default()).pane,
+        Some(PaneIcon::Db)
+    );
     assert_eq!(web_label(tab), None, "a database pane is not a browser");
     // A name the user gave wins.
     let mut named = Tabs::new(project);
@@ -2028,7 +2076,7 @@ fn a_chip_without_a_known_focused_pane_has_no_icon() {
     tabs.load(vec![wire(project, "Terminal", 1.0, split)]);
     let tab = tabs.active().expect("a tab");
     // The first (session) leaf has the focus and its session is unknown.
-    assert_eq!(tab_icons(tab, &[]).pane, None);
+    assert_eq!(tab_icons(tab, &[], &Viewed::default()).pane, None);
 }
 
 #[test]

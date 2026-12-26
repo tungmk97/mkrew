@@ -1021,7 +1021,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   - **Tab area:** the pinned tabs, a 1 px rule, the other tabs (terminal tabs, file tabs and the Diff tab alike), and the `+` row (below).
     The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a chip shrinks to `TAB_MIN_WIDTH` before the area scrolls, `TAB_TITLE_MAX_WIDTH` is its maximum; the `+` row stays visible after the scrolled tabs.
     Only the drag space moves the window, so a click on a tab never does.
-    A tab shows a status icon, pane icons (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
+    A tab shows one icon (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill, or tinted with full text while they need the user (§11); a click activates the tab and shows Terminals.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
     On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O).
@@ -1037,7 +1037,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     Board and Docs show in the accent color while their view is shown.
   - **Pane toggles** (ADR 0106; only while an agent pane has the focus and its terminals are on screen; they act on that pane): Terminal | Chat (`MessageSquare`, only for a pane that can chat, accent while Chat shows, Ctrl+Alt+T and the palette "Agent: Toggle chat view"; new agent panes follow `[ui] chat_default`; on an omp pane with TSP it restarts omp in the other view, see §11 and ADR 0121), Reading width (`AlignCenter`, accent while on, the palette "Pane: Reading width (on / off)") and, only with `[features] share`, Share (`Share2`, accent while following; its menu has "Follow in Zed").
   - History (palette "Global: History…"), the theme toggle (Ctrl+Shift+J, palette, Settings > Appearance), Phone access (palette "Global: Phone access…"), the branch chip and repository menu (the Git panel, Ctrl+Shift+4) and the logo are not in the bar.
-  - Every icon is gray (`text-muted`, `text` on hover); color is for status (the tab's hourglass and bell), an agent's brand logo in its tab chip and the accent of a toggle or view icon that is on.
+  - Every icon is gray (`text-muted`, `text` on hover); color is for status (the tab's icon, §11) and the accent of a toggle or view icon that is on.
     The Git tab's count comes from `git.repos` and one `git.status` per repository, asked for the shown workspace only, on a workspace switch and on its `git.changed`; no polling, nothing for hidden workspaces.
   - Window: the empty part (the drag space) is the drag area; it keeps a minimum width of 32 px so the window stays movable with many tabs.
     **Windows:** double-click maximizes or restores, ─ □ ✕ at the right (hovering □ shows the Windows 11 Snap Layouts flyout), all edges resize; ✕ and Alt+F4 hide the window to the tray while `[ui] close_to_tray` is on (§20J); the controls are hidden in full screen.
@@ -1087,9 +1087,8 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   A file or the diff opens as a tab right after the active tab, or as a pane when dropped on a pane (below).
   Panes sit on a frame with an 8 px gap and no border; a stripe at the top edge marks the focused pane, a pane that needs input or a pane color (§14).
   Each file and the diff exist at most once per workspace, in one pane across all tabs and windows.
-  Each tab chip starts with a status icon only when the user should notice (§11): an hourglass in `status-working` while an agent works, a bell in `status-needs-input` when a pane needs input (needs input wins); none for idle, done, exited and starting.
-  Then come the pane icons, all 14 px: `square-terminal` in `text-muted` for a shell, `play` in `text-muted` for a run pane, an agent's brand logo (claude, codex, copilot, omp) in its brand color (`brand-claude`, `brand-codex`, `brand-copilot`, `brand-omp`; each 3:1 on `chrome` and `tab-active`, a `theme::problems()` rule), and an agent without a logo its glyph in `text-muted`.
-  The active tab shows one icon per pane in pane order, at most three, then `+N`; an inactive tab shows only its focused pane's icon; a tab without panes shows none.
+  Each tab chip starts with one 12 px icon (ADR 0116): the focused pane's (`square-terminal` for a shell, `play` for a run pane, an agent's logo or glyph) in a neutral color, or in `status-working` while an agent works; a tab without panes shows none.
+  While the tab needs the user, a bell or a check replaces that icon and the chip is tinted (§11).
   Next come a pin icon when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
   activates the tab first.
   The chip's tooltip says the status in words.
@@ -1334,7 +1333,13 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
-The tab icon shows only a pane that needs input (bell) or an agent that works (hourglass).
+The tab chip marks only a state to notice, the first that holds for any of its panes:
+
+1. A pane needs input: a bell in `status-needs-input` on a `warning-bg` chip, until it no longer asks.
+2. A pane finished and was not viewed, or was marked unread (the "Needs you" rule of the sidebar): `circle-check` in `status-done` on a `success-bg` chip, until that pane is focused.
+3. An agent works: the pane icon in `status-working`, no fill.
+
+The active tab keeps its `tab_active` fill and shows only the icon.
 The tooltip gives the status in words, the time and the turns, so color is never the only signal.
 
 | State | Icon | Extra |
@@ -1437,7 +1442,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   The tab menu has Rename pane, Close pane, Zoom pane, Follow in Zed, Turns… and Change color for the focused pane.
   The palette has "Pane: Pin / Unpin" and "Agent: Mark unread".
   A colored pane draws a 2 px line of its color at its top; the border still shows state (ADR 0037).
-- Tab icon: a bell while any pane needs input, else an hourglass while an agent works, else none (§10, Terminals).
+- Tab chip: a bell, a check or the working color (above, and §10, Terminals).
 - Workspace row: `● N working` (a pill, a still dot) while an agent works, else `N idle`; amber
   `? N` while N need input; no token total (the Session tab shows usage). Sidebar session rows
   sit indented in the workspace's card (ADR 0062): agent chip (an accent chip while working;
