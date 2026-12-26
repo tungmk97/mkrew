@@ -6,6 +6,7 @@
 
 pub mod facts;
 pub mod phrases;
+pub mod rules;
 pub mod shell;
 
 /// Part of the cache key of stored facts: raise it when a rule that fills them changes.
