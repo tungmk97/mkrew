@@ -2,6 +2,8 @@
 //! reading them. Everything here blocks; callers use `spawn_blocking`.
 
 use std::collections::HashMap;
+use std::fs::{File, Metadata};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
@@ -87,16 +89,13 @@ pub fn shot_file(harness: &Harness, run: &str, path: &str) -> Option<PathBuf> {
     if !kit::is_run_name(run) || !plain || path.contains(':') || !path.ends_with(".png") {
         return None;
     }
-    let folder = harness.reports.join(run);
-    if !folder.join("results.json").is_file() {
-        return None;
-    }
+    report_file(harness, run)?;
     // Built from the real `reports/`, so a run folder or a `shots/` that is a link or a
     // junction is refused. Both sides are verbatim paths: `dunce` would keep that form for
     // only one of them past the Windows path limit.
     let mut shots = std::fs::canonicalize(&harness.reports).ok()?;
     shots.extend([run, "shots"]);
-    let file = std::fs::canonicalize(folder.join(relative)).ok()?;
+    let file = std::fs::canonicalize(harness.reports.join(run).join(relative)).ok()?;
     let png = (file.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
     (png && file.starts_with(&shots) && file.is_file()).then_some(file)
 }
@@ -168,9 +167,8 @@ impl Reports {
 
     /// `None` when the run has no `results.json`.
     fn parsed(&self, harness: &Harness, run: &str) -> Option<Parsed> {
+        let (file, meta) = report_file(harness, run)?;
         let dir = harness.reports.join(run);
-        let file = dir.join("results.json");
-        let meta = std::fs::metadata(&file).ok()?;
         let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let lock = || self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((size, time, parsed)) = lock().get(&dir)
@@ -179,16 +177,41 @@ impl Reports {
             return Some(Arc::clone(parsed));
         }
         // Read without the lock: a large report does not hold up another target.
-        let parsed: Parsed = Arc::new(if meta.len() > REPORT_BYTES_MAX {
+        let bytes = match read_capped(&file, meta.len()) {
+            Ok(bytes) => bytes,
+            // Not cached: a virus scanner holding the file does not change its stamp.
+            Err(e) => return Some(Arc::new(Err(format!("Cannot read this report: {e}")))),
+        };
+        let parsed: Parsed = Arc::new(if bytes.len() as u64 > REPORT_BYTES_MAX {
             Err("This report is too large to show".to_owned())
         } else {
-            std::fs::read_to_string(&file)
+            String::from_utf8(bytes)
                 .map_err(|e| format!("Cannot read this report: {e}"))
                 .and_then(|text| kit::parse(&text))
         });
         lock().insert(dir, (meta.len(), changed, Arc::clone(&parsed)));
         Some(parsed)
     }
+}
+
+/// `results.json` of `run`. Neither it nor the run folder may be a link or a junction, which
+/// would read from elsewhere.
+fn report_file(harness: &Harness, run: &str) -> Option<(PathBuf, Metadata)> {
+    let mut file = harness.reports.join(run);
+    if !std::fs::symlink_metadata(&file).ok()?.is_dir() {
+        return None;
+    }
+    file.push("results.json");
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    meta.is_file().then_some((file, meta))
+}
+
+/// At most one byte over the cap, however much the file grew since its size was `len`.
+fn read_capped(file: &Path, len: u64) -> std::io::Result<Vec<u8>> {
+    let limit = REPORT_BYTES_MAX + 1;
+    let mut bytes = Vec::with_capacity(usize::try_from(len.min(limit)).unwrap_or(0));
+    File::open(file)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -436,6 +459,50 @@ mod tests {
         std::fs::write(elsewhere.join("shots/secret.png"), b"x").unwrap();
         junction(&harness.reports.join(other), &elsewhere);
         assert!(shot_file(&harness, other, "shots/secret.png").is_none());
+        // std does not call a junction a folder unless it follows it.
+        let link = std::fs::symlink_metadata(harness.reports.join(other)).unwrap();
+        assert!(!link.is_dir() && link.file_type().is_symlink());
+        let reports = Reports::default();
+        let rows = reports.list(&harness);
+        assert_eq!(rows.iter().map(|row| &row.run).collect::<Vec<_>>(), [run]);
+        assert!(reports.read(&harness, other).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_linked_report_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let run = "2026-12-26-140210-smoke";
+        report(&harness, run, &good(run));
+        let file = harness.reports.join(run).join("results.json");
+        std::fs::rename(&file, dir.path().join("elsewhere.json")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("elsewhere.json"), &file).unwrap();
+        let reports = Reports::default();
+        assert!(reports.list(&harness).is_empty());
+        assert!(reports.read(&harness, run).is_err());
+        assert!(shot_file(&harness, run, "shots/A-001/v/01-x.png").is_none());
+    }
+
+    /// As a virus scanner does for a moment: the file is there but cannot be opened.
+    #[test]
+    #[cfg(windows)]
+    fn a_report_that_could_not_be_opened_is_read_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness(dir.path());
+        let run = "2026-12-26-140210-smoke";
+        report(&harness, run, &good(run));
+        let reports = Reports::default();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(harness.reports.join(run).join("results.json"))
+            .unwrap();
+        let problem = reports.list(&harness)[0].problem.clone().unwrap();
+        assert!(problem.contains("Cannot read this report"), "{problem}");
+        drop(held);
+        assert_eq!(reports.list(&harness)[0].problem, None);
     }
 
     #[test]
@@ -448,10 +515,13 @@ mod tests {
         // Alternate data streams that do exist.
         std::fs::write(shots.join("t.zip:s.png"), b"x").unwrap();
         std::fs::write(shots.join("A-001/v/01-x.png:s.png"), b"x").unwrap();
+        let up = r"shots\..\..\..\..\outside\secret.png";
+        // Without the guard this path opens the file outside.
+        assert!(harness.reports.join(run).join(up).is_file());
         for path in [
             "shots/t.zip:s.png",
             "shots/A-001/v/01-x.png:s.png",
-            r"shots\..\..\..\..\..\outside\secret.png",
+            up,
             r"C:shots\A-001\v\01-x.png",
             r"\shots\A-001\v\01-x.png",
             r"\\localhost\c$\secret.png",
