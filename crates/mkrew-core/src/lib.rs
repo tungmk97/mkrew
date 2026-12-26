@@ -9,6 +9,7 @@
 
 pub mod conflict;
 pub mod db;
+pub mod forge;
 pub mod git;
 pub mod hook;
 pub mod jira;

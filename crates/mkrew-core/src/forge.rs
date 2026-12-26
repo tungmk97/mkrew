@@ -1,0 +1,224 @@
+//! Pull requests (spec 2026-12-26, ADR 0135): the pure rules. No network, no git.
+
+use std::collections::{HashMap, HashSet};
+
+use mkrew_protocol::{
+    CiState, DiffSide, FileDiff, ForgeRemote, LineRef, PrDetail, PrDraft, PrRef, PrSummary,
+    ReviewState,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// A git remote on a host. `host` may still be an SSH alias when `ssh`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteUrl {
+    pub host: String,
+    pub path: String,
+    pub ssh: bool,
+}
+
+/// `None` for local paths and anything that names no repository on a host.
+pub fn parse_remote(url: &str) -> Option<RemoteUrl> {
+    let url = url.trim();
+    let (authority, path, ssh) = if let Some((scheme, rest)) = url.split_once("://") {
+        let ssh = match scheme.to_ascii_lowercase().as_str() {
+            "https" | "http" => false,
+            "ssh" | "git+ssh" => true,
+            _ => return None,
+        };
+        let (authority, path) = rest.split_once('/')?;
+        (authority, path, ssh)
+    } else {
+        // `user@host:path`; one letter before `:` is a Windows drive.
+        let (authority, path) = url.split_once(':')?;
+        if authority.len() < 2 || authority.contains(['/', '\\']) {
+            return None;
+        }
+        (authority, path, true)
+    };
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    // A leading `-` would become an option of `ssh -G`.
+    if host.is_empty() || host.starts_with('-') || !path.contains('/') {
+        return None;
+    }
+    Some(RemoteUrl {
+        host: host.to_ascii_lowercase(),
+        path: path.to_owned(),
+        ssh,
+    })
+}
+
+/// `https://git.example.com:8443` -> `git.example.com`.
+pub fn host_of(base_url: &str) -> &str {
+    let rest = base_url
+        .split_once("://")
+        .map_or(base_url, |(_, rest)| rest);
+    rest.split(['/', ':']).next().unwrap_or(rest)
+}
+
+/// The user's choice, else `upstream`, else `origin`, else the first by name.
+pub fn pick_remote<'a>(
+    remotes: &'a [ForgeRemote],
+    chosen: Option<&str>,
+) -> Option<&'a ForgeRemote> {
+    let named = |name: &str| remotes.iter().find(|r| r.name == name);
+    chosen
+        .and_then(named)
+        .or_else(|| named("upstream"))
+        .or_else(|| named("origin"))
+        .or_else(|| remotes.iter().min_by(|a, b| a.name.cmp(&b.name)))
+}
+
+/// The lines one side of `diff` shows, in order, hunk by hunk.
+fn side_lines(diff: &FileDiff, side: DiffSide) -> Vec<Vec<(LineRef, &str)>> {
+    diff.hunks
+        .iter()
+        .map(|hunk| {
+            hunk.lines
+                .iter()
+                .map(|l| {
+                    (
+                        LineRef {
+                            old: l.old_line,
+                            new: l.new_line,
+                        },
+                        l.text.as_str(),
+                    )
+                })
+                .filter(|(at, _)| match side {
+                    DiffSide::Old => at.old.is_some(),
+                    DiffSide::New => at.new.is_some(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The text from `start` to `end` on the side of `end`; `None` when a line is not in one hunk.
+pub fn quote_of(diff: &FileDiff, start: LineRef, end: LineRef) -> Option<String> {
+    side_lines(diff, end.side()).iter().find_map(|lines| {
+        let first = lines.iter().position(|(at, _)| *at == start)?;
+        let last = lines.iter().position(|(at, _)| *at == end)?;
+        let picked = lines.get(first..=last)?;
+        Some(
+            picked
+                .iter()
+                .map(|(_, text)| *text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })
+}
+
+/// `draft` at `head`: unmoved when its file's diff is the same text, moved when its quote is in
+/// the new diff exactly once, else outdated at its old place.
+pub fn reanchor(draft: &PrDraft, diff: &FileDiff, diff_hash: Option<&str>, head: &str) -> PrDraft {
+    let mut next = draft.clone();
+    let Some(anchor) = &mut next.anchor else {
+        head.clone_into(&mut next.head);
+        return next;
+    };
+    let same = !draft.outdated && diff_hash.is_some() && draft.diff_hash.as_deref() == diff_hash;
+    if !same {
+        let quote: Vec<&str> = draft.quote.split('\n').collect();
+        let sides = side_lines(diff, anchor.end.side());
+        let mut found = sides.iter().flat_map(|lines| {
+            lines
+                .windows(quote.len())
+                .filter(|w| w.iter().map(|(_, text)| *text).eq(quote.iter().copied()))
+                .map(|w| (w[0].0, w[w.len() - 1].0))
+        });
+        let (Some((start, end)), None) = (found.next(), found.next()) else {
+            next.outdated = true;
+            return next;
+        };
+        anchor.start = start;
+        anchor.end = end;
+        next.outdated = false;
+    }
+    head.clone_into(&mut next.head);
+    next.diff_hash = diff_hash.map(str::to_owned);
+    next
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewsKind {
+    ReviewAsked,
+    Answered,
+    ChangesRequested,
+    CiFailed,
+}
+
+/// Something that needs the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    pub pr: PrRef,
+    pub title: String,
+    pub kind: NewsKind,
+    pub thread: Option<String>,
+}
+
+fn news(summary: &PrSummary, kind: NewsKind, thread: Option<String>) -> News {
+    News {
+        pr: summary.pr.clone(),
+        title: summary.title.clone(),
+        kind,
+        thread,
+    }
+}
+
+/// `old` `None` = the first load, which is never news.
+pub fn list_news(old: Option<&[PrSummary]>, new: &[PrSummary]) -> Vec<News> {
+    let Some(old) = old else { return Vec::new() };
+    let before: HashMap<u64, &PrSummary> = old.iter().map(|p| (p.pr.number, p)).collect();
+    let mut out = Vec::new();
+    for pr in new {
+        let was = before.get(&pr.pr.number);
+        if pr.needs_me && !was.is_some_and(|w| w.needs_me) {
+            out.push(news(pr, NewsKind::ReviewAsked, None));
+        }
+        if pr.mine && pr.ci == CiState::Failed && was.is_some_and(|w| w.ci != CiState::Failed) {
+            out.push(news(pr, NewsKind::CiFailed, None));
+        }
+    }
+    out
+}
+
+/// A thread is the user's when they wrote in it or the PR is theirs.
+pub fn detail_news(old: Option<&PrDetail>, new: &PrDetail, login: &str) -> Vec<News> {
+    let Some(old) = old else { return Vec::new() };
+    let known: HashSet<&str> = old
+        .threads
+        .iter()
+        .flat_map(|t| &t.comments)
+        .map(|c| c.id.as_str())
+        .collect();
+    let mut out = Vec::new();
+    for thread in &new.threads {
+        let involved = new.summary.mine || thread.comments.iter().any(|c| c.mine);
+        let answered = thread
+            .comments
+            .iter()
+            .any(|c| !c.mine && !c.system && !known.contains(c.id.as_str()));
+        if involved && answered {
+            out.push(news(
+                &new.summary,
+                NewsKind::Answered,
+                Some(thread.id.clone()),
+            ));
+        }
+    }
+    let asked = |detail: &PrDetail| {
+        detail
+            .reviewers
+            .iter()
+            .any(|r| r.login != login && r.state == ReviewState::ChangesRequested)
+    };
+    if new.summary.mine && asked(new) && !asked(old) {
+        out.push(news(&new.summary, NewsKind::ChangesRequested, None));
+    }
+    out
+}
