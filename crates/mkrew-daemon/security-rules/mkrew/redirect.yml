@@ -31,10 +31,32 @@ rules:
       - pattern: $REQ.json()
       - pattern: $REQ.text()
       - pattern: $REQ.formData()
+    - pattern-not-inside: new URL($PATH, $REQ.url)
     - metavariable-regex:
         metavariable: $REQ
         regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          const {..., $FIELD, ...} = $FROM as $TYPE;
+          ...
+      - pattern-inside: |
+          const {..., $KEY: $FIELD, ...} = $FROM as $TYPE;
+          ...
+    - metavariable-regex:
+        metavariable: $FROM
+        regex: ^\(?(await\s+)?(_?req|_?request|ctx|context|c)(\.(req|request))?\.(body|query|params|headers|cookies|json\(\)|formData\(\))\)?$
+    - pattern: $FIELD
   - pattern: $URL.searchParams.get(...)
+  - pattern: await params
+  - pattern: await searchParams
+  - patterns:
+    - pattern-either:
+      - pattern: searchParams.$FIELD
+      - pattern: params.$FIELD
+    - metavariable-regex:
+        metavariable: $FIELD
+        regex: ^(?!(get|getAll|set|append|has|delete|toString|entries|keys|values|forEach|sort|size)$)
   - patterns:
     - pattern: $FORM.get(...)
     - metavariable-regex:
@@ -51,7 +73,25 @@ rules:
   - pattern: document.URL
   - pattern: document.referrer
   - pattern: useSearchParams()
+  - pattern: useLocation()
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          const [$PARAMS] = useSearchParams();
+          ...
+      - pattern-inside: |
+          const [$PARAMS, $SET] = useSearchParams();
+          ...
+      - pattern-inside: |
+          const $PARAMS = useSearchParams();
+          ...
+    - pattern: $PARAMS.get(...)
   - pattern: $ROUTER.query
+  - patterns:
+    - pattern-inside: |
+        const {..., query, ...} = useRouter();
+        ...
+    - pattern: query
   pattern-sinks:
   - patterns:
     - pattern-either:
@@ -61,6 +101,11 @@ rules:
       - pattern: permanentRedirect($X, ...)
       - pattern: '$RES.writeHead($CODE, {..., Location: $X, ...})'
       - pattern: $RES.setHeader("Location", $X)
+      - pattern: $RES.location($X)
+      - pattern: 'new Response($BODY, {..., headers: {..., Location: $X, ...}, ...})'
+      - pattern: 'new NextResponse($BODY, {..., headers: {..., Location: $X, ...}, ...})'
+      - pattern: router.push($X, ...)
+      - pattern: router.replace($X, ...)
       - pattern: window.location = $X
       - pattern: document.location = $X
       - pattern: location = $X
@@ -72,6 +117,31 @@ rules:
       - pattern: location.assign($X)
       - pattern: location.replace($X)
     - focus-metavariable: $X
+  pattern-propagators:
+  - pattern: '$LIST.map(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.forEach(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.filter(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.find(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.flatMap(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.some(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.every(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.reduce(($SUM, $ITEM, ...) => $BODY, ...)'
+    from: $LIST
+    to: $ITEM
   pattern-sanitizers:
   - pattern: Number(...)
   - pattern: parseInt(...)
@@ -83,8 +153,21 @@ rules:
     - pattern-either:
       - pattern: $LIST.includes($X)
       - pattern: $LIST.has($X)
+      - pattern: $LIST.indexOf($X)
       - pattern: $LIST.hasOwn($MAP, $X)
       - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (!$OK($X, ...)) $THEN
+      - pattern-inside: |
+          if (<... $OK($X, ...) ...>) $THEN
+    - pattern: $OK($X, ...)
+    - metavariable-regex:
+        metavariable: $OK
+        regex: ^(.*\.)?\w*([Aa]llow|[Tt]rusted|[Ss]afe|[Ii]nternal|[Pp]ermitted|[Kk]nown|[Ll]ocal|[Ss]ame)\w*$
     - focus-metavariable: $X
   - patterns:
     - pattern-either:
@@ -124,7 +207,10 @@ rules:
       - pattern-inside: |
           if (<... $X.origin !== $V ...>) $THEN
           ...
-    - pattern: $X
+    - pattern-either:
+      - pattern: $X
+      - pattern: $X.href
+      - pattern: $X.toString()
   - pattern: encodeURIComponent(...)
   - patterns:
     - pattern-either:
@@ -136,4 +222,27 @@ rules:
     - pattern: $TEXT
     - metavariable-regex:
         metavariable: $TEXT
-        regex: ^(`https?://[^/$`]+/|"https?://[^/"]+/[^"]*"\s*\+|'https?://[^/']+/[^']*'\s*\+|`\$\{(process\.env\.)?[A-Z][A-Z0-9_]+\}/|(process\.env\.)?[A-Z][A-Z0-9_]+\s*\+|[`"']/[A-Za-z0-9])
+        regex: ^(`https?://[^/$`]+/|"https?://[^/"]+/[^"]*"\s*\+|'https?://[^/']+/[^']*'\s*\+|`\$\{(process\.env\.)?[A-Z][A-Z0-9_]+\}/|(process\.env\.)?[A-Z][A-Z0-9_]+\s*\+\s*[`"']/|[`"']/[A-Za-z0-9])
+  - patterns:
+    - pattern-either:
+      - pattern-inside: '$X.origin === $V ? $A : $B'
+      - pattern-inside: '$X.origin !== $V ? $A : $B'
+      - pattern-inside: '$X.host === $V ? $A : $B'
+      - pattern-inside: '$X.host !== $V ? $A : $B'
+      - pattern-inside: '$X.hostname === $V ? $A : $B'
+      - pattern-inside: '$X.hostname !== $V ? $A : $B'
+    - pattern-either:
+      - pattern: $X.href
+      - pattern: $X.toString()
+      - pattern: $X
+  - pattern: '$LIST.includes($X) ? $X : $ELSE'
+  - pattern: '$LIST.has($X) ? $X : $ELSE'
+  - pattern: '$REGEX.test($X) ? $X : $ELSE'
+  - pattern: '$LIST.filter(($KEY) => $ALLOWED.includes($KEY))'
+  - pattern: '$LIST.filter(($KEY) => $ALLOWED.has($KEY))'
+  - patterns:
+    - pattern: await $CALL
+    - metavariable-regex:
+        metavariable: $CALL
+        regex: (?s).*\.(query|execute|find[A-Z]\w*|find|first|select)\(
+  - pattern: $LIST.length

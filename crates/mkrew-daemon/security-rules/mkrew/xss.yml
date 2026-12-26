@@ -34,7 +34,28 @@ rules:
     - metavariable-regex:
         metavariable: $REQ
         regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          const {..., $FIELD, ...} = $FROM as $TYPE;
+          ...
+      - pattern-inside: |
+          const {..., $KEY: $FIELD, ...} = $FROM as $TYPE;
+          ...
+    - metavariable-regex:
+        metavariable: $FROM
+        regex: ^\(?(await\s+)?(_?req|_?request|ctx|context|c)(\.(req|request))?\.(body|query|params|headers|cookies|json\(\)|formData\(\))\)?$
+    - pattern: $FIELD
   - pattern: $URL.searchParams.get(...)
+  - pattern: await params
+  - pattern: await searchParams
+  - patterns:
+    - pattern-either:
+      - pattern: searchParams.$FIELD
+      - pattern: params.$FIELD
+    - metavariable-regex:
+        metavariable: $FIELD
+        regex: ^(?!(get|getAll|set|append|has|delete|toString|entries|keys|values|forEach|sort|size)$)
   - patterns:
     - pattern: $FORM.get(...)
     - metavariable-regex:
@@ -51,7 +72,25 @@ rules:
   - pattern: document.URL
   - pattern: document.referrer
   - pattern: useSearchParams()
+  - pattern: useLocation()
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          const [$PARAMS] = useSearchParams();
+          ...
+      - pattern-inside: |
+          const [$PARAMS, $SET] = useSearchParams();
+          ...
+      - pattern-inside: |
+          const $PARAMS = useSearchParams();
+          ...
+    - pattern: $PARAMS.get(...)
   - pattern: $ROUTER.query
+  - patterns:
+    - pattern-inside: |
+        const {..., query, ...} = useRouter();
+        ...
+    - pattern: query
   pattern-sinks:
   - patterns:
     - pattern-either:
@@ -70,7 +109,22 @@ rules:
       - pattern: $RES.end($X)
       - pattern: $RES.write($X)
     - pattern-not: '$RES.send({...})'
-    - pattern-not: '$RES.type("=~/^(text|txt|json|text.plain|application.json)$/").send(...)'
+    - pattern-not: '$BASE.type("=~/^(text|txt|json|text.plain|application.json)$/").send(...)'
+    - pattern-not-inside: |
+        $RES.type("=~/txt|plain|json|csv|octet|pdf|image|xml/");
+        ...
+    - pattern-not-inside: |
+        $RES.set("$H", "=~/plain|json|csv|octet|pdf|image|xml/");
+        ...
+    - pattern-not-inside: |
+        $RES.header("$H", "=~/plain|json|csv|octet|pdf|image|xml/");
+        ...
+    - pattern-not-inside: |
+        $RES.setHeader("$H", "=~/plain|json|csv|octet|pdf|image|xml/");
+        ...
+    - pattern-not: '$BASE.set("$H", "=~/plain|json|csv|octet|pdf|image|xml/").send(...)'
+    - pattern-not: '$BASE.header("$H", "=~/plain|json|csv|octet|pdf|image|xml/").send(...)'
+    - pattern-not: '$BASE.setHeader("$H", "=~/plain|json|csv|octet|pdf|image|xml/").send(...)'
     - metavariable-regex:
         metavariable: $RES
         regex: ^(res|response|reply)\b
@@ -87,6 +141,41 @@ rules:
       - pattern: 'new Response($X, {..., headers: {..., "$H": "=~/text.html/", ...}, ...})'
       - pattern: 'new NextResponse($X, {..., headers: {..., "$H": "=~/text.html/", ...}, ...})'
     - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          $REPLY.type("=~/html/");
+          ...
+      - pattern-inside: |
+          $REPLY.header("$H", "=~/html/");
+          ...
+    - pattern: return $X;
+    - focus-metavariable: $X
+  pattern-propagators:
+  - pattern: '$LIST.map(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.forEach(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.filter(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.find(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.flatMap(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.some(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.every(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.reduce(($SUM, $ITEM, ...) => $BODY, ...)'
+    from: $LIST
+    to: $ITEM
   pattern-sanitizers:
   - pattern: Number(...)
   - pattern: parseInt(...)
@@ -98,8 +187,21 @@ rules:
     - pattern-either:
       - pattern: $LIST.includes($X)
       - pattern: $LIST.has($X)
+      - pattern: $LIST.indexOf($X)
       - pattern: $LIST.hasOwn($MAP, $X)
       - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (!$OK($X, ...)) $THEN
+      - pattern-inside: |
+          if (<... $OK($X, ...) ...>) $THEN
+    - pattern: $OK($X, ...)
+    - metavariable-regex:
+        metavariable: $OK
+        regex: ^(.*\.)?(is(?!String|Array|Empty|Null|Undefined|Defined|Object|Nil)[A-Z]\w*|within\w*|inside\w*|(allowed|valid)[A-Z]\w*)$
     - focus-metavariable: $X
   - pattern: $P.sanitize(...)
   - pattern: sanitizeHtml(...)
@@ -112,8 +214,23 @@ rules:
   - pattern: JSON.stringify(...)
   - pattern: $FS.readFileSync(...)
   - pattern: readFileSync(...)
+  - pattern: $FS.createReadStream(...)
+  - pattern: createReadStream(...)
   - patterns:
     - pattern: await $CALL
     - pattern-not: await $R.json()
     - pattern-not: await $R.text()
     - pattern-not: await $R.formData()
+  - pattern: '$LIST.includes($X) ? $X : $ELSE'
+  - pattern: '$LIST.has($X) ? $X : $ELSE'
+  - pattern: '$REGEX.test($X) ? $X : $ELSE'
+  - pattern: '$LIST.filter(($KEY) => $ALLOWED.includes($KEY))'
+  - pattern: '$LIST.filter(($KEY) => $ALLOWED.has($KEY))'
+  - pattern: $TEXT.replace($CHAR, "&lt;")
+  - pattern: $TEXT.replaceAll($CHAR, "&lt;")
+  - patterns:
+    - pattern: $CLEAN(...)
+    - metavariable-regex:
+        metavariable: $CLEAN
+        regex: (?i)^(.*\.)?(esc|escape\w*|sanitize\w*|purify\w*|encodeHtml|encodeEntities|htmlEncode)$
+  - pattern: $LIST.length

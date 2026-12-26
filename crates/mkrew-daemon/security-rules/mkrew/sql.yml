@@ -34,7 +34,28 @@ rules:
     - metavariable-regex:
         metavariable: $REQ
         regex: ^(_?req|_?request|ctx|context|c)(\.(req|request))?$
+  - patterns:
+    - pattern-either:
+      - pattern-inside: |
+          const {..., $FIELD, ...} = $FROM as $TYPE;
+          ...
+      - pattern-inside: |
+          const {..., $KEY: $FIELD, ...} = $FROM as $TYPE;
+          ...
+    - metavariable-regex:
+        metavariable: $FROM
+        regex: ^\(?(await\s+)?(_?req|_?request|ctx|context|c)(\.(req|request))?\.(body|query|params|headers|cookies|json\(\)|formData\(\))\)?$
+    - pattern: $FIELD
   - pattern: $URL.searchParams.get(...)
+  - pattern: await params
+  - pattern: await searchParams
+  - patterns:
+    - pattern-either:
+      - pattern: searchParams.$FIELD
+      - pattern: params.$FIELD
+    - metavariable-regex:
+        metavariable: $FIELD
+        regex: ^(?!(get|getAll|set|append|has|delete|toString|entries|keys|values|forEach|sort|size)$)
   - patterns:
     - pattern: $FORM.get(...)
     - metavariable-regex:
@@ -49,7 +70,7 @@ rules:
     - pattern-not: '$DB.$M({...}, ...)'
     - metavariable-regex:
         metavariable: $DB
-        regex: (?i).*(db|database|pool|client|conn|connection|mysql2?|pg|postgres|sqlite3?|sequelize|datasource|manager|repository|knex|prisma|drizzle|tx|trx|transaction|runner|sql)$
+        regex: (?i).*(db|database|pool|client|conn|connection|mysql2?|pg|postgres|sqlite3?|sequelize|datasource|manager|repository|knex|prisma|drizzle|tx|trx|transaction|runner|sql|\.request\(\))$
     - focus-metavariable: $X
   - patterns:
     - pattern-either:
@@ -77,6 +98,43 @@ rules:
       - pattern: '$DB.selectRaw($X, ...)'
       - pattern: '$DB.literal($X)'
     - focus-metavariable: $X
+  - patterns:
+    - pattern-either:
+      - pattern: '$QB.where($X, ...)'
+      - pattern: '$QB.andWhere($X, ...)'
+      - pattern: '$QB.orWhere($X, ...)'
+      - pattern: '$QB.having($X, ...)'
+      - pattern: '$QB.orderBy($X, ...)'
+    - pattern-not: '$QB.$M({...}, ...)'
+    - metavariable-regex:
+        metavariable: $QB
+        regex: (?s)(.*createQueryBuilder\(|(?i)(.*\.)?(qb|query_?builder|builder)\b)
+    - focus-metavariable: $X
+  pattern-propagators:
+  - pattern: '$LIST.map(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.forEach(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.filter(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.find(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.flatMap(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.some(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.every(($ITEM, ...) => $BODY)'
+    from: $LIST
+    to: $ITEM
+  - pattern: '$LIST.reduce(($SUM, $ITEM, ...) => $BODY, ...)'
+    from: $LIST
+    to: $ITEM
   pattern-sanitizers:
   - pattern: Number(...)
   - pattern: parseInt(...)
@@ -88,11 +146,36 @@ rules:
     - pattern-either:
       - pattern: $LIST.includes($X)
       - pattern: $LIST.has($X)
+      - pattern: $LIST.indexOf($X)
       - pattern: $LIST.hasOwn($MAP, $X)
       - pattern: $REGEX.test($X)
+    - focus-metavariable: $X
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern-inside: |
+          if (!$OK($X, ...)) $THEN
+      - pattern-inside: |
+          if (<... $OK($X, ...) ...>) $THEN
+    - pattern: $OK($X, ...)
+    - metavariable-regex:
+        metavariable: $OK
+        regex: ^(.*\.)?(is(?!String|Array|Empty|Null|Undefined|Defined|Object|Nil)[A-Z]\w*|within\w*|inside\w*|(allowed|valid)[A-Z]\w*)$
     - focus-metavariable: $X
   - pattern: $D.escape(...)
   - pattern: $D.escapeId(...)
   - pattern: 'sql`...`'
   - pattern: '$S.sql`...`'
   - pattern: 'SQL`...`'
+  - pattern: '$LIST.map(() => $BODY)'
+  - patterns:
+    - pattern: '$LIST.map(($UNUSED, $I) => $BODY)'
+    - metavariable-regex:
+        metavariable: $UNUSED
+        regex: ^_
+  - pattern: '$LIST.includes($X) ? $X : $ELSE'
+  - pattern: '$LIST.has($X) ? $X : $ELSE'
+  - pattern: '$REGEX.test($X) ? $X : $ELSE'
+  - pattern: '$LIST.filter(($KEY) => $ALLOWED.includes($KEY))'
+  - pattern: '$LIST.filter(($KEY) => $ALLOWED.has($KEY))'
+  - pattern: $LIST.length
