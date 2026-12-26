@@ -1,0 +1,20 @@
+{"type": "session_meta", "timestamp": "2026-01-01T00:00:00.000Z", "payload": {"cwd": "C:\\repo"}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:01.000Z", "payload": {"type": "user_message", "message": "review the MARKER parser"}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:02.000Z", "payload": {"type": "function_call", "call_id": "t0", "name": "shell_command", "arguments": "{\"command\": \"cat docs/PROGRESS.md\"}"}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:02.000Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 10}, "last_token_usage": {"output_tokens": 5}}}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:03.000Z", "payload": {"type": "function_call_output", "call_id": "t0", "output": "{\"output\": \"hello\", \"metadata\": {\"exit_code\": 0}}"}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:04.000Z", "payload": {"type": "function_call", "call_id": "t1", "name": "shell_command", "arguments": "{\"command\": \"cargo test 2>&1 | tail -20\"}"}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:04.000Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 20}, "last_token_usage": {"output_tokens": 5}}}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:05.000Z", "payload": {"type": "function_call_output", "call_id": "t1", "output": "{\"output\": \"MARKER\\ntest result: FAILED\", \"metadata\": {\"exit_code\": 0}}"}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:06.000Z", "payload": {"type": "custom_tool_call", "call_id": "t2", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: src/a.rs\n+MARKER\n*** End Patch"}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:06.000Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 30}, "last_token_usage": {"output_tokens": 5}}}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:07.000Z", "payload": {"type": "custom_tool_call_output", "call_id": "t2", "output": "{\"output\": \"ok\", \"metadata\": {\"exit_code\": 0}}"}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:08.000Z", "payload": {"type": "function_call", "call_id": "t3", "name": "shell_command", "arguments": "{\"command\": \"sh scripts/verify.sh\"}"}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:08.000Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 40}, "last_token_usage": {"output_tokens": 5}}}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:09.000Z", "payload": {"type": "function_call_output", "call_id": "t3", "output": "{\"output\": \"all green\", \"metadata\": {\"exit_code\": 0}}"}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:10.000Z", "payload": {"type": "function_call", "call_id": "t4", "name": "shell_command", "arguments": "{\"command\": \"git commit -m MARKER\"}"}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:10.000Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 50}, "last_token_usage": {"output_tokens": 5}}}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:11.000Z", "payload": {"type": "function_call_output", "call_id": "t4", "output": "{\"output\": \"done\", \"metadata\": {\"exit_code\": 0}}"}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:12.000Z", "payload": {"type": "user_message", "message": "tôi chưa hiểu MARKER"}}
+{"type": "response_item", "timestamp": "2026-01-01T00:00:13.000Z", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "MARKER"}]}}
+{"type": "event_msg", "timestamp": "2026-01-01T00:00:13.000Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 90}, "last_token_usage": {"output_tokens": 5}}}}

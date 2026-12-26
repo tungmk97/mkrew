@@ -12,6 +12,7 @@ use mkrew_protocol::{
 use ulid::Ulid;
 
 use crate::documents::{self, Doc, Documents};
+use crate::inbox::{self, Viewed};
 use crate::optimistic::Edit;
 use crate::split::{
     Axis, Direction, Divider, Edge, Leaf, Node, PaneKey, Preset, RESIZE_STEP, Rect,
@@ -950,11 +951,14 @@ pub fn rename_params(tab: &Tab, draft: &str) -> Option<TabRenameParams> {
     })
 }
 
-/// The state a tab chip's icon is colored for: only a state the user should notice.
+/// The state a tab chip is marked for: only a state the user should notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabStatus {
     Working,
     NeedsInput,
+    /// This session of the tab needs the user without asking for input: it finished and was
+    /// not viewed yet, or it was marked unread ([`inbox::needs_you`]).
+    Finished(Ulid),
 }
 
 /// The icon of one pane in a tab chip.
@@ -981,26 +985,24 @@ pub enum PaneIcon {
 /// What a tab chip shows in front of its title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabIcons {
-    /// `None` unless a pane needs input or an agent works; it recolors the icon.
+    /// `None` unless a pane needs the user or an agent works.
     pub status: Option<TabStatus>,
     /// The focused pane's icon; `None` for a tab without a known pane.
     pub pane: Option<PaneIcon>,
 }
 
-/// The icons of `tab`'s chip. Status: needs input beats a working agent; every other state
-/// (idle, done, exited, starting) shows none. One pane icon: the focused pane's; a pane
-/// without a known session has none.
-pub fn tab_icons(tab: &Tab, sessions: &[Session]) -> TabIcons {
+/// The icons of `tab`'s chip. Status: needs input beats finished and not viewed, which beats a
+/// working agent; every other state (idle, viewed done, exited, starting) shows none. One pane
+/// icon: the focused pane's; a pane without a known session has none.
+pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
     let ids = tab.sessions();
     let known = |id: &Ulid| sessions.iter().find(|s| s.id == *id);
-    let state = |wanted: SessionState| {
-        ids.iter().filter_map(known).any(|s| {
-            s.state == wanted && (wanted != SessionState::Working || s.kind == SessionKind::Agent)
-        })
-    };
-    let status = if state(SessionState::NeedsInput) {
+    let panes = || ids.iter().filter_map(known);
+    let status = if panes().any(|s| s.state == SessionState::NeedsInput) {
         Some(TabStatus::NeedsInput)
-    } else if state(SessionState::Working) {
+    } else if let Some(finished) = panes().find(|s| inbox::needs_you(s, viewed)) {
+        Some(TabStatus::Finished(finished.id))
+    } else if panes().any(|s| s.state == SessionState::Working && s.kind == SessionKind::Agent) {
         Some(TabStatus::Working)
     } else {
         None

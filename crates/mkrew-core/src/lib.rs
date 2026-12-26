@@ -7,6 +7,7 @@
 //! `tailscale` CLI in [`tailscale`], shared by `mk web`, the daemon and the UI, and reading the
 //! skill, command and prompt files of an agent CLI in [`slash`].
 
+pub mod agent_review;
 pub mod conflict;
 pub mod db;
 pub mod e2e;

@@ -96,20 +96,12 @@ impl Shell {
         }
     }
 
-    /// Keeps the end of the text in view while typing at the end.
-    // ponytail: follows the caret only at the end; a caret moved above the visible lines is not
-    // scrolled into view (needs line-height maths).
+    /// Keeps the caret in view: anywhere in a composer, at the end of the text in the dialog.
+    // ponytail: the task dialog follows the caret only at the end; give its field a
+    // `reveal_caret` like the composer's if that matters.
     fn prompt_follow_caret(&self, target: composer::Target) {
         match target {
-            composer::Target::Composer(session) => {
-                let at_end = self.composers.shown(session).is_none_or(|draft| {
-                    let input = draft.prompt.text.input();
-                    input.cursor() == input.len()
-                });
-                if at_end {
-                    self.composer_scroll.scroll_to_bottom();
-                }
-            }
+            composer::Target::Composer(_) => self.composer_reveal.set(true),
             composer::Target::TaskDialog => {
                 let at_end = self.task_dialog.as_ref().is_some_and(|dialog| {
                     let input = dialog.prompt.text.input();

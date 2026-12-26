@@ -1,7 +1,9 @@
 //! The composer (agent input) and the prompt picker.
 
+use super::meeting_notes::reveal_caret;
 use crate::*;
 use mkrew_ui::chat;
+use mkrew_ui::editor::Motion;
 
 impl Shell {
     /// The focused pane's session while its composer is shown.
@@ -26,9 +28,110 @@ impl Shell {
             return;
         };
         self.composers.open(session);
-        self.composer_scroll.scroll_to_bottom();
+        self.composer_reveal.set(true);
         window.focus(&self.composer_focus, cx);
         cx.notify();
+    }
+
+    /// ↑ / ↓ (Shift selects) in `session`'s composer go by the rows drawn in `layout`, so a long
+    /// wrapped line is walked row by row. `false`: another key, or nothing is drawn yet.
+    fn composer_row_key(
+        &mut self,
+        session: Ulid,
+        layout: Option<&gpui::TextLayout>,
+        event: &KeyDownEvent,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(DialogKey::Move { motion, extend }) = task_dialog::dialog_key(&event.keystroke)
+        else {
+            return false;
+        };
+        let down = match motion {
+            Motion::Up => false,
+            Motion::Down => true,
+            _ => return false,
+        };
+        let to = (self.composers.shown(session))
+            .filter(|draft| !draft.prompt.rewriting())
+            .zip(layout)
+            .and_then(|(draft, layout)| {
+                mkrew_ui::field::row_target(layout, draft.prompt.text.input().cursor(), down)
+            });
+        let Some(to) = to else {
+            return false;
+        };
+        cx.stop_propagation();
+        self.composers.click(session, to, extend, 1);
+        self.composer_reveal.set(true);
+        cx.notify();
+        true
+    }
+
+    /// The field of `session`'s composer, without a frame (one inside would scroll with the
+    /// text): the draft with its caret and selection, scrolling past `COMPOSER_MAX_HEIGHT` with
+    /// the caret kept in view. Only the focused pane's takes keys (`focused`: it has the
+    /// keyboard now).
+    #[allow(clippy::too_many_arguments)]
+    fn composer_field(
+        &self,
+        session: Ulid,
+        draft: &Draft,
+        placeholder: impl IntoElement,
+        is_focused: bool,
+        focused: bool,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let rewriting = draft.prompt.rewriting();
+        let input = draft.prompt.text.input();
+        let (text, layout) = caret_text(
+            input.as_str(),
+            input.cursor(),
+            input.selection(),
+            placeholder,
+            focused && !rewriting,
+            theme,
+        );
+        let rows = layout.clone();
+        let reveal = reveal_caret(
+            Rc::clone(&self.composer_reveal),
+            self.composer_scroll.clone(),
+            layout.clone(),
+            input.cursor(),
+            0.0,
+        );
+        caret_mouse(
+            div()
+                .id("composer")
+                .relative()
+                .cursor(CursorStyle::IBeam)
+                .text_size(font_size::BODY)
+                .text_color(rgb(theme.text))
+                .child(text),
+            &cx.entity(),
+            layout,
+            move |shell: &mut Shell, caret| {
+                shell
+                    .composers
+                    .click(session, caret.at, caret.extend, caret.clicks);
+                shell.composer_reveal.set(true);
+            },
+        )
+        .max_h(px(theme::COMPOSER_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .when(rewriting, |el| el.opacity(opacity::DISABLED))
+        .when(is_focused, |el| {
+            el.track_focus(&self.composer_focus)
+                .track_scroll(&self.composer_scroll)
+                .on_key_down(cx.listener(move |shell, event, window, cx| {
+                    if !shell.composer_row_key(session, rows.as_ref(), event, cx) {
+                        shell.composer_key_down(event, window, cx);
+                    }
+                }))
+                // After the text, whose layout it reads.
+                .child(reveal)
+                .child(self.typing(&self.composer_focus, Self::composer_key_down, cx))
+        })
     }
 
     /// Keys typed in the composer ([`Shell::prompt_key_down`]): Enter is a new line, Ctrl+Enter
@@ -138,7 +241,7 @@ impl Shell {
                         match target {
                             composer::Target::Composer(session) => {
                                 shell.composers.insert(session, &text);
-                                shell.composer_scroll.scroll_to_bottom();
+                                shell.composer_reveal.set(true);
                             }
                             composer::Target::TaskDialog => {
                                 if let Some(dialog) = shell.task_dialog.as_mut() {
@@ -184,7 +287,7 @@ impl Shell {
         match target {
             composer::Target::Composer(session) => {
                 self.composers.insert(session, text);
-                self.composer_scroll.scroll_to_bottom();
+                self.composer_reveal.set(true);
                 if self.composer_session(window) == Some(session) {
                     window.focus(&self.composer_focus, cx);
                 } else {
@@ -1041,30 +1144,20 @@ impl Shell {
         if self.chat_session(session) {
             return self.composer_card(session, draft, is_focused, focused, width, now, theme, cx);
         }
-        let rewriting = draft.prompt.rewriting();
-        let field = caret_field(
-            "composer",
-            draft.prompt.text.input(),
+        let field = field_frame(
+            "composer-frame",
+            focused && !draft.prompt.rewriting(),
+            theme,
+        )
+        .child(self.composer_field(
+            session,
+            draft,
             "Message the agent…",
-            focused && !rewriting,
+            is_focused,
+            focused,
             theme,
             cx,
-            move |shell, caret| {
-                shell
-                    .composers
-                    .click(session, caret.at, caret.extend, caret.clicks);
-            },
-        )
-        .max_h(px(theme::COMPOSER_MAX_HEIGHT))
-        .overflow_y_scroll()
-        .when(rewriting, |el| el.opacity(opacity::DISABLED))
-        .when(is_focused, |el| {
-            el.track_focus(&self.composer_focus)
-                .track_scroll(&self.composer_scroll)
-                .on_key_down(cx.listener(Self::composer_key_down))
-                .relative()
-                .child(self.typing(&self.composer_focus, Self::composer_key_down, cx))
-        });
+        ));
         let status = self.composer_status(draft, focused, true, theme);
         let queued = self.composer_queue_rows(session, theme, cx);
         let tools = self.composer_tools(session, draft, is_focused, false, theme, cx);
@@ -1225,41 +1318,15 @@ impl Shell {
         );
         let rewriting = draft.prompt.rewriting();
         let can_send = !draft.busy && !rewriting && !blank;
-        let input = draft.prompt.text.input();
-        let caret = focused && !rewriting;
-        let (text, layout) = mkrew_ui::field::caret_text(
-            input.as_str(),
-            input.cursor(),
-            input.selection(),
+        let field = self.composer_field(
+            session,
+            draft,
             placeholder_row(placeholder, theme),
-            caret,
+            is_focused,
+            focused,
             theme,
+            cx,
         );
-        let field = mkrew_ui::field::caret_mouse(
-            div()
-                .id("composer")
-                .relative()
-                .cursor(CursorStyle::IBeam)
-                .text_size(font_size::BODY)
-                .text_color(rgb(theme.text))
-                .child(text),
-            &cx.entity(),
-            layout,
-            move |shell: &mut Shell, caret| {
-                shell
-                    .composers
-                    .click(session, caret.at, caret.extend, caret.clicks);
-            },
-        )
-        .max_h(px(theme::COMPOSER_MAX_HEIGHT))
-        .overflow_y_scroll()
-        .when(rewriting, |el| el.opacity(opacity::DISABLED))
-        .when(is_focused, |el| {
-            el.track_focus(&self.composer_focus)
-                .track_scroll(&self.composer_scroll)
-                .on_key_down(cx.listener(Self::composer_key_down))
-                .child(self.typing(&self.composer_focus, Self::composer_key_down, cx))
-        });
         let meter = stats
             .context
             .and_then(|(used, window)| chat::context_meter(used, window?))

@@ -914,10 +914,15 @@ pub(crate) fn underline_tab(
 /// A tab of the top bar (a terminal, file or Diff tab), Tern style: `TAB_CHIP_HEIGHT` high,
 /// regular weight in every state. The shown one is a solid `tab_active` chip (it always
 /// differs from `pane_gap`, see `theme::problems`) with full text and no border; the others
-/// are transparent and muted and get the `pressable` hover fill. `id` is also the hover group
-/// of a ✕ inside.
-pub(crate) fn tab_frame(id: SharedString, shown: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    div()
+/// are transparent and muted and get the `pressable` hover fill. `attention` fills a tab that
+/// is not shown and needs the user, with full text. `id` is also the hover group of a ✕ inside.
+pub(crate) fn tab_frame(
+    id: SharedString,
+    shown: bool,
+    attention: Option<u32>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let frame = div()
         .id(id.clone())
         .group(id)
         .relative()
@@ -933,12 +938,18 @@ pub(crate) fn tab_frame(id: SharedString, shown: bool, theme: &Theme) -> gpui::S
         .border_color(gpui::transparent_black())
         .whitespace_nowrap()
         .text_size(font_size::META)
-        .when(shown, |el| {
-            el.bg(rgb(theme.tab_active)).text_color(rgb(theme.text))
-        })
-        .when(!shown, |el| el.text_color(rgb(theme.text_muted)))
+        .text_color(rgb(if shown || attention.is_some() {
+            theme.text
+        } else {
+            theme.text_muted
+        }));
+    match attention.filter(|_| !shown) {
+        Some(fill) => frame.bg(rgb(fill)).pressable_on(Look::Chip, fill, theme),
         // The shown tab is picked, not disabled: the pointer for the double-click rename.
-        .pressable_unless(shown, Look::Chip, theme)
+        None => frame
+            .when(shown, |el| el.bg(rgb(theme.tab_active)))
+            .pressable_unless(shown, Look::Chip, theme),
+    }
 }
 
 /// The 1 px rule between two groups of the tab area.
@@ -1145,8 +1156,8 @@ pub(crate) fn typing_input_for(
             window.handle_input(&focus, typing, cx);
         },
     )
-    // At the top: at its place after the text it would double a scrolling field's content, and
-    // scrolling to the end would show blank.
+    // Pinned: with no inset it would sit below the field's text and add its height to a
+    // scrolling field's content, which scrolls the typed text out of view.
     .absolute()
     .top_0()
     .left_0()
@@ -1247,7 +1258,11 @@ pub(crate) fn caret_field_bare(
 /// A field's frame: `layer[0]` fill, 1 px `layer[1]` ring, `INPUT_HEIGHT` at least; while `focused`
 /// the accent border and the focus halo. An I-beam pointer. A multi-line field adds its own
 /// vertical padding and height.
-fn field_frame(id: &'static str, focused: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn field_frame(
+    id: &'static str,
+    focused: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .relative()

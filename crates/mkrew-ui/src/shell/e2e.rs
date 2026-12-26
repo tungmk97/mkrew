@@ -184,7 +184,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.composers.append(session, text);
-        self.composer_scroll.scroll_to_bottom();
+        self.composer_reveal.set(true);
         self.handed_off.set(Some(session));
         let host = (self.tab_of_session(session))
             .and_then(|(project, tab)| self.terminal_host(project, tab));

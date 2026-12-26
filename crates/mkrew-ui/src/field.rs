@@ -320,6 +320,23 @@ impl Pressed {
     }
 }
 
+/// Where ↑ / ↓ (`down`) take the caret from byte `cursor`: the byte above / below it on the
+/// next drawn row, so a wrapped line is walked row by row; past the first / last row the text's
+/// start / end. `None` when `layout` does not hold `cursor`.
+pub fn row_target(layout: &TextLayout, cursor: usize, down: bool) -> Option<usize> {
+    let at = layout.position_for_index(cursor)?;
+    let (bounds, row) = (layout.bounds(), layout.line_height());
+    // The middle of the row it goes to.
+    let y = at.y + row * if down { 1.5 } else { -0.5 };
+    Some(if y < bounds.top() {
+        0
+    } else if y >= bounds.bottom() {
+        layout.len()
+    } else {
+        closest_byte(layout, gpui::point(at.x, y))
+    })
+}
+
 /// A press beside the field `id` of `view` that counts as one on it (the empty sheet under a
 /// text): a drag from there selects in the field.
 pub fn press_on<V: 'static>(view: &Entity<V>, id: impl Into<ElementId>, cx: &mut App) {

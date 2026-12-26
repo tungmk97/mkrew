@@ -795,6 +795,8 @@ struct Shell {
     /// Voice input (§20G).
     voice: voice::State,
     composer_scroll: ScrollHandle,
+    /// The composer's caret moved or its text changed: the next frame scrolls it into view.
+    composer_reveal: Rc<Cell<bool>>,
     /// The view shown per workspace (Terminals when not set).
     views: HashMap<Ulid, View>,
     /// The panel's side of the panes, from `[ui] panel_side` (ADR 0115).

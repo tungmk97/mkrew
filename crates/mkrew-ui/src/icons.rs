@@ -62,6 +62,7 @@ icons! {
         AppWindow => "app-window",
         CircleArrowUp => "circle-arrow-up",
         CircleAlert => "circle-alert",
+        CircleCheck => "circle-check",
         CircleHelp => "circle-help",
         CircleStop => "circle-stop",
         CircleHalf => "circle-half",
