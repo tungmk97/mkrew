@@ -3,10 +3,10 @@
 use super::e2e::{E2eMenu, E2eUi, e2e_run_label};
 use super::widgets::DialogControl;
 use crate::*;
-use gpui::{ClipboardItem, ImageSource, ObjectFit, img};
+use gpui::{ClipboardItem, ImageSource, ObjectFit, ScrollStrategy, img, uniform_list};
 use mkrew_core::e2e::{Kind, scope_label, trace_command};
 use mkrew_protocol::{E2eCase, E2eMark, E2eShot};
-use mkrew_ui::e2e_view::shot_key;
+use mkrew_ui::e2e_view::{marks_note, shot_key};
 use mkrew_ui::media::State;
 
 /// The icon and color of a status word; the word itself is always drawn beside it.
@@ -84,23 +84,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        let content = div()
-            .flex()
-            .items_center()
-            .gap(px(space::XS))
-            .child(
-                div()
-                    .max_w(px(theme::E2E_LABEL_WIDTH))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(label),
-            )
-            .child(icon_svg(
-                Icon::ChevronDown,
-                theme::ICON_SIZE_SMALL,
-                theme.text_subtle,
-            ));
+        let content = chevron_label(label, theme);
         div()
             .flex_none()
             .child(
@@ -219,14 +203,19 @@ impl Shell {
                 theme,
                 cx,
             ))
-            .when(model.can_run(), |el| {
-                el.child(self.e2e_dropdown(
-                    "e2e-scope",
-                    "More".into(),
-                    E2eMenu::Scope(id),
-                    theme,
-                    cx,
-                ))
+            .child(match model.cannot_run() {
+                None => {
+                    self.e2e_dropdown("e2e-scope", "More".into(), E2eMenu::Scope(id), theme, cx)
+                }
+                Some(why) => div().flex_none().child(
+                    disabled_button(
+                        "e2e-scope",
+                        chevron_label("More".into(), theme),
+                        theme,
+                        false,
+                    )
+                    .tooltip(tooltip(theme, why, "")),
+                ),
             });
         let facts = row.filter(|row| row.problem.is_none()).map(|row| {
             let counts = (row.counts.iter())
@@ -258,8 +247,19 @@ impl Shell {
                 .child(muted(code, theme))
                 .when(model.code_changed(), |el| {
                     el.child(
-                        muted("Code changed since this run", theme)
-                            .text_color(rgb(theme.status_needs_input)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::XS))
+                            .child(icon_svg(
+                                Icon::History,
+                                theme::ICON_SIZE_SMALL,
+                                theme.status_needs_input,
+                            ))
+                            .child(
+                                muted("Code changed since this run", theme)
+                                    .text_color(rgb(theme.status_needs_input)),
+                            ),
                     )
                 })
         });
@@ -390,7 +390,7 @@ impl Shell {
         div()
             .id(id)
             .flex_none()
-            .max_h(px(theme::E2E_LIST_WIDTH))
+            .max_h(px(theme::E2E_MONO_MAX_HEIGHT))
             .overflow_y_scroll()
             .p(px(space::S))
             .rounded(px(radius::MEDIUM))
@@ -518,52 +518,36 @@ impl Shell {
         .when(typing, |el| {
             el.child(self.typing(&ui.focus, Self::e2e_field_key, cx))
         });
-        let selected = ui.model.case().map(|case| case.id.as_str());
-        let cases = ui.model.cases();
-        let none = cases.is_empty();
-        let rows = cases.into_iter().enumerate().map(|(ix, case)| {
-            let (icon, color) = look(Kind::of(&case.result), theme);
-            let (picked, case_id) = (selected == Some(case.id.as_str()), case.id.clone());
-            with_pick(
-                div()
-                    .id(("e2e-case", ix))
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S))
-                    .px(px(space::S))
-                    .py(px(space::XS))
-                    .rounded(px(radius::CHIP)),
-                picked,
-                theme,
-            )
-            .pressable_unless(picked, Look::Row, theme)
-            .on_press(
-                true,
-                cx.listener(move |shell, _, window, cx| {
-                    shell.pick_e2e_case(id, &case_id, window, cx);
+        let order = ui.model.case_order();
+        let list = if order.is_empty() {
+            muted("No matching cases", theme)
+                .p(px(space::S))
+                .into_any_element()
+        } else {
+            let theme = theme.clone();
+            uniform_list(
+                "e2e-list",
+                order.len(),
+                cx.processor(move |shell, range: std::ops::Range<usize>, _, cx| {
+                    let Some(model) = shell.e2es.get(&id).map(|ui| &ui.model) else {
+                        return Vec::new();
+                    };
+                    let selected = model.case().map(|case| case.id.as_str());
+                    let cases = model.report().map_or(&[][..], |run| &run.cases);
+                    range
+                        .filter_map(|row| Some((row, cases.get(*order.get(row)?)?)))
+                        .map(|(row, case)| {
+                            let picked = selected == Some(case.id.as_str());
+                            e2e_case_row(id, row, case, picked, &theme, cx)
+                        })
+                        .collect()
                 }),
             )
-            .child(icon_svg(icon, theme::ICON_SIZE_SMALL, color))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(case.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(space::S))
-                            .child(muted(case.id.clone(), theme))
-                            .child(muted(case.result.clone(), theme).text_color(rgb(color))),
-                    ),
-            )
-        });
+            .track_scroll(&ui.list_scroll)
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+        };
         let failed_only = ui.model.failed_only;
         div()
             .flex_none()
@@ -594,18 +578,7 @@ impl Shell {
                     ),
                 ),
             )
-            .child(
-                div()
-                    .id("e2e-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&ui.list_scroll)
-                    .children(rows)
-                    .when(none, |el| {
-                        el.child(muted("No matching cases", theme).p(px(space::S)))
-                    }),
-            )
+            .child(list)
     }
 
     fn e2e_case(
@@ -624,7 +597,7 @@ impl Shell {
         let kind = Kind::of(&case.result);
         let (icon, color) = look(kind, theme);
         let viewport = ui.model.viewport().unwrap_or_default();
-        let marked = case.marks_viewport.as_deref() == Some(viewport);
+        let note = marks_note(case, viewport);
         let shots = ui.model.shots();
         let title = div()
             .flex()
@@ -690,23 +663,31 @@ impl Shell {
                 cx,
             ))
             .when_some(trace, |el, (trace, workspace)| {
-                el.child(
-                    quiet_button("e2e-trace", "Copy trace command", theme)
+                let label = "Copy trace command";
+                el.child(match trace_command(&workspace, &trace) {
+                    Some(command) => quiet_button("e2e-trace", label, theme)
                         .focus_stop(theme)
                         .tooltip(tooltip(theme, "Traces can contain typed passwords", ""))
                         .on_click(move |_, _, cx| {
-                            let command = trace_command(&workspace, &trace);
-                            cx.write_to_clipboard(ClipboardItem::new_string(command));
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                         }),
-                )
+                    None => disabled_button("e2e-trace", label, theme, false).tooltip(tooltip(
+                        theme,
+                        "The workspace path has characters a shell would not take literally",
+                        "",
+                    )),
+                })
             });
         let viewports =
             (case.viewports.len() > 1).then(|| {
                 div().flex().child(segmented(theme).children(
                     case.viewports.iter().enumerate().map(|(ix, (name, word))| {
                         let pick = name.clone();
+                        let (icon, color) = look(Kind::of(word), theme);
                         segment(("e2e-viewport", ix), name == viewport, theme)
-                            .child(format!("{name} {word}"))
+                            .child(name.clone())
+                            .child(icon_svg(icon, theme::ICON_SIZE_SMALL, color))
+                            .child(div().text_color(rgb(color)).child(word.clone()))
                             .focusable_bordered(theme)
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 if let Some(ui) = shell.e2es.get_mut(&id) {
@@ -724,8 +705,8 @@ impl Shell {
             .enumerate()
             .map(|(ix, line)| {
                 let (icon, color, word) = match line.mark {
-                    _ if !marked => (Icon::Minus, theme.text_subtle, ""),
-                    E2eMark::Passed => (Icon::Check, theme.success_text, ""),
+                    _ if note.is_some() => (Icon::Minus, theme.text_subtle, ""),
+                    E2eMark::Passed => (Icon::Check, theme.success_text, "checked"),
                     E2eMark::Failed => (Icon::X, theme.danger_text, "failed"),
                     E2eMark::NotChecked => (Icon::Circle, theme.text_subtle, "not checked"),
                 };
@@ -778,6 +759,12 @@ impl Shell {
             .child(title)
             .child(actions)
             .children(viewports)
+            .children(
+                (!case.lines.is_empty())
+                    .then_some(note.clone())
+                    .flatten()
+                    .map(|note| muted(note, theme)),
+            )
             .children(lines)
             .when(!other.is_empty(), |el| {
                 el.child(overline("Other screenshots", theme))
@@ -939,7 +926,7 @@ impl Shell {
             ui.diagnostics_open = false;
             ui.case_scroll.set_offset(Default::default());
         }
-        self.want_e2e_shots(id, window, cx);
+        self.reread_e2e_shots(id, window, cx);
         cx.notify();
     }
 
@@ -970,21 +957,20 @@ impl Shell {
         let plain = !modifiers.modified();
         // Keys also bubble up from the pane's buttons: those keep Enter and Space.
         let on_root = ui.focus.is_focused(window);
-        let typing = ui.typing && on_root;
+        // No field is drawn while the list is not: nothing types into it.
+        let field = ui.model.has_list();
+        let typing = field && ui.typing && on_root;
         match key {
             "tab" if !(modifiers.control || modifiers.alt || modifiers.platform) => {
                 self.e2e_tab(id, !modifiers.shift, window, cx);
             }
             "up" | "down" if plain => {
-                ui.model.step(if key == "up" { -1 } else { 1 });
-                let at = (ui.model.cases().iter())
-                    .position(|case| ui.model.case().is_some_and(|shown| shown.id == case.id));
-                if let Some(at) = at {
-                    ui.list_scroll.scroll_to_item(at);
+                if let Some(row) = ui.model.step(if key == "up" { -1 } else { 1 }) {
+                    ui.list_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                 }
                 ui.diagnostics_open = false;
                 ui.case_scroll.set_offset(Default::default());
-                self.want_e2e_shots(id, window, cx);
+                self.want_e2e_shots_at_rest(id, window, cx);
             }
             "enter" if plain && on_root => {
                 ui.typing = false;
@@ -996,7 +982,7 @@ impl Shell {
                 ui.model.in_case = false;
                 window.focus(&ui.focus, cx);
             }
-            "/" if plain && !typing => {
+            "/" if plain && field && !typing => {
                 ui.typing = true;
                 ui.model.in_case = false;
                 window.focus(&ui.focus, cx);
@@ -1042,6 +1028,80 @@ impl Shell {
             ui.typing = !forward && !on_root && ui.list_drawn.get();
         }
     }
+}
+
+/// A dropdown button's content.
+fn chevron_label(label: String, theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::XS))
+        .child(
+            div()
+                .max_w(px(theme::E2E_LABEL_WIDTH))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label),
+        )
+        .child(icon_svg(
+            Icon::ChevronDown,
+            theme::ICON_SIZE_SMALL,
+            theme.text_subtle,
+        ))
+}
+
+/// A row of the case list; all rows are as tall (`uniform_list`).
+fn e2e_case_row(
+    id: Ulid,
+    row: usize,
+    case: &E2eCase,
+    picked: bool,
+    theme: &Theme,
+    cx: &mut Context<'_, Shell>,
+) -> gpui::Stateful<gpui::Div> {
+    let (icon, color) = look(Kind::of(&case.result), theme);
+    let case_id = case.id.clone();
+    with_pick(
+        div()
+            .id(("e2e-case", row))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .px(px(space::S))
+            .py(px(space::XS))
+            .rounded(px(radius::CHIP)),
+        picked,
+        theme,
+    )
+    .pressable_unless(picked, Look::Row, theme)
+    .on_press(
+        true,
+        cx.listener(move |shell, _, window, cx| {
+            shell.pick_e2e_case(id, &case_id, window, cx);
+        }),
+    )
+    .child(icon_svg(icon, theme::ICON_SIZE_SMALL, color))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(case.title.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(space::S))
+                    .child(muted(case.id.clone(), theme))
+                    .child(muted(case.result.clone(), theme).text_color(rgb(color))),
+            ),
+    )
 }
 
 fn copy_ci_button(theme: &Theme) -> gpui::Stateful<gpui::Div> {

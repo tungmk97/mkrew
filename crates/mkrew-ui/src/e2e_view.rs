@@ -164,21 +164,37 @@ impl E2ePane {
         self.report.as_ref()?.as_ref().ok()
     }
 
-    /// Failures first, then the report's order, under the filters.
+    /// The report's cases under the filters, failures first, then its own order.
     pub fn cases(&self) -> Vec<&E2eCase> {
+        let Some(run) = self.report() else {
+            return Vec::new();
+        };
+        (self.case_order().into_iter())
+            .map(|ix| &run.cases[ix])
+            .collect()
+    }
+
+    /// Where in the report the [`Self::cases`] are: what a virtual list keeps.
+    pub fn case_order(&self) -> Vec<usize> {
         let words = self.filter.as_str().trim().to_lowercase();
-        let mut cases: Vec<&E2eCase> = (self.report().into_iter())
-            .flat_map(|run| &run.cases)
-            .filter(|case| !self.failed_only || Kind::of(&case.result).fails())
-            .filter(|case| {
+        let all = self.report().map_or(&[][..], |run| &run.cases);
+        let mut order: Vec<usize> = (all.iter().enumerate())
+            .filter(|(_, case)| !self.failed_only || Kind::of(&case.result).fails())
+            .filter(|(_, case)| {
                 words.is_empty()
                     || [&case.id, &case.title, &case.feature]
                         .iter()
                         .any(|text| text.to_lowercase().contains(&words))
             })
+            .map(|(ix, _)| ix)
             .collect();
-        cases.sort_by_key(|case| !Kind::of(&case.result).fails());
-        cases
+        order.sort_by_key(|&ix| !Kind::of(&all[ix].result).fails());
+        order
+    }
+
+    /// The case list and its filter field are on the pane.
+    pub fn has_list(&self) -> bool {
+        self.report().is_some() && !self.rows().is_empty()
     }
 
     pub fn case(&self) -> Option<&E2eCase> {
@@ -191,16 +207,15 @@ impl E2ePane {
         self.picked_viewport = None;
     }
 
-    /// ↑ / ↓ in the shown list.
-    pub fn step(&mut self, by: isize) {
+    /// ↑ / ↓ in the shown list; returns the row now selected.
+    pub fn step(&mut self, by: isize) -> Option<usize> {
         let cases = self.cases();
-        let Some(last) = cases.len().checked_sub(1) else {
-            return;
-        };
+        let last = cases.len().checked_sub(1)?;
         let at = (cases.iter()).position(|case| Some(&case.id) == self.case.as_ref());
         let to = at.map_or(0, |at| at.saturating_add_signed(by).min(last));
         let id = cases[to].id.clone();
         self.pick_case(&id);
+        Some(to)
     }
 
     /// The viewport of the shown case: the picked one, the one its marks are about, or a
@@ -302,6 +317,18 @@ impl E2ePane {
             (Some(head), Some(sha)) if !head.starts_with(sha) && !sha.starts_with(head));
         other || self.edited_at.is_some_and(|at| at > ended)
     }
+}
+
+/// Why the expected lines of `case` have no mark on `viewport`; `None` when they have one.
+pub fn marks_note(case: &E2eCase, viewport: &str) -> Option<String> {
+    Some(match case.marks_viewport.as_deref() {
+        Some(marked) if marked == viewport => return None,
+        Some(marked) => format!("The line marks are for the {marked} viewport."),
+        None if case.viewports.is_empty() => {
+            "This case was not run, so its lines have no mark.".into()
+        }
+        None => "The report does not say which viewport its line marks are for.".into(),
+    })
 }
 
 /// The media cache's name of a screenshot.
@@ -760,5 +787,48 @@ mod tests {
             ended: None,
         });
         assert_eq!(pane.rerun_now(), Err("A run is going on"));
+    }
+
+    #[test]
+    fn unmarked_lines_say_why() {
+        let mut two = case("A-001", "FAIL");
+        two.viewports = vec![
+            ("desktop".into(), "FAIL".into()),
+            ("mobile".into(), "PASS".into()),
+        ];
+        two.marks_viewport = Some("desktop".into());
+        assert_eq!(marks_note(&two, "desktop"), None);
+        assert_eq!(
+            marks_note(&two, "mobile").as_deref(),
+            Some("The line marks are for the desktop viewport.")
+        );
+        // Two failed viewports: the report does not say.
+        two.marks_viewport = None;
+        assert_eq!(
+            marks_note(&two, "mobile").as_deref(),
+            Some("The report does not say which viewport its line marks are for.")
+        );
+        assert_eq!(
+            marks_note(&case("A-002", "MANUAL"), "").as_deref(),
+            Some("This case was not run, so its lines have no mark.")
+        );
+    }
+
+    #[test]
+    fn the_filter_exists_with_the_list_and_keys_say_where_they_landed() {
+        let mut pane = E2ePane::default();
+        assert!(!pane.has_list());
+        load(&mut pane, vec![row("r1", "main")]);
+        assert!(!pane.has_list(), "the report is loading");
+        pane.run_loaded("r1", Err("broken".into()));
+        assert!(!pane.has_list());
+        let mut pane = shown(vec![case("A-001", "PASS"), case("A-002", "FAIL")]);
+        assert!(pane.has_list());
+        assert_eq!(pane.case_order(), [1, 0]);
+        assert_eq!(pane.step(1), Some(1));
+        assert_eq!(pane.step(1), Some(1));
+        assert_eq!(pane.case().unwrap().id, "A-001");
+        pane.filter.insert("nothing");
+        assert_eq!(pane.step(1), None);
     }
 }

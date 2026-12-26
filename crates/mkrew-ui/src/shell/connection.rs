@@ -181,9 +181,11 @@ impl Shell {
                         matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
                     });
                     // A running E2E run's elapsed time and mark.
-                    let e2e_busy = shell.e2es.values().any(|ui| ui.model.running().is_some())
-                        && (shell.keys_on_screen().iter())
-                            .any(|key| matches!(key, PaneKey::E2e(_)));
+                    let e2e_busy = !shell.e2es.is_empty()
+                        && (shell.keys_on_screen().iter()).any(|key| {
+                            matches!(key, PaneKey::E2e(id)
+                                if shell.e2es.get(id).is_some_and(|ui| ui.model.running().is_some()))
+                        });
                     // The Schedules tab's "in 5m" and "started 2h" move once a minute.
                     let minute_due = now / 60_000 != last / 60_000
                         && (shell.spaces_shown())

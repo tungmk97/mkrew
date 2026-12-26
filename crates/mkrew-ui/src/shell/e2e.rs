@@ -21,7 +21,7 @@ pub(crate) struct E2eUi {
     pub(crate) list_drawn: Cell<bool>,
     /// The shown case's diagnostics are unfolded.
     pub(crate) diagnostics_open: bool,
-    pub(crate) list_scroll: ScrollHandle,
+    pub(crate) list_scroll: UniformListScrollHandle,
     pub(crate) case_scroll: ScrollHandle,
     /// The daemon connection was replaced: ask again.
     pub(crate) restart: bool,
@@ -175,7 +175,7 @@ impl Shell {
                     typing: false,
                     list_drawn: Cell::new(true),
                     diagnostics_open: false,
-                    list_scroll: ScrollHandle::new(),
+                    list_scroll: UniformListScrollHandle::new(),
                     case_scroll: ScrollHandle::new(),
                     restart: false,
                 },
@@ -315,7 +315,7 @@ impl Shell {
                     return;
                 };
                 ui.model.run_loaded(&run, got);
-                shell.want_e2e_shots(id, window, cx);
+                shell.reread_e2e_shots(id, window, cx);
                 cx.notify();
             });
         })
@@ -334,8 +334,47 @@ impl Shell {
             .collect()
     }
 
-    /// Reads the shown case's screenshots. `window` is the one that asked, not always the
-    /// pane's: it only spawns the reads.
+    /// The case was picked or its run loaded: a screenshot that failed is read again.
+    pub(crate) fn reread_e2e_shots(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for key in self.e2es.get(&id).map(e2e_shot_keys).unwrap_or_default() {
+            self.media.retry(&key);
+        }
+        self.want_e2e_shots(id, window, cx);
+    }
+
+    /// Reads them once the selection rests on its case: the cases a held ↓ passes are skipped.
+    pub(crate) fn want_e2e_shots_at_rest(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(case) = (self.e2es.get(&id)).and_then(|ui| Some(ui.model.case()?.id.clone()))
+        else {
+            return;
+        };
+        let rest = cx.background_executor().timer(theme::E2E_SHOT_REST);
+        cx.spawn_in(window, async move |this, cx| {
+            rest.await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                let here = (shell.e2es.get(&id))
+                    .and_then(|ui| ui.model.case())
+                    .is_some_and(|shown| shown.id == case);
+                if here {
+                    shell.reread_e2e_shots(id, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the screenshots of the case a pane on screen shows. `window` is the one that
+    /// asked, not always the pane's: it only spawns the reads.
     // ponytail: all shots of one case and viewport at once (one per expected line); read them by
     // scroll position if cases with dozens of lines appear.
     pub(crate) fn want_e2e_shots(
@@ -344,6 +383,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.keys_on_screen().contains(&PaneKey::E2e(id)) {
+            return;
+        }
         let keys = self.e2es.get(&id).map(e2e_shot_keys).unwrap_or_default();
         for (project, file) in keys {
             self.want_media(project, &file, window, cx);

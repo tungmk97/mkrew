@@ -151,7 +151,10 @@ impl Shell {
         // A screenshot steps through the shots of its case.
         if let Some((run, path)) = shot_of(&file) {
             let next = (self.e2es.values())
-                .filter(|ui| ui.project == project_id && ui.model.run.as_deref() == Some(run))
+                .filter(|ui| {
+                    (ui.project, ui.task) == (project_id, file.task)
+                        && ui.model.run.as_deref() == Some(run)
+                })
                 .find_map(|ui| next_shot(&ui.model.shots(), path, forward));
             if let Some(next) = next {
                 let next = shot_key(run, &next, file.task);
