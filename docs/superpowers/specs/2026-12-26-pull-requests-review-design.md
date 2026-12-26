@@ -1,7 +1,7 @@
 # Pull requests: review GitHub and GitLab changes inside Mkrew (design, phase 1)
 
 - Date: 2026-12-26
-- Status: parts 1 and 2 approved in chat, part 3 (sections 9 to 12) and this file waiting for review
+- Status: approved; engine plan `docs/superpowers/plans/2026-12-26-pull-requests-engine.md`
 - Inspired by: the pull request tool windows of IntelliJ IDEA
 - ADR: next free number (0135 when this was written), in the first plan task, with the SPEC updates
 - Protocol: +1 (71 when this was written); migration: next free number (0028 when this was written)
@@ -280,6 +280,8 @@ The review is saved as `sending` before the first request.
 - **GitLab:** each draft becomes a server draft note, its server id saved after each one; then all are published together; then the verdict is sent with the head's SHA.
   The summary is a draft note without a position.
   Publishing also sends draft notes the user wrote on the web, so the dialog names their number before Submit.
+
+When GitLab refuses a note after it took others, Mkrew deletes those notes again and the review is a draft as before, so an edit is never overtaken by an old text.
 
 When an answer is lost, the review becomes `unknown`.
 Before anything is sent again, Mkrew reads the PR and looks for what arrived: on GitHub a review by the user on that head with the same body and comments; on GitLab the saved server ids, then unsaved notes with the same position and text.
