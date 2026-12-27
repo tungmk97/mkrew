@@ -1166,10 +1166,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   `[ui] reading_width` (default `true`); the toggle holds per pane until restart. Shell and run
   panes are always full width.
 - **Right panel** (ADR 0038, ADR 0081, ADR 0084): a column right of the Terminals view (the tab's panes) with
-  tabs `Files │ Session │ Git │ Schedules` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count). The title bar's `◨` and `Ctrl+Shift+Y` hide
+  tabs `Files │ Session │ Git │ Schedules │ Security` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count, the `Security` tab the open findings that are new in the branch). The title bar's `◨` and `Ctrl+Shift+Y` hide
   and show it and keep the tab; from the Board or Docs view the key shows Terminals with the
-  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"`, `"schedules"` or `"hidden"`, default hidden) remembers
-  it across restarts. Drag its left edge to resize (240–560 px, one width for all four tabs, saved as
+  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"`, `"schedules"`, `"security"` or `"hidden"`, default hidden) remembers
+  it across restarts. Drag its left edge to resize (240–560 px, one width for all tabs, saved as
   `[ui] inspector_width` when the button is released); the terminals lose that width, so an agent
   redraws once. **Files tab:** the file tree of §12A. **Session tab:** the session of the active
   tab's focused pane (nothing for a file or diff pane); shown only while `[features] session` is
@@ -1183,6 +1183,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   The list refreshes on `schedule.changed`; relative times tick once a minute.
   The create and edit dialog has Name, Do (`Agent | Command`), the agent's profile, Prompt, Run as (`Session | Task`) and Worktree (Task only, git workspaces only), or a one-line Command, and When (`Once`: date and time; `Repeat`: Hourly, Daily, Weekdays, Weekly or Custom cron, stored as cron).
   It shows the next 3 runs and, folded, the grace minutes; Create and Save stay disabled while a field is invalid.
+  **Security tab** (icon ShieldCheck, ADR 0138): the findings of the shown workspace, §20Q item 9.
   **Session card:** agent, title, state + time, the usage of §20E.3 (context
   share, tokens, cache, model; rows without data are left out), **Open transcript** (the agent's
   `.jsonl` in Zed; disabled until the daemon located it) and **Stop** (`session.kill`; a running
@@ -1835,6 +1836,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | View | Show the diff: opens the Diff tab after the active tab, or focuses the Diff pane where it is open (ADR 0108) | Ctrl+Shift+7 |
 | View | Show file tree (right panel, the tree gets the keyboard; ADR 0081) | Ctrl+Shift+3 |
 | Workspace | Schedules (palette "Workspace: Schedules"; right panel, the Schedules tab; ADR 0127) | Ctrl+Shift+6 |
+| Workspace | Security (palette "Workspace: Security"; right panel, the Security tab; ADR 0138); "Security: Scan" and "Security: Stop the scan" have no key | Ctrl+Shift+8 |
 | Inbox | Jump to next / previous item needing attention (sessions asking for input first, then newest first) | Ctrl+Shift+I / Ctrl+Alt+I |
 | Task | New task / run selected task | Ctrl+Shift+N / Ctrl+Enter |
 | Board | Select a card (↑/↓ in the column, ←/→ the same row of the next column with cards) / move it one column (the same `task.move`s as a drag) | ↑↓←→ / Shift+← Shift+→ |
@@ -2701,7 +2703,7 @@ light_theme = "Mkrew Light" # §14; a built-in theme name or the name of a file 
 dark_theme = "Mkrew Dark"   # §14; the same for Dark mode / a dark OS
 diff_mode = "unified"       # §12B; "unified" | "split"; the Git diff header toggle writes it
 inspector_width = 300       # §10; px, the right panel's width (dragging its edge writes it; kept 240–560)
-right_panel = "hidden"      # §10; "files" | "session" | "git" | "schedules" | "hidden"; the right panel's toggle and tabs write it
+right_panel = "hidden"      # §10; "files" | "session" | "git" | "schedules" | "security" | "hidden"; the right panel's toggle and tabs write it
 sidebar_width = 280         # §10; px, the workspace sidebar's width (dragging its edge writes it; kept 200–480)
 close_to_tray = true        # §20J, §20L; Windows: ✕ of the last Space window hides every window to the tray icon; macOS: ✕ hides the app (false: ✕ quits the UI)
 window_mode = "single"      # §10 Window modes; "single" (one window, sidebar) | "per_workspace" (a window per workspace, no sidebar)
@@ -3638,7 +3640,7 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
 9. **Not done.**
    Live progress per case, comparing runs, flaky cases, a Board badge, traces or videos inside Mkrew, an `e2e/` folder below the workspace folder.
 
-### §20Q Security scan (outside the milestones, ADR 0137)
+### §20Q Security scan (outside the milestones, ADR 0137, ADR 0138)
 
 Finds problems in the source, packages and secrets of a workspace; design: `docs/superpowers/specs/2026-12-26-security-scan-design.md`.
 
@@ -3649,9 +3651,10 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    Each repo of the workspace is scanned, a submodule as a repo of its own; files that Git ignores are left out, and each scanner has 10 minutes and 64 MB of output.
    Removing a task's worktree stops its scan first.
    Stop, a timeout and the end of the daemon end the whole process tree.
-   Source files over 300 KB are not scanned.
+   Source files over 300 KB are not scanned; they and files that cannot be opened are named, and the scan is Partial.
+   Minified files and the folders of other people's code are left out without a word.
 3. **States.** Done, Partial (something was not read, even with exit code 0, or the repo's `.gitleaksignore` hides secrets), Nothing to check, Failed.
-   "No findings" is said only when no scanner is Partial or Failed.
+   "No findings" is said only when no scanner is Partial or Failed, and what was not there to check is named: code in a language without a rule is not clean code.
 4. **Findings.** Source: one place and CWE. Package: one per lockfile with all its advisories. Secret: one match.
    Each has a severity and the impact of its fix; the impact of a package update is estimated from the version numbers and is never "None".
 5. **New in this branch.** Compared with the merge base, scanned in a temporary checkout under `<data>/security`.
@@ -3666,3 +3669,12 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
 8. **Rules** are files in `security-rules/mkrew` and `security-rules/third-party` beside the programs.
    Tests score Mkrew's own against sample sets when `MKREW_TEST_OPENGREP` names an Opengrep program.
    `MKREW_SECURITY_RULES` names another folder, and `MKREW_FAKE_SCANNER` turns `mkrew-fakeagent` into the scanners.
+9. **Security tab.** It covers the workspace folder; a task's worktree is scanned with `mk security scan --task`.
+   Before the first scan it lists the scanners with version and size, says that package names go to osv.dev, and **Download and scan** starts a scan when the download ends; **Cancel** stops the download.
+   Then: Scan or Stop, the age of the results, "Code changed" when Git reported a change after the scan while the app ran, a filter, and the open findings, new in this branch first, then the worst.
+   A row has the severity (icon, color and word), the impact of the fix and the place; the footer opens the fixed and the ignored ones.
+   Old results stay during a scan. A scan that is not complete says what was not read and offers Retry, or the download when a scanner is missing.
+   Keys: ↑ ↓ move, Enter opens, `/` filters.
+10. **Finding pane.** One per workspace (`{ "finding": id }` in the layout); another finding replaces it.
+   It shows severity, impact, confidence and place, then Problem with the data path, Code, Fix, Impact on functionality and History; Open file, Rescan, and Ignore with a reason or Reopen.
+   The code is read from the file when it is shown; the daemon does not send it. Lines of secrets and hard-coded credentials are masked.
