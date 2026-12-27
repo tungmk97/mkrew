@@ -404,6 +404,13 @@ impl Daemon {
                 let tab = self.store().set_tab_pinned(params.tab_id, params.pinned);
                 (self.tab_updated(tab), After::Continue)
             }
+            Request::TabArrange(params) => {
+                let tabs = self.store().arrange_tabs(params.project_id, &params.tabs);
+                for tab in tabs.iter().flatten() {
+                    let _ = self.hub.events.send(Event::TabUpdated(tab.clone()));
+                }
+                (store_outcome(tabs), After::Continue)
+            }
             Request::TabSetLayout(params) => {
                 let tab = self.store().set_tab_layout(params.tab_id, &params.layout);
                 // SPEC §7: `ok`, the new tab goes out as `tab.updated`.
@@ -1990,7 +1997,9 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 StoreError::DuplicateProject(_) | StoreError::DuplicateDbName(_) => {
                     ErrorCode::AlreadyExists
                 }
-                StoreError::Path { .. } | StoreError::NotADirectory(_) => ErrorCode::InvalidRequest,
+                StoreError::Path { .. }
+                | StoreError::NotADirectory(_)
+                | StoreError::TabPlace(_) => ErrorCode::InvalidRequest,
                 StoreError::SessionNotFound(_)
                 | StoreError::ProjectNotFound(_)
                 | StoreError::TabNotFound(_)

@@ -38,11 +38,11 @@ use mkrew_protocol::{
     SessionSendParams, SessionSendResult, SessionSetColorParams, SessionSpawnParams,
     SessionSpawnResult, SessionState, SessionTranscript, SessionTranscriptParams,
     SessionUnqueueParams, SessionUsageEvent, SessionWaitParams, SessionWaitResult, StateSource,
-    TabCreateParams, TabListParams, TabMoveParams, TabPinParams, TabRef, TabRenameParams,
-    TabSetLayoutParams, Task, TaskConfirmParams, TaskCreateParams, TaskDeletedEvent,
-    TaskFanoutParams, TaskListParams, TaskMergeResult, TaskMoveParams, TaskRef, TaskRunParams,
-    TaskStatus, TaskUndoParams, TaskUpdateParams, TerminalTab, Turn, TurnRef, TurnRestoreParams,
-    UndoPreview, ViewedFile, WORKSPACE_COLORS, When, encode,
+    TabArrangeParams, TabCreateParams, TabListParams, TabPinParams, TabPlace, TabRef,
+    TabRenameParams, TabSetLayoutParams, Task, TaskConfirmParams, TaskCreateParams,
+    TaskDeletedEvent, TaskFanoutParams, TaskListParams, TaskMergeResult, TaskMoveParams, TaskRef,
+    TaskRunParams, TaskStatus, TaskUndoParams, TaskUpdateParams, TerminalTab, Turn, TurnRef,
+    TurnRestoreParams, UndoPreview, ViewedFile, WORKSPACE_COLORS, When, encode,
 };
 use mkrew_store::Store;
 use serde_json::{Value, json};

@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mkrew_protocol::{
     CommentContext, CommentId, CommentStatus, DbConnection, DbKind, DbPaneState, DbSecret, DbSsl,
     DbTarget, DocComment, Project, RunCommand, RunStatus, Schedule, ScheduleAction, ScheduleRun,
-    ScheduleTarget, Session, SessionKind, SessionState, StateSource, Task, TaskStatus, TerminalTab,
-    Turn, TurnFile, When,
+    ScheduleTarget, Session, SessionKind, SessionState, StateSource, TabGroup, TabPlace, Task,
+    TaskStatus, TerminalTab, Turn, TurnFile, WORKSPACE_COLORS, When,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use ulid::Ulid;
@@ -50,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0026_meeting.sql"),
     include_str!("../migrations/0027_meeting_summary_recording.sql"),
     include_str!("../migrations/0028_security.sql"),
+    include_str!("../migrations/0029_tab_group.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.
@@ -57,6 +58,8 @@ const PROJECT_COLUMNS: &str = "id, name, path, default_agent, review_globs, crea
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("cannot arrange the tabs: {0}")]
+    TabPlace(&'static str),
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("cannot resolve project path {path}: {source}")]
@@ -432,7 +435,7 @@ impl Store {
     /// Tabs of a project in tab-bar order.
     pub fn list_tabs(&self, project_id: Ulid) -> Result<Vec<TerminalTab>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, title, position, layout, pinned FROM terminal_tab
+            "SELECT id, project_id, title, position, layout, pinned, tab_group FROM terminal_tab
              WHERE project_id = ?1 ORDER BY position, id",
         )?;
         let rows = stmt.query_map([project_id.to_string()], RawTab::from_row)?;
@@ -441,7 +444,7 @@ impl Store {
 
     pub fn get_tab(&self, id: Ulid) -> Result<TerminalTab> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, title, position, layout, pinned FROM terminal_tab WHERE id = ?1",
+            "SELECT id, project_id, title, position, layout, pinned, tab_group FROM terminal_tab WHERE id = ?1",
         )?;
         let mut rows = stmt.query_map([id.to_string()], RawTab::from_row)?;
         match rows.next() {
@@ -450,7 +453,8 @@ impl Store {
         }
     }
 
-    /// Adds a tab with a `null` layout; `position` defaults to after the project's last tab.
+    /// Adds a tab with a `null` layout; `position` defaults to after the project's last tab. A
+    /// position between two tabs of one group puts it in that group.
     pub fn create_tab(
         &self,
         project_id: Ulid,
@@ -466,6 +470,7 @@ impl Store {
                 |row| row.get(0),
             )?,
         };
+        let group = group_at(&self.list_tabs(project_id)?, position).cloned();
         let tab = TerminalTab {
             id: Ulid::new(),
             project_id,
@@ -473,15 +478,17 @@ impl Store {
             position,
             layout: serde_json::Value::Null,
             pinned: false,
+            group,
         };
         self.conn.execute(
-            "INSERT INTO terminal_tab (id, project_id, title, position, layout)
-             VALUES (?1, ?2, ?3, ?4, 'null')",
+            "INSERT INTO terminal_tab (id, project_id, title, position, layout, tab_group)
+             VALUES (?1, ?2, ?3, ?4, 'null', ?5)",
             params![
                 tab.id.to_string(),
                 project_id.to_string(),
                 tab.title,
-                tab.position
+                tab.position,
+                group_json(tab.group.as_ref())
             ],
         )?;
         Ok(tab)
@@ -503,13 +510,69 @@ impl Store {
         )
     }
 
-    /// Pins or unpins the tab. `position` stays, so unpinning puts it back in place.
+    /// Pins or unpins the tab. A pinned tab is in no group. `position` stays, so unpinning puts
+    /// the tab back in place, or right after a group formed around that place meanwhile.
     pub fn set_tab_pinned(&self, id: Ulid, pinned: bool) -> Result<TerminalTab> {
-        self.update_tab(
-            id,
-            "UPDATE terminal_tab SET pinned = ?2 WHERE id = ?1",
-            pinned,
-        )
+        let tab = self.get_tab(id)?;
+        if tab.pinned == pinned {
+            return Ok(tab);
+        }
+        let position = if pinned {
+            tab.position
+        } else {
+            outside_groups(&self.list_tabs(tab.project_id)?, tab.position)
+        };
+        self.conn.execute(
+            "UPDATE terminal_tab SET pinned = ?2, position = ?3, tab_group = NULL WHERE id = ?1",
+            params![id.to_string(), pinned, position],
+        )?;
+        self.get_tab(id)
+    }
+
+    /// Moves tabs of a project and sets their groups, all or nothing. A group's name, color and
+    /// collapsed flag go to every tab that is in it. Returns the tabs that changed.
+    pub fn arrange_tabs(&self, project_id: Ulid, places: &[TabPlace]) -> Result<Vec<TerminalTab>> {
+        let before = self.list_tabs(project_id)?;
+        let mut after = before.clone();
+        for place in places {
+            let tab = (after.iter_mut().find(|tab| tab.id == place.tab_id))
+                .ok_or(StoreError::TabPlace("a tab is not in this workspace"))?;
+            if let Some(group) = &place.group {
+                if tab.pinned {
+                    return Err(StoreError::TabPlace("a pinned tab cannot be in a group"));
+                }
+                let known = |color: &String| WORKSPACE_COLORS.contains(&color.as_str());
+                if !group.color.as_ref().is_none_or(known) {
+                    return Err(StoreError::TabPlace("unknown group color"));
+                }
+            }
+            tab.position = place.position;
+            tab.group.clone_from(&place.group);
+        }
+        for group in places.iter().filter_map(|place| place.group.as_ref()) {
+            for held in after.iter_mut().filter_map(|tab| tab.group.as_mut()) {
+                if held.id == group.id {
+                    held.clone_from(group);
+                }
+            }
+        }
+        let changed: Vec<TerminalTab> = (after.into_iter().zip(&before))
+            .filter(|(tab, old)| tab != *old)
+            .map(|(tab, _)| tab)
+            .collect();
+        let tx = self.conn.unchecked_transaction()?;
+        for tab in &changed {
+            tx.execute(
+                "UPDATE terminal_tab SET position = ?2, tab_group = ?3 WHERE id = ?1",
+                params![
+                    tab.id.to_string(),
+                    tab.position,
+                    group_json(tab.group.as_ref())
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn set_tab_layout(&self, id: Ulid, layout: &serde_json::Value) -> Result<TerminalTab> {
@@ -2365,6 +2428,40 @@ impl RawSession {
     }
 }
 
+/// The group an unpinned tab at `position` would split: the tabs right before and after it are
+/// both in that group.
+fn group_at(tabs: &[TerminalTab], position: f64) -> Option<&TabGroup> {
+    let others = || tabs.iter().filter(|tab| !tab.pinned);
+    let before = others()
+        .filter(|tab| tab.position < position)
+        .max_by(|a, b| a.position.total_cmp(&b.position))?;
+    let after = others()
+        .filter(|tab| tab.position > position)
+        .min_by(|a, b| a.position.total_cmp(&b.position))?;
+    let group = before.group.as_ref()?;
+    (after.group.as_ref()?.id == group.id).then_some(group)
+}
+
+/// `position`, or right after the group it would split.
+fn outside_groups(tabs: &[TerminalTab], position: f64) -> f64 {
+    let Some(group) = group_at(tabs, position) else {
+        return position;
+    };
+    let last = (tabs.iter())
+        .filter(|tab| tab.group.as_ref().is_some_and(|g| g.id == group.id))
+        .map(|tab| tab.position)
+        .fold(position, f64::max);
+    let next = (tabs.iter())
+        .filter(|tab| !tab.pinned && tab.position > last)
+        .map(|tab| tab.position)
+        .min_by(f64::total_cmp);
+    next.map_or(last + 1.0, |next| f64::midpoint(last, next))
+}
+
+fn group_json(group: Option<&TabGroup>) -> Option<String> {
+    group.map(|group| serde_json::json!(group).to_string())
+}
+
 struct RawTab {
     id: String,
     project_id: String,
@@ -2372,6 +2469,7 @@ struct RawTab {
     position: f64,
     layout: String,
     pinned: bool,
+    group: Option<String>,
 }
 
 impl RawTab {
@@ -2383,6 +2481,7 @@ impl RawTab {
             position: row.get(3)?,
             layout: row.get(4)?,
             pinned: row.get(5)?,
+            group: row.get(6)?,
         })
     }
 
@@ -2395,6 +2494,11 @@ impl RawTab {
             layout: serde_json::from_str(&self.layout)
                 .map_err(|_| corrupt("terminal_tab.layout", self.layout))?,
             pinned: self.pinned,
+            group: self.group.and_then(|json| {
+                serde_json::from_str(&json)
+                    .inspect_err(|e| tracing::warn!("tab group ignored: {e}"))
+                    .ok()
+            }),
         })
     }
 }

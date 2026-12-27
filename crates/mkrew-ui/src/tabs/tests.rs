@@ -11,6 +11,7 @@ fn wire(project_id: Ulid, title: &str, position: f64, layout: serde_json::Value)
         position,
         layout,
         pinned: false,
+        group: None,
     }
 }
 

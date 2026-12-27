@@ -2555,3 +2555,141 @@ fn migration_0026_adds_the_meeting_tables_to_a_populated_database() {
     assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
     assert!(store.meetings(project, None).unwrap().is_empty());
 }
+
+fn group(name: &str) -> TabGroup {
+    TabGroup {
+        id: Ulid::new(),
+        name: name.into(),
+        color: Some("teal".into()),
+        collapsed: false,
+    }
+}
+
+fn place(tab: &TerminalTab, position: f64, group: Option<&TabGroup>) -> TabPlace {
+    TabPlace {
+        tab_id: tab.id,
+        position,
+        group: group.cloned(),
+    }
+}
+
+#[test]
+fn arranged_tabs_share_one_group_value_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let project = store.add_project(dir.path(), None).unwrap().id;
+    let a = store.create_tab(project, "a", None).unwrap();
+    let b = store.create_tab(project, "b", None).unwrap();
+    let mut api = group("api");
+    let changed = store
+        .arrange_tabs(
+            project,
+            &[place(&a, 0.0, Some(&api)), place(&b, 1.0, Some(&api))],
+        )
+        .unwrap();
+    assert_eq!(changed.len(), 2);
+
+    // Renaming through one tab renames the group on every tab of it.
+    api.name = "backend".into();
+    let changed = store
+        .arrange_tabs(project, &[place(&a, 0.0, Some(&api))])
+        .unwrap();
+    assert_eq!(changed.len(), 2);
+    drop(store);
+    let tabs = open(&dir).list_tabs(project).unwrap();
+    assert!(tabs.iter().all(|tab| tab.group.as_ref() == Some(&api)));
+}
+
+#[test]
+fn a_refused_arrange_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let project = store.add_project(dir.path(), None).unwrap().id;
+    let a = store.create_tab(project, "a", None).unwrap();
+    let pinned = store.create_tab(project, "p", None).unwrap();
+    store.set_tab_pinned(pinned.id, true).unwrap();
+    let before = store.list_tabs(project).unwrap();
+
+    let api = group("api");
+    let odd = TabGroup {
+        color: Some("mauve".into()),
+        ..group("odd")
+    };
+    let mut stranger = a.clone();
+    stranger.id = Ulid::new();
+    for second in [
+        place(&pinned, 1.0, Some(&api)),
+        place(&stranger, 1.0, None),
+        place(&a, 1.0, Some(&odd)),
+    ] {
+        let sent = [place(&a, 9.0, None), second];
+        assert!(matches!(
+            store.arrange_tabs(project, &sent),
+            Err(StoreError::TabPlace(_))
+        ));
+    }
+    assert_eq!(store.list_tabs(project).unwrap(), before);
+}
+
+#[test]
+fn new_and_unpinned_tabs_keep_groups_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let project = store.add_project(dir.path(), None).unwrap().id;
+    let [a, b, c] = ["a", "b", "c"].map(|t| store.create_tab(project, t, None).unwrap());
+    let api = group("api");
+    // The strip: a and c in the group (0 and 2), b pinned with its old position 1 between.
+    store.set_tab_pinned(b.id, true).unwrap();
+    store
+        .arrange_tabs(
+            project,
+            &[place(&a, 0.0, Some(&api)), place(&c, 2.0, Some(&api))],
+        )
+        .unwrap();
+
+    let inside = store.create_tab(project, "in", Some(0.5)).unwrap();
+    assert_eq!(inside.group, Some(api.clone()));
+    let after = store.create_tab(project, "after", None).unwrap();
+    assert_eq!(after.group, None);
+
+    let unpinned = store.set_tab_pinned(b.id, false).unwrap();
+    assert_eq!(unpinned.group, None);
+    assert!(unpinned.position > 2.0 && unpinned.position < after.position);
+
+    // Pinning takes a tab out of its group; unpinning one that is not pinned changes nothing.
+    assert_eq!(store.set_tab_pinned(c.id, true).unwrap().group, None);
+    assert_eq!(store.set_tab_pinned(a.id, false).unwrap().group, Some(api));
+}
+
+#[test]
+fn migration_0029_keeps_the_tabs_of_a_populated_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mkrew.db");
+    let [project, tab] = [Ulid::new(), Ulid::new()];
+    {
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..28] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 28).unwrap();
+        conn.execute(
+            "INSERT INTO project (id, name, path, created_at) VALUES (?1, 'old', '/old', 0)",
+            [project.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO terminal_tab (id, project_id, title, position, layout)
+             VALUES (?1, ?2, 'T', 0, 'null')",
+            [tab.to_string(), project.to_string()],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.get_tab(tab).unwrap().group, None);
+    // A value that cannot be read is no group, not a lost tab.
+    store
+        .conn
+        .execute("UPDATE terminal_tab SET tab_group = 'nonsense'", [])
+        .unwrap();
+    assert_eq!(store.get_tab(tab).unwrap().group, None);
+}

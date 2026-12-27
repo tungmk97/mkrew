@@ -103,6 +103,10 @@ pub enum Request {
     /// Returns the [`TerminalTab`]; also broadcast as `tab.updated`.
     #[serde(rename = "tab.pin")]
     TabPin(TabPinParams),
+    /// Moves tabs and sets their groups, all or nothing (ADR 0139). Returns the changed
+    /// [`TerminalTab`]s, each also broadcast as `tab.updated`.
+    #[serde(rename = "tab.arrange")]
+    TabArrange(TabArrangeParams),
     #[serde(rename = "tab.set_layout")]
     TabSetLayout(TabSetLayoutParams),
     #[serde(rename = "task.list")]
@@ -947,6 +951,9 @@ pub struct TerminalTab {
     /// `tab.pin`, which leaves `position` alone, so unpinning puts the tab back.
     #[serde(default)]
     pub pinned: bool,
+    /// The group the tab is in; never set on a pinned tab.
+    #[serde(default)]
+    pub group: Option<TabGroup>,
 }
 
 /// Board column of a task (SPEC §5 `task.status`).
@@ -1279,6 +1286,36 @@ pub struct TabMoveParams {
 pub struct TabPinParams {
     pub tab_id: Ulid,
     pub pinned: bool,
+}
+
+/// `tab.arrange`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabArrangeParams {
+    pub project_id: Ulid,
+    pub tabs: Vec<TabPlace>,
+}
+
+/// Where a tab goes and the group it is in there (`None`: no group).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabPlace {
+    pub tab_id: Ulid,
+    pub position: f64,
+    #[serde(default)]
+    pub group: Option<TabGroup>,
+}
+
+/// A group of tabs (SPEC §10). Every tab of the group carries the same value; a group without
+/// tabs does not exist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabGroup {
+    pub id: Ulid,
+    /// May be blank.
+    pub name: String,
+    /// One of [`WORKSPACE_COLORS`]; `None` = gray.
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

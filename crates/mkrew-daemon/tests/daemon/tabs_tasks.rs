@@ -31,13 +31,18 @@ fn tabs_and_layout_persist_across_daemon_restart() {
         }))
         .into_result()
         .unwrap();
-    client
-        .call(Request::TabMove(TabMoveParams {
-            tab_id: renamed.id,
-            position: second.position + 0.5,
+    let moved: Vec<TerminalTab> = client
+        .call(Request::TabArrange(TabArrangeParams {
+            project_id: project.id,
+            tabs: vec![TabPlace {
+                tab_id: renamed.id,
+                position: second.position + 0.5,
+                group: None,
+            }],
         }))
-        .into_result::<TerminalTab>()
+        .into_result()
         .unwrap();
+    client.wait_event(&Event::TabUpdated(moved[0].clone()));
     let layout = serde_json::json!({"split": "vertical", "ratio": 0.5, "children": [
         {"session": Ulid::new().to_string()},
         {"split": "horizontal", "ratio": 0.6, "children": [
