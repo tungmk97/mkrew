@@ -1,6 +1,6 @@
 # Title badge and tab groups
 
-Status: waiting for the user's review.
+Status: approved by the user on 2026-12-27. Changed while planning: a group may have no color (gray), unpinning never lands inside a group, `tab.arrange` replaces `tab.move`, and GitHub CI is offered for the compile and the tests.
 
 ## 1. Goal
 
@@ -56,7 +56,7 @@ The rest of the title truncates first, then the badge.
 
 ### 3.1 Behavior
 
-- A group belongs to one workspace. It has a name (may be blank), one of the nine `WORKSPACE_COLORS` and a collapsed flag.
+- A group belongs to one workspace. It has a name (may be blank), one of the nine `WORKSPACE_COLORS` or no color (gray, the first swatch of every color row), and a collapsed flag.
 - Its tabs always sit side by side. A group without tabs does not exist.
 - The strip draws a label chip in the group color before the first tab, and a 2 px line in that color under the group's tabs. A blank name draws a colored dot.
 - Clicking the label collapses or expands the group. Collapsed, the label shows the name and the number of tabs.
@@ -95,7 +95,8 @@ Dragging a label moves the whole group. It never lands inside another group: it 
 `TerminalTab` gains `group: Option<TabGroup>` with `#[serde(default)]`, where `TabGroup` is `{ id, name, color, collapsed }`.
 Migration `0029_tab_group.sql` adds the nullable column `terminal_tab.tab_group`, holding that value as JSON.
 
-One new request covers joining, leaving, moving a group, renaming, recoloring and collapsing:
+One new request covers moving a tab, joining, leaving, moving a group, renaming, recoloring and collapsing.
+It replaces `tab.move`, which only the UI used:
 
 `tab.arrange { project_id, tabs: [{ tab_id, position, group }] }`
 
@@ -105,11 +106,11 @@ One new request covers joining, leaving, moving a group, renaming, recoloring an
 
 Rules the store keeps:
 
-- `set_tab_pinned(true)` clears the group.
+- `set_tab_pinned(true)` clears the group. Unpinning keeps the position, except when that is inside a group: then the tab goes right after the group.
 - `create_tab` with a position strictly between two tabs of one group gives the new tab that group.
 
 The UI sorts unpinned tabs by the lowest position in their group, then by group id, then by position.
-Groups therefore stay side by side even when an older client moves a tab.
+Groups therefore stay side by side whatever the stored positions are.
 
 ### 3.5 Alternatives not taken
 
