@@ -1,3 +1,4 @@
+use mkrew_protocol::TabPlace;
 use serde_json::json;
 
 use super::*;
@@ -11,6 +12,7 @@ fn wire(project_id: Ulid, title: &str, position: f64, layout: serde_json::Value)
         position,
         layout,
         pinned: false,
+        group: None,
     }
 }
 
@@ -242,6 +244,7 @@ fn resize_writes_the_moved_divider() {
         position: 1.0,
         layout: write.layout.clone(),
         pinned: false,
+        group: None,
     };
     tabs.apply(&Event::TabUpdated(echo));
     let layout = tabs.active().and_then(Tab::layout);
@@ -525,10 +528,14 @@ fn removing_an_inactive_tab_keeps_the_active_one() {
 }
 
 /// Writes a move into the strip, as the shell does when it sends it.
-fn moved(tabs: &mut Tabs, sent: Option<TabMoveParams>) -> Option<TabMoveParams> {
-    let sent = sent?;
-    tabs.swap(Edit::TabPosition(sent.tab_id, sent.position))?;
-    Some(sent)
+fn moved(tabs: &mut Tabs, sent: Option<TabArrangeParams>) -> Option<TabPlace> {
+    let place = sent?.tabs.pop()?;
+    tabs.swap(Edit::TabPlace(
+        place.tab_id,
+        place.position,
+        place.group.clone(),
+    ))?;
+    Some(place)
 }
 
 /// A dragged tab lands between its new neighbors (or past the ends) of its own pin group, and

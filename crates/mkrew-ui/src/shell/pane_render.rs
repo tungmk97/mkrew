@@ -1,10 +1,12 @@
 //! Tab area, tabs, rename field, pane frame and its floating badges.
 
 use super::pane_view::{PaneSlot, PaneView};
+use super::tab_groups::{group_color, group_line};
 use crate::*;
 
 impl Shell {
-    /// The tab area of a Space window's title bar: the pinned tabs, then the other tabs; then
+    /// The tab area of a Space window's title bar: the pinned tabs, then the other tabs, each
+    /// group behind its label (a collapsed one shows only the active tab); then
     /// `+` outside the scrolled part. A click on a tab shows Terminals (`tab_chip`).
     pub(crate) fn render_tab_area(
         &self,
@@ -17,88 +19,43 @@ impl Shell {
     ) -> impl IntoElement {
         let view = self.view(self.space_host(window));
         let active = tabs.active().map(|tab| tab.id);
-        // `place` counts the tabs of other windows too: it is the reorder index.
-        let drawn: Vec<(usize, &Tab)> = tabs
-            .tabs()
-            .iter()
-            .enumerate()
-            .filter(|(_, tab)| !self.is_detached_tab(project_id, tab.id))
-            .collect();
-        let pinned_count = tabs.tabs().iter().filter(|tab| tab.pinned).count();
         let host = self.host_of(window);
         let strip = (self.hosts.get(&host))
             .map(|ui| ui.strip.clone())
             .unwrap_or_default();
-        let chips: Vec<gpui::AnyElement> = drawn
-            .iter()
-            .enumerate()
-            .map(|(slot, &(place, tab))| {
-                let tab_id = tab.id;
-                // The tab's own rename field takes its place, also while its pane is
-                // renamed.
-                if let Some(renaming) = self.tab_renaming(tab) {
-                    self.render_rename(&renaming.draft, theme, cx)
-                } else {
-                    // A file or the focused pane's title stands in for a default tab name.
-                    let file = file_label(tab, self.documents.get(&project_id));
-                    let label = (file.as_ref().map(|file| file.name.as_str()))
-                        .or_else(|| diff_label(tab))
-                        .or_else(|| {
-                            web_label(tab)
-                                .and_then(|id| self.browsers.get(&id))
-                                .map(|b| b.page.label())
-                        })
-                        .or_else(|| db_label(tab).map(|id| self.db_title(id)))
-                        .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
-                        .or_else(|| e2e_label(tab).map(|_| "E2E"))
-                        .or_else(|| finding_label(tab))
-                        .or_else(|| session_label(tab, self.sidebar.sessions()));
-                    let item = DraggedItem {
-                        list: ReorderList::Tabs(project_id, tab.pinned),
-                        index: if tab.pinned {
-                            place
-                        } else {
-                            place - pinned_count
-                        },
-                        title: label.unwrap_or(&tab.title).to_owned().into(),
-                    };
-                    let select = move |shell: &mut Shell| {
-                        if let Some(tabs) = shell.tabs.get_mut(&project_id) {
-                            tabs.activate(tab_id);
-                        }
-                    };
-                    let chip = self
-                        .tab_chip(
-                            project_id,
-                            tab,
-                            active == Some(tab_id) && view == View::Terminals,
-                            None,
-                            select,
-                            theme,
-                            cx,
-                        )
-                        .child(record_strip(strip.clone(), Some(slot)));
-                    let fresh = self.arrivals.fresh(("tab", tab_id), Instant::now());
-                    let chip = arrive(
-                        SharedString::from(format!("tab-arrive-{tab_id}")),
-                        fresh,
-                        chip,
-                    );
-                    self.reorderable_shrinking(
-                        chip,
-                        item,
-                        true,
-                        space::XS,
-                        Some(theme::TAB_MIN_WIDTH),
-                        theme,
-                        cx,
-                    )
+        let mut chips: Vec<gpui::AnyElement> = Vec::new();
+        // `slot` counts the tab chips drawn (drops from other windows), `active_child` every
+        // element of the row (scrolling): labels are in the row but take no slot.
+        let mut slot = 0;
+        let mut active_child = None;
+        for pinned in [true, false] {
+            for (index, item) in tabs.strip(pinned).into_iter().enumerate() {
+                let tab = match item {
+                    StripItem::Label(group) => {
+                        chips.extend(
+                            self.render_group_label(project_id, tabs, group, index, theme, cx),
+                        );
+                        continue;
+                    }
+                    StripItem::Tab(tab) => tab,
+                };
+                if tabs.folded(tab) || self.is_detached_tab(project_id, tab.id) {
+                    continue;
                 }
-            })
-            .collect();
-        let active_slot = active.and_then(|id| drawn.iter().position(|(_, tab)| tab.id == id));
+                let is_active = active == Some(tab.id);
+                if is_active {
+                    active_child = Some(chips.len());
+                }
+                let shown = is_active && view == View::Terminals;
+                let recorder = record_strip(strip.clone(), Some(slot));
+                chips.push(
+                    self.render_strip_tab(project_id, tab, index, shown, recorder, theme, cx),
+                );
+                slot += 1;
+            }
+        }
         // The key is the scroll target only: the active tab, while Terminals shows.
-        let scroll_to = active_slot
+        let scroll_to = active_child
             .filter(|_| view == View::Terminals)
             .map(|index| (SharedString::from(format!("tab/{active:?}")), index));
         self.tab_area_frame(
@@ -106,6 +63,61 @@ impl Shell {
             chips,
             scroll_to,
             Some(self.render_new_tab_button(host, now, theme, window, cx)),
+            theme,
+            cx,
+        )
+    }
+
+    /// One tab of the strip, draggable; `index` is its place in `Tabs::strip`.
+    #[allow(clippy::too_many_arguments)]
+    fn render_strip_tab(
+        &self,
+        project_id: Ulid,
+        tab: &Tab,
+        index: usize,
+        shown: bool,
+        recorder: impl IntoElement,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let tab_id = tab.id;
+        // The tab's own rename field takes its place, also while its pane is renamed.
+        if let Some(renaming) = self.tab_renaming(tab) {
+            return self.render_rename(&renaming.draft, theme, cx);
+        }
+        // A file or the focused pane's title stands in for a default tab name.
+        let file = file_label(tab, self.documents.get(&project_id));
+        let label = (self.pane_label(tab, file.as_ref()))
+            .or_else(|| session_label(tab, self.sidebar.sessions()));
+        let item = DraggedItem {
+            list: ReorderList::Tabs(project_id, tab.pinned),
+            index,
+            title: label.unwrap_or(&tab.title).to_owned().into(),
+        };
+        let select = move |shell: &mut Shell| {
+            if let Some(tabs) = shell.tabs.get_mut(&project_id) {
+                tabs.activate(tab_id);
+            }
+        };
+        let line = tab
+            .group()
+            .map(|group| group_line(group_color(group, theme)));
+        let chip = self
+            .tab_chip(project_id, tab, shown, None, select, theme, cx)
+            .children(line)
+            .child(recorder);
+        let fresh = self.arrivals.fresh(("tab", tab_id), Instant::now());
+        let chip = arrive(
+            SharedString::from(format!("tab-arrive-{tab_id}")),
+            fresh,
+            chip,
+        );
+        self.reorderable_shrinking(
+            chip,
+            item,
+            true,
+            space::XS,
+            Some(theme::TAB_MIN_WIDTH),
             theme,
             cx,
         )
@@ -161,6 +173,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(space::XS))
+                    // Room for the line under a group's tabs: a scrolled row clips.
+                    .py(px(space::XS))
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
                     .children(chips),
@@ -196,6 +210,26 @@ impl Shell {
         }))
     }
 
+    /// What a pane that is not a session calls its tab: a file, the diff, a page, a database, a
+    /// meeting, E2E or a finding. `None`: the session's title or the tab's own name.
+    pub(crate) fn pane_label<'a>(
+        &'a self,
+        tab: &Tab,
+        file: Option<&'a FileLabel>,
+    ) -> Option<&'a str> {
+        file.map(|file| file.name.as_str())
+            .or_else(|| diff_label(tab))
+            .or_else(|| {
+                web_label(tab)
+                    .and_then(|id| self.browsers.get(&id))
+                    .map(|b| b.page.label())
+            })
+            .or_else(|| db_label(tab).map(|id| self.db_title(id)))
+            .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
+            .or_else(|| e2e_label(tab).map(|_| "E2E"))
+            .or_else(|| finding_label(tab))
+    }
+
     /// One tab of the title bar's tab area (main or detached): the focused pane's icon
     /// (recolored while an agent works; a bell or a check on a tinted chip while the tab needs
     /// the user), pin, title, ×. `select` makes it the shown tab of its window
@@ -216,18 +250,8 @@ impl Shell {
         // A file or the focused pane's title stands in for a default tab name; a dot marks
         // unsaved text and italics the preview tab.
         let file = file_label(tab, self.documents.get(&project_id));
-        let label = (file.as_ref().map(|file| file.name.as_str()))
-            .or_else(|| diff_label(tab))
-            .or_else(|| {
-                web_label(tab)
-                    .and_then(|id| self.browsers.get(&id))
-                    .map(|b| b.page.label())
-            })
-            .or_else(|| db_label(tab).map(|id| self.db_title(id)))
-            .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
-            .or_else(|| e2e_label(tab).map(|_| "E2E"))
-            .or_else(|| finding_label(tab))
-            .or_else(|| session_label(tab, self.sidebar.sessions()));
+        let pane_label = self.pane_label(tab, file.as_ref());
+        let label = pane_label.or_else(|| session_label(tab, self.sidebar.sessions()));
         // A double-click renames that pane while the tab keeps its default name, else the tab.
         let rename_pane = double_click_renames(tab, self.sidebar.sessions());
         let icons = tab_icons(tab, self.sidebar.sessions(), &self.viewed);
@@ -304,6 +328,17 @@ impl Shell {
             _ => None,
         };
         let title = label.unwrap_or(&tab.title);
+        // Only a session's title or the user's own name has a keyword, never a file or a page.
+        let badge = (pane_label.is_none())
+            .then(|| history::title_badge(title))
+            .flatten();
+        let badge_color = match icons.status {
+            Some(TabStatus::Working) => theme.status_working,
+            Some(TabStatus::NeedsInput) => theme.status_needs_input,
+            Some(TabStatus::Finished(_)) => theme.status_done,
+            None => theme.text_subtle,
+        };
+        let shown_title = badge.map_or(title, |(_, rest)| rest);
         let dirty = file.as_ref().is_some_and(|file| file.dirty);
         let tip = match urgent {
             Some(pane) => format!(
@@ -375,6 +410,7 @@ impl Shell {
                 .text_color(rgb(theme.text_muted))
                 .child(name.to_owned())
         }))
+        .children(badge.map(|(keyword, _)| keyword_badge(keyword, badge_color, theme)))
         .child(
             div()
                 .flex_1()
@@ -386,7 +422,7 @@ impl Shell {
                 .when(file.as_ref().is_some_and(|file| file.preview), |el| {
                     el.italic()
                 })
-                .child(format!("{}{title}", if dirty { "● " } else { "" })),
+                .child(format!("{}{shown_title}", if dirty { "● " } else { "" })),
         )
         .child(
             row_action(
@@ -873,7 +909,7 @@ impl Shell {
         (self.renaming.as_ref()).filter(|r| match &r.target {
             RenameTarget::Tab(id) => *id == tab.id,
             RenameTarget::Session(session) => tab.contains(&PaneKey::Session(*session)),
-            RenameTarget::NewEntry(_) => false,
+            RenameTarget::NewEntry(_) | RenameTarget::Group(..) => false,
         })
     }
 

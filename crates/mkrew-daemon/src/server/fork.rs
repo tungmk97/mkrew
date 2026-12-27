@@ -187,6 +187,7 @@ mod tests {
             position,
             layout: Value::Null,
             pinned,
+            group: None,
         };
         let tabs = [tab(0.0, false), tab(1.0, false), tab(5.0, true)];
         assert_eq!(position_after(&tabs, &tabs[0]), 0.5);

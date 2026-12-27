@@ -12,6 +12,14 @@ pub struct TabMenu {
     pub position: Point<Pixels>,
 }
 
+/// The open menu of a tab group's label, at `position` (window coordinates).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroupMenu {
+    pub project_id: Ulid,
+    pub group: Ulid,
+    pub position: Point<Pixels>,
+}
+
 /// The open menu of one pane (Rename, Change color), at `position` (window coordinates).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneMenu {

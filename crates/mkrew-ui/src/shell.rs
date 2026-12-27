@@ -94,6 +94,7 @@ pub(crate) mod security;
 mod sessions;
 mod settings;
 mod slash;
+pub(crate) mod tab_groups;
 mod tabs;
 mod task_dialog;
 mod theme_gallery;

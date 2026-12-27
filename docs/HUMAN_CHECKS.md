@@ -65,6 +65,19 @@ The UI for pull requests is not built yet, so most of these need it first.
 - [ ] **Live meeting:** Quit Mkrew asks "End the meeting?"; Cancel keeps both going, End meeting saves it and then quits.
 - [ ] **macOS:** the app menu's three items; after Restart Mkrew the new window opens by itself.
 
+### To verify - 2026-12-27 Title badge and tab groups (ADR 0140)
+
+Not compiled and not tested, at the user's request (drive C: almost full): the first build and `sh scripts/verify.sh` come with CI or the release.
+Restart the daemon and the UI together after installing (protocol 76).
+Do the checks in the dark and in the light theme.
+
+- [ ] **Badge:** a session titled `USAGE: ...` shows the badge in its tab and in the sidebar; its color follows working, needs input, finished and idle; a narrow tab cuts the title before the badge.
+- [ ] **Group:** right-click a tab, Add to new group, type a name; then recolor, collapse, expand, Ungroup and Close group from the label's menu.
+- [ ] **Drag:** a tab into a group, out of it, onto both halves of a label; a label past another group. The line shows where it lands.
+- [ ] **Collapsed:** the active tab stays; the label shows the count and a bell when a hidden agent asks.
+- [ ] **Restart Mkrew:** names, colors and collapsed groups are back.
+- [ ] **Two windows:** a grouped tab torn off and moved back is in its group again.
+
 ### To verify - 2026-12-27 Security tab (ADR 0138)
 
 Restart the daemon and the UI together after installing (protocol 74).

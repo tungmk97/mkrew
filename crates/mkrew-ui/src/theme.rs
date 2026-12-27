@@ -269,6 +269,9 @@ pub const ORBIT_STEPS: i64 = 8;
 /// A tab chip in the title bar (Tern: 26 px, ADR 0116).
 pub const TAB_CHIP_HEIGHT: f32 = 26.0;
 
+/// The line in a tab group's color under its tabs.
+pub const TAB_GROUP_LINE: f32 = 2.0;
+
 /// The composer bar's controls (Tern: 24 px): the model pill, the Send chip, the Stop button
 /// and the omp hud pill are all this tall.
 pub const COMPOSER_PILL_HEIGHT: f32 = 24.0;

@@ -11,9 +11,8 @@ impl Shell {
         let reorder = self.reorder?;
         match reorder.list {
             ReorderList::Tabs(project, pinned) => {
-                let tab = (self.tabs.get(&project)?.tabs().iter())
-                    .filter(|tab| tab.pinned == pinned)
-                    .nth(reorder.from)?;
+                // `None` for a group's label: a group stays in its window.
+                let tab = self.tabs.get(&project)?.strip_tab(pinned, reorder.from)?;
                 Some(DockTab::Terminal {
                     project,
                     tab_id: tab.id,
@@ -79,8 +78,11 @@ impl Shell {
             return Some(Target::Window(host));
         };
         let shown = || {
-            (tabs.tabs().iter())
-                .filter(|other| other.id != tab_id && !self.is_detached_tab(project, other.id))
+            (tabs.tabs().iter()).filter(|other| {
+                other.id != tab_id
+                    && !tabs.folded(other)
+                    && !self.is_detached_tab(project, other.id)
+            })
         };
         let pinned = tabs.tab(tab_id).is_some_and(|tab| tab.pinned);
         let pinned_chips = shown().filter(|other| other.pinned).count();

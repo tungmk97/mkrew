@@ -93,7 +93,7 @@ Dragging a label moves the whole group. It never lands inside another group: it 
 ### 3.4 Data
 
 `TerminalTab` gains `group: Option<TabGroup>` with `#[serde(default)]`, where `TabGroup` is `{ id, name, color, collapsed }`.
-Migration `0029_tab_group.sql` adds the nullable column `terminal_tab.tab_group`, holding that value as JSON.
+Migration `0030_tab_group.sql` adds the nullable column `terminal_tab.tab_group`, holding that value as JSON.
 
 One new request covers moving a tab, joining, leaving, moving a group, renaming, recoloring and collapsing.
 It replaces `tab.move`, which only the UI used:
@@ -127,14 +127,14 @@ Groups therefore stay side by side whatever the stored positions are.
 
 | Area | Files |
 |---|---|
-| Protocol 75 | `crates/mkrew-protocol/src/message.rs` |
-| Store | `crates/mkrew-store/migrations/0029_tab_group.sql`, `crates/mkrew-store/src/lib.rs` |
+| Protocol 76 | `crates/mkrew-protocol/src/message.rs` |
+| Store | `crates/mkrew-store/migrations/0030_tab_group.sql`, `crates/mkrew-store/src/lib.rs` |
 | Daemon | `crates/mkrew-daemon/src/server.rs` |
 | UI models | `crates/mkrew-ui/src/tabs.rs`, `optimistic.rs`, `palette.rs`, `context_menu.rs` |
 | UI drawing | `crates/mkrew-ui/src/theme.rs`, `shell/pane_render.rs`, `shell/sidebar.rs`, `shell/widgets.rs`, `shell/reorder.rs`, `shell/menus.rs`, `shell/tabs.rs`, `shell/navigation.rs` |
-| Docs | `docs/SPEC.md` §7, §10, §11, §14, `docs/decisions/0139-tab-groups.md`, `docs/HUMAN_CHECKS.md`, `docs/PROGRESS.md` |
+| Docs | `docs/SPEC.md` §7, §10, §11, §14, `docs/decisions/0140-tab-groups.md`, `docs/HUMAN_CHECKS.md`, `docs/PROGRESS.md` |
 
-`feat/security-ui` uses protocol 74 and its draft uses ADR 0138, so this work takes 75 and 0139.
+The pull requests engine took protocol 75, ADR 0139 and migration 0029 while this was built, so this work has 76, 0140 and 0030.
 The three numbers are checked again before the merge.
 
 ## 5. Checks

@@ -374,6 +374,7 @@ impl Shell {
             workspace_menu: None,
             file_menu: None,
             tab_menu: None,
+            group_menu: None,
             card_menu: None,
             menu_focus: cx.focus_handle(),
             menu_return: None,

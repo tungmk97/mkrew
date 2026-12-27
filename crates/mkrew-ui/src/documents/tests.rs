@@ -1027,6 +1027,7 @@ fn wire(project: Ulid, position: f64, layout: serde_json::Value) -> TerminalTab 
         position,
         layout,
         pinned: false,
+        group: None,
     }
 }
 

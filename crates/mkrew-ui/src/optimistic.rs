@@ -4,7 +4,9 @@
 
 use std::mem::{Discriminant, discriminant};
 
-use mkrew_protocol::{CommentId, CommentStatus, ProjectUpdateParams, RunCommand, TaskStatus};
+use mkrew_protocol::{
+    CommentId, CommentStatus, ProjectUpdateParams, RunCommand, TabGroup, TaskStatus,
+};
 use ulid::Ulid;
 
 /// One field of one entity and a value for it.
@@ -16,7 +18,8 @@ pub enum Edit {
     SessionPosition(Ulid, f64),
     TabTitle(Ulid, String),
     TabPinned(Ulid, bool),
-    TabPosition(Ulid, f64),
+    /// A tab's place and its group there.
+    TabPlace(Ulid, f64, Option<TabGroup>),
     /// A card's column and its place there.
     TaskPlace(Ulid, TaskStatus, f64),
     ProjectAgent(Ulid, Option<String>),
@@ -59,7 +62,7 @@ impl Edit {
             | Edit::SessionPosition(id, _)
             | Edit::TabTitle(id, _)
             | Edit::TabPinned(id, _)
-            | Edit::TabPosition(id, _)
+            | Edit::TabPlace(id, _, _)
             | Edit::TaskPlace(id, _, _)
             | Edit::ProjectAgent(id, _)
             | Edit::ProjectShell(id, _)

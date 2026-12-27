@@ -40,10 +40,10 @@ use mkrew_protocol::{
     SessionMoveParams, SessionPinParams, SessionPlanEvent, SessionPortsEvent, SessionReadResult,
     SessionRef, SessionRelaunchParams, SessionResumeParams, SessionSendParams, SessionSendResult,
     SessionSpawnResult, SessionState, SessionTranscript, SessionTranscriptParams,
-    SessionUnqueueParams, SessionUsageEvent, SlashListResult, StateSource, TabCreateParams,
-    TabListParams, TabPinParams, TabRef, TabSetLayoutParams, Task, TaskFanoutParams,
-    TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn, UndoPreview,
-    ViewedFile,
+    SessionUnqueueParams, SessionUsageEvent, SlashListResult, StateSource, TabArrangeParams,
+    TabCreateParams, TabGroup, TabListParams, TabPinParams, TabRef, TabSetLayoutParams, Task,
+    TaskFanoutParams, TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn,
+    UndoPreview, ViewedFile,
 };
 use mkrew_ui::arrivals::Arrivals;
 use mkrew_ui::ask::{self, Ask};
@@ -56,7 +56,7 @@ use mkrew_ui::clone_dialog::{CloneDialog, Field as CloneField};
 use mkrew_ui::comments::{self, Comments, Selection, Thread};
 use mkrew_ui::composer::{self, Composers, Draft};
 use mkrew_ui::conflicts::{self, Conflicts};
-use mkrew_ui::context_menu::{LayoutMenu, PaneMenu, TabMenu};
+use mkrew_ui::context_menu::{GroupMenu, LayoutMenu, PaneMenu, TabMenu};
 use mkrew_ui::desktop::{Desktop, TrayEvent};
 use mkrew_ui::detached::{self, Detached, DockTab, HostId, SpaceKey, WindowKey};
 use mkrew_ui::diagram::Diagram;
@@ -118,9 +118,10 @@ use mkrew_ui::split::{Axis, Direction, Divider, Edge, FileKey, Leaf, PaneKey, Pr
 use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
-    FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label, diff_label,
-    double_click_renames, e2e_label, file_label, finding_label, meeting_label, newest_unplaced,
-    on_screen, rename_params, session_label, tab_icons, web_label, web_place,
+    FIRST_TAB_TITLE, FileLabel, PaneIcon, StripItem, Tab, TabStatus, Tabs, WebPlace, db_ids,
+    db_label, diff_label, double_click_renames, e2e_label, file_label, finding_label,
+    meeting_label, most_urgent, newest_unplaced, on_screen, rename_params, session_label,
+    tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -457,6 +458,8 @@ enum RenameTarget {
     Session(Ulid),
     /// The name of a new file or folder in the Files tree (SPEC §12A).
     NewEntry(NewEntry),
+    /// A tab group's name: its workspace and the group.
+    Group(Ulid, Ulid),
 }
 
 /// Where the Files tree's "New file…" / "New folder…" creates its entry.
@@ -642,6 +645,8 @@ struct Shell {
     file_menu: Option<FileMenu>,
     /// The open tab menu (Pin, Split right / down, Rename, Close).
     tab_menu: Option<TabMenu>,
+    /// The open menu of a tab group's label (Rename, Collapse, color, Ungroup, Close group).
+    group_menu: Option<GroupMenu>,
     /// The open menu of a Board card (Shift+F10 on the selected card).
     card_menu: Option<CardMenu>,
     /// Focused while a popover menu is open (any menu, opened by mouse or keyboard): its key
