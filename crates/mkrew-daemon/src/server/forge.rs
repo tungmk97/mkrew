@@ -1,5 +1,5 @@
-//! `forge.*` handlers (ADR 0135). Those on the unsent review only touch the store and are
-//! answered in request order, so a later save of the same text wins. The others are jobs beside
+//! `forge.*` handlers (ADR 0135). The writes to the unsent review only touch the store and are
+//! applied in request order, so a later save of the same text wins. The others are jobs beside
 //! the connection's read loop: they wait for the host, git, gh or the keyring.
 
 use std::io;
@@ -9,8 +9,8 @@ use std::sync::Arc;
 use mkrew_core::viewed::{Mark, resolve, text_hash};
 use mkrew_protocol::{
     ChangedFile, ErrorCode, ForgeConnectParams, ForgeDiffTarget, ForgeFileParams, ForgeKind,
-    ForgeRemoveParams, ForgeSetViewedParams, ForgeSetup, Outcome, PrAnchor, PrDetail, PrDraft,
-    PrFiles, PrRef, Project, RepoRef, Request,
+    ForgeRemoveParams, ForgeSetViewedParams, ForgeSetup, ForgeSubmitParams, Outcome, PrAnchor,
+    PrDetail, PrDraft, PrFiles, PrRef, Project, RepoRef, Request, SendState,
 };
 use mkrew_store::ViewedScope;
 use serde::Serialize;
@@ -18,7 +18,7 @@ use ulid::Ulid;
 
 use super::db::Job;
 use super::{Daemon, ok, store_outcome};
-use crate::forge::{Accounts, ForgeError, SignIn, diff, http, remotes, sync};
+use crate::forge::{Accounts, ForgeError, SignIn, diff, http, remotes, submit, sync};
 use crate::git::{GitBackend, Side};
 use crate::git_view;
 use crate::retention;
@@ -42,10 +42,7 @@ fn invalid(message: impl Into<String>) -> Outcome {
 fn in_order(request: &Request) -> bool {
     matches!(
         request,
-        Request::ForgeReview(_)
-            | Request::ForgeReviewSet(_)
-            | Request::ForgeDraftSave(_)
-            | Request::ForgeDraftRemove(_)
+        Request::ForgeReviewSet(_) | Request::ForgeDraftSave(_) | Request::ForgeDraftRemove(_)
     )
 }
 
@@ -67,12 +64,9 @@ impl Daemon {
         }))
     }
 
-    /// The `forge.*` requests on the unsent review. The store only: it runs on the read loop.
+    /// The `forge.*` writes to the unsent review. The store only: it runs on the read loop.
     pub(super) fn forge_now(&self, request: Request) -> Outcome {
         match request {
-            Request::ForgeReview(pr) => {
-                store_outcome(self.store().pr_review(&pr).map(|r| r.review))
-            }
             Request::ForgeReviewSet(p) => {
                 store_outcome(self.store().set_pr_review(&p.pr, &p.summary, p.verdict))
             }
@@ -221,25 +215,30 @@ fn viewed(
     Ok(resolved.viewed.into_iter().map(|file| file.path).collect())
 }
 
+/// Moves the drafts of `pr` to the commits of `compared`; tells the clients when one moved.
+fn place_drafts(accounts: &Accounts, pr: &PrRef, compared: &Compared) -> io::Result<()> {
+    let store = || accounts.hub.store();
+    let (moved, result) = diff::reanchor_all(
+        &*accounts.hub.git,
+        &compared.dir,
+        store,
+        &compared.detail,
+        (&compared.from, &compared.to),
+        &compared.files,
+    );
+    if moved > 0 {
+        sync::changed(accounts, pr.account_id, Some(pr.clone()));
+    }
+    result
+}
+
 fn files(accounts: &Accounts, target: ForgeDiffTarget) -> Result<Outcome, Outcome> {
     let compared = compared(accounts, &target)?;
     let mut marked = Vec::new();
     if target.since.is_none() && target.commit.is_none() {
-        let store = || accounts.hub.store();
-        let (moved, result) = diff::reanchor_all(
-            &*accounts.hub.git,
-            &compared.dir,
-            store,
-            &compared.detail,
-            (&compared.from, &compared.to),
-            &compared.files,
-        );
         // The files are shown also when the drafts cannot be moved now.
-        if result.is_err() {
+        if place_drafts(accounts, &target.pr, &compared).is_err() {
             tracing::warn!("some drafts of a pull request could not be moved");
-        }
-        if moved > 0 {
-            sync::changed(accounts, target.pr.account_id, Some(target.pr.clone()));
         }
         marked = viewed(accounts, &target, &compared)?;
     }
@@ -248,6 +247,74 @@ fn files(accounts: &Accounts, target: ForgeDiffTarget) -> Result<Outcome, Outcom
         files: compared.files,
         viewed: marked,
     }))
+}
+
+/// The number of draft notes the user wrote on the web; `None` when it cannot be told.
+fn other_drafts(accounts: &Accounts, pr: &PrRef) -> Option<u32> {
+    // Only GitLab keeps draft notes.
+    if accounts.account(pr.account_id).ok()?.kind == ForgeKind::Github {
+        return Some(0);
+    }
+    if !accounts.answers(pr.account_id) {
+        return None;
+    }
+    let ours = submit::server_ids(&accounts.hub.store().pr_review(pr).ok()?);
+    accounts
+        .run(pr.account_id, |c| c.other_drafts(pr, &ours))
+        .ok()
+}
+
+/// `forge.review`.
+fn review(accounts: &Accounts, pr: &PrRef) -> Outcome {
+    let other_drafts = other_drafts(accounts, pr);
+    // Read after the slow request: the text may have been saved meanwhile.
+    let found = accounts.hub.store().pr_review(pr);
+    store_outcome(found.map(|mut found| {
+        found.review.other_drafts = other_drafts;
+        found.review
+    }))
+}
+
+/// `forge.submit`. The drafts are placed on the current diff first, so nothing goes to a line
+/// that moved; a review that may be on the host already is locked and stays as it is.
+fn submit_review(accounts: &Accounts, params: ForgeSubmitParams) -> Result<Outcome, Outcome> {
+    let ForgeSubmitParams {
+        at,
+        pr,
+        head,
+        other_drafts,
+    } = params;
+    let found = accounts.hub.store().pr_review(&pr);
+    let review = found.map_err(|e| store_outcome::<()>(Err(e)))?.review;
+    // A review with nothing left is closed without git.
+    if !matches!(review.state, SendState::Sending | SendState::Unknown)
+        && !submit::nothing_left(&review)
+    {
+        let target = ForgeDiffTarget {
+            at,
+            pr: pr.clone(),
+            since: None,
+            commit: None,
+        };
+        let compared = compared(accounts, &target)?;
+        place_drafts(accounts, &pr, &compared).map_err(|_| {
+            let message = "Nothing was sent: the comments could not be placed on the diff.";
+            Outcome::error(ErrorCode::InvalidState, message)
+        })?;
+    }
+    let sent = submit::submit(accounts, &pr, &head, other_drafts);
+    // Also after a failure: a part of the review may be public now.
+    sync::reload(accounts, &pr);
+    sync::changed(accounts, pr.account_id, Some(pr));
+    Ok(outcome(sent))
+}
+
+fn unlock(accounts: &Accounts, pr: PrRef) -> Outcome {
+    let unlocked = submit::unlock(accounts, &pr);
+    if unlocked.is_ok() {
+        sync::changed(accounts, pr.account_id, Some(pr));
+    }
+    outcome(unlocked)
 }
 
 fn file_diff(accounts: &Accounts, params: ForgeFileParams) -> Result<Outcome, Outcome> {
@@ -322,6 +389,9 @@ fn answer(accounts: &Accounts, request: Request) -> Outcome {
         Request::ForgeFiles(target) => files(accounts, target).unwrap_or_else(|e| e),
         Request::ForgeDiff(p) => file_diff(accounts, p).unwrap_or_else(|e| e),
         Request::ForgeSetViewed(p) => set_viewed(accounts, p).unwrap_or_else(|e| e),
+        Request::ForgeReview(pr) => review(accounts, &pr),
+        Request::ForgeSubmit(p) => submit_review(accounts, p).unwrap_or_else(|e| e),
+        Request::ForgeUnlock(pr) => unlock(accounts, pr),
         _ => outcome::<()>(Err(ForgeError::Refused("not available yet".into()))),
     }
 }

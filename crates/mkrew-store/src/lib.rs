@@ -18,7 +18,7 @@ use ulid::Ulid;
 mod forge;
 mod meeting;
 
-pub use forge::StoredReview;
+pub use forge::{SendPhase, StoredReview};
 
 /// Numbered migrations; `PRAGMA user_version` records how many have run. Append only.
 const MIGRATIONS: &[&str] = &[

@@ -27,10 +27,16 @@ fn requests_have_their_wire_names_and_are_forge_requests() {
         (
             "forge.submit",
             Request::ForgeSubmit(ForgeSubmitParams {
+                at: RepoRef {
+                    project_id: Ulid::from_parts(1, 2),
+                    repo: String::new(),
+                },
                 pr: pr(),
                 head: "abc".into(),
+                other_drafts: 0,
             }),
         ),
+        ("forge.unlock", Request::ForgeUnlock(pr())),
         (
             "forge.merge",
             Request::ForgeMerge(ForgeMergeParams {

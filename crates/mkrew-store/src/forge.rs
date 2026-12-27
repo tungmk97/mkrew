@@ -21,6 +21,34 @@ pub struct StoredReview {
     pub started_at: i64,
     pub summary_server_id: Option<String>,
     pub server_ids: HashMap<Ulid, String>,
+    pub phase: SendPhase,
+    /// The merge base and start commit the review is sent against.
+    pub base_sha: String,
+    pub start_sha: String,
+    /// When the answer of a write was lost: the host may still work on it.
+    pub lost_at: Option<i64>,
+}
+
+/// The last step of a send that changes what the host keeps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SendPhase {
+    /// Draft notes are being made.
+    #[default]
+    Staging,
+    /// They are being published: one that is gone is public.
+    Publishing,
+    /// They are being deleted: one that is gone was never public.
+    Withdrawing,
+}
+
+impl SendPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Staging => "staging",
+            Self::Publishing => "publishing",
+            Self::Withdrawing => "withdrawing",
+        }
+    }
 }
 
 /// The snake_case name serde gives a unit variant.
@@ -278,11 +306,16 @@ impl Store {
             String,
             i64,
             Option<String>,
+            String,
+            String,
+            String,
+            Option<i64>,
         );
         let row: Option<Row> = self
             .conn
             .query_row(
-                "SELECT summary, verdict, state, message, head, started_at, summary_server_id
+                "SELECT summary, verdict, state, message, head, started_at, summary_server_id,
+                   phase, base_sha, start_sha, lost_at
                  FROM pr_review WHERE account_id = ?1 AND path = ?2 AND number = ?3",
                 key,
                 |r| {
@@ -294,22 +327,47 @@ impl Store {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
                     ))
                 },
             )
             .optional()?;
-        let (summary, verdict, state, message, head, started_at, summary_server_id) = row
-            .unwrap_or_else(|| {
-                (
-                    String::new(),
-                    name(Verdict::Comment),
-                    name(SendState::Draft),
-                    None,
-                    String::new(),
-                    0,
-                    None,
-                )
-            });
+        let (
+            summary,
+            verdict,
+            state,
+            message,
+            head,
+            started_at,
+            summary_server_id,
+            phase,
+            base_sha,
+            start_sha,
+            lost_at,
+        ) = row.unwrap_or_else(|| {
+            (
+                String::new(),
+                name(Verdict::Comment),
+                name(SendState::Draft),
+                None,
+                String::new(),
+                0,
+                None,
+                SendPhase::Staging.as_str().into(),
+                String::new(),
+                String::new(),
+                None,
+            )
+        });
+        let phase = match phase.as_str() {
+            "staging" => SendPhase::Staging,
+            "publishing" => SendPhase::Publishing,
+            "withdrawing" => SendPhase::Withdrawing,
+            _ => return Err(corrupt("pr_review.phase", phase)),
+        };
         // `rowid`, not `id`: ULIDs made in the same millisecond are in random order.
         let mut stmt = self.conn.prepare(
             "SELECT id, json, server_id FROM pr_draft
@@ -339,12 +397,16 @@ impl Store {
                 state: named("pr_review.state", state)?,
                 message,
                 drafts,
-                other_drafts: 0,
+                other_drafts: None,
             },
             head,
             started_at,
             summary_server_id,
             server_ids,
+            phase,
+            base_sha,
+            start_sha,
+            lost_at,
         })
     }
 
@@ -407,21 +469,72 @@ impl Store {
         Ok(())
     }
 
-    /// Marks the review `sending`. A retry keeps the time of the first try.
-    pub fn begin_send(&self, pr: &PrRef, head: &str, at: i64) -> Result<()> {
+    /// Marks the review `sending`, against these commits. Only a retry of a send with an open
+    /// result keeps the time of the first try.
+    pub fn begin_send(
+        &self,
+        pr: &PrRef,
+        head: &str,
+        base_sha: &str,
+        start_sha: &str,
+        at: i64,
+    ) -> Result<()> {
         self.add_review_row(pr)?;
         self.conn.execute(
             "UPDATE pr_review SET state = 'sending', message = NULL, head = ?4,
-               started_at = CASE WHEN state = 'draft' THEN ?5 ELSE started_at END
+               base_sha = ?5, start_sha = ?6, phase = 'staging', lost_at = NULL,
+               started_at = CASE WHEN state IN ('draft', 'partial') THEN ?7 ELSE started_at END
              WHERE account_id = ?1 AND path = ?2 AND number = ?3",
             params![
                 pr.account_id.to_string(),
                 pr.path,
                 pr.number as i64,
                 head,
+                base_sha,
+                start_sha,
                 at
             ],
         )?;
+        Ok(())
+    }
+
+    /// For the sender: saved before the request the phase names.
+    pub fn set_send_phase(&self, pr: &PrRef, phase: SendPhase) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pr_review SET phase = ?4
+             WHERE account_id = ?1 AND path = ?2 AND number = ?3",
+            params![
+                pr.account_id.to_string(),
+                pr.path,
+                pr.number as i64,
+                phase.as_str()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// For the sender: the answer of a write was lost at `at`.
+    pub fn set_lost_at(&self, pr: &PrRef, at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pr_review SET lost_at = ?4
+             WHERE account_id = ?1 AND path = ?2 AND number = ?3",
+            params![pr.account_id.to_string(), pr.path, pr.number as i64, at],
+        )?;
+        Ok(())
+    }
+
+    /// The user has checked the host: the review can be edited again. All text is kept; what was
+    /// known about the send is forgotten.
+    pub fn unlock_pr_review(&self, pr: &PrRef) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.forget_server_ids(pr)?;
+        self.conn.execute(
+            "UPDATE pr_review SET state = 'draft', message = NULL, phase = 'staging',
+               lost_at = NULL
+             WHERE account_id = ?1 AND path = ?2 AND number = ?3",
+            params![pr.account_id.to_string(), pr.path, pr.number as i64],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -525,6 +638,45 @@ impl Store {
         Ok(())
     }
 
+    /// For the sender: everything written is visible on the host. The verdict stays.
+    pub fn publish_pr_review(&self, pr: &PrRef) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.conn.execute(
+            "DELETE FROM pr_draft WHERE account_id = ?1 AND path = ?2 AND number = ?3",
+            params![pr.account_id.to_string(), pr.path, pr.number as i64],
+        )?;
+        self.drop_sent_summary(pr)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// For the sender: this draft is visible on the host.
+    pub fn drop_sent_draft(&self, id: Ulid) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM pr_draft WHERE id = ?1", [id.to_string()])?;
+        Ok(())
+    }
+
+    /// For the sender: the summary is visible on the host.
+    pub fn drop_sent_summary(&self, pr: &PrRef) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pr_review SET summary = '', summary_server_id = NULL
+             WHERE account_id = ?1 AND path = ?2 AND number = ?3",
+            params![pr.account_id.to_string(), pr.path, pr.number as i64],
+        )?;
+        Ok(())
+    }
+
+    /// For the sender: the host has none of the review as a draft note any more.
+    pub fn forget_server_ids(&self, pr: &PrRef) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pr_draft SET server_id = NULL
+             WHERE account_id = ?1 AND path = ?2 AND number = ?3",
+            params![pr.account_id.to_string(), pr.path, pr.number as i64],
+        )?;
+        self.set_summary_server_id(pr, None)
+    }
+
     /// Drops the review and its drafts.
     pub fn clear_pr_review(&self, pr: &PrRef) -> Result<()> {
         self.conn.execute(
@@ -534,11 +686,11 @@ impl Store {
         Ok(())
     }
 
-    /// At start: a send cut off by a stop has an unknown result.
+    /// At start: a send cut off by a stop has an unknown result, and the host may still be at it.
     pub fn interrupted_sends(&self) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE pr_review SET state = 'unknown' WHERE state = 'sending'",
-            [],
+            "UPDATE pr_review SET state = 'unknown', lost_at = ?1 WHERE state = 'sending'",
+            [now_ms()],
         )?)
     }
 

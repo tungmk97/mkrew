@@ -614,7 +614,11 @@ mod tests {
         // The base moved under the same head: the diff text is another one.
         detail.base_sha = first.clone();
         detail.summary.head = second.clone();
-        store.lock().unwrap().begin_send(&pr, &first, 1).unwrap();
+        store
+            .lock()
+            .unwrap()
+            .begin_send(&pr, &first, "b1", "s1", 1)
+            .unwrap();
         assert_eq!(
             load(root, &store, &detail),
             0,

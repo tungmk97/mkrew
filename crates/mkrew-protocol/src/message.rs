@@ -525,6 +525,10 @@ pub enum Request {
     /// Sends the review of a PR; returns the [`PrReview`] left over (empty when all arrived).
     #[serde(rename = "forge.submit")]
     ForgeSubmit(ForgeSubmitParams),
+    /// The user checked the host: a review of unknown state can be edited again. Returns the
+    /// [`PrReview`].
+    #[serde(rename = "forge.unlock")]
+    ForgeUnlock(PrRef),
     /// Sends one comment now, outside the review.
     #[serde(rename = "forge.comment")]
     ForgeComment(ForgeCommentParams),
@@ -605,6 +609,7 @@ impl Request {
                 | Request::ForgeDraftSave(_)
                 | Request::ForgeDraftRemove(_)
                 | Request::ForgeSubmit(_)
+                | Request::ForgeUnlock(_)
                 | Request::ForgeComment(_)
                 | Request::ForgeReply(_)
                 | Request::ForgeResolve(_)

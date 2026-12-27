@@ -7,10 +7,11 @@ pub mod github;
 pub mod gitlab;
 pub mod http;
 pub mod remotes;
+pub mod submit;
 pub mod sync;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use mkrew_core::forge::host_of;
@@ -18,10 +19,11 @@ use mkrew_protocol::{
     AccountState, Event, ForgeAccount, ForgeChangedEvent, ForgeKind, MergeMethod, PrAnchor,
     PrDetail, PrDraft, PrRef, PrSummary, Secret, TokenSource, Verdict,
 };
-use mkrew_store::StoreError;
+use mkrew_store::{SendPhase, StoreError};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ulid::Ulid;
+use ureq::http::HeaderMap;
 
 use crate::db::secret::{self, SecretStore};
 use crate::server::now_ms;
@@ -75,7 +77,6 @@ pub struct Identity {
 }
 
 /// A review on its way to the host.
-#[expect(dead_code, reason = "for the review sender")]
 #[derive(Debug, Clone)]
 pub struct Outgoing {
     pub pr: PrRef,
@@ -89,21 +90,23 @@ pub struct Outgoing {
     /// With the server id once the host has it as a draft note (GitLab).
     pub drafts: Vec<(PrDraft, Option<String>)>,
     pub summary_server_id: Option<String>,
+    /// How far the last try got.
+    pub phase: SendPhase,
 }
 
 /// Progress that must be saved before the next request goes out.
-#[expect(dead_code, reason = "for the review sender")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     Staged(Ulid, String),
     SummaryStaged(String),
+    /// The draft notes are about to be published.
+    Publishing,
     /// Every comment and the summary are visible to others.
     Published,
     Verdict,
 }
 
 /// What a check after a lost answer found.
-#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Arrived {
     pub staged: Vec<(Ulid, String)>,
@@ -114,10 +117,7 @@ pub struct Arrived {
 }
 
 /// One account on one host.
-#[expect(
-    dead_code,
-    reason = "for the review sender and the actions on a thread"
-)]
+#[expect(dead_code, reason = "for the actions on a thread")]
 pub trait Forge: Send + Sync {
     /// Who the token belongs to; refuses a token that may not write, when the host tells.
     fn identity(&self) -> Result<Identity>;
@@ -172,6 +172,29 @@ pub(super) fn nodes<'a>(host: &str, value: &'a Value, path: &str) -> Result<&'a 
 const PERMITS: usize = 4;
 /// A list or PR younger than this is not asked for again.
 const FRESH_MS: i64 = 10_000;
+/// The tolerance when what was sent is looked for by its time on the host: with the clock of
+/// the host, and without.
+const DATED_SKEW_MS: i64 = 60 * 1000;
+const UNDATED_SKEW_MS: i64 = 5 * 60 * 1000;
+/// After a lost answer the host may still be working: nothing is sent again for this long.
+const SETTLE_MS: i64 = 60_000;
+
+/// The earliest time, on the clock of the host whose answer has `headers`, of something sent
+/// at `started` or later by this computer's clock.
+fn window_start(headers: &HeaderMap, started: i64) -> i64 {
+    let date = headers
+        .get("date")
+        .and_then(|v| chrono::DateTime::parse_from_rfc2822(v.to_str().ok()?).ok());
+    match date {
+        Some(host) => started + (host.timestamp_millis() - now_ms()) - DATED_SKEW_MS,
+        None => started - UNDATED_SKEW_MS,
+    }
+}
+
+/// A text as it is compared with what a host kept of it.
+fn normal(text: &str) -> String {
+    text.replace("\r\n", "\n").trim().to_owned()
+}
 
 // A panic under one of these locks leaves whole values, so poison is ignored.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -284,6 +307,10 @@ pub struct Accounts {
     failures_seen: AtomicU64,
     fresh_ms: i64,
     stopping: AtomicBool,
+    /// The reviews that are being sent: one sender at a time.
+    sending: Mutex<HashSet<PrRef>>,
+    /// [`SETTLE_MS`]; a field for the tests.
+    settle_ms: AtomicI64,
 }
 
 impl Accounts {
@@ -305,6 +332,8 @@ impl Accounts {
             failures_seen: AtomicU64::new(0),
             fresh_ms,
             stopping: AtomicBool::new(false),
+            sending: Mutex::default(),
+            settle_ms: AtomicI64::new(SETTLE_MS),
         })
     }
 
@@ -458,6 +487,13 @@ impl Accounts {
         Ok(all)
     }
 
+    /// Whether nothing is known against `account`.
+    pub fn answers(&self, account: Ulid) -> bool {
+        lock(&self.status)
+            .get(&account)
+            .is_none_or(|s| s.state == AccountState::Ok)
+    }
+
     /// Whether the background task may ask `account` at `now`.
     pub fn due(&self, account: Ulid, now: i64) -> bool {
         lock(&self.status)
@@ -605,7 +641,6 @@ impl Accounts {
 }
 
 /// What a client answers for what it cannot do yet.
-#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 pub(super) fn later() -> ForgeError {
     ForgeError::Refused("not available yet".into())
 }

@@ -259,23 +259,32 @@ fn refresh_list(
 /// `forge.pr`.
 pub fn pr(accounts: &Accounts, pr: &PrRef, refresh: bool) -> Result<PrDetail> {
     let mut news = Vec::new();
-    let detail = refresh_detail(accounts, pr, refresh, &mut news);
+    let max_age = refresh.then_some(accounts.fresh_ms);
+    let detail = refresh_detail(accounts, pr, max_age, &mut news);
     announce(pr.account_id, news);
     detail
 }
 
-/// Like [`refresh_list`], for one PR.
+/// Loads `pr` again after a write of the user. A failure keeps the cached one.
+pub fn reload(accounts: &Accounts, pr: &PrRef) {
+    // What the user did is no news to them.
+    if let Err(e) = refresh_detail(accounts, pr, Some(0), &mut Vec::new()) {
+        tracing::warn!("pull request not loaded again: {e}");
+    }
+}
+
+/// Like [`refresh_list`], for one PR: the cached one unless it is `max_age` ms old.
 fn refresh_detail(
     accounts: &Accounts,
     pr: &PrRef,
-    force: bool,
+    max_age: Option<i64>,
     news: &mut Vec<News>,
 ) -> Result<PrDetail> {
     let one = accounts.loading(pr.account_id, &pr.path, pr.number);
     let _one = lock(&one);
     let cached = stored(accounts.hub.store().pr_detail(pr))?;
     if let Some(detail) = &cached
-        && (!force || accounts.fresh(detail.loaded_at))
+        && max_age.is_none_or(|age| now_ms() - detail.loaded_at < age)
     {
         return Ok(detail.clone());
     }
@@ -367,7 +376,8 @@ fn round(accounts: &Accounts) -> HashMap<Ulid, Vec<News>> {
                 if !moved(accounts, &summary) {
                     continue;
                 }
-                if let Err(e) = refresh_detail(accounts, &summary.pr, true, out) {
+                let max_age = Some(accounts.fresh_ms);
+                if let Err(e) = refresh_detail(accounts, &summary.pr, max_age, out) {
                     tracing::debug!("pull request not loaded: {e}");
                 }
             }

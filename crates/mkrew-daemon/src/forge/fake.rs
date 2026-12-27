@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,30 +17,64 @@ pub struct Asked {
 pub enum Say {
     Json(u16, serde_json::Value),
     Head(u16, Vec<(&'static str, String)>, serde_json::Value),
+    /// Answers, and stops listening before the answer goes out: the next request finds no host.
+    Away(u16, serde_json::Value),
     Cut(#[allow(dead_code, reason = "says what was lost; never sent")] serde_json::Value),
 }
 
 type Script = dyn FnMut(&Asked) -> Say + Send;
 
+/// `leave` asks the listener to close; `gone` says it has.
+#[derive(Default)]
+struct Door {
+    leave: AtomicBool,
+    gone: AtomicBool,
+}
+
 pub struct Host {
     pub url: String,
     asked: Arc<Mutex<Vec<Asked>>>,
+    script: Arc<Mutex<Box<Script>>>,
+    door: Arc<Door>,
 }
 
 impl Host {
     pub fn start(script: impl FnMut(&Asked) -> Say + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let log = Arc::clone(&asked);
-        let script: Arc<Mutex<Box<Script>>> = Arc::new(Mutex::new(Box::new(script)));
+        let host = Self {
+            url,
+            asked: Arc::default(),
+            script: Arc::new(Mutex::new(Box::new(script))),
+            door: Arc::default(),
+        };
+        host.serve(listener);
+        host
+    }
+
+    fn serve(&self, listener: TcpListener) {
+        let (log, script) = (Arc::clone(&self.asked), Arc::clone(&self.script));
+        let door = Arc::clone(&self.door);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if door.leave.load(Ordering::SeqCst) {
+                    break;
+                }
                 let (log, script) = (Arc::clone(&log), Arc::clone(&script));
-                std::thread::spawn(move || answer(stream, &log, &script));
+                let door = Arc::clone(&door);
+                std::thread::spawn(move || answer(stream, &log, &script, &door));
             }
+            drop(listener);
+            door.gone.store(true, Ordering::SeqCst);
         });
-        Self { url, asked }
+    }
+
+    /// Listens again after [`Say::Away`].
+    pub fn back(&self) {
+        let address = self.url.trim_start_matches("http://");
+        self.door.leave.store(false, Ordering::SeqCst);
+        self.door.gone.store(false, Ordering::SeqCst);
+        self.serve(TcpListener::bind(address).unwrap());
     }
 
     pub fn asked(&self) -> Vec<Asked> {
@@ -47,7 +82,7 @@ impl Host {
     }
 }
 
-fn answer(stream: TcpStream, log: &Mutex<Vec<Asked>>, script: &Mutex<Box<Script>>) {
+fn answer(stream: TcpStream, log: &Mutex<Vec<Asked>>, script: &Mutex<Box<Script>>, door: &Door) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut first = String::new();
     if reader.read_line(&mut first).unwrap_or(0) == 0 {
@@ -81,6 +116,15 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<Asked>>, script: &Mutex<Box<Script>
     let (status, extra, value) = match say {
         Say::Json(status, value) => (status, Vec::new(), value),
         Say::Head(status, extra, value) => (status, extra, value),
+        Say::Away(status, value) => {
+            door.leave.store(true, Ordering::SeqCst);
+            // Wakes the listener, which then closes.
+            drop(TcpStream::connect(stream.local_addr().unwrap()));
+            while !door.gone.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            (status, Vec::new(), value)
+        }
         Say::Cut(_) => return,
     };
     let text = value.to_string();

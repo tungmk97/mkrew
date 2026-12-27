@@ -2687,7 +2687,7 @@ fn a_review_being_sent_cannot_be_edited_and_a_restart_makes_it_unknown() {
     };
     let draft = pr_draft("x");
     store.save_pr_draft(&pr, &draft).unwrap();
-    store.begin_send(&pr, "h1", 100).unwrap();
+    store.begin_send(&pr, "h1", "b1", "s1", 100).unwrap();
     store.set_draft_server_id(draft.id, Some("77")).unwrap();
     store.set_summary_server_id(&pr, Some("78")).unwrap();
     assert!(matches!(
@@ -2714,7 +2714,7 @@ fn a_review_being_sent_cannot_be_edited_and_a_restart_makes_it_unknown() {
         Err(StoreError::PrReviewLocked)
     ));
     // Sending again keeps the time of the first try and what already arrived.
-    store.begin_send(&pr, "h2", 200).unwrap();
+    store.begin_send(&pr, "h2", "b2", "s2", 200).unwrap();
     let stored = store.pr_review(&pr).unwrap();
     assert_eq!(stored.server_ids[&draft.id], "77");
     assert_eq!(stored.summary_server_id.as_deref(), Some("78"));
@@ -2742,7 +2742,7 @@ fn a_locked_draft_cannot_be_reached_through_another_pr() {
     };
     let draft = pr_draft("sent");
     store.save_pr_draft(&at(1), &draft).unwrap();
-    store.begin_send(&at(1), "h1", 100).unwrap();
+    store.begin_send(&at(1), "h1", "b1", "s1", 100).unwrap();
     let changed = PrDraft {
         body: "changed".into(),
         ..draft.clone()
@@ -2804,7 +2804,7 @@ fn only_a_review_with_content_keeps_a_closed_pr() {
         .set_pr_review(&at(2), "Looks good", Verdict::Comment)
         .unwrap();
     store.set_pr_review(&at(3), "", Verdict::Approve).unwrap();
-    store.begin_send(&at(4), "h1", 100).unwrap();
+    store.begin_send(&at(4), "h1", "b1", "s1", 100).unwrap();
     store.interrupted_sends().unwrap();
     assert_eq!(store.prune_prs(2_000).unwrap(), 1);
     assert!(store.pr_detail(&at(1)).unwrap().is_none());
@@ -2951,7 +2951,7 @@ fn pr_draft_moves_only_if_it_is_still_the_one_that_was_read() {
     assert!(!store.move_pr_draft(&pr, &read, &moved).unwrap());
     assert_eq!(store.pr_draft(&pr, read.id).unwrap(), Some(typed));
     store.save_pr_draft(&pr, &read).unwrap();
-    store.begin_send(&pr, "h1", 1).unwrap();
+    store.begin_send(&pr, "h1", "b1", "s1", 1).unwrap();
     assert!(!store.move_pr_draft(&pr, &read, &moved).unwrap());
     store.set_send_state(&pr, SendState::Partial, None).unwrap();
     assert!(store.move_pr_draft(&pr, &read, &moved).unwrap());

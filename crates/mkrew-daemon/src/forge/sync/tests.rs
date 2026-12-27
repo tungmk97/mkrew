@@ -288,7 +288,15 @@ fn news_is_reported_only_once_it_is_saved() {
     assert!(kinds(&round(&fixture.accounts)).is_empty());
     // Nor the detail.
     let mut news = Vec::new();
-    assert!(refresh_detail(&fixture.accounts, &pr, true, &mut news).is_err());
+    assert!(
+        refresh_detail(
+            &fixture.accounts,
+            &pr,
+            Some(fixture.accounts.fresh_ms),
+            &mut news
+        )
+        .is_err()
+    );
     assert_eq!(news, []);
 }
 

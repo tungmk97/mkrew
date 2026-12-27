@@ -421,9 +421,10 @@ pub struct PrReview {
     #[serde(default)]
     pub message: Option<String>,
     pub drafts: Vec<PrDraft>,
-    /// Draft notes the user wrote on the web, which a GitLab submit publishes too.
+    /// Draft notes the user wrote on the web, which a GitLab submit publishes too. `None` =
+    /// not asked, or the host did not tell.
     #[serde(default)]
-    pub other_drafts: u32,
+    pub other_drafts: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,8 +450,12 @@ pub struct ForgeDraftRemoveParams {
 /// `head` is the commit on screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeSubmitParams {
+    /// The repository whose diff places the comments before they are sent.
+    pub at: RepoRef,
     pub pr: PrRef,
     pub head: String,
+    /// The number of web drafts the user was shown; 0 when none was.
+    pub other_drafts: u32,
 }
 
 /// Send now: one comment outside the review.

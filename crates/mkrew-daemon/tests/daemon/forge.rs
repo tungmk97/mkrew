@@ -8,8 +8,8 @@ use mkrew_protocol::{
     AccountState, DiffSide, Event, FileDiff, ForgeAccount, ForgeChangedEvent, ForgeConnectParams,
     ForgeDiffTarget, ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeFileParams, ForgeKind,
     ForgeLinkParams, ForgeListParams, ForgePrParams, ForgeRemoveParams, ForgeRepo,
-    ForgeReviewSetParams, ForgeSetViewedParams, LineRef, PrAnchor, PrDetail, PrDraft, PrFiles,
-    PrList, PrRef, PrReview, RepoRef, Secret, SendState, TokenSource, Verdict,
+    ForgeReviewSetParams, ForgeSetViewedParams, ForgeSubmitParams, LineRef, PrAnchor, PrDetail,
+    PrDraft, PrFiles, PrList, PrRef, PrReview, RepoRef, Secret, SendState, TokenSource, Verdict,
 };
 
 use super::*;
@@ -384,7 +384,7 @@ fn a_send_cut_off_by_a_stop_is_unknown_at_the_next_start() {
         let store = Store::open(&env.data_dir().join("mkrew.db")).unwrap();
         store.add_forge_account(&account).unwrap();
         store.set_pr_review(&pr, "s", Verdict::Comment).unwrap();
-        store.begin_send(&pr, "h1", 1).unwrap();
+        store.begin_send(&pr, "h1", "b1", "s1", 1).unwrap();
     }
     let (_daemon, mut client) = start(&env);
     let review: PrReview = client.call(Request::ForgeReview(pr)).into_result().unwrap();
@@ -661,6 +661,158 @@ fn viewed_marks_fall_and_drafts_move_when_the_pr_changes() {
     assert_eq!(moved.body, "why not?");
     let _: () = client.call(view("same.txt", false)).into_result().unwrap();
     assert!(load(&mut client).viewed.is_empty());
+}
+
+#[test]
+fn submit_moves_a_draft_to_the_new_head_before_it_is_sent() {
+    let env = Env::new();
+    let state = Arc::new(Mutex::new((String::new(), String::new())));
+    let now = Arc::clone(&state);
+    let host = fake::Host::start(move |asked| {
+        let path = asked.path.split('?').next().unwrap();
+        let tail = path
+            .strip_prefix(&format!("{MRS}/12"))
+            .unwrap_or("elsewhere");
+        match (asked.method.as_str(), tail) {
+            ("GET", "") => {
+                let (base, head) = now.lock().unwrap().clone();
+                let mut body = mr(12);
+                body["sha"] = json!(head);
+                body["diff_refs"] = json!({"base_sha": base, "start_sha": base, "head_sha": head});
+                fake::Say::Json(200, body)
+            }
+            ("GET", "/draft_notes") => fake::Say::Json(200, json!([])),
+            ("POST", "/draft_notes") if asked.body["note"] == "refused" => {
+                fake::Say::Json(400, json!({"message": "no"}))
+            }
+            ("POST", "/draft_notes") => fake::Say::Json(201, json!({"id": 1})),
+            ("POST", "/draft_notes/bulk_publish") => fake::Say::Json(204, Value::Null),
+            _ => gitlab(asked),
+        }
+    });
+    let (_daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
+    let repo = repo_on(&env, &host.url);
+    let (base, first, second) = pr_commits(&env, &repo);
+    let set = |head: &str| *state.lock().unwrap() = (base.clone(), head.into());
+    set(&first);
+    let project = client.add_project(&repo);
+    let pr = pr_12(&connect(&mut client, &host.url));
+    let load = |client: &mut Client| -> PrDetail {
+        let request = Request::ForgePr(ForgePrParams {
+            pr: pr.clone(),
+            refresh: true,
+        });
+        client.call(request).into_result().unwrap()
+    };
+    load(&mut client);
+    let line = LineRef {
+        old: None,
+        new: Some(1),
+    };
+    let written = PrDraft {
+        anchor: Some(PrAnchor {
+            old_path: "changed.txt".into(),
+            new_path: "changed.txt".into(),
+            start: line,
+            end: line,
+            start_at: None,
+            end_at: None,
+        }),
+        quote: "target line".into(),
+        head: first.clone(),
+        ..draft()
+    };
+    let _: PrDraft = save(&mut client, &pr, written).into_result().unwrap();
+    // The new commits are loaded; no `forge.files` has moved the draft.
+    set(&second);
+    load(&mut client);
+    client.events.clear();
+    let submit = Request::ForgeSubmit(ForgeSubmitParams {
+        at: RepoRef {
+            project_id: project.id,
+            repo: String::new(),
+        },
+        pr: pr.clone(),
+        head: second.clone(),
+        other_drafts: 0,
+    });
+    let review: PrReview = client
+        .call(Request::ForgeReview(pr.clone()))
+        .into_result()
+        .unwrap();
+    assert_eq!(review.other_drafts, Some(0));
+    let sent: PrReview = client.call(submit.clone()).into_result().unwrap();
+    assert_eq!((sent.state, sent.drafts), (SendState::Draft, vec![]));
+    let posted: Vec<Value> = host
+        .asked()
+        .into_iter()
+        .filter(|a| a.method == "POST" && a.path.ends_with("/draft_notes"))
+        .map(|a| a.body)
+        .collect();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(
+        (
+            &posted[0]["position"]["new_line"],
+            &posted[0]["position"]["head_sha"]
+        ),
+        (&json!(3), &json!(second))
+    );
+    client.wait_event(&Event::ForgeChanged(ForgeChangedEvent {
+        account_id: pr.account_id,
+        pr: Some(pr.clone()),
+    }));
+    assert_eq!(load(&mut client).reviewed_head.as_deref(), Some(&*second));
+    // A submit that fails tells the clients too: a part of it may be public.
+    let refused = PrDraft {
+        body: "refused".into(),
+        head: second.clone(),
+        ..draft()
+    };
+    let _: PrDraft = save(&mut client, &pr, refused).into_result().unwrap();
+    client.events.clear();
+    assert_eq!(error_code(client.call(submit)), ErrorCode::InvalidState);
+    client.wait_event(&Event::ForgeChanged(ForgeChangedEvent {
+        account_id: pr.account_id,
+        pr: Some(pr.clone()),
+    }));
+    // The comments arrive and the approval does not; with a plain comment instead nothing is
+    // left to send, and no repository is asked for.
+    let review: PrReview = client
+        .call(Request::ForgeReview(pr.clone()))
+        .into_result()
+        .unwrap();
+    let remove = Request::ForgeDraftRemove(ForgeDraftRemoveParams {
+        pr: pr.clone(),
+        id: review.drafts[0].id,
+    });
+    let _: () = client.call(remove).into_result().unwrap();
+    let verdict = |client: &mut Client, verdict| {
+        let set = Request::ForgeReviewSet(ForgeReviewSetParams {
+            pr: pr.clone(),
+            summary: String::new(),
+            verdict,
+        });
+        let _: () = client.call(set).into_result().unwrap();
+    };
+    let submit_at = |project_id| {
+        Request::ForgeSubmit(ForgeSubmitParams {
+            at: RepoRef {
+                project_id,
+                repo: String::new(),
+            },
+            pr: pr.clone(),
+            head: second.clone(),
+            other_drafts: 0,
+        })
+    };
+    verdict(&mut client, Verdict::Approve);
+    assert_eq!(
+        error_code(client.call(submit_at(project.id))),
+        ErrorCode::InvalidState
+    );
+    verdict(&mut client, Verdict::Comment);
+    let done: PrReview = client.call(submit_at(Ulid::new())).into_result().unwrap();
+    assert_eq!(done.state, SendState::Draft);
 }
 
 #[test]

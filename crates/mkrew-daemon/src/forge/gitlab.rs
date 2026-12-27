@@ -1,19 +1,22 @@
 //! GitLab over REST v4, on a self-hosted server of any version: an optional field that is
 //! missing or null takes a default, it never fails the merge request.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use mkrew_protocol::{
-    CiJob, CiState, LineRef, MergeMethod, PrAnchor, PrComment, PrCommit, PrDetail, PrLimits, PrRef,
-    PrReviewer, PrState, PrSummary, PrThread, ReviewState,
+    CiJob, CiState, LineRef, MergeMethod, PrAnchor, PrComment, PrCommit, PrDetail, PrDraft,
+    PrLimits, PrRef, PrReviewer, PrState, PrSummary, PrThread, ReviewState, Verdict,
 };
+use mkrew_store::SendPhase;
 use serde_json::{Value, json};
 use ulid::Ulid;
+use ureq::http::HeaderMap;
 
-use super::http::{Http, encode};
+use super::http::{Http, Intent, encode};
 use super::{
-    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, later, nodes, time,
-    unreadable,
+    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, later, nodes, normal,
+    time, unreadable, window_start,
 };
 
 /// ponytail: pages of 100 read at most (200 merge requests, 1000 discussions); what was read is
@@ -22,6 +25,8 @@ const LIST_PAGES: usize = 2;
 const THREAD_PAGES: usize = 10;
 /// Commits and jobs.
 const PART_PAGES: usize = 2;
+/// Notes read at most to find what a lost publish left.
+const NOTE_PAGES: usize = 3;
 
 pub struct GitLab {
     http: Http,
@@ -44,6 +49,17 @@ impl GitLab {
 
     /// Every page of a list, up to `pages`; `path` has no `page` parameter.
     fn all(&self, path: &str, pages: usize) -> Result<Vec<Value>> {
+        Ok(self.all_until(path, pages, |_, _| false)?.0)
+    }
+
+    /// Like [`Self::all`], and no page after one whose last item is `done`. `false` with the
+    /// list = it was cut at `pages` before that.
+    fn all_until(
+        &self,
+        path: &str,
+        pages: usize,
+        mut done: impl FnMut(&Value, &HeaderMap) -> bool,
+    ) -> Result<(Vec<Value>, bool)> {
         let join = if path.contains('?') { '&' } else { '?' };
         let mut url = format!("{path}{join}per_page=100");
         let first = url.len();
@@ -54,16 +70,98 @@ impl GitLab {
                 return Err(unreadable(&self.http.host(), "list"));
             };
             out.extend(items);
+            if out.last().is_some_and(|last| done(last, &reply.headers)) {
+                return Ok((out, true));
+            }
             // Empty on the last page.
             let next = reply.headers.get("x-next-page");
             let Some(next) = next.and_then(|v| v.to_str().ok()?.parse::<u32>().ok()) else {
-                break;
+                return Ok((out, true));
             };
             url.truncate(first);
             // Writing to a `String` cannot fail.
             let _ = write!(url, "&page={next}");
         }
-        Ok(out)
+        Ok((out, false))
+    }
+
+    /// The draft notes of the user that are not published.
+    fn draft_notes(&self, mr: &str) -> Result<Vec<Value>> {
+        self.all(&format!("{mr}/draft_notes"), THREAD_PAGES)
+    }
+
+    /// The notes the user published since `started`, a time of this computer.
+    fn own_notes(&self, mr: &str, started: i64) -> Result<Vec<Value>> {
+        let created = |note: &Value| time(note["created_at"].as_str().unwrap_or_default());
+        let mut since = None;
+        let newest = format!("{mr}/notes?order_by=created_at&sort=desc");
+        let (mut notes, complete) = self.all_until(&newest, NOTE_PAGES, |last, headers| {
+            created(last) < *since.get_or_insert_with(|| window_start(headers, started))
+        })?;
+        if !complete {
+            return Err(ForgeError::Refused(
+                "There are too many new notes to check what was sent.".into(),
+            ));
+        }
+        // `None` only for an empty list.
+        let since = since.unwrap_or_default();
+        notes.retain(|note| {
+            created(note) >= since
+                && note["system"] != true
+                && note["author"]["username"] == *self.login
+        });
+        Ok(notes)
+    }
+
+    /// Whether the user's verdict is on the host.
+    fn has_verdict(&self, mr: &str, verdict: Verdict) -> Result<bool> {
+        Ok(match verdict {
+            Verdict::Comment => true,
+            Verdict::Approve => self.get(&format!("{mr}/approvals"))?["user_has_approved"] == true,
+            Verdict::RequestChanges => self.reviewers(mr)?.is_some_and(|all| {
+                all.iter().any(|r| {
+                    r["user"]["username"] == *self.login && r["state"] == "requested_changes"
+                })
+            }),
+        })
+    }
+
+    /// Approves or requests changes; a comment has no verdict to send.
+    fn send_verdict(&self, mr: &str, review: &Outgoing) -> Result<()> {
+        match review.verdict {
+            Verdict::Comment => Ok(()),
+            Verdict::Approve => {
+                let body = json!({"sha": review.head});
+                let url = format!("{mr}/approve");
+                match self.http.send("POST", &url, Some(body), Intent::Write) {
+                    Ok(_) => Ok(()),
+                    // GitLab answers 401 also to a user who may not approve.
+                    Err(ForgeError::SignedOut(_)) => Err(ForgeError::Refused(
+                        "GitLab did not accept the approval.".into(),
+                    )),
+                    Err(error) => Err(error),
+                }
+            }
+            Verdict::RequestChanges => {
+                let body = json!({
+                    "query": "mutation($path: ID!, $iid: String!) { \
+                        mergeRequestRequestChanges(input: {projectPath: $path, iid: $iid}) \
+                        { errors } }",
+                    "variables": {"path": review.pr.path, "iid": review.pr.number.to_string()},
+                });
+                let reply = self
+                    .http
+                    .send("POST", "/api/graphql", Some(body), Intent::Write)?;
+                let refused = [
+                    &reply.body["errors"][0]["message"],
+                    &reply.body["data"]["mergeRequestRequestChanges"]["errors"][0],
+                ];
+                match refused.into_iter().find_map(Value::as_str) {
+                    Some(reason) => Err(ForgeError::Refused(reason.chars().take(300).collect())),
+                    None => Ok(()),
+                }
+            }
+        }
     }
 
     /// The states of the reviewers; `None` on a server without this address.
@@ -249,6 +347,60 @@ fn mr_url(pr: &PrRef) -> String {
     project_url(&pr.path, &format!("/merge_requests/{}", pr.number))
 }
 
+/// The id of a draft note.
+fn id_of(note: &Value) -> Option<String> {
+    note["id"].as_u64().map(|id| id.to_string())
+}
+
+/// The draft note of a draft.
+fn note(draft: &PrDraft, review: &Outgoing) -> Value {
+    let mut body = json!({"note": draft.body});
+    if let Some(anchor) = &draft.anchor {
+        body["position"] = position(anchor, &review.base_sha, &review.start_sha, &review.head);
+    }
+    body
+}
+
+/// Whether a note of the host sits where `anchor` says; `None` = on no line.
+fn same_place(position: &Value, anchor: Option<&PrAnchor>) -> bool {
+    let Some(anchor) = anchor else {
+        return position["old_path"].is_null() && position["new_path"].is_null();
+    };
+    position["old_path"] == anchor.old_path
+        && position["new_path"] == anchor.new_path
+        && line(position) == anchor.end
+        // A server may leave the range out.
+        && (position["line_range"].is_null()
+            || line(&position["line_range"]["start"]) == anchor.start)
+}
+
+/// The draft, or with `None` the summary, is public.
+fn mark_published(arrived: &mut Arrived, draft: Option<Ulid>) {
+    match draft {
+        Some(id) => arrived.published.push(id),
+        None => arrived.summary_published = true,
+    }
+}
+
+/// The id of a listed draft note with this text and place that no draft in `owned` has; it is
+/// added to `owned`.
+fn claim(
+    listed: &[Value],
+    owned: &mut HashSet<String>,
+    text: &str,
+    anchor: Option<&PrAnchor>,
+) -> Option<String> {
+    let text = normal(text);
+    let id = listed
+        .iter()
+        .filter(|n| normal(n["note"].as_str().unwrap_or_default()) == text)
+        .filter(|n| same_place(&n["position"], anchor))
+        .filter_map(id_of)
+        .find(|id| !owned.contains(id))?;
+    owned.insert(id.clone());
+    Some(id)
+}
+
 fn preparing() -> ForgeError {
     ForgeError::Refused(
         "GitLab is still preparing this merge request. Try again in a moment.".into(),
@@ -360,7 +512,6 @@ fn anchor(position: &Value) -> Option<PrAnchor> {
 
 /// GitLab's name of a diff line: `<sha1 of the path>_<old>_<new>`, the diff's two counters at
 /// that line, also for the side an added or removed line is not on.
-#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 fn line_code(path: &str, (old, new): (u32, u32)) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, path.as_bytes());
     let mut code = String::new();
@@ -372,7 +523,6 @@ fn line_code(path: &str, (old, new): (u32, u32)) -> String {
     code
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 fn put_line(to: &mut Value, line: LineRef) {
     if let Some(old) = line.old {
         to["old_line"] = old.into();
@@ -383,7 +533,6 @@ fn put_line(to: &mut Value, line: LineRef) {
 }
 
 /// The `position` of a comment. An unchanged line has both numbers, others one.
-#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 pub fn position(anchor: &PrAnchor, base: &str, start: &str, head: &str) -> Value {
     let mut at = json!({
         "position_type": "text", "base_sha": base, "start_sha": start, "head_sha": head,
@@ -542,20 +691,141 @@ impl Forge for GitLab {
         mr["sha"].as_str().map(Into::into).ok_or_else(preparing)
     }
 
-    fn other_drafts(&self, _pr: &PrRef, _ours: &[String]) -> Result<u32> {
-        Err(later())
+    fn other_drafts(&self, pr: &PrRef, ours: &[String]) -> Result<u32> {
+        let others = self
+            .draft_notes(&mr_url(pr))?
+            .iter()
+            .filter(|note| id_of(note).is_some_and(|id| !ours.contains(&id)))
+            .count();
+        Ok(u32::try_from(others).unwrap_or(u32::MAX))
     }
 
-    fn send(&self, _review: &Outgoing, _saved: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {
-        Err(later())
+    fn send(&self, review: &Outgoing, saved: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {
+        let mr = mr_url(&review.pr);
+        let stage = |body: Value| -> Result<String> {
+            let url = format!("{mr}/draft_notes");
+            let reply = self.http.send("POST", &url, Some(body), Intent::Write)?;
+            // The note exists; an unreadable id must be looked up, not sent again.
+            id_of(&reply.body).ok_or_else(|| ForgeError::Lost(self.http.host()))
+        };
+        let mut staged = review.summary_server_id.is_some();
+        for (draft, server_id) in &review.drafts {
+            if server_id.is_none() {
+                let id = stage(note(draft, review))?;
+                saved(Step::Staged(draft.id, id))?;
+            }
+            staged = true;
+        }
+        if review.summary_server_id.is_none() && !review.summary.trim().is_empty() {
+            saved(Step::SummaryStaged(stage(json!({"note": review.summary}))?))?;
+            staged = true;
+        }
+        if staged {
+            saved(Step::Publishing)?;
+            let url = format!("{mr}/draft_notes/bulk_publish");
+            self.http.send("POST", &url, None, Intent::Write)?;
+        }
+        saved(Step::Published)?;
+        self.send_verdict(&mr, review)?;
+        saved(Step::Verdict)
     }
 
-    fn arrived(&self, _review: &Outgoing) -> Result<Arrived> {
-        Err(later())
+    /// What is not in the list of draft notes, with a saved id or without, is looked for among
+    /// the user's own notes: the user may have published it on the web. While `publishing`,
+    /// those with an id left the list together, so one note of them shows that all are public;
+    /// with none nothing is concluded.
+    fn arrived(&self, review: &Outgoing) -> Result<Arrived> {
+        let mr = mr_url(&review.pr);
+        let listed = self.draft_notes(&mr)?;
+        let listed_ids: HashSet<String> = listed.iter().filter_map(id_of).collect();
+        let mut owned: HashSet<String> = (review.drafts.iter())
+            .filter_map(|(_, id)| id.clone())
+            .chain(review.summary_server_id.clone())
+            .collect();
+        let mut arrived = Arrived::default();
+        let summary = (!review.summary.trim().is_empty() || review.summary_server_id.is_some())
+            .then(|| {
+                let id = review.summary_server_id.as_ref();
+                (None, review.summary.as_str(), None, id)
+            });
+        let comments = (review.drafts.iter()).map(|(draft, id)| {
+            let anchor = draft.anchor.as_ref();
+            (Some(draft.id), draft.body.as_str(), anchor, id.as_ref())
+        });
+        // What is looked for among the notes; `None` = the summary.
+        let mut sought: Vec<(Option<Ulid>, &str, Option<&PrAnchor>, bool)> = Vec::new();
+        for (draft, text, anchor, server_id) in comments.chain(summary) {
+            let staged = match server_id {
+                Some(id) if listed_ids.contains(id) => Some(id.clone()),
+                Some(_) => {
+                    sought.push((draft, text, anchor, true));
+                    continue;
+                }
+                None => claim(&listed, &mut owned, text, anchor),
+            };
+            match (staged, draft) {
+                (Some(server), Some(id)) => arrived.staged.push((id, server)),
+                (Some(server), None) => arrived.summary_staged = Some(server),
+                (None, _) => sought.push((draft, text, anchor, false)),
+            }
+        }
+        if !sought.is_empty() {
+            let mut notes = self.own_notes(&mr, review.started_at)?;
+            // Those with an id first: they were surely on the host.
+            sought.sort_by_key(|(.., had_id)| !had_id);
+            let publishing = review.phase == SendPhase::Publishing;
+            let (mut together, mut seen) = (Vec::new(), false);
+            for (draft, text, anchor, had_id) in sought {
+                let text = normal(text);
+                let found = notes.iter().position(|n| {
+                    normal(n["body"].as_str().unwrap_or_default()) == text
+                        && same_place(&n["position"], anchor)
+                });
+                // Each note stands for one comment only.
+                if let Some(found) = found {
+                    notes.swap_remove(found);
+                }
+                if publishing && had_id {
+                    seen |= found.is_some();
+                    together.push(draft);
+                } else if found.is_some() {
+                    mark_published(&mut arrived, draft);
+                }
+            }
+            if !together.is_empty() && !seen {
+                return Err(ForgeError::Refused(
+                    "Mkrew cannot tell whether the comments were published. Check the merge \
+                     request, then unlock the review."
+                        .into(),
+                ));
+            }
+            for draft in together {
+                mark_published(&mut arrived, draft);
+            }
+        }
+        let all_published = arrived.published.len() == review.drafts.len()
+            && (review.summary.trim().is_empty() || arrived.summary_published);
+        arrived.verdict = all_published && self.has_verdict(&mr, review.verdict)?;
+        Ok(arrived)
     }
 
-    fn withdraw(&self, _pr: &PrRef, _server_ids: &[String]) -> Result<()> {
-        Err(later())
+    fn withdraw(&self, pr: &PrRef, server_ids: &[String]) -> Result<()> {
+        let mr = mr_url(pr);
+        for id in server_ids {
+            let url = format!("{mr}/draft_notes/{id}");
+            match self.http.send("DELETE", &url, None, Intent::Write) {
+                Ok(_) => {}
+                // One that is gone already is fine.
+                Err(refused @ ForgeError::Refused(_)) => {
+                    let notes = self.draft_notes(&mr)?;
+                    if notes.iter().any(|n| id_of(n).as_ref() == Some(id)) {
+                        return Err(refused);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     fn comment(&self, _pr: &PrRef, _at: Option<(&PrAnchor, &PrDetail)>, _body: &str) -> Result<()> {

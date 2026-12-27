@@ -1,20 +1,25 @@
 //! GitHub over REST and GraphQL. github.com is `https://api.github.com` for both.
 
 use mkrew_protocol::{
-    CiJob, CiState, LineRef, MergeMethod, PrAnchor, PrComment, PrCommit, PrDetail, PrLimits, PrRef,
-    PrReviewer, PrState, PrSummary, PrThread, ReviewState, Verdict,
+    CiJob, CiState, DiffSide, LineRef, MergeMethod, PrAnchor, PrComment, PrCommit, PrDetail,
+    PrLimits, PrRef, PrReviewer, PrState, PrSummary, PrThread, ReviewState, Verdict,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
+use ureq::http::HeaderMap;
 
 use super::http::{Http, Intent, encode, reason, spent};
 use super::{
-    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, later, nodes, time,
+    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, later, nodes, normal,
+    time, unreadable, window_start,
 };
 
 /// ponytail: pages read at most (200 pull requests, 1000 threads); what was read is returned.
 const LIST_PAGES: usize = 4;
 const THREAD_PAGES: usize = 10;
+/// Pages of reviews, or of the comments of one, read to find what was sent. They are oldest
+/// first, so a list that is longer is an error and not cut.
+const SENT_PAGES: usize = 30;
 
 const SUMMARY: &str = "fragment S on PullRequest { number title url state isDraft updatedAt \
   headRefName baseRefName headRefOid baseRefOid author { login } \
@@ -42,7 +47,6 @@ const DETAIL: &str = "query($owner: String!, $name: String!, $number: Int!, $ask
         comments(first: 100) { nodes { fullDatabaseId state body createdAt author { login } } } } } } } \
   asked: search(type: ISSUE, first: 100, query: $asked) { nodes { ... on PullRequest { number } } } }";
 
-#[cfg_attr(not(test), expect(dead_code, reason = "for the review sender"))]
 const HEAD: &str = "query($owner: String!, $name: String!, $number: Int!) { \
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } } }";
 
@@ -72,6 +76,25 @@ impl GitHub {
             ));
         }
         Ok(reply.body)
+    }
+
+    /// Every item of a REST list, with the headers of the last page; `path` has no query.
+    fn all(&self, path: &str) -> Result<(Vec<Value>, HeaderMap)> {
+        let mut out = Vec::new();
+        for page in 1..=SENT_PAGES {
+            let reply = self.http.get(&format!("{path}?per_page=100&page={page}"))?;
+            let Value::Array(items) = reply.body else {
+                return Err(unreadable(&self.http.host(), "list"));
+            };
+            let last = items.len() < 100;
+            out.extend(items);
+            if last {
+                return Ok((out, reply.headers));
+            }
+        }
+        Err(ForgeError::Refused(
+            "There are too many reviews to check what was sent.".into(),
+        ))
     }
 
     /// The cursor of the next page of `connection`.
@@ -354,6 +377,47 @@ fn limits(repo: &Value, pull: &Value, mine: bool) -> PrLimits {
     }
 }
 
+/// The summary, then the comments without lines, a blank line between two.
+fn review_body(review: &Outgoing) -> String {
+    let general = review.drafts.iter().filter(|(d, _)| d.anchor.is_none());
+    std::iter::once(review.summary.as_str())
+        .filter(|summary| !summary.trim().is_empty())
+        .chain(general.map(|(d, _)| d.body.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The comments of the review that sit on lines.
+fn review_comments(review: &Outgoing) -> Vec<Value> {
+    let side = |line: LineRef| match line.side() {
+        DiffSide::New => "RIGHT",
+        DiffSide::Old => "LEFT",
+    };
+    (review.drafts.iter())
+        .filter_map(|(draft, _)| {
+            let at = draft.anchor.as_ref()?;
+            let mut comment = json!({"path": at.new_path, "body": draft.body,
+                "line": at.end.new.or(at.end.old), "side": side(at.end)});
+            if at.start != at.end {
+                comment["start_line"] = json!(at.start.new.or(at.start.old));
+                comment["start_side"] = side(at.start).into();
+            }
+            Some(comment)
+        })
+        .collect()
+}
+
+/// What tells two sets of comments apart: the paths and texts, in any order.
+fn said(comments: &[Value]) -> Vec<(&str, String)> {
+    let text = |value: &Value| normal(value.as_str().unwrap_or_default());
+    let mut all: Vec<_> = comments
+        .iter()
+        .map(|c| (c["path"].as_str().unwrap_or_default(), text(&c["body"])))
+        .collect();
+    all.sort_unstable();
+    all
+}
+
 /// `owner/name`, split at the first `/`.
 fn split(path: &str) -> Result<(&str, &str)> {
     path.split_once('/')
@@ -499,16 +563,83 @@ impl Forge for GitHub {
         Ok(0)
     }
 
-    fn send(&self, _review: &Outgoing, _saved: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {
-        Err(later())
+    /// One request, all or nothing. `Published` is not reported: the drafts stay until the
+    /// sender drops the whole review, so a stop in between still finds it on the host.
+    fn send(&self, review: &Outgoing, saved: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {
+        let event = match review.verdict {
+            Verdict::Comment => "COMMENT",
+            Verdict::Approve => "APPROVE",
+            Verdict::RequestChanges => "REQUEST_CHANGES",
+        };
+        let mut request = json!({"commit_id": review.head, "event": event,
+            "comments": review_comments(review)});
+        let body = review_body(review);
+        if !body.is_empty() {
+            request["body"] = body.into();
+        }
+        let url = format!(
+            "{}/pulls/{}/reviews",
+            repo_url(&review.pr.path)?,
+            review.pr.number
+        );
+        self.http
+            .send("POST", &url, Some(request), Intent::Write)
+            .map_err(|error| match error {
+                ForgeError::Refused(reason) if reason.contains("pending review") => {
+                    ForgeError::Refused(
+                        "You have an unfinished review on GitHub. Submit or discard it there \
+                         first."
+                            .into(),
+                    )
+                }
+                other => other,
+            })?;
+        saved(Step::Verdict)
     }
 
-    fn arrived(&self, _review: &Outgoing) -> Result<Arrived> {
-        Err(later())
+    fn arrived(&self, review: &Outgoing) -> Result<Arrived> {
+        let viewer: String = field(&self.http.host(), &self.http.get("/user")?.body, "login")?;
+        let state = match review.verdict {
+            Verdict::Comment => "COMMENTED",
+            Verdict::Approve => "APPROVED",
+            Verdict::RequestChanges => "CHANGES_REQUESTED",
+        };
+        let body = normal(&review_body(review));
+        let comments = review_comments(review);
+        // A dismissed approval or change request arrived all the same.
+        let dismissed = review.verdict != Verdict::Comment;
+        let reviews = format!(
+            "{}/pulls/{}/reviews",
+            repo_url(&review.pr.path)?,
+            review.pr.number
+        );
+        let (all, headers) = self.all(&reviews)?;
+        let since = window_start(&headers, review.started_at);
+        for found in all {
+            let same = found["user"]["login"] == *viewer
+                && found["commit_id"] == *review.head
+                && (found["state"] == state || dismissed && found["state"] == "DISMISSED")
+                && normal(found["body"].as_str().unwrap_or_default()) == body
+                && time(found["submitted_at"].as_str().unwrap_or_default()) >= since;
+            if !same {
+                continue;
+            }
+            let id: u64 = field(&self.http.host(), &found, "id")?;
+            if said(&self.all(&format!("{reviews}/{id}/comments"))?.0) == said(&comments) {
+                return Ok(Arrived {
+                    published: review.drafts.iter().map(|(d, _)| d.id).collect(),
+                    summary_published: true,
+                    verdict: true,
+                    ..Arrived::default()
+                });
+            }
+        }
+        Ok(Arrived::default())
     }
 
+    /// There are no draft notes of ours on GitHub.
     fn withdraw(&self, _pr: &PrRef, _server_ids: &[String]) -> Result<()> {
-        Err(later())
+        Ok(())
     }
 
     fn comment(&self, _pr: &PrRef, _at: Option<(&PrAnchor, &PrDetail)>, _body: &str) -> Result<()> {

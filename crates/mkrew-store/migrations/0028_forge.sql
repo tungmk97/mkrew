@@ -37,6 +37,11 @@ CREATE TABLE pr_review (
   head              TEXT NOT NULL DEFAULT '',
   started_at        INTEGER NOT NULL DEFAULT 0,
   summary_server_id TEXT,
+  -- How far a send got, and what it was sent against.
+  phase             TEXT NOT NULL DEFAULT 'staging', -- staging | publishing | withdrawing
+  base_sha          TEXT NOT NULL DEFAULT '',
+  start_sha         TEXT NOT NULL DEFAULT '',
+  lost_at           INTEGER,                         -- when an answer was lost
   PRIMARY KEY (account_id, path, number)
 );
 CREATE TABLE pr_draft (
