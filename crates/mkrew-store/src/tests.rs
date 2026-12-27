@@ -2775,7 +2775,7 @@ fn old_closed_prs_go_but_not_those_with_drafts() {
         number,
     };
     store.save_pr_draft(&at(2), &pr_draft("x")).unwrap();
-    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
+    assert_eq!(store.prune_prs(2_000).unwrap().len(), 1);
     assert!(store.pr_detail(&at(1)).unwrap().is_none());
     assert!(store.pr_detail(&at(2)).unwrap().is_some());
     assert!(store.pr_detail(&at(3)).unwrap().is_some());
@@ -2806,7 +2806,7 @@ fn only_a_review_with_content_keeps_a_closed_pr() {
     store.set_pr_review(&at(3), "", Verdict::Approve).unwrap();
     store.begin_send(&at(4), "h1", 100).unwrap();
     store.interrupted_sends().unwrap();
-    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
+    assert_eq!(store.prune_prs(2_000).unwrap().len(), 1);
     assert!(store.pr_detail(&at(1)).unwrap().is_none());
     for number in 2..=4 {
         assert!(store.pr_detail(&at(number)).unwrap().is_some(), "{number}");
@@ -2925,4 +2925,42 @@ fn a_corrupt_cached_pr_or_draft_keeps_its_text_out_of_the_error() {
         assert!(matches!(error, StoreError::Corrupt { .. }), "{error}");
         assert!(!error.to_string().contains("private"), "{error}");
     }
+}
+
+#[test]
+fn pr_draft_moves_only_if_it_is_still_the_one_that_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let pr = PrRef {
+        account_id: forge_account(&store).id,
+        path: "acme/shop".into(),
+        number: 1,
+    };
+    let read = pr_draft("x");
+    let moved = PrDraft {
+        head: "h2".into(),
+        ..read.clone()
+    };
+    store.save_pr_draft(&pr, &read).unwrap();
+    // Typed into while git ran.
+    let typed = PrDraft {
+        body: "xy".into(),
+        ..read.clone()
+    };
+    store.save_pr_draft(&pr, &typed).unwrap();
+    assert!(!store.move_pr_draft(&pr, &read, &moved).unwrap());
+    assert_eq!(store.pr_draft(&pr, read.id).unwrap(), Some(typed));
+    store.save_pr_draft(&pr, &read).unwrap();
+    store.begin_send(&pr, "h1", 1).unwrap();
+    assert!(!store.move_pr_draft(&pr, &read, &moved).unwrap());
+    store.set_send_state(&pr, SendState::Partial, None).unwrap();
+    assert!(store.move_pr_draft(&pr, &read, &moved).unwrap());
+    assert_eq!(
+        store.pr_review(&pr).unwrap().review.drafts,
+        std::slice::from_ref(&moved)
+    );
+    // A removed one does not come back.
+    store.remove_pr_draft(&pr, read.id).unwrap();
+    assert!(!store.move_pr_draft(&pr, &moved, &read).unwrap());
+    assert_eq!(store.pr_draft(&pr, read.id).unwrap(), None);
 }

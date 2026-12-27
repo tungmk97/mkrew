@@ -34,6 +34,7 @@ use crate::notify::{self, Notifier};
 use crate::session::{Command, Hub, INPUT_CHUNK_BYTES, SpawnError, SpawnSpec};
 use crate::settings::{self, SettingsHolder};
 use crate::{awake, backup, plan, session_log, undo, web, worktree};
+pub(crate) use git::check_ref;
 
 mod ai;
 mod attachment;

@@ -425,6 +425,42 @@ impl Store {
         Ok(())
     }
 
+    pub fn pr_draft(&self, pr: &PrRef, id: Ulid) -> Result<Option<PrDraft>> {
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json FROM pr_draft
+                 WHERE id = ?4 AND account_id = ?1 AND path = ?2 AND number = ?3",
+                params![
+                    pr.account_id.to_string(),
+                    pr.path,
+                    pr.number as i64,
+                    id.to_string()
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        text.map(|text| json("pr_draft.json", &text)).transpose()
+    }
+
+    /// Writes `moved` over the stored draft only when that one still equals `read` and the
+    /// review can be edited; `false` = left alone (typed into, removed or on its way).
+    pub fn move_pr_draft(&self, pr: &PrRef, read: &PrDraft, moved: &PrDraft) -> Result<bool> {
+        match self.editable(pr) {
+            Err(StoreError::PrReviewLocked) => return Ok(false),
+            checked => checked?,
+        }
+        // Nothing comes between the read and the write: the store is used by one at a time.
+        if self.pr_draft(pr, read.id)?.as_ref() != Some(read) {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "UPDATE pr_draft SET json = ?2 WHERE id = ?1",
+            params![read.id.to_string(), encode("pr_draft.json", moved)?],
+        )?;
+        Ok(true)
+    }
+
     /// Inserts the draft, or replaces the one of this PR with the same id.
     pub fn save_pr_draft(&self, pr: &PrRef, draft: &PrDraft) -> Result<()> {
         self.editable(pr)?;
@@ -506,18 +542,34 @@ impl Store {
         )?)
     }
 
-    /// Closed PRs last loaded before `before`, except those with an unsent review. An emptied
-    /// review (no draft, nothing typed, never sent) does not count.
-    pub fn prune_prs(&self, before: i64) -> Result<usize> {
-        Ok(self.conn.execute(
+    /// Deletes and returns the closed PRs last loaded before `before`, except those with an
+    /// unsent review. An emptied review (no draft, nothing typed, never sent) does not count.
+    pub fn prune_prs(&self, before: i64) -> Result<Vec<PrRef>> {
+        let mut stmt = self.conn.prepare(
             "DELETE FROM pr_cache WHERE number > 0 AND loaded_at < ?1
                AND json_extract(json, '$.summary.state') <> 'open'
                AND NOT EXISTS (SELECT 1 FROM pr_review r WHERE r.account_id = pr_cache.account_id
                  AND r.path = pr_cache.path AND r.number = pr_cache.number
                  AND (r.summary <> '' OR r.verdict <> 'comment' OR r.state <> 'draft'
                    OR EXISTS (SELECT 1 FROM pr_draft d WHERE d.account_id = r.account_id
-                     AND d.path = r.path AND d.number = r.number)))",
-            [before],
-        )?)
+                     AND d.path = r.path AND d.number = r.number)))
+             RETURNING account_id, path, number",
+        )?;
+        let rows = stmt.query_map([before], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (account_id, path, number) = row?;
+            Ok(PrRef {
+                account_id: parse_ulid("pr_cache.account_id", account_id)?,
+                path,
+                number: number as u64,
+            })
+        })
+        .collect()
     }
 }

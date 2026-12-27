@@ -712,7 +712,7 @@ fn prefix_files(repo: Option<&str>, files: &mut [ChangedFile]) {
 
 /// Rejects what can never be a ref and would change a git command line: a leading `-` (read
 /// as an option), whitespace and control characters.
-fn check_ref(what: &str, name: &str) -> Result<(), String> {
+pub(crate) fn check_ref(what: &str, name: &str) -> Result<(), String> {
     if name.starts_with('-') {
         return Err(format!("invalid {what} {name:?}: starts with '-'"));
     }

@@ -60,6 +60,9 @@ pub trait GitBackend: Send + Sync {
     /// Unified diff of `path` (relative to `dir`) on `side`; empty when unchanged or untracked.
     fn file_diff(&self, dir: &Path, path: &str, side: Side<'_>) -> io::Result<String>;
 
+    /// Like [`Self::file_diff`], for a renamed file: both names are in the pathspec.
+    fn rename_diff(&self, dir: &Path, old: &str, new: &str, side: Side<'_>) -> io::Result<String>;
+
     /// Unified diff showing the untracked `path` as all-new.
     fn untracked_diff(&self, dir: &Path, path: &str) -> io::Result<String>;
 
@@ -107,18 +110,15 @@ pub trait GitBackend: Send + Sync {
     /// The remotes of the repo containing `dir` as (name, fetch URL after `insteadOf`).
     fn remotes(&self, dir: &Path) -> io::Result<Vec<(String, String)>>;
 
-    // No caller yet for this one and the next: `expect` fails the build once there is one.
     /// Fetches `refspecs` from `remote` (network) and changes nothing the user sees: HEAD,
     /// branches, remote-tracking refs, tags, index, files and `FETCH_HEAD` stay. The
     /// destinations are meant to be under `refs/mkrew/pr/` (ADR 0135). SSH runs in batch mode
     /// unless the user chose an SSH command. Needs git 2.29+ (`--no-write-fetch-head`).
     /// `InvalidInput` for a remote that is empty or starts with `-`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the pull request engine"))]
     fn fetch_refs(&self, dir: &Path, remote: &str, refspecs: &[String]) -> io::Result<()>;
 
     /// Commit `old` is `new` or one of its ancestors. A missing `old` (e.g. gone after a force
     /// push) is `false`; any other git failure (e.g. an unknown `new`) is an error.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the pull request engine"))]
     fn is_ancestor(&self, dir: &Path, old: &str, new: &str) -> io::Result<bool>;
 
     /// Pushes `branch` to `upstream`, fast-forward only (network). Never forces.
@@ -459,6 +459,12 @@ impl GitBackend for GitCli {
     fn file_diff(&self, dir: &Path, path: &str, side: Side<'_>) -> io::Result<String> {
         let mut command = diff_command(dir, side);
         command.args(["--src-prefix=a/", "--dst-prefix=b/", "--", path]);
+        run(command).map(text)
+    }
+
+    fn rename_diff(&self, dir: &Path, old: &str, new: &str, side: Side<'_>) -> io::Result<String> {
+        let mut command = diff_command(dir, side);
+        command.args(["--src-prefix=a/", "--dst-prefix=b/", "--", old, new]);
         run(command).map(text)
     }
 

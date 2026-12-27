@@ -1,13 +1,14 @@
 //! `forge.*` against a scripted GitLab on loopback; secrets are in memory.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use mkrew_protocol::{
-    AccountState, DiffSide, ForgeAccount, ForgeConnectParams, ForgeDraftRemoveParams,
-    ForgeDraftSaveParams, ForgeKind, ForgeLinkParams, ForgeListParams, ForgePrParams,
-    ForgeRemoveParams, ForgeRepo, ForgeReviewSetParams, LineRef, PrAnchor, PrDetail, PrDraft,
-    PrList, PrRef, PrReview, RepoRef, Secret, SendState, TokenSource, Verdict,
+    AccountState, DiffSide, FileDiff, ForgeAccount, ForgeConnectParams, ForgeDiffTarget,
+    ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeFileParams, ForgeKind, ForgeLinkParams,
+    ForgeListParams, ForgePrParams, ForgeRemoveParams, ForgeRepo, ForgeReviewSetParams,
+    ForgeSetViewedParams, LineRef, PrAnchor, PrDetail, PrDraft, PrFiles, PrList, PrRef, PrReview,
+    RepoRef, Secret, SendState, TokenSource, Verdict,
 };
 
 use super::*;
@@ -477,4 +478,171 @@ fn removing_an_account_counts_an_unsent_summary() {
         confirm: false,
     }));
     assert_eq!(error_code(outcome), ErrorCode::InvalidState);
+}
+
+/// Commits `same.txt` and `changed.txt` on a detached head and goes back to `main`: the base,
+/// the first head, and a second one with two lines above "target line".
+fn pr_commits(env: &Env, repo: &Path) -> (String, String, String) {
+    let commit = |name: &str| {
+        git_alone(env, repo, &["add", "."]);
+        let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let args = [
+            &user[..],
+            &["-c", "commit.gpgsign=false", "commit", "-q", "-m", name],
+        ];
+        git_alone(env, repo, &args.concat());
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["rev-parse", "HEAD"])
+            .envs(git_env(env))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    git_alone(env, repo, &["config", "core.autocrlf", "false"]);
+    write("changed.txt", "a\n");
+    let base = commit("base");
+    git_alone(env, repo, &["switch", "-q", "--detach"]);
+    write("same.txt", "s\n");
+    write("changed.txt", "target line\na\n");
+    let first = commit("first");
+    write("changed.txt", "one\ntwo\ntarget line\na\n");
+    let second = commit("second");
+    git_alone(env, repo, &["switch", "-q", "main"]);
+    (base, first, second)
+}
+
+/// [`gitlab`] whose merge request 12 has the base and head that are set.
+fn changing_gitlab() -> (fake::Host, Arc<Mutex<(String, String)>>) {
+    let state = Arc::new(Mutex::new((String::new(), String::new())));
+    let now = Arc::clone(&state);
+    let host = fake::Host::start(move |asked| {
+        if asked.path.split('?').next() != Some(&format!("{MRS}/12")) {
+            return gitlab(asked);
+        }
+        let (base, head) = now.lock().unwrap().clone();
+        let mut body = mr(12);
+        body["sha"] = json!(head);
+        body["diff_refs"] = json!({"base_sha": base, "start_sha": base, "head_sha": head});
+        fake::Say::Json(200, body)
+    });
+    (host, state)
+}
+
+#[test]
+fn viewed_marks_fall_and_drafts_move_when_the_pr_changes() {
+    let env = Env::new();
+    let (host, state) = changing_gitlab();
+    let (_daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
+    let repo = repo_on(&env, &host.url);
+    let (base, first, second) = pr_commits(&env, &repo);
+    let set = |head: &str| *state.lock().unwrap() = (base.clone(), head.into());
+    set(&first);
+    let project = client.add_project(&repo);
+    let pr = pr_12(&connect(&mut client, &host.url));
+    let at = RepoRef {
+        project_id: project.id,
+        repo: String::new(),
+    };
+    let target = ForgeDiffTarget {
+        at: at.clone(),
+        pr: pr.clone(),
+        since: None,
+        commit: None,
+    };
+    let load = |client: &mut Client| -> PrFiles {
+        let request = Request::ForgePr(ForgePrParams {
+            pr: pr.clone(),
+            refresh: true,
+        });
+        let _: PrDetail = client.call(request).into_result().unwrap();
+        let files = Request::ForgeFiles(target.clone());
+        client.call(files).into_result().unwrap()
+    };
+    let loaded = load(&mut client);
+    assert_eq!(loaded.head, first);
+    let paths: Vec<&str> = loaded.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["changed.txt", "same.txt"]);
+    let view = |path: &str, viewed| {
+        Request::ForgeSetViewed(ForgeSetViewedParams {
+            at: at.clone(),
+            pr: pr.clone(),
+            path: path.into(),
+            viewed,
+        })
+    };
+    for path in ["same.txt", "changed.txt"] {
+        let _: () = client.call(view(path, true)).into_result().unwrap();
+    }
+    assert_eq!(load(&mut client).viewed, ["changed.txt", "same.txt"]);
+    let diff = |path: &str| {
+        Request::ForgeDiff(ForgeFileParams {
+            target: target.clone(),
+            path: path.into(),
+        })
+    };
+    let shown: FileDiff = client.call(diff("same.txt")).into_result().unwrap();
+    assert_eq!((shown.added, shown.removed), (1, 0));
+    // Only git's own list of changed files gives paths.
+    for outside in ["../x", ".git/config"] {
+        assert_eq!(error_code(client.call(diff(outside))), ErrorCode::NotFound);
+    }
+
+    let line = LineRef {
+        old: None,
+        new: Some(1),
+    };
+    let written = PrDraft {
+        anchor: Some(PrAnchor {
+            old_path: "changed.txt".into(),
+            new_path: "changed.txt".into(),
+            start: line,
+            end: line,
+            // The daemon's fields: what a client says is not kept.
+            start_at: Some((9, 9)),
+            end_at: Some((9, 9)),
+        }),
+        quote: "target line".into(),
+        head: first.clone(),
+        diff_hash: Some("made up".into()),
+        ..draft()
+    };
+    let saved: PrDraft = save(&mut client, &pr, written.clone())
+        .into_result()
+        .unwrap();
+    let anchor = saved.anchor.as_ref().unwrap();
+    assert_eq!(
+        (&saved.diff_hash, anchor.start_at, anchor.end_at),
+        (&None, None, None)
+    );
+    // Loading fills them, and the next save of the text keeps them.
+    load(&mut client);
+    let typed = PrDraft {
+        body: "why not?".into(),
+        ..written
+    };
+    let saved: PrDraft = save(&mut client, &pr, typed).into_result().unwrap();
+    assert!(saved.diff_hash.is_some_and(|h| h != "made up"));
+    assert!(saved.anchor.unwrap().end_at.is_some_and(|at| at != (9, 9)));
+
+    set(&second);
+    assert_eq!(load(&mut client).viewed, ["same.txt"]);
+    let review: PrReview = client
+        .call(Request::ForgeReview(pr.clone()))
+        .into_result()
+        .unwrap();
+    let moved = &review.drafts[0];
+    assert_eq!(
+        (
+            moved.anchor.as_ref().unwrap().end.new,
+            moved.head.as_str(),
+            moved.outdated
+        ),
+        (Some(3), second.as_str(), false)
+    );
+    assert_eq!(moved.body, "why not?");
+    let _: () = client.call(view("same.txt", false)).into_result().unwrap();
+    assert!(load(&mut client).viewed.is_empty());
 }

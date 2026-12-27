@@ -489,7 +489,7 @@ pub fn push(git: &dyn GitBackend, dir: &Path) -> Result<(), ViewError> {
 
 /// The diff of one file from git's output; over [`MAX_DIFF_BYTES`] only its counts, taken
 /// without building hunks.
-fn file_diff(text: &str, path: &str) -> FileDiff {
+pub(crate) fn file_diff(text: &str, path: &str) -> FileDiff {
     if text.len() > MAX_DIFF_BYTES {
         let mut diff = FileDiff {
             path: path.to_owned(),

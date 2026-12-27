@@ -2,7 +2,7 @@
 //! [`run`].
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,8 +22,15 @@ const ROUND: Duration = Duration::from_secs(30);
 /// The age at which the background task loads a list again.
 const STALE_MS: i64 = 5 * 60 * 1000;
 
+/// The folder of the repository `repo` of `project`; `None` when it has none by that name.
+pub fn folder(git: &dyn GitBackend, project: &Project, repo: &str) -> Option<PathBuf> {
+    let root = Path::new(&project.path);
+    let known = repos_of(git, root).iter().any(|name| name == repo);
+    known.then(|| root.join(repo))
+}
+
 /// The git repositories of a project folder, as `git.repos` names them.
-fn repos_of(git: &dyn GitBackend, root: &Path) -> Vec<String> {
+pub fn repos_of(git: &dyn GitBackend, root: &Path) -> Vec<String> {
     let mut repos = crate::files::child_repos(root);
     if matches!(git.repo(root), Ok(Some(_))) {
         repos.insert(0, String::new());

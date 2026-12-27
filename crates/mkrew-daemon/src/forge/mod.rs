@@ -1,5 +1,6 @@
 //! Pull requests of GitHub and GitLab (ADR 0135). Clients block: call them in `spawn_blocking`.
 
+pub mod diff;
 #[cfg(test)]
 pub mod fake;
 pub mod github;
@@ -391,6 +392,11 @@ impl Accounts {
         });
         // Without a client nobody has to be told.
         let _ = self.hub.events.send(event);
+    }
+
+    /// The ref of the head of `pr` on its host. No request.
+    pub fn head_ref(&self, pr: &PrRef) -> Result<String> {
+        Ok(self.client(pr.account_id)?.client.head_ref(pr.number))
     }
 
     pub fn account(&self, id: Ulid) -> Result<ForgeAccount> {

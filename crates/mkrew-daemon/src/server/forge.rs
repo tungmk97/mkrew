@@ -2,18 +2,25 @@
 //! answered in request order, so a later save of the same text wins. The others are jobs beside
 //! the connection's read loop: they wait for the host, git, gh or the keyring.
 
+use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use mkrew_core::viewed::{Mark, resolve, text_hash};
 use mkrew_protocol::{
-    ErrorCode, ForgeConnectParams, ForgeKind, ForgeRemoveParams, ForgeSetup, Outcome, Project,
-    Request,
+    ChangedFile, ErrorCode, ForgeConnectParams, ForgeDiffTarget, ForgeFileParams, ForgeKind,
+    ForgeRemoveParams, ForgeSetViewedParams, ForgeSetup, Outcome, PrAnchor, PrDetail, PrDraft,
+    PrFiles, PrRef, Project, RepoRef, Request,
 };
+use mkrew_store::ViewedScope;
 use serde::Serialize;
 use ulid::Ulid;
 
 use super::db::Job;
 use super::{Daemon, ok, store_outcome};
-use crate::forge::{Accounts, ForgeError, SignIn, http, remotes, sync};
+use crate::forge::{Accounts, ForgeError, SignIn, diff, http, remotes, sync};
+use crate::git::{GitBackend, Side};
+use crate::git_view;
 
 /// The longest comment GitHub takes is 65,536 characters; a margin for what is added.
 const BODY_MAX: usize = 60_000;
@@ -75,8 +82,13 @@ impl Daemon {
                 if (p.draft.anchor.as_ref()).is_some_and(|a| a.start.side() != a.end.side()) {
                     return invalid("The first and the last line must be on the same side.");
                 }
-                let saved = self.store().save_pr_draft(&p.pr, &p.draft);
-                store_outcome(saved.map(|()| p.draft))
+                let mut draft = p.draft;
+                let store = self.store();
+                let saved = store.pr_draft(&p.pr, draft.id).and_then(|old| {
+                    keep_daemon_fields(&mut draft, old);
+                    store.save_pr_draft(&p.pr, &draft)
+                });
+                store_outcome(saved.map(|()| draft))
             }
             Request::ForgeDraftRemove(p) => {
                 store_outcome(self.store().remove_pr_draft(&p.pr, p.id))
@@ -84,6 +96,183 @@ impl Daemon {
             _ => Outcome::error(ErrorCode::Internal, "answered by `forge_job`"),
         }
     }
+}
+
+/// `diff_hash` and the line counters are the daemon's: those of the stored draft while the
+/// head and the place are the same, else none until the next `forge.files`.
+fn keep_daemon_fields(draft: &mut PrDraft, old: Option<PrDraft>) {
+    let place = |a: &Option<PrAnchor>| {
+        a.as_ref()
+            .map(|a| (a.old_path.clone(), a.new_path.clone(), a.start, a.end))
+    };
+    let old =
+        old.filter(|old| old.head == draft.head && place(&old.anchor) == place(&draft.anchor));
+    let (hash, anchor) = old.map_or((None, None), |old| (old.diff_hash, old.anchor));
+    draft.diff_hash = hash;
+    if let Some(at) = &mut draft.anchor {
+        (at.start_at, at.end_at) = anchor.map_or((None, None), |a| (a.start_at, a.end_at));
+    }
+}
+
+/// A diff of a pull request in the repository it was asked for.
+struct Compared {
+    /// The root of the repository: the paths of the files are relative to it.
+    dir: PathBuf,
+    detail: PrDetail,
+    from: String,
+    to: String,
+    files: Vec<ChangedFile>,
+}
+
+impl Compared {
+    fn file(&self, path: &str) -> Result<&ChangedFile, Outcome> {
+        let found = self.files.iter().find(|f| f.path == path);
+        found.ok_or_else(|| Outcome::error(ErrorCode::NotFound, "the diff has no such file"))
+    }
+
+    fn text(&self, git: &dyn GitBackend, file: &ChangedFile) -> io::Result<String> {
+        diff::text(git, &self.dir, &self.from, &self.to, file)
+    }
+}
+
+/// Git's own message stays out of the answer: it can hold a URL with credentials.
+fn unreadable_diff(_: io::Error) -> Outcome {
+    Outcome::error(ErrorCode::InvalidState, "git could not read the diff")
+}
+
+/// Loads the PR if it is not cached, gets its commits and lists what `target` changes.
+fn compared(accounts: &Accounts, target: &ForgeDiffTarget) -> Result<Compared, Outcome> {
+    let refused = |message: String| Outcome::error(ErrorCode::InvalidState, message);
+    let git = &*accounts.hub.git;
+    let project = project(accounts, target.at.project_id)?;
+    let dir = sync::folder(git, &project, &target.at.repo)
+        .and_then(|folder| git.toplevel(&folder).ok())
+        .ok_or_else(|| {
+            Outcome::error(ErrorCode::NotFound, "the workspace has no such repository")
+        })?;
+    let detail = sync::pr(accounts, &target.pr, false).map_err(|e| refused(e.to_string()))?;
+    diff::ensure(git, &dir, &detail, || {
+        let repo = sync::repo(accounts, &project, target.at.clone()).map_err(io::Error::other)?;
+        let remote = repo.and_then(|repo| repo.remote);
+        let remote = remote.ok_or_else(|| io::Error::other("the repository has no remote"))?;
+        let head_ref = accounts.head_ref(&target.pr).map_err(io::Error::other)?;
+        Ok((remote, head_ref))
+    })
+    .map_err(|e| refused(e.to_string()))?;
+    let (from, to) = diff::sides(git, &dir, &detail, target).map_err(refused)?;
+    let files = git
+        .changes(&dir, Side::Between(&from, &to))
+        .map_err(unreadable_diff)?;
+    Ok(Compared {
+        dir,
+        detail,
+        from,
+        to,
+        files,
+    })
+}
+
+/// The list the viewed marks of a PR are in.
+fn viewed_scope<'a>(at: &'a RepoRef, list: &'a str) -> ViewedScope<'a> {
+    ViewedScope {
+        project_id: at.project_id,
+        worktree_task_id: None,
+        repo: &at.repo,
+        list,
+    }
+}
+
+fn viewed_list(pr: &PrRef) -> String {
+    format!("pr:{}:{}:{}", pr.account_id, pr.path, pr.number)
+}
+
+/// The paths still marked as viewed; a mark whose diff changed is deleted.
+fn viewed(
+    accounts: &Accounts,
+    target: &ForgeDiffTarget,
+    compared: &Compared,
+) -> Result<Vec<String>, Outcome> {
+    let list = viewed_list(&target.pr);
+    let scope = viewed_scope(&target.at, &list);
+    let failed = |e| store_outcome::<()>(Err(e));
+    let marks = accounts.hub.store().viewed_marks(&scope).map_err(failed)?;
+    let marks = marks
+        .into_iter()
+        .map(|(path, hash)| Mark { path, hash })
+        .collect();
+    let resolved = resolve(marks, &[false], |path, _| {
+        let Some(file) = compared.files.iter().find(|f| f.path == path) else {
+            return Ok(None);
+        };
+        compared
+            .text(&*accounts.hub.git, file)
+            .map(|text| text_hash(&text))
+    })
+    .map_err(unreadable_diff)?;
+    let store = accounts.hub.store();
+    for stale in &resolved.stale {
+        store
+            .remove_viewed(&scope, &stale.path, Some(&stale.hash))
+            .map_err(failed)?;
+    }
+    Ok(resolved.viewed.into_iter().map(|file| file.path).collect())
+}
+
+fn files(accounts: &Accounts, target: ForgeDiffTarget) -> Result<Outcome, Outcome> {
+    let compared = compared(accounts, &target)?;
+    let mut marked = Vec::new();
+    if target.since.is_none() && target.commit.is_none() {
+        let store = || accounts.hub.store();
+        let git = &*accounts.hub.git;
+        // The files are shown also when the drafts cannot be moved now.
+        if let Err(e) = diff::reanchor_all(git, &compared.dir, store, &compared.detail) {
+            tracing::warn!("drafts not moved: {e}");
+        }
+        marked = viewed(accounts, &target, &compared)?;
+    }
+    Ok(ok(&PrFiles {
+        head: compared.detail.summary.head,
+        files: compared.files,
+        viewed: marked,
+    }))
+}
+
+fn file_diff(accounts: &Accounts, params: ForgeFileParams) -> Result<Outcome, Outcome> {
+    let compared = compared(accounts, &params.target)?;
+    let file = compared.file(&params.path)?;
+    let text = compared
+        .text(&*accounts.hub.git, file)
+        .map_err(unreadable_diff)?;
+    Ok(ok(&git_view::file_diff(&text, &file.path)))
+}
+
+fn set_viewed(accounts: &Accounts, params: ForgeSetViewedParams) -> Result<Outcome, Outcome> {
+    let list = viewed_list(&params.pr);
+    let scope = viewed_scope(&params.at, &list);
+    if !params.viewed {
+        let removed = accounts
+            .hub
+            .store()
+            .remove_viewed(&scope, &params.path, None);
+        return Ok(store_outcome(removed));
+    }
+    let target = ForgeDiffTarget {
+        at: params.at.clone(),
+        pr: params.pr.clone(),
+        since: None,
+        commit: None,
+    };
+    let compared = compared(accounts, &target)?;
+    let file = compared.file(&params.path)?;
+    let text = compared
+        .text(&*accounts.hub.git, file)
+        .map_err(unreadable_diff)?;
+    let Some(hash) = text_hash(&text) else {
+        let message = "the file has no changes to mark as viewed";
+        return Ok(Outcome::error(ErrorCode::InvalidState, message));
+    };
+    let added = accounts.hub.store().add_viewed(&scope, &file.path, &hash);
+    Ok(store_outcome(added))
 }
 
 fn answer(accounts: &Accounts, request: Request) -> Outcome {
@@ -117,6 +306,9 @@ fn answer(accounts: &Accounts, request: Request) -> Outcome {
             }
         }
         Request::ForgePr(p) => outcome(sync::pr(accounts, &p.pr, p.refresh)),
+        Request::ForgeFiles(target) => files(accounts, target).unwrap_or_else(|e| e),
+        Request::ForgeDiff(p) => file_diff(accounts, p).unwrap_or_else(|e| e),
+        Request::ForgeSetViewed(p) => set_viewed(accounts, p).unwrap_or_else(|e| e),
         _ => outcome::<()>(Err(ForgeError::Refused("not available yet".into()))),
     }
 }

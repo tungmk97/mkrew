@@ -8,9 +8,12 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use mkrew_core::schedule::KEEP_RUNS;
+use mkrew_protocol::{PrRef, Project};
 use mkrew_store::{Store, StoreError};
 use ulid::Ulid;
 
+use crate::forge::{diff, sync};
+use crate::git::GitBackend;
 use crate::{attachment, server::replace_session, session_log, tabs::layout_db_panes};
 
 /// Event kinds pruned by age. `usage` is not: usage totals read every row (`since` = 0).
@@ -24,8 +27,8 @@ pub struct Purged {
     /// `db_pane` rows that no saved layout shows (the pane was closed or its tab deleted).
     pub db_panes: usize,
     pub schedule_runs: usize,
-    /// Closed pull requests without an unsent review.
-    pub prs: usize,
+    /// Closed pull requests without an unsent review; [`drop_pr_refs`] deletes their refs.
+    pub prs: Vec<PrRef>,
 }
 
 /// One retention pass at `now_ms`. A file that cannot be deleted is logged and retried next
@@ -50,6 +53,24 @@ pub fn run(store: &Store, sessions_dir: &Path, now_ms: i64) -> Result<Purged, St
     purged.schedule_runs = store.prune_schedule_runs(KEEP_RUNS)?;
     purged.prs = store.prune_prs(before)?;
     Ok(purged)
+}
+
+/// Deletes the refs that kept the commits of `prs` in the repositories of `projects`. It runs
+/// git: call it without the store's lock.
+pub fn drop_pr_refs(git: &dyn GitBackend, projects: &[Project], prs: &[PrRef]) {
+    if prs.is_empty() {
+        return;
+    }
+    for project in projects {
+        let root = Path::new(&project.path);
+        for repo in sync::repos_of(git, root) {
+            for pr in prs {
+                if let Err(e) = git.delete_refs(&root.join(&repo), &diff::ref_prefix(pr)) {
+                    tracing::warn!(project_id = %project.id, "pull request refs not deleted: {e}");
+                }
+            }
+        }
+    }
 }
 
 /// Those of `ids` that a tab of any project (archived ones too) still shows.
@@ -86,6 +107,53 @@ mod tests {
     use mkrew_protocol::{Session, SessionKind, SessionState, StateSource};
 
     const DAY: i64 = 24 * 60 * 60 * 1000;
+    #[test]
+    fn only_the_refs_of_the_pruned_prs_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=no-hooks",
+                ])
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q", "--template="]);
+        git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+        let [gone, kept] = [1, 2].map(|number| PrRef {
+            account_id: Ulid::new(),
+            path: "acme/shop".into(),
+            number,
+        });
+        for pr in [&gone, &kept] {
+            git(&[
+                "update-ref",
+                &format!("{}head", diff::ref_prefix(pr)),
+                "HEAD",
+            ]);
+        }
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        store.add_project(&repo, None).unwrap();
+
+        let projects = store.list_projects().unwrap();
+        drop_pr_refs(&crate::git::GitCli, &projects, &[gone]);
+
+        let left = git(&["for-each-ref", "--format=%(refname)", "refs/mkrew/"]);
+        assert_eq!(left.trim(), format!("{}head", diff::ref_prefix(&kept)));
+    }
 
     #[test]
     fn run_purges_old_logs_but_keeps_live_and_tab_shown_sessions() {
