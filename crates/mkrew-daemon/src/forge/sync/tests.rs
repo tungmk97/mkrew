@@ -292,7 +292,7 @@ fn news_is_reported_only_once_it_is_saved() {
     assert_eq!(news, []);
 }
 
-/// `shop` and `web` on a host that is cut (`web` cached), `api` on a healthy one.
+/// `shop`, `web` and `docs` on a host that is cut (only `web` cached), `api` on a healthy one.
 fn one_host_cut() -> (Fixture, Host, Host) {
     let cut = cut_host();
     let (healthy, _) = host(Mr::default());
@@ -302,6 +302,8 @@ fn one_host_cut() -> (Fixture, Host, Host) {
     fixture.account(&healthy_url);
     fixture.repo("shop", &format!("{}/acme/shop.git", cut.url));
     fixture.repo("web", &format!("{}/acme/web.git", cut.url));
+    // Nothing cached: only asking the host could say whether the account reads it.
+    fixture.repo("docs", &format!("{}/acme/docs.git", cut.url));
     fixture.repo("api", &format!("{healthy_url}/acme/api.git"));
     let web = PrRef {
         path: "acme/web".into(),
@@ -402,19 +404,65 @@ fn the_folder_of_an_install_is_stripped_from_http_paths_only() {
 
 #[test]
 fn the_first_round_is_silent() {
-    let mine = Mr {
-        author: "lan",
-        ..Mr::default()
+    // Each would be news beside an older copy: a review asked for, an answer in a thread.
+    let asking = Mr {
+        asks: true,
+        ..answered()
     };
-    let (host, _) = host(mine);
+    let (host, _) = host(asking);
     let fixture = Fixture::new();
     let account = fixture.account(&host.url);
     fixture.repo("repo", &format!("{}/acme/shop.git", host.url));
     assert!(kinds(&round(&fixture.accounts)).is_empty());
-    // It did load both.
+    // It did load both, with what the news would be about.
     let store = fixture.accounts.hub.store();
-    assert!(store.pr_list(account, "acme/shop").unwrap().is_some());
-    assert!(store.pr_detail(&thirteen(account)).unwrap().is_some());
+    let (prs, _) = store.pr_list(account, "acme/shop").unwrap().unwrap();
+    assert!(prs[0].needs_me);
+    let detail = store.pr_detail(&thirteen(account)).unwrap().unwrap();
+    assert_eq!(detail.threads[0].comments.len(), 2);
+}
+
+#[test]
+fn a_missing_token_means_signed_out() {
+    let (host, _) = host(Mr::default());
+    let fixture = Fixture::new();
+    let account = fixture.account(&host.url);
+    let ask = || fixture.accounts.run(account, |c| c.can_read("acme/shop"));
+    assert!(ask().unwrap());
+    let (_, synced_at) = fixture.state();
+    assert!(synced_at.is_some());
+    fixture.secrets.delete(&forge_account(account)).unwrap();
+    // The next request builds the client again and finds no token.
+    fixture.accounts.live.lock().unwrap().clear();
+    let asked = host.asked().len();
+    let answer = ask();
+    assert!(
+        matches!(answer, Err(ForgeError::SignedOut(_))),
+        "{answer:?}"
+    );
+    assert_eq!(fixture.state(), (AccountState::SignedOut, synced_at));
+    assert_eq!(host.asked().len(), asked);
+}
+
+#[test]
+fn a_stopping_daemon_sends_nothing_for_a_list() {
+    let (host, _) = host(Mr::default());
+    let fixture = Fixture::new();
+    let account = fixture.account(&host.url);
+    // The first has no cached list, so finding its account would ask the host.
+    for name in ["new", "shop", "web"] {
+        fixture.repo(name, &format!("{}/acme/{name}.git", host.url));
+    }
+    for path in ["acme/shop", "acme/web"] {
+        let cached = PrRef {
+            path: path.into(),
+            ..thirteen(account)
+        };
+        save_list(&fixture, &cached, &[], 0);
+    }
+    fixture.accounts.stop();
+    fixture.lists(true).unwrap();
+    assert_eq!(host.asked().len(), 0);
 }
 
 #[test]
