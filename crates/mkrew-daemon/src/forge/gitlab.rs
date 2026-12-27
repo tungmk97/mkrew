@@ -374,6 +374,14 @@ fn same_place(position: &Value, anchor: Option<&PrAnchor>) -> bool {
             || line(&position["line_range"]["start"]) == anchor.start)
 }
 
+/// The draft note ids that a draft or the summary of `review` has already.
+fn saved_ids(review: &Outgoing) -> HashSet<String> {
+    (review.drafts.iter())
+        .filter_map(|(_, id)| id.clone())
+        .chain(review.summary_server_id.clone())
+        .collect()
+}
+
 /// The draft, or with `None` the summary, is public.
 fn mark_published(arrived: &mut Arrived, draft: Option<Ulid>) {
     match draft {
@@ -700,6 +708,20 @@ impl Forge for GitLab {
         Ok(u32::try_from(others).unwrap_or(u32::MAX))
     }
 
+    fn unsaved_drafts(&self, review: &Outgoing) -> Result<Vec<String>> {
+        let listed = self.draft_notes(&mr_url(&review.pr))?;
+        let mut owned = saved_ids(review);
+        let comments = (review.drafts.iter())
+            .filter(|(_, id)| id.is_none())
+            .map(|(draft, _)| (draft.body.as_str(), draft.anchor.as_ref()));
+        let summary = (review.summary_server_id.is_none() && !review.summary.trim().is_empty())
+            .then_some((review.summary.as_str(), None));
+        Ok(comments
+            .chain(summary)
+            .filter_map(|(text, anchor)| claim(&listed, &mut owned, text, anchor))
+            .collect())
+    }
+
     fn send(&self, review: &Outgoing, saved: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {
         let mr = mr_url(&review.pr);
         let stage = |body: Value| -> Result<String> {
@@ -738,10 +760,7 @@ impl Forge for GitLab {
         let mr = mr_url(&review.pr);
         let listed = self.draft_notes(&mr)?;
         let listed_ids: HashSet<String> = listed.iter().filter_map(id_of).collect();
-        let mut owned: HashSet<String> = (review.drafts.iter())
-            .filter_map(|(_, id)| id.clone())
-            .chain(review.summary_server_id.clone())
-            .collect();
+        let mut owned = saved_ids(review);
         let mut arrived = Arrived::default();
         let summary = (!review.summary.trim().is_empty() || review.summary_server_id.is_some())
             .then(|| {

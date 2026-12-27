@@ -548,8 +548,16 @@ fn every_failed_write_then_a_retry_sends_each_comment_once() {
         // The comments, the summary, publish, the verdict.
         let writes = comments.len() as u32 + 3;
         for (n, fail) in (1..=writes).flat_map(|n| FAILS.map(|fail| (n, fail))) {
-            // A refused connect takes seconds on Windows: one set tries it at every write.
-            if fail == Fail::Offline && !(comments == PLAIN.0 && verdict == Verdict::Approve) {
+            // The other sets are about matching, so about writes the host carried out.
+            if comments != PLAIN.0 && !matches!(fail, Fail::CutAfter | Fail::ErrorAfter) {
+                continue;
+            }
+            // The verdicts differ at the last write only.
+            if verdict == Verdict::RequestChanges && n != writes {
+                continue;
+            }
+            // A refused connect takes seconds on Windows. Writes 2 and 3 are alike.
+            if fail == Fail::Offline && (verdict != Verdict::Approve || n == 3) {
                 continue;
             }
             let at = format!("write {n} {fail:?}, {comments:?}, {verdict:?}");
@@ -1041,7 +1049,11 @@ fn web_drafts_the_user_was_not_shown_stop_the_submit() {
     });
     case.draft("one");
     let error = case.submit().unwrap_err().to_string();
-    assert!(error.contains("on the web"), "{error}");
+    assert_eq!(
+        error,
+        "1 pending comment on GitLab would be published too. It may be from an earlier try. \
+         Check it there first."
+    );
     assert_eq!(case.server().writes, 0);
     submit(&case.accounts, &case.pr, "h1", 1).unwrap();
     assert_eq!(case.server().notes.len(), 2);
@@ -1070,17 +1082,27 @@ fn web_drafts_are_counted_when_only_the_verdict_is_left() {
         server.approved = 0;
         server.drafts.push((7, json!({"note": "from the web"})));
     }
+    case.server().drafts.push((8, json!({"note": "and this"})));
     let error = case.submit().unwrap_err().to_string();
-    assert!(error.contains("on the web"), "{error}");
+    assert_eq!(
+        error,
+        "2 pending comments on GitLab would be published too. Some may be from an earlier try. \
+         Check them there first."
+    );
 }
 
 #[test]
 fn an_unlock_waits_and_takes_our_draft_notes_back() {
-    // The second case: the delete fails, the unlock does not.
-    for fail in [None, Some((1, Fail::ErrorBefore))] {
+    // A delete or a list of draft notes that fails does not fail the unlock.
+    for (fail, no_list, left) in [
+        (None, false, 0),
+        (Some((1, Fail::ErrorBefore)), false, 1),
+        (None, true, 0),
+    ] {
         let case = Case::gitlab(Server {
             drafts: vec![(41, json!({"note": "one"}))],
             fail,
+            no_list,
             ..Server::default()
         });
         let one = case.draft("one");
@@ -1095,13 +1117,62 @@ fn an_unlock_waits_and_takes_our_draft_notes_back() {
         assert_eq!(
             (review.state, review.drafts.len()),
             (SendState::Draft, 1),
-            "{fail:?}"
+            "{fail:?} {no_list}"
         );
-        assert_eq!(
-            case.server().drafts.len(),
-            usize::from(fail.is_some()),
-            "{fail:?}"
-        );
+        assert_eq!(case.server().drafts.len(), left, "{fail:?} {no_list}");
+    }
+}
+
+#[test]
+fn an_unlock_takes_back_a_note_whose_id_was_never_saved() {
+    // The answer of the first comment's note, or of the summary's, is lost.
+    for write in [1, 3] {
+        let case = Case::gitlab(Server {
+            fail: Some((write, Fail::CutAfter)),
+            ..Server::default()
+        });
+        case.draft("one");
+        case.save(draft("two", Some(13)));
+        case.review("Summary", Verdict::Comment);
+        assert!(case.submit().is_err(), "{write}");
+        case.server()
+            .drafts
+            .push((90, json!({"note": "from the web"})));
+        unlock(&case.accounts, &case.pr).unwrap();
+        let kept: Vec<u64> = case.server().drafts.iter().map(|(id, _)| *id).collect();
+        assert_eq!(kept, [90], "{write}");
+        submit(&case.accounts, &case.pr, "h1", 1).unwrap();
+        let wanted = [
+            ("Summary", None),
+            ("from the web", None),
+            ("one", Some(12)),
+            ("two", Some(13)),
+        ]
+        .map(|(body, line)| (body.to_owned(), line));
+        assert_eq!(case.server().published(), wanted, "{write}");
+    }
+}
+
+#[test]
+fn a_clock_set_back_blocks_neither_a_retry_nor_an_unlock() {
+    for retry in [true, false] {
+        let case = Case::gitlab(Server::default());
+        case.draft("one");
+        case.begin(crate::server::now_ms());
+        {
+            let store = case.accounts.hub.store();
+            store.interrupted_sends().unwrap();
+            store
+                .set_lost_at(&case.pr, crate::server::now_ms() + 3_600_000)
+                .unwrap();
+        }
+        case.settle(60_000);
+        if retry {
+            case.submit().unwrap();
+            assert_eq!(case.server().notes.len(), 1);
+        } else {
+            unlock(&case.accounts, &case.pr).unwrap();
+        }
     }
 }
 

@@ -563,6 +563,10 @@ impl Forge for GitHub {
         Ok(0)
     }
 
+    fn unsaved_drafts(&self, _review: &Outgoing) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// One request, all or nothing. `Published` is not reported: the drafts stay until the
     /// sender drops the whole review, so a stop in between still finds it on the host.
     fn send(&self, review: &Outgoing, saved: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {

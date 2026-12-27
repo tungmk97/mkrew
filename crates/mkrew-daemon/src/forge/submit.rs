@@ -43,12 +43,16 @@ pub fn unlock(accounts: &Accounts, pr: &PrRef) -> Result<PrReview> {
         ));
     }
     settled(accounts, before.lost_at)?;
-    let ours = server_ids(&before);
-    if !ours.is_empty()
-        && accounts
-            .run(pr.account_id, |client| client.withdraw(pr, &ours))
-            .is_err()
-    {
+    let mut ours = server_ids(&before);
+    let withdrawn = accounts.run(pr.account_id, |client| {
+        // Also what a lost answer left there without a saved id.
+        match client.unsaved_drafts(&outgoing(&before)) {
+            Ok(found) => ours.extend(found),
+            Err(_) => tracing::warn!("draft notes not looked for at an unlock"),
+        }
+        client.withdraw(pr, &ours)
+    });
+    if withdrawn.is_err() {
         tracing::warn!("draft notes not deleted at an unlock");
     }
     let store = accounts.hub.store();
@@ -59,7 +63,8 @@ pub fn unlock(accounts: &Accounts, pr: &PrRef) -> Result<PrReview> {
 /// Refused while the host may still work on a write whose answer was lost at `lost_at`.
 fn settled(accounts: &Accounts, lost_at: Option<i64>) -> Result<()> {
     let settle = accounts.settle_ms.load(Ordering::Relaxed);
-    if lost_at.is_some_and(|at| now_ms() - at < settle) {
+    // Either way from `at`: a clock that was set back must not hold the review for hours.
+    if lost_at.is_some_and(|at| now_ms().abs_diff(at) < settle.unsigned_abs()) {
         return Err(ForgeError::Refused(
             "The host may still be working on the last try. Try again in a minute.".into(),
         ));
@@ -145,9 +150,14 @@ pub fn submit(accounts: &Accounts, pr: &PrRef, head: &str, other_drafts: u32) ->
                 )
             })?;
             if found > other_drafts {
+                let (comments, which, them) = if found == 1 {
+                    ("comment", "It may", "it")
+                } else {
+                    ("comments", "Some may", "them")
+                };
                 return Err(ForgeError::Refused(format!(
-                    "Nothing was sent: {found} comments you wrote on the web would be published \
-                     too. Open Submit again to see them counted."
+                    "{found} pending {comments} on GitLab would be published too. {which} be from \
+                     an earlier try. Check {them} there first."
                 )));
             }
         }
@@ -203,7 +213,8 @@ pub fn submit(accounts: &Accounts, pr: &PrRef, head: &str, other_drafts: u32) ->
             ForgeError::Offline(_) | ForgeError::Limited { .. } => SendState::Unknown,
             // The user has to change something, so nothing old may stay on the host.
             _ => {
-                // Saved first: a note that leaves from here on was deleted, not published.
+                // Saved first: from here on a note that is gone counts as published only when
+                // a note of the user shows it.
                 // The guard of the store is gone before `unknown` takes it again.
                 let marked = store().set_send_phase(pr, SendPhase::Withdrawing);
                 marked

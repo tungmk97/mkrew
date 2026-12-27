@@ -131,6 +131,8 @@ pub trait Forge: Send + Sync {
     fn head(&self, pr: &PrRef) -> Result<String>;
     /// Draft notes on the host that Mkrew did not write.
     fn other_drafts(&self, pr: &PrRef, ours: &[String]) -> Result<u32>;
+    /// Draft notes on the host that hold a text of `review` whose id was never saved.
+    fn unsaved_drafts(&self, review: &Outgoing) -> Result<Vec<String>>;
     /// Sends what `review` still lacks; `saved` stores each step before the next request.
     fn send(&self, review: &Outgoing, saved: &mut dyn FnMut(Step) -> Result<()>) -> Result<()>;
     fn arrived(&self, review: &Outgoing) -> Result<Arrived>;
