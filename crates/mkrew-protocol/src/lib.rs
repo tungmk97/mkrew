@@ -11,6 +11,7 @@ pub mod meeting;
 pub mod message;
 pub mod paint;
 pub mod schedule;
+pub mod security;
 
 pub use db::*;
 pub use e2e::*;
