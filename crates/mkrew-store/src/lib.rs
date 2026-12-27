@@ -636,6 +636,24 @@ impl Store {
         Ok(task)
     }
 
+    /// A worktree task that has its folder and branch from the start, so it is never seen
+    /// without them; `place` names both for the new task's id.
+    pub fn create_task_in_worktree(
+        &self,
+        project_id: Ulid,
+        title: &str,
+        place: impl FnOnce(Ulid) -> (String, String),
+    ) -> Result<Task> {
+        let tx = self.conn.unchecked_transaction()?;
+        let id = self
+            .create_task(project_id, title, "", None, None, true)?
+            .id;
+        let (path, branch) = place(id);
+        let task = self.set_task_worktree(id, Some((&path, &branch)))?;
+        tx.commit()?;
+        Ok(task)
+    }
+
     /// Sets the given fields; `None` leaves a field unchanged, `Some(None)` resets
     /// `agent_profile` to the project's default agent.
     pub fn update_task(

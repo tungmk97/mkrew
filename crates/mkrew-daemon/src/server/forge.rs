@@ -565,15 +565,22 @@ fn checkout(
     } = fetched(accounts, &at, &pr)?;
     let kind = accounts.account(pr.account_id).map_err(forge_failed)?.kind;
     let title = task_title(kind, pr.number, &detail.summary.title);
+    // Its folder and branch are recorded with it, before git runs: a task started meanwhile, or
+    // after a stop, fails on the missing folder instead of making a worktree at the project's
+    // HEAD under a "Review" title.
     let task = accounts
         .hub
         .store()
-        .create_task(project.id, &title, "", None, None, true)
+        .create_task_in_worktree(project.id, &title, |id| {
+            let root = worktree::dir(paths, project.id, id);
+            let branch = worktree::branch_name(&title, id);
+            (root.to_string_lossy().into_owned(), branch)
+        })
         .map_err(store_failed)?;
     let root = worktree::dir(paths, project.id, task.id);
     let head = &detail.summary.head;
     match add_worktree(accounts, Path::new(&project.path), &pr, &task, &root, head) {
-        Ok(task) => {
+        Ok(()) => {
             // Without a client nobody has to be told.
             let _ = accounts.hub.events.send(Event::TaskUpdated(task.clone()));
             Ok(ok(&task))
@@ -587,8 +594,8 @@ fn checkout(
     }
 }
 
-/// Adds the worktree of `task` at `head` and records it. On a failure what this call made of
-/// the folder and the branch is removed again.
+/// Adds the worktree of `task` at `head` and links it to `pr`. On a failure what this call made
+/// of the folder and the branch is removed again.
 fn add_worktree(
     accounts: &Accounts,
     project_dir: &Path,
@@ -596,21 +603,13 @@ fn add_worktree(
     task: &Task,
     root: &Path,
     head: &str,
-) -> Result<Task, Outcome> {
+) -> Result<(), Outcome> {
     let git = &*accounts.hub.git;
     let branch = worktree::branch_name(&task.title, task.id);
     let full = format!("refs/heads/{branch}");
     let failed = |e: io::Error| refused(format!("cannot prepare the task's worktree: {e}"));
     let had_branch = git.commit_of(project_dir, &full).map_err(failed)?.is_some();
     let had_root = root.exists();
-    // Recorded before git runs: after a stop in between, the task does not start (its folder is
-    // missing) instead of making a worktree at the project's HEAD under a "Review" title.
-    let folder = root.to_string_lossy();
-    let recorded = accounts
-        .hub
-        .store()
-        .set_task_worktree(task.id, Some((&folder, &branch)))
-        .map_err(store_failed)?;
     let added = worktree::create(git, project_dir, root, &branch, head)
         .map_err(failed)
         .and_then(|skipped| {
@@ -618,14 +617,16 @@ fn add_worktree(
                 tracing::warn!(".worktreeinclude skipped {}", skipped.join("; "));
             }
             let linked = accounts.hub.store().set_checkout_task(pr, task.id);
-            linked.map_err(store_failed)?;
-            Ok(recorded)
+            linked.map_err(store_failed)
         });
     if added.is_err() {
         if !had_root && root.exists() {
             if std::fs::remove_dir_all(root).is_err() {
                 // git still has the branch checked out there.
-                tracing::warn!("the folder of a failed checkout stays, and so does its branch");
+                tracing::warn!(
+                    folder = %root.display(),
+                    "the folder of a failed checkout stays, and so does its branch"
+                );
                 return added;
             }
             // git forgets a worktree whose folder is gone, this one only.

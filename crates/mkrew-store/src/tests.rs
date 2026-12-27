@@ -2856,6 +2856,22 @@ fn a_closed_pr_is_kept_while_the_task_of_its_checkout_exists() {
 }
 
 #[test]
+fn the_task_of_a_pr_checkout_has_its_worktree_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let project = store.add_project(dir.path(), None).unwrap();
+    let place = |id: Ulid| (format!("/w/{id}"), "mkrew/review".to_owned());
+    let task = store
+        .create_task_in_worktree(project.id, "Review !12", place)
+        .unwrap();
+    let read = store.get_task(task.id).unwrap();
+    assert_eq!(read, task);
+    assert!(read.worktree);
+    assert_eq!(read.worktree_path, Some(format!("/w/{}", task.id)));
+    assert_eq!(read.branch.as_deref(), Some("mkrew/review"));
+}
+
+#[test]
 fn a_task_a_pr_points_at_can_still_be_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
