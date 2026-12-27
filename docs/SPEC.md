@@ -350,6 +350,8 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 
 `0027_meeting_summary_recording.sql` adds `meeting.summary` (Markdown, null = none) and `meeting.recording` (full path of the audio file, null = not recorded) (§20O, ADR 0133).
 
+`0028_security.sql` adds tables `security_finding` (one row per workspace and fingerprint: detail as JSON, severity, impact as JSON, handling, confidence, a hash of the matched lines, place), `security_scan` (the last 20 of the workspace folder and of each task), `security_occurrence` (what a scan of a task's worktree saw) and `security_base` (fingerprints of the last 20 base commits) (§20Q, ADR 0137). No column holds source text or a secret.
+
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
@@ -800,6 +802,8 @@ Protocol 72 (ADR 0136): requests `e2e.*`, event `e2e.changed`, and a layout leaf
 `mk web` refuses these requests and does not forward the event.
 71 is used by branches that are not merged.
 
+Protocol 73 (ADR 0137): requests `security.status`, `security.install`, `security.scan`, `security.cancel`, `security.list`, `security.get`, `security.ignore` and `security.reopen`, event `security.changed { project_id }` (`null` = the install). `mk web` refuses the requests and does not forward the event.
+
 Protocol 41: `session.move` and `Session.position`.
 
 Protocol 45: `Project.jira_keys`, `project.update` `jira_keys?` (ADR 0066).
@@ -925,6 +929,14 @@ mk schedule edit <id> [the add flags] [--enable | --disable]   # --agent default
 mk schedule rm <id>
 mk schedule run <id>                   # runs it now; prints the session or task id
 mk schedule runs <id> [--limit 20] [--json]
+mk security status [--json]            # the scanners, and what would be downloaded
+mk security install                    # downloads the missing ones
+mk security scan [project] [--task ID] [--no-wait]
+mk security cancel [project] [--task ID]
+mk security list [project] [--task ID] [--all] [--json]
+mk security show <id> [--task ID]      # --task: as the list of that task shows it
+mk security ignore <id> --reason "..." [--task ID]
+mk security reopen <id> [--task ID]
 mk proxy                               # stdin/stdout ↔ daemon socket, for machine windows over ssh (ADR 0089)
 ```
 
@@ -2719,6 +2731,13 @@ input_device = ""           # "" = the Windows default
 translate = true
 record = false              # ADR 0133; save the audio
 recording_folder = ""       # a full path; "" = <data>/recordings (set in Settings, not by the form)
+
+[security]                  # §20Q, ADR 0137
+osv_offline = false         # true: look packages up in OSV-Scanner's local database, not at osv.dev
+rules_dir = ""              # a folder with more Opengrep rules
+opengrep = ""               # your own programs, full paths; empty = the ones Mkrew downloads
+osv_scanner = ""
+gitleaks = ""
 [features]                  # ADR 0046; optional modules, off by default
 docs = false                # §12 Docs view, "Review in Docs"; applies live
 turns = false               # §20C.1–2 turn snapshots + "Turns…"; read when a session starts
@@ -3618,3 +3637,32 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
    `mk web` refuses every `e2e.*` request and drops `e2e.changed`.
 9. **Not done.**
    Live progress per case, comparing runs, flaky cases, a Board badge, traces or videos inside Mkrew, an `e2e/` folder below the workspace folder.
+
+### §20Q Security scan (outside the milestones, ADR 0137)
+
+Finds problems in the source, packages and secrets of a workspace; design: `docs/superpowers/specs/2026-12-26-security-scan-design.md`.
+
+1. **Scanners.** Opengrep, OSV-Scanner and Gitleaks, downloaded into `<data>/scanners` after `security.install`.
+   A download with a wrong SHA-256 is deleted, with no way around it.
+   `[security]` can name the user's own programs.
+2. **Scan.** One at a time per daemon; others wait.
+   Each repo of the workspace is scanned, a submodule as a repo of its own; files that Git ignores are left out, and each scanner has 10 minutes and 64 MB of output.
+   Removing a task's worktree stops its scan first.
+   Stop, a timeout and the end of the daemon end the whole process tree.
+   Source files over 300 KB are not scanned.
+3. **States.** Done, Partial (something was not read, even with exit code 0, or the repo's `.gitleaksignore` hides secrets), Nothing to check, Failed.
+   "No findings" is said only when no scanner is Partial or Failed.
+4. **Findings.** Source: one place and CWE. Package: one per lockfile with all its advisories. Secret: one match.
+   Each has a severity and the impact of its fix; the impact of a package update is estimated from the version numbers and is never "None".
+5. **New in this branch.** Compared with the merge base, scanned in a temporary checkout under `<data>/security`.
+   The checkout runs no hook and no content filter of the repo.
+   Without a base the list says why; a problem in a file the base scan could not read counts as neither old nor new.
+6. **Fixed** is set by a scan only: the scanner finished, ran the rules of the finding, read its file (or the file is gone), and no file changed meanwhile.
+   A finding that comes back opens again; an ignored package opens again with a new advisory.
+   The list of a task shows what the scan of its worktree saw; "fixed" in the workspace does not count there.
+7. **Privacy.** Source code stays on the machine. Package names and versions go to osv.dev unless `osv_offline` is on.
+   No source text or secret reaches the database, logs or events, and `mk web` refuses every `security.*` request.
+   A rule from `rules_dir` is shown by its name, because its message can quote source.
+8. **Rules** are files in `security-rules/mkrew` and `security-rules/third-party` beside the programs.
+   Tests score Mkrew's own against sample sets when `MKREW_TEST_OPENGREP` names an Opengrep program.
+   `MKREW_SECURITY_RULES` names another folder, and `MKREW_FAKE_SCANNER` turns `mkrew-fakeagent` into the scanners.

@@ -37,6 +37,7 @@ use crate::schedule::{
     ScheduleChangedEvent, ScheduleCreateParams, ScheduleListParams, ScheduleRef,
     ScheduleRunsParams, ScheduleUpdateParams,
 };
+use crate::security::{FindingIgnoreParams, FindingRef, SecurityChangedEvent, SecurityTarget};
 
 /// One JSON frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -489,6 +490,27 @@ pub enum Request {
     /// (`null`) once the agent runs, also when it already did; `meeting.summary` events follow.
     #[serde(rename = "meeting.summarize")]
     MeetingSummarize(MeetingRef),
+    /// Returns [`crate::security::SecurityStatus`] (ADR 0137).
+    #[serde(rename = "security.status")]
+    SecurityStatus,
+    /// Downloads the missing scanners. Answers at once; `security.changed` events follow.
+    #[serde(rename = "security.install")]
+    SecurityInstall,
+    /// Queues a scan and returns it; one that waits or runs already is returned instead.
+    #[serde(rename = "security.scan")]
+    SecurityScan(SecurityTarget),
+    #[serde(rename = "security.cancel")]
+    SecurityCancel(SecurityTarget),
+    /// Returns [`crate::security::SecurityList`].
+    #[serde(rename = "security.list")]
+    SecurityList(SecurityTarget),
+    /// Returns [`crate::security::Finding`], like the two after it.
+    #[serde(rename = "security.get")]
+    SecurityGet(FindingRef),
+    #[serde(rename = "security.ignore")]
+    SecurityIgnore(FindingIgnoreParams),
+    #[serde(rename = "security.reopen")]
+    SecurityReopen(FindingRef),
     #[serde(rename = "glossary.get")]
     GlossaryGet(GlossaryRef),
     #[serde(rename = "glossary.save")]
@@ -527,6 +549,22 @@ impl Request {
                 | Request::E2eEnv(_)
                 | Request::E2eStop(_)
                 | Request::E2eRelease(_)
+        )
+    }
+
+    /// A `security.*` request. `mk web` refuses them: a list of weak places is not for a phone
+    /// page.
+    pub fn is_security(&self) -> bool {
+        matches!(
+            self,
+            Request::SecurityStatus
+                | Request::SecurityInstall
+                | Request::SecurityScan(_)
+                | Request::SecurityCancel(_)
+                | Request::SecurityList(_)
+                | Request::SecurityGet(_)
+                | Request::SecurityIgnore(_)
+                | Request::SecurityReopen(_)
         )
     }
 
@@ -713,6 +751,8 @@ pub enum Event {
     MeetingLevel(MeetingLevel),
     #[serde(rename = "meeting.summary")]
     MeetingSummary(MeetingSummaryEvent),
+    #[serde(rename = "security.changed")]
+    SecurityChanged(SecurityChangedEvent),
 }
 
 impl Event {

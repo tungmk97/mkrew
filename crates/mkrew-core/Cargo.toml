@@ -20,6 +20,9 @@ globset = "0.4.20"
 regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
+# Fingerprints of security findings (SPEC §20Q): they are stored, so the hash must stay the same in
+# every build, and a repo must not be able to forge one. Already in the tree through tokio-postgres.
+sha2 = "0.11"
 thiserror = "2"
 toml = "1.1"
 ulid = "1"

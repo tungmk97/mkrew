@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mkrew_protocol::security::SecurityTarget;
 use mkrew_protocol::{
     E2eTarget, ErrorCode, Outcome, RemoveWorktreeResult, SessionState, TaskConfirmParams,
     TaskMergeResult,
@@ -84,6 +85,13 @@ impl Daemon {
             let message = format!("task {task_id} is running in its worktree; stop it first");
             return Outcome::error(ErrorCode::InvalidState, message);
         }
+        // Scanners hold files open, and Windows does not delete those.
+        self.security
+            .stop(SecurityTarget {
+                project_id: recorded.project_id,
+                task_id: Some(task_id),
+            })
+            .await;
         let _one_at_a_time = GIT_WRITES.lock().await;
         let (hub, e2e) = (Arc::clone(&self.hub), Arc::clone(&self.e2e));
         let removed = tokio::task::spawn_blocking(move || {

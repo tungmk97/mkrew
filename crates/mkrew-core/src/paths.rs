@@ -101,6 +101,16 @@ impl Paths {
         self.data_dir.join("recordings")
     }
 
+    /// Downloaded security scanners (SPEC §20Q).
+    pub fn scanners_dir(&self) -> PathBuf {
+        self.data_dir.join("scanners")
+    }
+
+    /// Work folders of security scans; empty while none runs.
+    pub fn security_dir(&self) -> PathBuf {
+        self.data_dir.join("security")
+    }
+
     pub fn agents_dir(&self) -> PathBuf {
         self.config_dir.join("agents")
     }

@@ -25,6 +25,8 @@ use anyhow::{Context, Result, bail};
 use mkrew_core::tsp::wire;
 use mkrew_fakeagent::{DEFAULT_SCENARIO, SCENARIO_ENV, load, run};
 
+mod scanner;
+
 const USAGE: &str = "usage: mkrew-fakeagent [--scenario <file|name>] [--resume <id>] [--listen] [--tsp <fixture.jsonl> [--record <file>] [--hello-delay-ms <n>] [--tsp-tick-ms <n>]] [<prompt>]";
 
 /// What `--tsp` sends first; omp sends this (then a DA1 query) when it starts.
@@ -50,6 +52,9 @@ fn main() {
 }
 
 fn real_main() -> Result<i32> {
+    if let Some(folder) = std::env::var_os(scanner::ENV) {
+        return scanner::run(Path::new(&folder), std::env::args().skip(1).collect());
+    }
     let args = parse_args(std::env::args().skip(1))?;
     if args.listen {
         return listen();
