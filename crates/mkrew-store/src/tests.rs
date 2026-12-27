@@ -2838,6 +2838,24 @@ fn a_reload_keeps_the_reviewed_head_and_the_list_is_cached_apart() {
 }
 
 #[test]
+fn a_closed_pr_is_kept_while_the_task_of_its_checkout_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let project = store.add_project(dir.path(), None).unwrap();
+    let task = store
+        .create_task(project.id, "review", "", None, None, false)
+        .unwrap();
+    let mut detail = pr_detail(forge_account(&store).id, 1, 1_000);
+    detail.summary.state = PrState::Closed;
+    store.save_pr_detail(&detail).unwrap();
+    let pr = &detail.summary.pr;
+    store.set_checkout_task(pr, task.id).unwrap();
+    assert_eq!(store.prune_prs(2_000).unwrap(), 0);
+    store.delete_task(task.id).unwrap();
+    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
+}
+
+#[test]
 fn a_task_a_pr_points_at_can_still_be_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);

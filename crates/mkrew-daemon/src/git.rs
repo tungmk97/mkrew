@@ -191,6 +191,10 @@ pub trait GitBackend: Send + Sync {
     /// that no longer exists counts as deleted.
     fn delete_branch(&self, dir: &Path, branch: &str) -> io::Result<bool>;
 
+    /// Deletes `branch`, merged or not, only while it is still at the commit `at`: for a
+    /// branch the caller has just made and takes back.
+    fn drop_branch(&self, dir: &Path, branch: &str, at: &str) -> io::Result<()>;
+
     /// The branches under `refs/heads` and `refs/remotes`, newest commit first.
     /// `refs/remotes/<remote>/HEAD` and a remote branch whose short name a local branch has
     /// are left out.
@@ -904,6 +908,12 @@ impl GitBackend for GitCli {
             tracing::info!(%branch, "branch kept: {}", message.trim());
         }
         Ok(output.status.success())
+    }
+
+    fn drop_branch(&self, dir: &Path, branch: &str, at: &str) -> io::Result<()> {
+        let mut command = git(dir);
+        command.args(["update-ref", "-d", &format!("refs/heads/{branch}"), at]);
+        run(command).map(drop)
     }
 
     fn branches(&self, dir: &Path) -> io::Result<Vec<mkrew_protocol::Branch>> {

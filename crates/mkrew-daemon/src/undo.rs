@@ -381,6 +381,9 @@ mod tests {
         fn delete_branch(&self, _: &Path, _: &str) -> io::Result<bool> {
             unreachable!()
         }
+        fn drop_branch(&self, _: &Path, _: &str, _: &str) -> io::Result<()> {
+            unreachable!()
+        }
     }
 
     #[test]

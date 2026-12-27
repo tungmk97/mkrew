@@ -117,7 +117,6 @@ pub struct Arrived {
 }
 
 /// One account on one host.
-#[expect(dead_code, reason = "for the actions on a thread")]
 pub trait Forge: Send + Sync {
     /// Who the token belongs to; refuses a token that may not write, when the host tells.
     fn identity(&self) -> Result<Identity>;
@@ -138,11 +137,12 @@ pub trait Forge: Send + Sync {
     fn arrived(&self, review: &Outgoing) -> Result<Arrived>;
     /// Deletes draft notes that nobody else has seen; one that is gone already is fine.
     fn withdraw(&self, pr: &PrRef, server_ids: &[String]) -> Result<()>;
+    /// One comment outside a review; `at` = its lines, with the pull request they are in.
     fn comment(&self, pr: &PrRef, at: Option<(&PrAnchor, &PrDetail)>, body: &str) -> Result<()>;
     fn reply(&self, pr: &PrRef, thread: &str, body: &str) -> Result<()>;
     fn resolve(&self, pr: &PrRef, thread: &str, resolved: bool) -> Result<()>;
-    fn merge(&self, pr: &PrRef, head: &str, method: MergeMethod, delete_branch: bool)
-    -> Result<()>;
+    /// Merges `detail` when its head is still the head on the host.
+    fn merge(&self, detail: &PrDetail, method: MergeMethod, delete_branch: bool) -> Result<()>;
     /// `refs/pull/12/head`.
     fn head_ref(&self, number: u64) -> String;
 }
@@ -640,11 +640,6 @@ impl Accounts {
             tracing::warn!(account = %id, "token not deleted: {e}");
         }
     }
-}
-
-/// What a client answers for what it cannot do yet.
-pub(super) fn later() -> ForgeError {
-    ForgeError::Refused("not available yet".into())
 }
 
 /// RFC 3339 to Unix ms; 0 when it does not parse.

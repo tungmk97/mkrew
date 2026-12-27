@@ -75,6 +75,8 @@ pub struct Daemon {
     shutdown: watch::Sender<bool>,
     /// Serializes run starts and restarts, so a command never runs twice.
     run_starting: tokio::sync::Mutex<()>,
+    /// One pull request checkout at a time, so two never make two tasks of one.
+    checking_out: Arc<tokio::sync::Mutex<()>>,
     /// Database panes' engines and the keyring (ADR 0123).
     db: Arc<crate::db::DbHub>,
     /// The live meeting and its key (ADR 0132).
@@ -122,6 +124,7 @@ impl Daemon {
             started_at: now_ms(),
             shutdown: watch::channel(false).0,
             run_starting: tokio::sync::Mutex::new(()),
+            checking_out: Arc::default(),
             db: Arc::new(crate::db::DbHub::new(secrets)),
             meetings: Arc::new(meetings),
             schedule_wake: tokio::sync::Notify::new(),

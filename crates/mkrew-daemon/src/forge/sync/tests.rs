@@ -292,7 +292,7 @@ fn news_is_reported_only_once_it_is_saved() {
         refresh_detail(
             &fixture.accounts,
             &pr,
-            Some(fixture.accounts.fresh_ms),
+            Reuse::Younger(fixture.accounts.fresh_ms),
             &mut news
         )
         .is_err()
@@ -592,4 +592,29 @@ fn a_late_answer_to_a_replaced_client_changes_no_state() {
     // A load that runs keeps its lock through the sign-in.
     let again = fixture.accounts.loading(account, "acme/shop", 0);
     assert!(Arc::ptr_eq(&held, &again));
+}
+
+#[test]
+fn a_forced_load_is_forced_also_when_the_clock_was_set_back() {
+    let (host, mr) = host(Mr::default());
+    let fixture = Fixture::new();
+    let account = fixture.account(&host.url);
+    let thirteen = thirteen(account);
+    pr(&fixture.accounts, &thirteen, false).unwrap();
+    let ahead = || {
+        let store = fixture.accounts.hub.store();
+        let mut detail = store.pr_detail(&thirteen).unwrap().unwrap();
+        detail.loaded_at = now_ms() + 3_600_000;
+        store.save_pr_detail(&detail).unwrap();
+    };
+    ahead();
+    *mr.lock().unwrap() = answered();
+    let got = loaded(&fixture.accounts, &thirteen).unwrap();
+    assert_eq!(got.threads[0].comments.len(), 2);
+    ahead();
+    *mr.lock().unwrap() = Mr::default();
+    reload(&fixture.accounts, &thirteen);
+    let store = fixture.accounts.hub.store();
+    let kept = store.pr_detail(&thirteen).unwrap().unwrap();
+    assert_eq!(kept.threads[0].comments.len(), 1);
 }

@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mkrew_protocol::{
-    AccountState, DiffSide, Event, FileDiff, ForgeAccount, ForgeChangedEvent, ForgeConnectParams,
-    ForgeDiffTarget, ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeFileParams, ForgeKind,
-    ForgeLinkParams, ForgeListParams, ForgePrParams, ForgeRemoveParams, ForgeRepo,
-    ForgeReviewSetParams, ForgeSetViewedParams, ForgeSubmitParams, LineRef, PrAnchor, PrDetail,
-    PrDraft, PrFiles, PrList, PrRef, PrReview, RepoRef, Secret, SendState, TokenSource, Verdict,
+    AccountState, DiffSide, Event, FileDiff, ForgeAccount, ForgeChangedEvent, ForgeCheckoutParams,
+    ForgeCommentParams, ForgeConnectParams, ForgeDiffTarget, ForgeDraftRemoveParams,
+    ForgeDraftSaveParams, ForgeFileParams, ForgeKind, ForgeLinkParams, ForgeListParams,
+    ForgeMergeParams, ForgePrParams, ForgeRemoveParams, ForgeReplyParams, ForgeRepo,
+    ForgeResolveParams, ForgeReviewSetParams, ForgeSetViewedParams, ForgeSubmitParams, LineRef,
+    MergeMethod, PrAnchor, PrDetail, PrDraft, PrFiles, PrList, PrRef, PrReview, RepoRef, Secret,
+    SendState, TokenSource, Verdict,
 };
 
 use super::*;
@@ -893,4 +895,408 @@ fn removing_an_account_deletes_its_refs_and_no_others() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8(left.stdout).unwrap().trim(), kept);
+}
+
+/// What the merge request 12 of [`writable_gitlab`] looks like now.
+struct Mr {
+    base: String,
+    head: String,
+    title: String,
+    squash: &'static str,
+    /// GitLab's `detailed_merge_status`.
+    status: &'static str,
+    /// Every write is cut off after the host read it.
+    cut: bool,
+}
+
+/// [`changing_gitlab`] that can be merged and takes writes.
+fn writable_gitlab() -> (fake::Host, Arc<Mutex<Mr>>) {
+    let state = Arc::new(Mutex::new(Mr {
+        base: "b1".into(),
+        head: "h1".into(),
+        title: "Add retry".into(),
+        squash: "default_off",
+        status: "mergeable",
+        cut: false,
+    }));
+    let now = Arc::clone(&state);
+    let host = fake::Host::start(move |asked| {
+        let now = now.lock().unwrap();
+        if asked.method != "GET" {
+            return if now.cut {
+                fake::Say::Cut(json!(null))
+            } else {
+                fake::Say::Json(201, json!({}))
+            };
+        }
+        match asked.path.split('?').next().unwrap() {
+            "/api/v4/projects/acme%2Fshop" => {
+                fake::Say::Json(200, json!({"squash_option": now.squash}))
+            }
+            p if p == format!("{MRS}/12") => {
+                let mut body = mr(12);
+                body["title"] = json!(now.title);
+                body["sha"] = json!(now.head);
+                body["detailed_merge_status"] = json!(now.status);
+                body["diff_refs"] =
+                    json!({"base_sha": now.base, "start_sha": now.base, "head_sha": now.head});
+                fake::Say::Json(200, body)
+            }
+            _ => gitlab(asked),
+        }
+    });
+    (host, state)
+}
+
+fn writes(host: &fake::Host) -> Vec<fake::Asked> {
+    let mut asked = host.asked();
+    asked.retain(|a| a.method != "GET");
+    asked
+}
+
+fn load(client: &mut Client, pr: &PrRef) {
+    let request = Request::ForgePr(ForgePrParams {
+        pr: pr.clone(),
+        refresh: true,
+    });
+    let _: PrDetail = client.call(request).into_result().unwrap();
+}
+
+fn comment(at: &RepoRef, pr: &PrRef, head: &str, body: &str, anchor: Option<PrAnchor>) -> Request {
+    Request::ForgeComment(ForgeCommentParams {
+        at: at.clone(),
+        pr: pr.clone(),
+        head: head.into(),
+        body: body.into(),
+        anchor,
+    })
+}
+
+fn merge(pr: &PrRef, head: &str, method: MergeMethod) -> Request {
+    Request::ForgeMerge(ForgeMergeParams {
+        pr: pr.clone(),
+        head: head.into(),
+        method,
+        delete_branch: false,
+    })
+}
+
+fn refusal(outcome: Outcome) -> String {
+    match outcome.into_result::<Value>() {
+        Ok(value) => panic!("answered {value}"),
+        Err(ResponseError::Daemon(e)) => {
+            assert_eq!(e.code, ErrorCode::InvalidState, "{}", e.message);
+            e.message
+        }
+        Err(other) => panic!("{other}"),
+    }
+}
+
+/// An anchor as a client sends it: the old path and the counters are not to be trusted.
+fn anchor(path: &str, start: (Option<u32>, u32), end: (Option<u32>, u32)) -> PrAnchor {
+    let line = |(old, new)| LineRef {
+        old,
+        new: Some(new),
+    };
+    PrAnchor {
+        old_path: "bogus.txt".into(),
+        new_path: path.into(),
+        start: line(start),
+        end: line(end),
+        start_at: Some((70, 70)),
+        end_at: Some((80, 80)),
+    }
+}
+
+struct Writable {
+    /// Before `env`: it is stopped before its folder is deleted.
+    _daemon: Daemon,
+    env: Env,
+    host: fake::Host,
+    state: Arc<Mutex<Mr>>,
+    client: Client,
+    repo: PathBuf,
+    project: Project,
+    pr: PrRef,
+    /// The first and the second head of the branch.
+    heads: (String, String),
+}
+
+/// A loaded merge request 12 whose commits are in the workspace's repository.
+fn writable() -> Writable {
+    let env = Env::new();
+    let (host, state) = writable_gitlab();
+    let (daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
+    let repo = repo_on(&env, &host.url);
+    let (base, first, second) = pr_commits(&env, &repo);
+    {
+        let mut now = state.lock().unwrap();
+        now.base = base;
+        now.head.clone_from(&first);
+    }
+    let project = client.add_project(&repo);
+    let pr = pr_12(&connect(&mut client, &host.url));
+    load(&mut client, &pr);
+    Writable {
+        env,
+        host,
+        state,
+        _daemon: daemon,
+        client,
+        repo,
+        project,
+        pr,
+        heads: (first, second),
+    }
+}
+
+impl Writable {
+    fn at(&self) -> RepoRef {
+        RepoRef {
+            project_id: self.project.id,
+            repo: String::new(),
+        }
+    }
+
+    fn checkout(&self) -> Request {
+        Request::ForgeCheckout(ForgeCheckoutParams {
+            at: self.at(),
+            pr: self.pr.clone(),
+        })
+    }
+}
+
+#[test]
+fn a_cut_write_is_said_and_never_repeated() {
+    let mut w = writable();
+    w.state.lock().unwrap().cut = true;
+    let (at, pr, head) = (w.at(), w.pr.clone(), w.heads.0.clone());
+    let resolve = |resolved| {
+        Request::ForgeResolve(ForgeResolveParams {
+            pr: pr.clone(),
+            thread: "d1".into(),
+            resolved,
+        })
+    };
+    let line = anchor("same.txt", (None, 1), (None, 1));
+    let requests = [
+        comment(&at, &pr, &head, "on a line", Some(line)),
+        comment(&at, &pr, &head, "general", None),
+        Request::ForgeReply(ForgeReplyParams {
+            pr: pr.clone(),
+            thread: "d1".into(),
+            body: "yes".into(),
+        }),
+        resolve(true),
+        resolve(false),
+        merge(&pr, &head, MergeMethod::Merge),
+    ];
+    let loads = |host: &fake::Host| {
+        (host.asked().iter())
+            .filter(|a| a.path.contains("/discussions?"))
+            .count()
+    };
+    for (done, request) in requests.into_iter().enumerate() {
+        let before = loads(&w.host);
+        assert_eq!(
+            refusal(w.client.call(request)),
+            "The connection was cut. Check on the page whether it arrived."
+        );
+        assert_eq!(writes(&w.host).len(), done + 1);
+        assert!(loads(&w.host) > before, "not loaded again");
+    }
+}
+
+#[test]
+fn another_head_or_an_empty_text_sends_nothing() {
+    let mut w = writable();
+    let (at, pr, head) = (w.at(), w.pr.clone(), w.heads.0.clone());
+    let line = anchor("same.txt", (None, 1), (None, 1));
+    for request in [
+        comment(&at, &pr, "0000000", "x", Some(line)),
+        merge(&pr, "0000000", MergeMethod::Merge),
+    ] {
+        assert!(refusal(w.client.call(request)).contains("new commits"));
+    }
+    for request in [
+        comment(&at, &pr, &head, " \n ", None),
+        Request::ForgeReply(ForgeReplyParams {
+            pr: pr.clone(),
+            thread: "d1".into(),
+            body: String::new(),
+        }),
+    ] {
+        assert_eq!(
+            error_code(w.client.call(request)),
+            ErrorCode::InvalidRequest
+        );
+    }
+    let gone = anchor("same.txt", (None, 99), (None, 99));
+    let said = refusal(w.client.call(comment(&at, &pr, &head, "x", Some(gone))));
+    assert!(said.contains("not in the diff"), "{said}");
+    assert_eq!(writes(&w.host), []);
+    // The head moved on the host, which the cache does not know yet: the merge loads it.
+    w.state.lock().unwrap().head.clone_from(&w.heads.1);
+    let moved = refusal(w.client.call(merge(&pr, &head, MergeMethod::Merge)));
+    assert!(moved.contains("new commits"), "{moved}");
+    assert_eq!(writes(&w.host), []);
+}
+
+#[test]
+fn a_merge_method_the_project_does_not_allow_is_refused() {
+    let mut w = writable();
+    w.state.lock().unwrap().squash = "never";
+    let (pr, head) = (w.pr.clone(), w.heads.0.clone());
+    refusal(w.client.call(merge(&pr, &head, MergeMethod::Squash)));
+    assert_eq!(writes(&w.host), []);
+    w.client.events.clear();
+    let request = merge(&pr, &head, MergeMethod::Merge);
+    let _: () = w.client.call(request).into_result().unwrap();
+    assert_eq!(
+        writes(&w.host)[0].body,
+        json!({"sha": head, "squash": false, "should_remove_source_branch": false})
+    );
+    w.client.wait_event(&Event::ForgeChanged(ForgeChangedEvent {
+        account_id: pr.account_id,
+        pr: Some(pr.clone()),
+    }));
+}
+
+#[test]
+fn a_merge_follows_what_the_host_says_now() {
+    let mut w = writable();
+    let (pr, head) = (w.pr.clone(), w.heads.0.clone());
+    // Loaded as mergeable; the cache does not know yet.
+    w.state.lock().unwrap().status = "not_approved";
+    let said = refusal(w.client.call(merge(&pr, &head, MergeMethod::Merge)));
+    assert_eq!(said, "It needs more approvals.");
+    assert_eq!(writes(&w.host), []);
+    {
+        let mut now = w.state.lock().unwrap();
+        now.status = "mergeable";
+        now.squash = "always";
+    }
+    let request = merge(&pr, &head, MergeMethod::Squash);
+    let _: () = w.client.call(request).into_result().unwrap();
+    assert_eq!(
+        writes(&w.host)[0].body,
+        json!({"sha": head, "should_remove_source_branch": false})
+    );
+}
+
+#[test]
+fn a_comment_on_lines_is_placed_by_the_daemons_own_diff() {
+    let mut w = writable();
+    let (at, pr, head) = (w.at(), w.pr.clone(), w.heads.0.clone());
+    let lines = anchor("changed.txt", (None, 1), (Some(1), 2));
+    let request = comment(&at, &pr, &head, "here", Some(lines));
+    let _: () = w.client.call(request).into_result().unwrap();
+    let sent = writes(&w.host);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, format!("{MRS}/12/discussions"));
+    let position = &sent[0].body["position"];
+    assert_eq!(position["old_path"], "changed.txt");
+    assert_eq!(position["head_sha"], json!(head));
+    for (end, counters) in [("start", "_1_1"), ("end", "_1_2")] {
+        let code = position["line_range"][end]["line_code"].as_str().unwrap();
+        assert!(code.ends_with(counters), "{code}");
+    }
+}
+
+/// What git prints in `dir`.
+fn git_out(env: &Env, dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .envs(git_env(env))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn checking_out_twice_opens_one_task() {
+    let mut w = writable();
+    w.state.lock().unwrap().title = format!("Add\r\nretry\u{7} {}", "x".repeat(100));
+    load(&mut w.client, &w.pr);
+    let state_of = |env: &Env, repo: &Path| {
+        (
+            git_out(env, repo, &["rev-parse", "HEAD"]),
+            git_out(env, repo, &["status", "--porcelain"]),
+        )
+    };
+    let before = state_of(&w.env, &w.repo);
+    let request = w.checkout();
+    let task: Task = w.client.call(request.clone()).into_result().unwrap();
+    let title = format!("Review !12: Add  retry  {}", "x".repeat(100));
+    assert_eq!(task.title, title.chars().take(60).collect::<String>());
+    let root = PathBuf::from(task.worktree_path.clone().unwrap());
+    let branch = task.branch.clone().unwrap();
+    assert!(branch.starts_with("mkrew/review-12-add-retry"), "{branch}");
+    assert_eq!(git_out(&w.env, &root, &["rev-parse", "HEAD"]), w.heads.0);
+    assert_eq!(state_of(&w.env, &w.repo), before);
+    w.client.wait_event(&Event::TaskUpdated(task.clone()));
+    // New commits: the same task, and its worktree stays where the user has it.
+    w.state.lock().unwrap().head.clone_from(&w.heads.1);
+    load(&mut w.client, &w.pr);
+    let again: Task = w.client.call(request).into_result().unwrap();
+    assert_eq!(again.id, task.id);
+    assert_eq!(git_out(&w.env, &root, &["rev-parse", "HEAD"]), w.heads.0);
+    assert_eq!(list_tasks(&mut w.client, &w.project).len(), 1);
+}
+
+#[test]
+fn two_checkouts_at_the_same_time_open_one_task() {
+    let mut w = writable();
+    let mut other = Client::connect(&w.env.socket).unwrap();
+    other.hello().unwrap();
+    let request = w.checkout();
+    w.client.send(request.clone());
+    other.send(request);
+    let one: Task = w.client.response().1.into_result().unwrap();
+    let two: Task = other.response().1.into_result().unwrap();
+    assert_eq!(one.id, two.id);
+    assert_eq!(list_tasks(&mut w.client, &w.project).len(), 1);
+}
+
+#[test]
+fn a_failed_checkout_leaves_no_task_branch_or_worktree() {
+    let mut w = writable();
+    // git has added the branch and the folder when the hook fails.
+    let hook = w.repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let request = w.checkout();
+    refusal(w.client.call(request));
+    assert_eq!(list_tasks(&mut w.client, &w.project), []);
+    assert_eq!(
+        git_out(&w.env, &w.repo, &["branch", "--list", "mkrew/*"]),
+        ""
+    );
+    let worktrees = git_out(&w.env, &w.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+    let folder = w
+        .env
+        .data_dir()
+        .join("worktrees")
+        .join(w.project.id.to_string());
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+    // Another repository of the workspace has no task worktrees.
+    let elsewhere = Request::ForgeCheckout(ForgeCheckoutParams {
+        at: RepoRef {
+            project_id: w.project.id,
+            repo: "sub".into(),
+        },
+        pr: w.pr.clone(),
+    });
+    assert_eq!(
+        refusal(w.client.call(elsewhere)),
+        "Checkout works for the repository of the workspace folder only."
+    );
 }

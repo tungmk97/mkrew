@@ -694,12 +694,14 @@ impl Store {
         )?)
     }
 
-    /// Closed PRs last loaded before `before`, except those with an unsent review. An emptied
-    /// review (no draft, nothing typed, never sent) does not count.
+    /// Closed PRs last loaded before `before`, except those with an unsent review or with the
+    /// task of a checkout. An emptied review (no draft, nothing typed, never sent) does not
+    /// count.
     pub fn prune_prs(&self, before: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "DELETE FROM pr_cache WHERE number > 0 AND loaded_at < ?1
                AND json_extract(json, '$.summary.state') <> 'open'
+               AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id = pr_cache.checkout_task)
                AND NOT EXISTS (SELECT 1 FROM pr_review r WHERE r.account_id = pr_cache.account_id
                  AND r.path = pr_cache.path AND r.number = pr_cache.number
                  AND (r.summary <> '' OR r.verdict <> 'comment' OR r.state <> 'draft'

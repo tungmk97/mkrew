@@ -259,8 +259,20 @@ fn refresh_list(
 /// `forge.pr`.
 pub fn pr(accounts: &Accounts, pr: &PrRef, refresh: bool) -> Result<PrDetail> {
     let mut news = Vec::new();
-    let max_age = refresh.then_some(accounts.fresh_ms);
-    let detail = refresh_detail(accounts, pr, max_age, &mut news);
+    let reuse = if refresh {
+        Reuse::Younger(accounts.fresh_ms)
+    } else {
+        Reuse::Any
+    };
+    let detail = refresh_detail(accounts, pr, reuse, &mut news);
+    announce(pr.account_id, news);
+    detail
+}
+
+/// `pr` as the host has it now; a failed load is an error, not the cached one.
+pub fn loaded(accounts: &Accounts, pr: &PrRef) -> Result<PrDetail> {
+    let mut news = Vec::new();
+    let detail = refresh_detail(accounts, pr, Reuse::Never, &mut news);
     announce(pr.account_id, news);
     detail
 }
@@ -268,29 +280,49 @@ pub fn pr(accounts: &Accounts, pr: &PrRef, refresh: bool) -> Result<PrDetail> {
 /// Loads `pr` again after a write of the user. A failure keeps the cached one.
 pub fn reload(accounts: &Accounts, pr: &PrRef) {
     // What the user did is no news to them.
-    if let Err(e) = refresh_detail(accounts, pr, Some(0), &mut Vec::new()) {
+    if let Err(e) = refresh_detail(accounts, pr, Reuse::Never, &mut Vec::new()) {
         tracing::warn!("pull request not loaded again: {e}");
     }
 }
 
-/// Like [`refresh_list`], for one PR: the cached one unless it is `max_age` ms old.
+/// Which cached copy of a PR will do in place of a load.
+#[derive(Clone, Copy)]
+enum Reuse {
+    /// Any; also when the load it takes without one fails.
+    Any,
+    /// One loaded less than these ms ago; also when the load fails.
+    Younger(i64),
+    /// None: the host is asked, and its failure is the answer.
+    Never,
+}
+
+/// Like [`refresh_list`], for one PR.
 fn refresh_detail(
     accounts: &Accounts,
     pr: &PrRef,
-    max_age: Option<i64>,
+    reuse: Reuse,
     news: &mut Vec<News>,
 ) -> Result<PrDetail> {
     let one = accounts.loading(pr.account_id, &pr.path, pr.number);
     let _one = lock(&one);
     let cached = stored(accounts.hub.store().pr_detail(pr))?;
     if let Some(detail) = &cached
-        && max_age.is_none_or(|age| now_ms() - detail.loaded_at < age)
+        && match reuse {
+            Reuse::Any => true,
+            Reuse::Younger(age) => now_ms() - detail.loaded_at < age,
+            Reuse::Never => false,
+        }
     {
         return Ok(detail.clone());
     }
     let mut detail = match accounts.run(pr.account_id, |c| c.detail(pr)) {
         Ok(detail) => detail,
-        Err(e) => return cached.ok_or(e),
+        Err(e) => {
+            return match reuse {
+                Reuse::Never => Err(e),
+                Reuse::Any | Reuse::Younger(_) => cached.ok_or(e),
+            };
+        }
     };
     let login = accounts.account(pr.account_id)?.login;
     stored(accounts.hub.store().save_pr_detail(&detail))?;
@@ -376,8 +408,8 @@ fn round(accounts: &Accounts) -> HashMap<Ulid, Vec<News>> {
                 if !moved(accounts, &summary) {
                     continue;
                 }
-                let max_age = Some(accounts.fresh_ms);
-                if let Err(e) = refresh_detail(accounts, &summary.pr, max_age, out) {
+                let reuse = Reuse::Younger(accounts.fresh_ms);
+                if let Err(e) = refresh_detail(accounts, &summary.pr, reuse, out) {
                     tracing::debug!("pull request not loaded: {e}");
                 }
             }

@@ -15,8 +15,8 @@ use ureq::http::HeaderMap;
 
 use super::http::{Http, Intent, encode};
 use super::{
-    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, later, nodes, normal,
-    time, unreadable, window_start,
+    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, nodes, normal, time,
+    unreadable, window_start,
 };
 
 /// ponytail: pages of 100 read at most (200 merge requests, 1000 discussions); what was read is
@@ -847,26 +847,51 @@ impl Forge for GitLab {
         Ok(())
     }
 
-    fn comment(&self, _pr: &PrRef, _at: Option<(&PrAnchor, &PrDetail)>, _body: &str) -> Result<()> {
-        Err(later())
+    fn comment(&self, pr: &PrRef, at: Option<(&PrAnchor, &PrDetail)>, body: &str) -> Result<()> {
+        let mr = mr_url(pr);
+        let (url, request) = match at {
+            Some((anchor, detail)) => {
+                let (base, start) = (&detail.base_sha, &detail.start_sha);
+                let position = position(anchor, base, start, &detail.summary.head);
+                let request = json!({"body": body, "position": position});
+                (format!("{mr}/discussions"), request)
+            }
+            None => (format!("{mr}/notes"), json!({"body": body})),
+        };
+        self.http.send("POST", &url, Some(request), Intent::Write)?;
+        Ok(())
     }
 
-    fn reply(&self, _pr: &PrRef, _thread: &str, _body: &str) -> Result<()> {
-        Err(later())
+    fn reply(&self, pr: &PrRef, thread: &str, body: &str) -> Result<()> {
+        let url = format!("{}/discussions/{}/notes", mr_url(pr), encode(thread));
+        let request = json!({"body": body});
+        self.http.send("POST", &url, Some(request), Intent::Write)?;
+        Ok(())
     }
 
-    fn resolve(&self, _pr: &PrRef, _thread: &str, _resolved: bool) -> Result<()> {
-        Err(later())
+    fn resolve(&self, pr: &PrRef, thread: &str, resolved: bool) -> Result<()> {
+        let url = format!("{}/discussions/{}", mr_url(pr), encode(thread));
+        let request = json!({"resolved": resolved});
+        self.http.send("PUT", &url, Some(request), Intent::Write)?;
+        Ok(())
     }
 
-    fn merge(
-        &self,
-        _pr: &PrRef,
-        _head: &str,
-        _method: MergeMethod,
-        _delete_branch: bool,
-    ) -> Result<()> {
-        Err(later())
+    fn merge(&self, detail: &PrDetail, method: MergeMethod, delete_branch: bool) -> Result<()> {
+        let head = &detail.summary.head;
+        let mut request = json!({"sha": head, "should_remove_source_branch": delete_branch});
+        // A project that always squashes does so without being told.
+        if detail.limits.merge_methods != [MergeMethod::Squash] {
+            request["squash"] = (method == MergeMethod::Squash).into();
+        }
+        let url = format!("{}/merge", mr_url(&detail.summary.pr));
+        match self.http.send("PUT", &url, Some(request), Intent::Write) {
+            Ok(_) => Ok(()),
+            // GitLab answers 401 also to a user who may not merge.
+            Err(ForgeError::SignedOut(_)) => Err(ForgeError::Refused(
+                "GitLab did not accept the merge.".into(),
+            )),
+            Err(error) => Err(error),
+        }
     }
 
     fn head_ref(&self, number: u64) -> String {
@@ -1377,5 +1402,126 @@ mod tests {
         ] {
             assert_eq!(merge_refusal(&mr(extra.clone())), wanted, "{extra}");
         }
+    }
+
+    type Write = Box<dyn Fn(&GitLab, &PrDetail) -> crate::forge::Result<()>>;
+
+    fn boxed(write: impl Fn(&GitLab, &PrDetail) -> crate::forge::Result<()> + 'static) -> Write {
+        Box::new(write)
+    }
+
+    fn line_12() -> PrAnchor {
+        let line = LineRef {
+            old: None,
+            new: Some(12),
+        };
+        anchor(line, line)
+    }
+
+    /// The six writes with what each one asks.
+    fn writes(detail: &PrDetail) -> Vec<(Write, &'static str, String, Value)> {
+        let one = format!("{MRS}/12");
+        let at = position(
+            &line_12(),
+            &detail.base_sha,
+            &detail.start_sha,
+            &detail.summary.head,
+        );
+        vec![
+            (
+                boxed(|g, d| g.comment(&pr(), Some((&line_12(), d)), "a")),
+                "POST",
+                format!("{one}/discussions"),
+                json!({"body": "a", "position": at}),
+            ),
+            (
+                boxed(|g, _| g.comment(&pr(), None, "b")),
+                "POST",
+                format!("{one}/notes"),
+                json!({"body": "b"}),
+            ),
+            (
+                boxed(|g, _| g.reply(&pr(), "d1", "c")),
+                "POST",
+                format!("{one}/discussions/d1/notes"),
+                json!({"body": "c"}),
+            ),
+            (
+                boxed(|g, _| g.resolve(&pr(), "d1", true)),
+                "PUT",
+                format!("{one}/discussions/d1"),
+                json!({"resolved": true}),
+            ),
+            (
+                boxed(|g, _| g.resolve(&pr(), "d/../1", false)),
+                "PUT",
+                format!("{one}/discussions/d%2F..%2F1"),
+                json!({"resolved": false}),
+            ),
+            (
+                boxed(|g, d| g.merge(d, MergeMethod::Squash, true)),
+                "PUT",
+                format!("{one}/merge"),
+                json!({"sha": "h1", "squash": true, "should_remove_source_branch": true}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn each_write_is_one_request_also_when_its_answer_is_lost() {
+        let (_host, gitlab) = client("17.1.0", answer);
+        let detail = gitlab.detail(&pr()).unwrap();
+        for (write, method, path, body) in writes(&detail) {
+            let (host, gitlab) = client("17.1.0", |_| Say::Json(200, json!({})));
+            write(&gitlab, &detail).unwrap();
+            let asked = host.asked();
+            assert_eq!(asked.len(), 1, "{path}");
+            assert_eq!(
+                (asked[0].method.as_str(), &asked[0].path, &asked[0].body),
+                (method, &path, &body)
+            );
+            let lost: [fn() -> Say; 2] = [|| Say::Cut(json!(null)), || Say::Json(502, json!({}))];
+            for say in lost {
+                let (host, gitlab) = client("17.1.0", move |_| say());
+                let lost = write(&gitlab, &detail);
+                assert!(matches!(lost, Err(ForgeError::Lost(_))), "{path}");
+                assert_eq!(host.asked().len(), 1, "{path}");
+            }
+        }
+    }
+
+    fn loaded() -> PrDetail {
+        let (_host, gitlab) = client("17.1.0", answer);
+        gitlab.detail(&pr()).unwrap()
+    }
+
+    #[test]
+    fn squash_is_left_to_a_project_that_always_does_it() {
+        let (host, gitlab) = client("17.1.0", |_| Say::Json(200, json!({})));
+        let mut detail = loaded();
+        detail.limits.merge_methods = vec![MergeMethod::Squash];
+        gitlab.merge(&detail, MergeMethod::Squash, false).unwrap();
+        detail.limits.merge_methods = vec![MergeMethod::Merge, MergeMethod::Squash];
+        gitlab.merge(&detail, MergeMethod::Merge, false).unwrap();
+        let asked = host.asked();
+        assert_eq!(
+            asked[0].body,
+            json!({"sha": "h1", "should_remove_source_branch": false})
+        );
+        assert_eq!(asked[1].body["squash"], false);
+    }
+
+    #[test]
+    fn a_merge_of_another_head_or_without_the_right_says_so() {
+        let detail = loaded();
+        let merge = |status| {
+            let (_host, gitlab) = client("17.1.0", move |_| Say::Json(status, json!({})));
+            gitlab
+                .merge(&detail, MergeMethod::Merge, false)
+                .unwrap_err()
+        };
+        assert_eq!(merge(409), ForgeError::HeadMoved);
+        // 401 is also GitLab's answer to who may not merge: the sign-in is fine.
+        assert!(matches!(merge(401), ForgeError::Refused(_)));
     }
 }

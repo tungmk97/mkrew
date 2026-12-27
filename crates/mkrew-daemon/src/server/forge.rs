@@ -3,28 +3,36 @@
 //! the connection's read loop: they wait for the host, git, gh or the keyring.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mkrew_core::Paths;
+use mkrew_core::forge::counters;
 use mkrew_core::viewed::{Mark, resolve, text_hash};
 use mkrew_protocol::{
-    ChangedFile, ErrorCode, ForgeConnectParams, ForgeDiffTarget, ForgeFileParams, ForgeKind,
-    ForgeRemoveParams, ForgeSetViewedParams, ForgeSetup, ForgeSubmitParams, Outcome, PrAnchor,
-    PrDetail, PrDraft, PrFiles, PrRef, Project, RepoRef, Request, SendState,
+    ChangedFile, ErrorCode, Event, ForgeCheckoutParams, ForgeCommentParams, ForgeConnectParams,
+    ForgeDiffTarget, ForgeFileParams, ForgeKind, ForgeMergeParams, ForgeRemoveParams,
+    ForgeReplyParams, ForgeSetViewedParams, ForgeSetup, ForgeSubmitParams, Outcome, PrAnchor,
+    PrDetail, PrDraft, PrFiles, PrRef, PrThread, Project, RepoRef, Request, SendState, Task,
 };
-use mkrew_store::ViewedScope;
+use mkrew_store::{StoreError, ViewedScope};
 use serde::Serialize;
 use ulid::Ulid;
 
 use super::db::Job;
 use super::{Daemon, ok, store_outcome};
-use crate::forge::{Accounts, ForgeError, SignIn, diff, http, remotes, submit, sync};
+use crate::emulator::TITLE_MAX_CHARS;
+use crate::forge::{Accounts, Forge, ForgeError, SignIn, diff, http, remotes, submit, sync};
 use crate::git::{GitBackend, Side};
 use crate::git_view;
 use crate::retention;
+use crate::worktree;
 
 /// The longest comment GitHub takes is 65,536 characters; a margin for what is added.
 const BODY_MAX: usize = 60_000;
+const TOO_LONG: &str = "The comment is longer than 60,000 characters.";
+/// A write whose answer was lost: it is never sent again.
+const CUT: &str = "The connection was cut. Check on the page whether it arrived.";
 
 fn outcome<T: Serialize>(result: Result<T, ForgeError>) -> Outcome {
     match result {
@@ -36,6 +44,24 @@ fn outcome<T: Serialize>(result: Result<T, ForgeError>) -> Outcome {
 
 fn invalid(message: impl Into<String>) -> Outcome {
     Outcome::error(ErrorCode::InvalidRequest, message)
+}
+
+fn refused(message: impl Into<String>) -> Outcome {
+    Outcome::error(ErrorCode::InvalidState, message)
+}
+
+fn store_failed(error: StoreError) -> Outcome {
+    store_outcome::<()>(Err(error))
+}
+
+fn forge_failed(error: ForgeError) -> Outcome {
+    outcome::<()>(Err(error))
+}
+
+async fn blocking(job: impl FnOnce() -> Outcome + Send + 'static) -> Outcome {
+    tokio::task::spawn_blocking(job)
+        .await
+        .unwrap_or_else(|e| Outcome::error(ErrorCode::Internal, format!("request failed: {e}")))
 }
 
 /// Answered by [`Daemon::forge_now`].
@@ -55,13 +81,20 @@ impl Daemon {
             return Err(request);
         }
         let accounts = Arc::clone(&self.forge);
-        Ok(Box::pin(async move {
-            tokio::task::spawn_blocking(move || answer(&accounts, request))
-                .await
-                .unwrap_or_else(|e| {
-                    Outcome::error(ErrorCode::Internal, format!("request failed: {e}"))
+        if let Request::ForgeCheckout(params) = request {
+            let lock = Arc::clone(&self.checking_out);
+            let paths = self.paths.clone();
+            return Ok(Box::pin(async move {
+                // Owned by the blocking work: it is held until that ends.
+                let one = lock.lock_owned().await;
+                blocking(move || {
+                    let _one = one;
+                    checkout(&accounts, &paths, params).unwrap_or_else(|e| e)
                 })
-        }))
+                .await
+            }));
+        }
+        Ok(Box::pin(blocking(move || answer(&accounts, request))))
     }
 
     /// The `forge.*` writes to the unsent review. The store only: it runs on the read loop.
@@ -72,7 +105,7 @@ impl Daemon {
             }
             Request::ForgeDraftSave(p) => {
                 if p.draft.body.chars().count() > BODY_MAX {
-                    return invalid("The comment is longer than 60,000 characters.");
+                    return invalid(TOO_LONG);
                 }
                 if (p.draft.anchor.as_ref()).is_some_and(|a| a.start.side() != a.end.side()) {
                     return invalid("The first and the last line must be on the same side.");
@@ -135,27 +168,45 @@ fn unreadable_diff(_: io::Error) -> Outcome {
     Outcome::error(ErrorCode::InvalidState, "git could not read the diff")
 }
 
-/// Loads the PR if it is not cached, gets its commits and lists what `target` changes.
-fn compared(accounts: &Accounts, target: &ForgeDiffTarget) -> Result<Compared, Outcome> {
-    let refused = |message: String| Outcome::error(ErrorCode::InvalidState, message);
+/// A pull request whose commits are in a repository of a workspace.
+struct Fetched {
+    project: Project,
+    /// The root of the repository.
+    dir: PathBuf,
+    detail: PrDetail,
+}
+
+/// Loads the PR if it is not cached and gets its commits into the repository `at`.
+fn fetched(accounts: &Accounts, at: &RepoRef, pr: &PrRef) -> Result<Fetched, Outcome> {
     let git = &*accounts.hub.git;
-    let project = project(accounts, target.at.project_id)?;
-    let dir = sync::folder(git, &project, &target.at.repo)
+    let project = project(accounts, at.project_id)?;
+    let dir = sync::folder(git, &project, &at.repo)
         .and_then(|folder| git.toplevel(&folder).ok())
         .ok_or_else(|| {
             Outcome::error(ErrorCode::NotFound, "the workspace has no such repository")
         })?;
-    let detail = sync::pr(accounts, &target.pr, false).map_err(|e| refused(e.to_string()))?;
+    let detail = sync::pr(accounts, pr, false).map_err(forge_failed)?;
     diff::ensure(git, &dir, &detail, || {
         // Its error can carry git's own text.
-        let repo = sync::repo(accounts, &project, target.at.clone())
+        let repo = sync::repo(accounts, &project, at.clone())
             .map_err(|_| io::Error::other("the remotes of this repository cannot be read"))?;
         let remote = repo.and_then(|repo| repo.remote);
         let remote = remote.ok_or_else(|| io::Error::other("the repository has no remote"))?;
-        let head_ref = accounts.head_ref(&target.pr).map_err(io::Error::other)?;
+        let head_ref = accounts.head_ref(pr).map_err(io::Error::other)?;
         Ok((remote, head_ref))
     })
     .map_err(|e| refused(e.to_string()))?;
+    Ok(Fetched {
+        project,
+        dir,
+        detail,
+    })
+}
+
+/// [`fetched`], and what `target` changes.
+fn compared(accounts: &Accounts, target: &ForgeDiffTarget) -> Result<Compared, Outcome> {
+    let git = &*accounts.hub.git;
+    let Fetched { dir, detail, .. } = fetched(accounts, &target.at, &target.pr)?;
     let (from, to) = diff::sides(git, &dir, &detail, target).map_err(refused)?;
     let files = git
         .changes(&dir, Side::Between(&from, &to))
@@ -317,6 +368,281 @@ fn unlock(accounts: &Accounts, pr: PrRef) -> Outcome {
     outcome(unlocked)
 }
 
+/// Why `body` cannot be sent.
+fn check_body(body: &str) -> Result<(), Outcome> {
+    if body.trim().is_empty() {
+        return Err(invalid("Write something first."));
+    }
+    if body.chars().count() > BODY_MAX {
+        return Err(invalid(TOO_LONG));
+    }
+    Ok(())
+}
+
+/// The cached PR, when `head` is still its head: what the user sees on screen.
+fn on_screen(accounts: &Accounts, pr: &PrRef, head: &str) -> Result<PrDetail, Outcome> {
+    let found = accounts.hub.store().pr_detail(pr).map_err(store_failed)?;
+    let detail = found.ok_or_else(|| refused("Load the pull request first."))?;
+    same_head(&detail, head)?;
+    Ok(detail)
+}
+
+fn same_head(detail: &PrDetail, head: &str) -> Result<(), Outcome> {
+    if detail.summary.head != head {
+        return Err(forge_failed(ForgeError::HeadMoved));
+    }
+    Ok(())
+}
+
+/// Sends one write, once. The PR is loaded again when the host did it or may have done it, and
+/// when it has new commits.
+fn wrote(
+    accounts: &Accounts,
+    pr: &PrRef,
+    write: impl FnOnce(&dyn Forge) -> Result<(), ForgeError>,
+) -> Outcome {
+    let sent = accounts.run(pr.account_id, write);
+    if matches!(
+        sent,
+        Ok(()) | Err(ForgeError::Lost(_) | ForgeError::HeadMoved)
+    ) {
+        sync::reload(accounts, pr);
+        sync::changed(accounts, pr.account_id, Some(pr.clone()));
+    }
+    match sent {
+        Err(ForgeError::Lost(_)) => refused(CUT),
+        other => outcome(other),
+    }
+}
+
+/// Fills what GitHub and GitLab need of `anchor` from the diff: a client's own values for the
+/// old path and the line counters are not used.
+fn place(git: &dyn GitBackend, compared: &Compared, anchor: &mut PrAnchor) -> Result<(), Outcome> {
+    if anchor.start.side() != anchor.end.side() {
+        return Err(invalid(
+            "The first and the last line must be on the same side.",
+        ));
+    }
+    let gone = || refused("These lines are not in the diff of the pull request.");
+    let file = compared.files.iter().find(|f| f.path == anchor.new_path);
+    let file = file.ok_or_else(gone)?;
+    let text = compared.text(git, file).map_err(unreadable_diff)?;
+    let diff = git_view::file_diff(&text, &file.path);
+    anchor.start_at = Some(counters(&diff, anchor.start).ok_or_else(gone)?);
+    anchor.end_at = Some(counters(&diff, anchor.end).ok_or_else(gone)?);
+    anchor
+        .old_path
+        .clone_from(file.old_path.as_ref().unwrap_or(&file.path));
+    Ok(())
+}
+
+/// `forge.comment`: one comment now, outside the review.
+fn comment(accounts: &Accounts, params: ForgeCommentParams) -> Result<Outcome, Outcome> {
+    let ForgeCommentParams {
+        at,
+        pr,
+        head,
+        body,
+        anchor,
+    } = params;
+    check_body(&body)?;
+    let Some(mut anchor) = anchor else {
+        return Ok(wrote(accounts, &pr, |c| c.comment(&pr, None, &body)));
+    };
+    on_screen(accounts, &pr, &head)?;
+    let target = ForgeDiffTarget {
+        at,
+        pr: pr.clone(),
+        since: None,
+        commit: None,
+    };
+    let compared = compared(accounts, &target)?;
+    // It may have been loaded again meanwhile.
+    same_head(&compared.detail, &head)?;
+    place(&*accounts.hub.git, &compared, &mut anchor)?;
+    let at = Some((&anchor, &compared.detail));
+    Ok(wrote(accounts, &pr, |c| c.comment(&pr, at, &body)))
+}
+
+/// GitHub has no reply to a comment of the conversation: it is answered with a new one.
+fn answered_by_comment(kind: ForgeKind, threads: &[PrThread], thread: &str) -> bool {
+    kind == ForgeKind::Github && threads.iter().any(|t| t.id == thread && !t.resolvable)
+}
+
+fn reply(accounts: &Accounts, params: ForgeReplyParams) -> Result<Outcome, Outcome> {
+    let ForgeReplyParams { pr, thread, body } = params;
+    check_body(&body)?;
+    let kind = accounts.account(pr.account_id).map_err(forge_failed)?.kind;
+    let found = accounts.hub.store().pr_detail(&pr).map_err(store_failed)?;
+    let general = found.is_some_and(|d| answered_by_comment(kind, &d.threads, &thread));
+    Ok(wrote(accounts, &pr, |c| {
+        if general {
+            c.comment(&pr, None, &body)
+        } else {
+            c.reply(&pr, &thread, &body)
+        }
+    }))
+}
+
+fn merge(accounts: &Accounts, params: ForgeMergeParams) -> Result<Outcome, Outcome> {
+    let ForgeMergeParams {
+        pr,
+        head,
+        method,
+        delete_branch,
+    } = params;
+    on_screen(accounts, &pr, &head)?;
+    // What allows a merge is what the host says now.
+    let detail = sync::loaded(accounts, &pr).map_err(forge_failed)?;
+    same_head(&detail, &head)?;
+    if let Some(reason) = &detail.limits.merge {
+        return Err(refused(reason.as_str()));
+    }
+    if !detail.limits.merge_methods.contains(&method) {
+        return Err(refused(
+            "The repository does not allow this way of merging.",
+        ));
+    }
+    Ok(wrote(accounts, &pr, |c| {
+        c.merge(&detail, method, delete_branch)
+    }))
+}
+
+/// The title of the task of a checkout. The PR's own is text of a stranger: it stays on one
+/// line and short.
+fn task_title(kind: ForgeKind, number: u64, title: &str) -> String {
+    let sigil = match kind {
+        ForgeKind::Github => '#',
+        ForgeKind::Gitlab => '!',
+    };
+    // Also what breaks a line or turns the text around without being a control character.
+    let unwanted =
+        |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    format!("Review {sigil}{number}: {title}")
+        .chars()
+        .map(|c| if unwanted(c) { ' ' } else { c })
+        .take(TITLE_MAX_CHARS)
+        .collect()
+}
+
+/// The task an earlier checkout of `pr` made, while it still has its worktree.
+fn checked_out(accounts: &Accounts, pr: &PrRef) -> Result<Option<Task>, Outcome> {
+    let found = {
+        let store = accounts.hub.store();
+        let detail = store.pr_detail(pr).map_err(store_failed)?;
+        let Some(id) = detail.and_then(|d| d.checkout_task) else {
+            return Ok(None);
+        };
+        store.get_task(id)
+    };
+    match found {
+        Ok(task) => Ok(Some(task).filter(|task| {
+            let folder = task.worktree_path.as_deref();
+            folder.is_some_and(|folder| Path::new(folder).is_dir())
+        })),
+        Err(StoreError::TaskNotFound(_)) => Ok(None),
+        Err(e) => Err(store_failed(e)),
+    }
+}
+
+/// `forge.checkout`: a task with a worktree at the head of the PR. The caller holds
+/// `checking_out`.
+fn checkout(
+    accounts: &Accounts,
+    paths: &Paths,
+    params: ForgeCheckoutParams,
+) -> Result<Outcome, Outcome> {
+    let ForgeCheckoutParams { at, pr } = params;
+    if let Some(task) = checked_out(accounts, &pr)? {
+        return Ok(ok(&task));
+    }
+    if !at.repo.is_empty() {
+        let message = "Checkout works for the repository of the workspace folder only.";
+        return Err(refused(message));
+    }
+    let Fetched {
+        project, detail, ..
+    } = fetched(accounts, &at, &pr)?;
+    let kind = accounts.account(pr.account_id).map_err(forge_failed)?.kind;
+    let title = task_title(kind, pr.number, &detail.summary.title);
+    let task = accounts
+        .hub
+        .store()
+        .create_task(project.id, &title, "", None, None, true)
+        .map_err(store_failed)?;
+    let root = worktree::dir(paths, project.id, task.id);
+    let head = &detail.summary.head;
+    match add_worktree(accounts, Path::new(&project.path), &pr, &task, &root, head) {
+        Ok(task) => {
+            // Without a client nobody has to be told.
+            let _ = accounts.hub.events.send(Event::TaskUpdated(task.clone()));
+            Ok(ok(&task))
+        }
+        Err(failed) => {
+            if let Err(e) = accounts.hub.store().delete_task(task.id) {
+                tracing::warn!("task of a failed checkout not deleted: {e}");
+            }
+            Err(failed)
+        }
+    }
+}
+
+/// Adds the worktree of `task` at `head` and records it. On a failure what this call made of
+/// the folder and the branch is removed again.
+fn add_worktree(
+    accounts: &Accounts,
+    project_dir: &Path,
+    pr: &PrRef,
+    task: &Task,
+    root: &Path,
+    head: &str,
+) -> Result<Task, Outcome> {
+    let git = &*accounts.hub.git;
+    let branch = worktree::branch_name(&task.title, task.id);
+    let full = format!("refs/heads/{branch}");
+    let failed = |e: io::Error| refused(format!("cannot prepare the task's worktree: {e}"));
+    let had_branch = git.commit_of(project_dir, &full).map_err(failed)?.is_some();
+    let had_root = root.exists();
+    // Recorded before git runs: after a stop in between, the task does not start (its folder is
+    // missing) instead of making a worktree at the project's HEAD under a "Review" title.
+    let folder = root.to_string_lossy();
+    let recorded = accounts
+        .hub
+        .store()
+        .set_task_worktree(task.id, Some((&folder, &branch)))
+        .map_err(store_failed)?;
+    let added = worktree::create(git, project_dir, root, &branch, head)
+        .map_err(failed)
+        .and_then(|skipped| {
+            if !skipped.is_empty() {
+                tracing::warn!(".worktreeinclude skipped {}", skipped.join("; "));
+            }
+            let linked = accounts.hub.store().set_checkout_task(pr, task.id);
+            linked.map_err(store_failed)?;
+            Ok(recorded)
+        });
+    if added.is_err() {
+        if !had_root && root.exists() {
+            if std::fs::remove_dir_all(root).is_err() {
+                // git still has the branch checked out there.
+                tracing::warn!("the folder of a failed checkout stays, and so does its branch");
+                return added;
+            }
+            // git forgets a worktree whose folder is gone, this one only.
+            if git.worktree_remove(project_dir, root).is_err() {
+                tracing::warn!("the worktree of a failed checkout is still listed");
+            }
+        }
+        if !had_branch
+            && git.commit_of(project_dir, &full).ok().flatten().is_some()
+            && git.drop_branch(project_dir, &branch, head).is_err()
+        {
+            tracing::warn!("the branch of a failed checkout was not deleted");
+        }
+    }
+    added
+}
+
 fn file_diff(accounts: &Accounts, params: ForgeFileParams) -> Result<Outcome, Outcome> {
     let compared = compared(accounts, &params.target)?;
     let file = compared.file(&params.path)?;
@@ -392,7 +718,14 @@ fn answer(accounts: &Accounts, request: Request) -> Outcome {
         Request::ForgeReview(pr) => review(accounts, &pr),
         Request::ForgeSubmit(p) => submit_review(accounts, p).unwrap_or_else(|e| e),
         Request::ForgeUnlock(pr) => unlock(accounts, pr),
-        _ => outcome::<()>(Err(ForgeError::Refused("not available yet".into()))),
+        Request::ForgeComment(p) => comment(accounts, p).unwrap_or_else(|e| e),
+        Request::ForgeReply(p) => reply(accounts, p).unwrap_or_else(|e| e),
+        Request::ForgeResolve(p) => {
+            wrote(accounts, &p.pr, |c| c.resolve(&p.pr, &p.thread, p.resolved))
+        }
+        Request::ForgeMerge(p) => merge(accounts, p).unwrap_or_else(|e| e),
+        // The writes to the unsent review and the checkout are answered by `forge_job`.
+        _ => Outcome::error(ErrorCode::Internal, "not a forge request of this kind"),
     }
 }
 
@@ -495,5 +828,34 @@ fn link(accounts: &Accounts, params: mkrew_protocol::ForgeLinkParams) -> Outcome
         Ok(Some(repo)) => ok(&repo),
         Ok(None) => no_repo(),
         Err(e) => outcome::<()>(Err(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_github_conversation_comment_is_answered_with_a_new_one() {
+        let thread = |id: &str, resolvable| PrThread {
+            id: id.into(),
+            anchor: None,
+            outdated: false,
+            resolvable,
+            resolved: false,
+            comments: Vec::new(),
+        };
+        let threads = [thread("IC_1", false), thread("T1", true)];
+        assert!(answered_by_comment(ForgeKind::Github, &threads, "IC_1"));
+        assert!(!answered_by_comment(ForgeKind::Github, &threads, "T1"));
+        assert!(!answered_by_comment(ForgeKind::Gitlab, &threads, "IC_1"));
+    }
+
+    #[test]
+    fn a_checkout_title_is_one_short_line() {
+        let title = task_title(ForgeKind::Github, 7, "a\nb\u{2028}c\u{202e}d\u{0}");
+        assert_eq!(title, "Review #7: a b c d ");
+        let long = task_title(ForgeKind::Gitlab, 7, &"é".repeat(100));
+        assert_eq!(long.chars().count(), TITLE_MAX_CHARS);
     }
 }

@@ -461,6 +461,8 @@ pub struct ForgeSubmitParams {
 /// Send now: one comment outside the review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeCommentParams {
+    /// The repository whose diff places a comment on lines.
+    pub at: RepoRef,
     pub pr: PrRef,
     pub head: String,
     pub body: String,

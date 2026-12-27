@@ -38,6 +38,19 @@ fn requests_have_their_wire_names_and_are_forge_requests() {
         ),
         ("forge.unlock", Request::ForgeUnlock(pr())),
         (
+            "forge.comment",
+            Request::ForgeComment(ForgeCommentParams {
+                at: RepoRef {
+                    project_id: Ulid::from_parts(1, 2),
+                    repo: String::new(),
+                },
+                pr: pr(),
+                head: "abc".into(),
+                body: "x".into(),
+                anchor: None,
+            }),
+        ),
+        (
             "forge.merge",
             Request::ForgeMerge(ForgeMergeParams {
                 pr: pr(),

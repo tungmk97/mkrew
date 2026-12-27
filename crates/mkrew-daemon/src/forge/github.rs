@@ -10,8 +10,8 @@ use ureq::http::HeaderMap;
 
 use super::http::{Http, Intent, encode, reason, spent};
 use super::{
-    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, later, nodes, normal,
-    time, unreadable, window_start,
+    Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, nodes, normal, time,
+    unreadable, window_start,
 };
 
 /// ponytail: pages read at most (200 pull requests, 1000 threads); what was read is returned.
@@ -50,6 +50,19 @@ const DETAIL: &str = "query($owner: String!, $name: String!, $number: Int!, $ask
 const HEAD: &str = "query($owner: String!, $name: String!, $number: Int!) { \
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } } }";
 
+/// What says whether the branch of a merged pull request may be deleted.
+const BRANCH: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+  repository(owner: $owner, name: $name) { defaultBranchRef { name } \
+    pullRequest(number: $number) { headRefName baseRefName headRepository { nameWithOwner } } } }";
+
+const REPLY: &str = "mutation($thread: ID!, $body: String!) { \
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) \
+  { clientMutationId } }";
+const RESOLVE: &str = "mutation($thread: ID!) { \
+  resolveReviewThread(input: {threadId: $thread}) { clientMutationId } }";
+const UNRESOLVE: &str = "mutation($thread: ID!) { \
+  unresolveReviewThread(input: {threadId: $thread}) { clientMutationId } }";
+
 pub struct GitHub {
     http: Http,
 }
@@ -76,6 +89,53 @@ impl GitHub {
             ));
         }
         Ok(reply.body)
+    }
+
+    /// A GraphQL write. An error comes with a 200.
+    fn mutate(&self, query: &str, variables: Value) -> Result<()> {
+        let body = json!({"query": query, "variables": variables});
+        let reply = self
+            .http
+            .send("POST", "/graphql", Some(body), Intent::Write)?;
+        let first = &reply.body["errors"][0];
+        if first.is_null() {
+            return Ok(());
+        }
+        if first["type"] == "RATE_LIMITED" {
+            return Err(self.http.limited(&reply.headers));
+        }
+        Err(ForgeError::Refused(
+            reason(first).unwrap_or_else(|| "GitHub refused the change".into()),
+        ))
+    }
+
+    /// Deletes the head branch of a merged pull request when it is a branch of this repository
+    /// that is neither its target nor the default one.
+    fn delete_head_branch(&self, pr: &PrRef) -> Result<()> {
+        let (owner, name) = split(&pr.path)?;
+        let variables = json!({"owner": owner, "name": name, "number": pr.number});
+        let body = self.query(BRANCH.into(), variables, "pullRequest")?;
+        let host = self.http.host();
+        let repo = &body["data"]["repository"];
+        let pull = &repo["pullRequest"];
+        let branch: String = field(&host, pull, "headRefName")?;
+        let target: String = field(&host, pull, "baseRefName")?;
+        let default: String = field(&host, repo, "defaultBranchRef.name")?;
+        // Null when the fork it was in is gone.
+        let ours = pull["headRepository"]["nameWithOwner"]
+            .as_str()
+            .is_some_and(|from| from.eq_ignore_ascii_case(&pr.path));
+        if !ours || branch == target || branch == default {
+            return Ok(());
+        }
+        let segments: Vec<String> = branch.split('/').map(encode).collect();
+        let url = format!(
+            "{}/git/refs/heads/{}",
+            repo_url(&pr.path)?,
+            segments.join("/")
+        );
+        self.http.send("DELETE", &url, None, Intent::Write)?;
+        Ok(())
     }
 
     /// Every item of a REST list, with the headers of the last page; `path` has no query.
@@ -389,22 +449,24 @@ fn review_body(review: &Outgoing) -> String {
 
 /// The comments of the review that sit on lines.
 fn review_comments(review: &Outgoing) -> Vec<Value> {
+    (review.drafts.iter())
+        .filter_map(|(draft, _)| Some(line_comment(draft.anchor.as_ref()?, &draft.body)))
+        .collect()
+}
+
+/// A comment on the lines of `at`.
+fn line_comment(at: &PrAnchor, body: &str) -> Value {
     let side = |line: LineRef| match line.side() {
         DiffSide::New => "RIGHT",
         DiffSide::Old => "LEFT",
     };
-    (review.drafts.iter())
-        .filter_map(|(draft, _)| {
-            let at = draft.anchor.as_ref()?;
-            let mut comment = json!({"path": at.new_path, "body": draft.body,
-                "line": at.end.new.or(at.end.old), "side": side(at.end)});
-            if at.start != at.end {
-                comment["start_line"] = json!(at.start.new.or(at.start.old));
-                comment["start_side"] = side(at.start).into();
-            }
-            Some(comment)
-        })
-        .collect()
+    let mut comment = json!({"path": at.new_path, "body": body,
+        "line": at.end.new.or(at.end.old), "side": side(at.end)});
+    if at.start != at.end {
+        comment["start_line"] = json!(at.start.new.or(at.start.old));
+        comment["start_side"] = side(at.start).into();
+    }
+    comment
 }
 
 /// What tells two sets of comments apart: the paths and texts, in any order.
@@ -646,26 +708,47 @@ impl Forge for GitHub {
         Ok(())
     }
 
-    fn comment(&self, _pr: &PrRef, _at: Option<(&PrAnchor, &PrDetail)>, _body: &str) -> Result<()> {
-        Err(later())
+    fn comment(&self, pr: &PrRef, at: Option<(&PrAnchor, &PrDetail)>, body: &str) -> Result<()> {
+        let repo = repo_url(&pr.path)?;
+        let (url, request) = match at {
+            Some((anchor, detail)) => {
+                let mut request = line_comment(anchor, body);
+                request["commit_id"] = json!(detail.summary.head);
+                (format!("{repo}/pulls/{}/comments", pr.number), request)
+            }
+            None => (
+                format!("{repo}/issues/{}/comments", pr.number),
+                json!({"body": body}),
+            ),
+        };
+        self.http.send("POST", &url, Some(request), Intent::Write)?;
+        Ok(())
     }
 
-    fn reply(&self, _pr: &PrRef, _thread: &str, _body: &str) -> Result<()> {
-        Err(later())
+    fn reply(&self, _pr: &PrRef, thread: &str, body: &str) -> Result<()> {
+        self.mutate(REPLY, json!({"thread": thread, "body": body}))
     }
 
-    fn resolve(&self, _pr: &PrRef, _thread: &str, _resolved: bool) -> Result<()> {
-        Err(later())
+    fn resolve(&self, _pr: &PrRef, thread: &str, resolved: bool) -> Result<()> {
+        let query = if resolved { RESOLVE } else { UNRESOLVE };
+        self.mutate(query, json!({"thread": thread}))
     }
 
-    fn merge(
-        &self,
-        _pr: &PrRef,
-        _head: &str,
-        _method: MergeMethod,
-        _delete_branch: bool,
-    ) -> Result<()> {
-        Err(later())
+    fn merge(&self, detail: &PrDetail, method: MergeMethod, delete_branch: bool) -> Result<()> {
+        let pr = &detail.summary.pr;
+        let method = match method {
+            MergeMethod::Merge => "merge",
+            MergeMethod::Squash => "squash",
+            MergeMethod::Rebase => "rebase",
+        };
+        let url = format!("{}/pulls/{}/merge", repo_url(&pr.path)?, pr.number);
+        let request = json!({"sha": detail.summary.head, "merge_method": method});
+        self.http.send("PUT", &url, Some(request), Intent::Write)?;
+        // It is merged: a branch that stays does not make that fail.
+        if delete_branch && let Err(e) = self.delete_head_branch(pr) {
+            tracing::warn!("branch of a merged pull request not deleted: {e}");
+        }
+        Ok(())
     }
 
     fn head_ref(&self, number: u64) -> String {
@@ -675,11 +758,11 @@ impl Forge for GitHub {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::{CiState, MergeMethod, ReviewState, Secret, Verdict};
+    use mkrew_protocol::{CiState, LineRef, MergeMethod, PrAnchor, ReviewState, Secret, Verdict};
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::forge::fake::{Host, Say};
+    use crate::forge::fake::{Asked, Host, Say};
     use crate::forge::http::Auth;
 
     fn node(number: u64) -> Value {
@@ -969,5 +1052,166 @@ mod tests {
                 "repo:acme/shop is:open is:pr draft:false review-requested:@me"
             );
         }
+    }
+
+    fn answering(say: impl Fn(&Asked) -> Say + Send + 'static) -> (Host, GitHub) {
+        let host = Host::start(say);
+        let http = Http::new(&host.url, Auth::Bearer(Secret("t".into()))).unwrap();
+        (host, GitHub::new(http))
+    }
+
+    type Write = Box<dyn Fn(&GitHub, &PrDetail) -> crate::forge::Result<()>>;
+
+    fn boxed(write: impl Fn(&GitHub, &PrDetail) -> crate::forge::Result<()> + 'static) -> Write {
+        Box::new(write)
+    }
+
+    fn line_12() -> PrAnchor {
+        let line = |new| LineRef {
+            old: None,
+            new: Some(new),
+        };
+        PrAnchor {
+            old_path: "src/pay.rs".into(),
+            new_path: "src/pay.rs".into(),
+            start: line(11),
+            end: line(12),
+            start_at: None,
+            end_at: None,
+        }
+    }
+
+    #[test]
+    fn each_write_is_one_request_also_when_its_answer_is_lost() {
+        let (_host, github) = client(detail());
+        let loaded = github.detail(&pr()).unwrap();
+        let repo = "/repos/acme/shop";
+        // A path, or the mutation of a GraphQL request.
+        let writes: Vec<(Write, &str, String, Value)> = vec![
+            (
+                boxed(|g, d| g.comment(&pr(), Some((&line_12(), d)), "a")),
+                "POST",
+                format!("{repo}/pulls/12/comments"),
+                json!({"commit_id": "h1", "path": "src/pay.rs", "line": 12, "side": "RIGHT",
+                    "start_line": 11, "start_side": "RIGHT", "body": "a"}),
+            ),
+            (
+                boxed(|g, _| g.comment(&pr(), None, "b")),
+                "POST",
+                format!("{repo}/issues/12/comments"),
+                json!({"body": "b"}),
+            ),
+            (
+                boxed(|g, _| g.reply(&pr(), "T1", "c")),
+                "POST",
+                "addPullRequestReviewThreadReply(input:".into(),
+                json!({"thread": "T1", "body": "c"}),
+            ),
+            (
+                boxed(|g, _| g.resolve(&pr(), "T1", true)),
+                "POST",
+                " resolveReviewThread(input:".into(),
+                json!({"thread": "T1"}),
+            ),
+            (
+                boxed(|g, _| g.resolve(&pr(), "T1", false)),
+                "POST",
+                "unresolveReviewThread(input:".into(),
+                json!({"thread": "T1"}),
+            ),
+            (
+                boxed(|g, d| g.merge(d, MergeMethod::Rebase, false)),
+                "PUT",
+                format!("{repo}/pulls/12/merge"),
+                json!({"sha": "h1", "merge_method": "rebase"}),
+            ),
+        ];
+        for (write, method, path, body) in writes {
+            let (host, github) = answering(|_| Say::Json(200, json!({})));
+            write(&github, &loaded).unwrap();
+            let asked = host.asked();
+            assert_eq!(asked.len(), 1, "{path}");
+            assert_eq!(asked[0].method, method, "{path}");
+            if path.starts_with('/') {
+                assert_eq!((&asked[0].path, &asked[0].body), (&path, &body));
+            } else {
+                let query = asked[0].body["query"].as_str().unwrap();
+                assert!(query.contains(&path), "{query}");
+                assert_eq!(asked[0].path, "/graphql");
+                assert_eq!(asked[0].body["variables"], body);
+            }
+            let lost: [fn() -> Say; 2] = [|| Say::Cut(json!(null)), || Say::Json(502, json!({}))];
+            for say in lost {
+                let (host, github) = answering(move |_| say());
+                let lost = write(&github, &loaded);
+                assert!(matches!(lost, Err(ForgeError::Lost(_))), "{path}");
+                assert_eq!(host.asked().len(), 1, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_mutation_says_why() {
+        let (_host, github) = answering(|_| {
+            let errors = json!([{"message": "Thread is locked"}]);
+            Say::Json(200, json!({"data": null, "errors": errors}))
+        });
+        let refused = github.reply(&pr(), "T1", "c").unwrap_err();
+        assert_eq!(refused.to_string(), "Thread is locked");
+    }
+
+    fn loaded() -> PrDetail {
+        let (_host, github) = client(detail());
+        github.detail(&pr()).unwrap()
+    }
+
+    /// The requests of a merge that also deletes the branch, with `change` made to what the
+    /// repository says about the pull request; `delete` answers the deletion.
+    fn merged(change: impl FnOnce(&mut Value), delete: u16) -> Vec<Asked> {
+        let mut repo = json!({"defaultBranchRef": {"name": "main"}, "pullRequest": {
+            "headRefName": "feat/đ#1", "baseRefName": "release",
+            "headRepository": {"nameWithOwner": "Acme/Shop"}}});
+        change(&mut repo);
+        let (host, github) = answering(move |asked| match asked.method.as_str() {
+            "DELETE" => Say::Json(delete, json!({})),
+            "POST" => Say::Json(200, json!({"data": {"repository": repo}})),
+            _ => Say::Json(200, json!({})),
+        });
+        github.merge(&loaded(), MergeMethod::Merge, true).unwrap();
+        host.asked()
+    }
+
+    #[test]
+    fn the_branch_of_a_merge_is_deleted_only_in_this_repository() {
+        let deleted = |asked: Vec<Asked>| {
+            assert_eq!(asked[0].method, "PUT");
+            (asked.into_iter())
+                .filter(|a| a.method == "DELETE")
+                .map(|a| a.path)
+                .collect::<Vec<_>>()
+        };
+        let path = "/repos/acme/shop/git/refs/heads/feat/%C4%91%231";
+        assert_eq!(deleted(merged(|_| {}, 204)), [path]);
+        // The merge stands when the deletion fails.
+        assert_eq!(deleted(merged(|_| {}, 422)), [path]);
+        for (key, value) in [
+            ("headRepository", json!({"nameWithOwner": "minh/shop"})),
+            ("headRepository", json!(null)),
+            ("headRefName", json!("main")),
+            ("headRefName", json!("release")),
+        ] {
+            let kept = merged(|repo| repo["pullRequest"][key] = value.clone(), 204);
+            assert_eq!(deleted(kept), Vec::<String>::new(), "{key} {value}");
+        }
+        let unknown = merged(|repo| repo["defaultBranchRef"] = json!(null), 204);
+        assert_eq!(deleted(unknown), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lost_merge_deletes_nothing() {
+        let (host, github) = answering(|_| Say::Cut(json!(null)));
+        let lost = github.merge(&loaded(), MergeMethod::Merge, true);
+        assert!(matches!(lost, Err(ForgeError::Lost(_))));
+        assert_eq!(host.asked().len(), 1);
     }
 }
