@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::fs::{File, Metadata};
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use mkrew_core::e2e as kit;
-use mkrew_protocol::{E2eRun, E2eRunRow, E2eTarget, Event};
+use mkrew_protocol::{E2eEnvironment, E2eRun, E2eRunRow, E2eTarget, Event};
 use tokio::sync::broadcast;
 use ulid::Ulid;
 
@@ -103,6 +104,43 @@ pub fn shot_file(harness: &Harness, run: &str, path: &str) -> Option<PathBuf> {
     let file = std::fs::canonicalize(harness.reports.join(run).join(relative)).ok()?;
     let png = (file.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
     (png && file.starts_with(&shots) && file.is_file()).then_some(file)
+}
+
+/// What a run from this harness would use. Runs its `e2e.config.ts`, which is the workspace's
+/// own code: only for a request the user made.
+pub async fn environment(harness: &Harness) -> Result<E2eEnvironment, String> {
+    const TIMEOUT: Duration = Duration::from_secs(20);
+    let mut command = tokio::process::Command::new("node");
+    command
+        .args(["-e", kit::ENVIRONMENT_SCRIPT])
+        .current_dir(&harness.e2e)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        // The daemon has no console; without this Node would open one.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = tokio::time::timeout(TIMEOUT, command.output())
+        .await
+        .map_err(|_| {
+            format!(
+                "e2e.config.ts did not finish within {} s",
+                TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(|e| format!("cannot start node: {e}"))?;
+    kit::parse_environment(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The branch and the short commit of `dir`; `None` for what git does not say.
+pub fn code_of(git: &dyn GitBackend, dir: &Path) -> (Option<String>, Option<String>) {
+    let branch = (git.current_branch(dir).ok().flatten()).map(|branch| {
+        (branch.name.strip_prefix("refs/heads/")).map_or(branch.name.clone(), str::to_owned)
+    });
+    let head = (git.head(dir).ok().flatten()).map(|id| id.chars().take(7).collect());
+    (branch, head)
 }
 
 type Parsed = Arc<Result<E2eRun, String>>;

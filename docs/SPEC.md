@@ -669,7 +669,8 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `e2e.runs` | `project_id`, `worktree_task_id?`, `brief?` | `{harness, installed, branch?, head?, features[], runs[], active?}` of the target's `e2e/` (§20P, ADR 0136); `brief` answers `harness` and `installed` only, reads no report and starts no watch |
 | `e2e.run` | `project_id`, `worktree_task_id?`, `run` | the parsed report of one run; `not_found` for an unreadable or missing one, with the reason |
 | `e2e.file` | `project_id`, `worktree_task_id?`, `run`, `path`, `offset`, `len` | as `fs.read_bytes`, for a `.png` under the run's `shots/` only; anything else is `not_found` |
-| `e2e.start` | `project_id`, `worktree_task_id?`, `scope[]`, `cols`, `rows` | `{session_id}`; `invalid_request` for a scope that is not plain names or is too long, `invalid_state` without `e2e/node_modules` or while a run Mkrew started goes on for the same reports folder |
+| `e2e.start` | `project_id`, `worktree_task_id?`, `scope[]`, `keep_data?`, `all_viewports?`, `cols`, `rows` | `{session_id}`; `keep_data` adds the kit's `--no-reset` and `all_viewports` its `--all-viewports`; `invalid_request` for a scope that is not plain names or is too long, `invalid_state` without `e2e/node_modules` or while a run Mkrew started goes on for the same reports folder |
+| `e2e.env` | `project_id`, `worktree_task_id?` | `{base_url, repos[], services[], reset, browser, viewports[]}`: what a run from this target would use, each repo with its path, branch and commit. Runs the workspace's `e2e/e2e.config.ts` with Node (20 s at most), so the UI sends it only on a click; commands, service variables, personas and passwords are left out, and URLs lose user, password and query. `invalid_state` with the config's own error |
 | `e2e.stop` | `project_id`, `worktree_task_id?` | `null`, also when nothing runs; on a run that ended without a report it forgets it |
 | `e2e.release` | `project_id`, `worktree_task_id?` | `null` - the client closed its last pane on this target; its watches end (the Files and Git views' claim on the folder stays) |
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
@@ -3578,6 +3579,7 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
    The UI keeps screenshots in the media cache (§12A) under `e2e-run://` keys.
 5. **Running.**
    `e2e.start` opens a `shell` session in `<target>/e2e/`, titled `e2e:<scope>`, and types `node lib/cli.ts run <scope…> --name mkrew-<id>` with an exit after it.
+   "Keep data" adds `--no-reset` and "All viewports" adds `--all-viewports`; both hold for every run started from that pane until it closes, and the header says so while one is on.
    A scope is at most 200 plain names and 4,000 typed characters; `e2e/node_modules` must exist.
    The session is not a run command: it is not in the Run tab, does not start with the daemon and is not resumed.
    Mkrew starts one run at a time per reports folder; the kit's own lock refuses a run that overlaps one started elsewhere.
@@ -3587,12 +3589,13 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
 6. **Pane.**
    The `+` row item, and the palette's "E2E: Open", "Run smoke", "Rerun failed" and "Stop" (no default shortcuts).
    "Open" shows the pane that already has this target.
-   The header has the target (only with task worktrees), the run, "Rerun failed (n)", "Run smoke" (the view's one primary button) and "More": "Fix all failed" when two or more cases failed, "Run all" and one row per feature.
+   The header has the target (only with task worktrees), the run, "Rerun failed (n)", "Run smoke" (the view's one primary button) and "More": "Fix all failed" when two or more cases failed, "Run all", "Keep data", "All viewports", "Show environment" and one row per feature.
    A run button that cannot start is disabled with the reason.
-   Under it are the kit's counts, the duration, branch, commit and "dirty", and "Code changed since this run" when the target has another commit, or files changed after the run ended (seen while the pane is open; a change of the git state alone does not count).
+   Under it are the kit's counts, the duration, the branch, commit and "dirty" of every repository in the report (those in the same state together), and "Code changed since this run" when the target has another commit, or files changed after the run ended (seen while the pane is open; a change of the git state alone does not count).
    The newest run is selected when it arrives; after the user picked another one, "New results" shows instead.
    A run started from the pane is selected when its report arrives, unless the user picked a run after starting it.
    Features come from `e2e/cases/*.yaml` and `*.yml`.
+   **Environment:** "Show environment" lists the app's URL, each repository with branch, commit and path, the services, the browser and whether a run resets the test data (`e2e.env`), with Refresh and Close; it is read only and never loads by itself.
    **Case list:** failures first, then the report's order; "Failed only" and a filter over ID, title and feature.
    **Case:** its status, "Fix with agent" (failing cases), "Run this case", "Copy trace command", the viewports when there are several, the expected lines with their mark and screenshot, other screenshots, the note, the failed step and error with Copy, and folded diagnostics.
    The report keeps line marks for one viewport, so other viewports show their shots without marks.

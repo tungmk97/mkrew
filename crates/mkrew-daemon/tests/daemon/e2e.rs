@@ -2,8 +2,8 @@
 
 use super::*;
 use mkrew_protocol::{
-    E2eFileParams, E2eRun, E2eRunParams, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted,
-    E2eTarget, WatchReleaseParams,
+    E2eEnvironment, E2eFileParams, E2eRun, E2eRunParams, E2eRuns, E2eRunsParams, E2eStartParams,
+    E2eStarted, E2eTarget, WatchReleaseParams,
 };
 
 const CLI: &str = r#"
@@ -105,6 +105,8 @@ fn start(target: E2eTarget, scope: &str) -> Request {
     Request::E2eStart(E2eStartParams {
         target,
         scope: vec![scope.into()],
+        keep_data: false,
+        all_viewports: false,
         cols: 120,
         rows: 30,
     })
@@ -311,6 +313,90 @@ fn one_run_at_a_time_and_stop_ends_it() {
 }
 
 #[test]
+fn the_run_options_reach_the_kit() {
+    if !node() {
+        return;
+    }
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let target = target(&client.add_project(&repo));
+    let Request::E2eStart(params) = start(target, "A-001") else {
+        unreachable!()
+    };
+    let request = Request::E2eStart(E2eStartParams {
+        keep_data: true,
+        all_viewports: true,
+        ..params
+    });
+    let _: E2eStarted = client.call(request).into_result().unwrap();
+    let got = wait_runs(&mut client, target, |got| got.runs.len() == 1);
+    // The fake kit reports every argument before `--name` as its scope.
+    assert_eq!(
+        got.runs[0].scope,
+        ["A-001", "--no-reset", "--all-viewports"]
+    );
+    client.stop();
+}
+
+#[test]
+fn the_environment_names_the_code_and_keeps_secrets() {
+    if !node() {
+        return;
+    }
+    let env = Env::new();
+    let repo = env.repo();
+    kit(&repo);
+    let (_daemon, mut client) = env.start();
+    let target = target(&client.add_project(&repo));
+    let ask = |client: &mut Client| client.call(Request::E2eEnv(target));
+    std::fs::write(
+        repo.join("e2e/e2e.config.ts"),
+        r#"
+type Url = string;
+console.log('loading');
+const base: Url = 'http://ann:hunter2@localhost:4173/app/?key=hunter2';
+export default {
+  baseURL: base,
+  repos: { web: '..' },
+  stack: {
+    services: [{ name: 'web', cwd: '..', command: 'serve hunter2', env: { KEY: 'hunter2' }, ready: base }],
+    reset: 'reset hunter2',
+  },
+  personas: { ann: { user: 'hunter2', passwordEnv: 'P' } },
+  browser: { channel: 'chrome', viewports: ['1440x900'] },
+};
+"#,
+    )
+    .unwrap();
+    let answer = ask(&mut client);
+    assert!(!format!("{answer:?}").contains("hunter2"), "{answer:?}");
+    let got: E2eEnvironment = answer.into_result().unwrap();
+    assert_eq!(got.base_url, "http://localhost:4173/app/");
+    assert!(got.reset);
+    assert_eq!(got.viewports, ["1440x900"]);
+    assert_eq!(got.services[0].ready, "http://localhost:4173/app/");
+    assert_eq!(
+        dunce::canonicalize(&got.repos[0].path).unwrap(),
+        dunce::canonicalize(&repo).unwrap()
+    );
+    let head = runs(&mut client, target).head;
+    assert_eq!(got.repos[0].sha, head);
+
+    std::fs::write(
+        repo.join("e2e/e2e.config.ts"),
+        "throw new Error('BE_DIR is wrong');",
+    )
+    .unwrap();
+    match ask(&mut client).into_result::<E2eEnvironment>() {
+        Err(ResponseError::Daemon(body)) => assert_eq!(body.message, "BE_DIR is wrong"),
+        other => panic!("{other:?}"),
+    }
+    client.stop();
+}
+
+#[test]
 fn a_start_without_node_modules_is_refused() {
     let env = Env::new();
     let repo = env.repo();
@@ -325,6 +411,8 @@ fn a_start_without_node_modules_is_refused() {
     let empty = Request::E2eStart(E2eStartParams {
         target,
         scope: Vec::new(),
+        keep_data: false,
+        all_viewports: false,
         cols: 120,
         rows: 30,
     });
@@ -367,6 +455,8 @@ fn an_oversized_scope_is_refused() {
         let refused = client.call(Request::E2eStart(E2eStartParams {
             target,
             scope,
+            keep_data: false,
+            all_viewports: false,
             cols: 120,
             rows: 30,
         }));

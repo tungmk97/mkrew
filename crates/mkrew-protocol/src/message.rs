@@ -340,6 +340,10 @@ pub enum Request {
     /// Returns [`E2eStarted`].
     #[serde(rename = "e2e.start")]
     E2eStart(E2eStartParams),
+    /// Returns [`E2eEnvironment`]. Runs the workspace's `e2e/e2e.config.ts` with Node, so
+    /// clients send it only when the user asks.
+    #[serde(rename = "e2e.env")]
+    E2eEnv(E2eTarget),
     /// Stops the run Mkrew started; returns `null`, also when nothing runs.
     #[serde(rename = "e2e.stop")]
     E2eStop(E2eTarget),
@@ -520,6 +524,7 @@ impl Request {
                 | Request::E2eRun(_)
                 | Request::E2eFile(_)
                 | Request::E2eStart(_)
+                | Request::E2eEnv(_)
                 | Request::E2eStop(_)
                 | Request::E2eRelease(_)
         )

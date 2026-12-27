@@ -5,7 +5,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use mkrew_protocol::{E2eCase, E2eLine, E2eMark, E2eRun, E2eRunRow, E2eShot};
+use mkrew_protocol::{
+    E2eCase, E2eEnvironment, E2eLine, E2eMark, E2eRepo, E2eRun, E2eRunRow, E2eShot,
+};
 use serde::Deserialize;
 
 /// The newest `schema` this version reads; a report without one is 1.
@@ -155,6 +157,15 @@ pub fn parse(text: &str) -> Result<E2eRun, String> {
     }
     let code = report.code.get("e2e");
     let known = |value: &str| (value != "n/a").then(|| value.to_owned());
+    let repos = (report.code.iter())
+        .filter(|(name, _)| *name != "e2e")
+        .map(|(name, code)| E2eRepo {
+            name: name.clone(),
+            branch: known(&code.branch),
+            sha: known(&code.sha),
+            dirty: code.dirty,
+        })
+        .collect();
     let mut counts = report.counts;
     let mut ordered: Vec<(String, u32)> = STATUSES
         .iter()
@@ -173,6 +184,7 @@ pub fn parse(text: &str) -> Result<E2eRun, String> {
             branch: code.and_then(|code| known(&code.branch)),
             sha: code.and_then(|code| known(&code.sha)),
             dirty: code.is_some_and(|code| code.dirty),
+            repos,
             problem: None,
         },
         dir: String::new(),
@@ -338,8 +350,65 @@ pub fn trace_command(workspace: &str, trace: &str) -> Option<String> {
 }
 
 /// The line typed in `e2e/`; every token passed [`valid_token`].
-pub fn command(scope: &[String], name: &str) -> String {
-    format!("node lib/cli.ts run {} --name {name}", scope.join(" "))
+pub fn command(scope: &[String], keep_data: bool, all_viewports: bool, name: &str) -> String {
+    let reset = if keep_data { " --no-reset" } else { "" };
+    let viewports = if all_viewports {
+        " --all-viewports"
+    } else {
+        ""
+    };
+    format!(
+        "node lib/cli.ts run {}{reset}{viewports} --name {name}",
+        scope.join(" ")
+    )
+}
+
+/// Starts the line of [`ENVIRONMENT_SCRIPT`]'s answer: the config may print lines of its own.
+const ENVIRONMENT_MARK: &str = "mkrew-e2e-environment ";
+
+/// `node -e` in `e2e/`: loads the config as the kit does and prints an [`E2eEnvironment`]
+/// without branches, or `{error}`. It names every field it prints: commands, service variables,
+/// personas and `.env` values stay in the process.
+pub const ENVIRONMENT_SCRIPT: &str = r"
+const { resolve } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const say = (value) =>
+  process.stdout.write('\nmkrew-e2e-environment ' + JSON.stringify(value) + '\n', () => process.exit(0));
+const url = (text) => {
+  const parsed = new URL(text);
+  return parsed.protocol + '//' + parsed.host + parsed.pathname;
+};
+import(pathToFileURL(resolve('e2e.config.ts')).href)
+  .then(({ default: profile }) => {
+    if (!profile) throw new Error('e2e.config.ts has no default export');
+    say({
+      base_url: url(profile.baseURL),
+      repos: Object.entries(profile.repos ?? {}).map(([name, path]) => ({ name, path: resolve(path) })),
+      services: (profile.stack?.services ?? []).map((s) => ({ name: s.name, path: resolve(s.cwd), ready: url(s.ready) })),
+      reset: Boolean(profile.stack?.reset),
+      browser: String(profile.browser?.channel ?? ''),
+      viewports: (profile.browser?.viewports ?? []).map(String),
+    });
+  })
+  .catch((error) => say({ error: String(error?.message ?? error) }));
+";
+
+/// The answer of [`ENVIRONMENT_SCRIPT`] in its output; the daemon adds the branches.
+pub fn parse_environment(stdout: &str) -> Result<E2eEnvironment, String> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Answer {
+        Failed { error: String },
+        Read(E2eEnvironment),
+    }
+    let answer = (stdout.lines().rev())
+        .find_map(|line| line.strip_prefix(ENVIRONMENT_MARK))
+        .ok_or("e2e.config.ts ended without an answer")?;
+    match serde_json::from_str(answer) {
+        Ok(Answer::Read(environment)) => Ok(environment),
+        Ok(Answer::Failed { error }) => Err(cut(&error, PROMPT_ERROR_MAX)),
+        Err(e) => Err(format!("Cannot read e2e.config.ts: {e}")),
+    }
 }
 
 /// The scope in a title: three tokens, then how many more.

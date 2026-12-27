@@ -2,7 +2,8 @@
 
 use crate::*;
 use mkrew_protocol::{
-    E2eRun, E2eRunParams, E2eRunRow, E2eRuns, E2eRunsParams, E2eStartParams, E2eStarted, E2eTarget,
+    E2eEnvironment, E2eRun, E2eRunParams, E2eRunRow, E2eRuns, E2eRunsParams, E2eStartParams,
+    E2eStarted, E2eTarget,
 };
 use mkrew_ui::composer;
 use mkrew_ui::db_view;
@@ -29,6 +30,18 @@ pub(crate) struct E2eUi {
     pub(crate) restart: bool,
     /// The folder changed while the pane was not on screen: ask when it is shown.
     pub(crate) stale: bool,
+    /// Runs of this pane leave the test data as it is.
+    pub(crate) keep_data: bool,
+    /// Runs of this pane take every viewport.
+    pub(crate) all_viewports: bool,
+    /// The environment is shown under the header.
+    pub(crate) env: Option<E2eEnv>,
+}
+
+/// What `e2e.env` said.
+pub(crate) enum E2eEnv {
+    Loading,
+    Got(Result<E2eEnvironment, String>),
 }
 
 impl E2eUi {
@@ -428,9 +441,15 @@ impl Shell {
                 continue;
             }
             // New, or on another target: nothing of the old one stays.
-            let (model, focus) = match self.e2es.remove(&id) {
-                Some(old) => (old.model.retargeted(), old.focus),
-                None => (E2ePane::default(), cx.focus_handle()),
+            // Only the run options do: losing "Keep data" would reset data the user keeps.
+            let (model, focus, keep_data, all_viewports) = match self.e2es.remove(&id) {
+                Some(old) => (
+                    old.model.retargeted(),
+                    old.focus,
+                    old.keep_data,
+                    old.all_viewports,
+                ),
+                None => (E2ePane::default(), cx.focus_handle(), false, false),
             };
             self.e2es.insert(
                 id,
@@ -446,6 +465,9 @@ impl Shell {
                     case_scroll: ScrollHandle::new(),
                     restart: false,
                     stale: false,
+                    keep_data,
+                    all_viewports,
+                    env: None,
                 },
             );
             self.load_e2e_runs(id, window, cx);
@@ -723,8 +745,44 @@ impl Shell {
         self.e2e_harness.clear();
         for ui in self.e2es.values_mut() {
             ui.model.drop_answers();
+            ui.env = None;
             ui.restart = true;
         }
+    }
+
+    /// Asks what a run would use. It runs the workspace's config, so only a click gets here.
+    pub(crate) fn load_e2e_env(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        let Some(ui) = self.e2es.get_mut(&id) else {
+            return;
+        };
+        if matches!(ui.env, Some(E2eEnv::Loading)) {
+            return;
+        }
+        let target = ui.target();
+        ui.env = Some(E2eEnv::Loading);
+        cx.notify();
+        let call = connection.call::<E2eEnvironment>(Request::E2eEnv(target));
+        cx.spawn_in(window, async move |this, cx| {
+            let got = call.await.map_err(|error| format!("{error:#}"));
+            let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                // Closed or on another target by now: nothing waits for this answer.
+                let waiting = (shell.e2es.get_mut(&id))
+                    .filter(|ui| ui.target() == target && matches!(ui.env, Some(E2eEnv::Loading)));
+                if let Some(ui) = waiting {
+                    ui.env = Some(E2eEnv::Got(got));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Starts a run of `scope`; `pane` is the one that asked, which then selects its result.
@@ -742,13 +800,16 @@ impl Shell {
         if scope.is_empty() {
             return;
         }
+        let ui = pane.and_then(|id| self.e2es.get(&id));
         let call = connection.call::<E2eStarted>(Request::E2eStart(E2eStartParams {
             target,
             scope,
+            keep_data: ui.is_some_and(|ui| ui.keep_data),
+            all_viewports: ui.is_some_and(|ui| ui.all_viewports),
             cols: mkrew_protocol::DEFAULT_COLS,
             rows: mkrew_protocol::DEFAULT_ROWS,
         }));
-        let picks = (pane.and_then(|id| self.e2es.get(&id))).map(|ui| ui.model.picks());
+        let picks = ui.map(|ui| ui.model.picks());
         cx.spawn_in(window, async move |this, cx| {
             let started = call.await;
             let _ = Shell::answer(&this, cx, |shell, _, cx| match started {
@@ -928,6 +989,42 @@ impl Shell {
                     rows.push(MenuRow::Note(why.into()));
                 }
                 rows.push(run("Run all", vec!["all".into()]));
+                rows.push(MenuRow::Separator);
+                rows.push(MenuRow::Heading("FOR THE NEXT RUNS".into()));
+                rows.push(
+                    MenuItem::new(
+                        "Keep data",
+                        act(move |shell, _, cx| {
+                            if let Some(ui) = shell.e2es.get_mut(&id) {
+                                ui.keep_data = !ui.keep_data;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .checked(ui.keep_data)
+                    .row(),
+                );
+                rows.push(
+                    MenuItem::new(
+                        "All viewports",
+                        act(move |shell, _, cx| {
+                            if let Some(ui) = shell.e2es.get_mut(&id) {
+                                ui.all_viewports = !ui.all_viewports;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .checked(ui.all_viewports)
+                    .row(),
+                );
+                rows.push(MenuRow::Separator);
+                rows.push(
+                    MenuItem::new(
+                        "Show environment",
+                        act(move |shell, window, cx| shell.load_e2e_env(id, window, cx)),
+                    )
+                    .row(),
+                );
                 let features = ui
                     .model
                     .runs
