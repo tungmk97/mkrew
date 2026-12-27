@@ -832,8 +832,9 @@ Protocol 72 (ADR 0136): requests `e2e.*`, event `e2e.changed`, and a layout leaf
 
 Protocol 73 (ADR 0137): requests `security.status`, `security.install`, `security.scan`, `security.cancel`, `security.list`, `security.get`, `security.ignore` and `security.reopen`, event `security.changed { project_id }` (`null` = the install). `mk web` refuses the requests and does not forward the event.
 
+Protocol 76 (ADR 0140): request `tab.arrange` and `TerminalTab.group`; `tab.move` is gone.
+
 Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.clicked`.
-Protocol 76 (ADR 0140): request `tab.arrange`; `tab.move` is gone; `TerminalTab.group`.
 `mk web` refuses these requests and does not forward these events.
 
 Protocol 41: `session.move` and `Session.position`.
