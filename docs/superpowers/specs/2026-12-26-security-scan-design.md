@@ -5,7 +5,7 @@
 - Changed in the revision: sections 3, 4, 6.1, 6.2, 6.4, 8.1 to 8.3, 8.5, 8.6 (new), 10.2, 10.3, 11, 12, 13 and 14.
 - ADR: 0135 (free at the time of writing; re-check `docs/decisions/` when the plan starts).
 - Protocol: 70 -> 71 (`security.*`, `Leaf::Finding`). Migration: 0028. Re-check both numbers when the plan starts.
-- SPEC sections to update with the implementation: new §20P (Security), §5 (store), §7 (protocol), §9 (`mk security`), §10 (right panel tab), §13 (commands), §14 (severity tokens), §15 (security row: scanner downloads and OSV lookups), §20.0 (settings).
+- SPEC sections to update with the implementation: new §20Q (Security), §5 (store), §7 (protocol), §9 (`mk security`), §10 (right panel tab), §13 (commands), §14 (severity tokens), §15 (security row: scanner downloads and OSV lookups), §20.0 (settings).
 
 ## 1. Problem
 
