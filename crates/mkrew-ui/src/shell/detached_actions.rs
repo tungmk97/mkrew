@@ -199,7 +199,9 @@ impl Shell {
                     let tabs = self.tabs.get(&project)?;
                     let anchor = (tabs.tabs().iter())
                         .filter(|other| {
-                            other.id != tab_id && !self.is_detached_tab(project, other.id)
+                            other.id != tab_id
+                                && !tabs.folded(other)
+                                && !self.is_detached_tab(project, other.id)
                         })
                         .nth(at)
                         .map(|other| other.id);
@@ -210,7 +212,7 @@ impl Shell {
             }
             self.views.insert(project, View::Terminals);
             if let Some(params) = params {
-                self.send_tab_move(params, window, cx);
+                self.arrange_tabs(params, "Cannot move the tab", window, cx);
             }
         }
         self.windows_dirty = true;

@@ -201,10 +201,6 @@ fn every_m1_request_round_trips() {
             title: "Shells".into(),
         }),
         Request::TabClose(TabRef { tab_id: sid() }),
-        Request::TabMove(TabMoveParams {
-            tab_id: sid(),
-            position: 0.5,
-        }),
         Request::TabPin(TabPinParams {
             tab_id: sid(),
             pinned: true,

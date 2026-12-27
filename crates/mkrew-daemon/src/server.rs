@@ -396,10 +396,6 @@ impl Daemon {
                 let tab = self.store().rename_tab(params.tab_id, &params.title);
                 (self.tab_updated(tab), After::Continue)
             }
-            Request::TabMove(params) => {
-                let tab = self.store().move_tab(params.tab_id, params.position);
-                (self.tab_updated(tab), After::Continue)
-            }
             Request::TabPin(params) => {
                 let tab = self.store().set_tab_pinned(params.tab_id, params.pinned);
                 (self.tab_updated(tab), After::Continue)

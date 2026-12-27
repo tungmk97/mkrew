@@ -696,7 +696,9 @@ fn tabs_are_ordered_edited_and_persist() {
     };
     assert_eq!(titles(&store), ["front", "one", "two"]);
 
-    store.move_tab(front.id, 5.0).unwrap();
+    store
+        .arrange_tabs(a.id, &[place(&front, 5.0, None)])
+        .unwrap();
     let renamed = store.rename_tab(first.id, "uno").unwrap();
     assert_eq!(renamed.title, "uno");
     let layout = serde_json::json!({"split": "vertical", "ratio": 0.5, "children": [

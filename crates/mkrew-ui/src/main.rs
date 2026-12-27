@@ -40,10 +40,10 @@ use mkrew_protocol::{
     SessionMoveParams, SessionPinParams, SessionPlanEvent, SessionPortsEvent, SessionReadResult,
     SessionRef, SessionRelaunchParams, SessionResumeParams, SessionSendParams, SessionSendResult,
     SessionSpawnResult, SessionState, SessionTranscript, SessionTranscriptParams,
-    SessionUnqueueParams, SessionUsageEvent, SlashListResult, StateSource, TabCreateParams,
-    TabListParams, TabPinParams, TabRef, TabSetLayoutParams, Task, TaskFanoutParams,
-    TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn, UndoPreview,
-    ViewedFile,
+    SessionUnqueueParams, SessionUsageEvent, SlashListResult, StateSource, TabArrangeParams,
+    TabCreateParams, TabGroup, TabListParams, TabPinParams, TabRef, TabSetLayoutParams, Task,
+    TaskFanoutParams, TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn,
+    UndoPreview, ViewedFile,
 };
 use mkrew_ui::arrivals::Arrivals;
 use mkrew_ui::ask::{self, Ask};

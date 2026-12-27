@@ -533,7 +533,7 @@ impl Shell {
     /// Writes `edit` into the model that holds its field; returns the value it replaced.
     fn swap_edit(&mut self, edit: Edit) -> Option<Edit> {
         match edit {
-            Edit::TabTitle(..) | Edit::TabPinned(..) | Edit::TabPosition(..) => {
+            Edit::TabTitle(..) | Edit::TabPinned(..) | Edit::TabPlace(..) => {
                 (self.tabs.values_mut()).find_map(|tabs| tabs.swap(edit.clone()))
             }
             Edit::TaskPlace(..) => self.board.swap(edit),

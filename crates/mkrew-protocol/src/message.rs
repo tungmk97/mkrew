@@ -98,8 +98,6 @@ pub enum Request {
     TabRename(TabRenameParams),
     #[serde(rename = "tab.close")]
     TabClose(TabRef),
-    #[serde(rename = "tab.move")]
-    TabMove(TabMoveParams),
     /// Returns the [`TerminalTab`]; also broadcast as `tab.updated`.
     #[serde(rename = "tab.pin")]
     TabPin(TabPinParams),
@@ -948,7 +946,8 @@ pub struct TerminalTab {
     /// `null` until the first pane is placed.
     pub layout: serde_json::Value,
     /// Pinned tabs sit left of the others, each group in `position` order (SPEC §10). Set with
-    /// `tab.pin`, which leaves `position` alone, so unpinning puts the tab back.
+    /// `tab.pin`, which leaves `position` alone, so unpinning puts the tab back (right after a
+    /// group that formed around its place).
     #[serde(default)]
     pub pinned: bool,
     /// The group the tab is in; never set on a pinned tab.
@@ -1273,12 +1272,6 @@ pub struct TabRef {
 pub struct TabRenameParams {
     pub tab_id: Ulid,
     pub title: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TabMoveParams {
-    pub tab_id: Ulid,
-    pub position: f64,
 }
 
 /// `tab.pin`.

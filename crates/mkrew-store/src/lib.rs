@@ -502,14 +502,6 @@ impl Store {
         )
     }
 
-    pub fn move_tab(&self, id: Ulid, position: f64) -> Result<TerminalTab> {
-        self.update_tab(
-            id,
-            "UPDATE terminal_tab SET position = ?2 WHERE id = ?1",
-            position,
-        )
-    }
-
     /// Pins or unpins the tab. A pinned tab is in no group. `position` stays, so unpinning puts
     /// the tab back in place, or right after a group formed around that place meanwhile.
     pub fn set_tab_pinned(&self, id: Ulid, pinned: bool) -> Result<TerminalTab> {
