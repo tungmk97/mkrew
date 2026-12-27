@@ -472,6 +472,7 @@ impl Daemon {
             Err(outcome) => return outcome,
         };
         let (git, cache) = (Arc::clone(&self.git), Arc::clone(&self.git_cache));
+        let _write = self.writes.read().await;
         let switched = tokio::task::spawn_blocking(move || {
             cache.repo(&*git, &dir)?;
             git.checkout(&dir, &branch).map_err(ViewError::from)
@@ -554,6 +555,11 @@ impl Daemon {
             Err(outcome) => return outcome,
         };
         let (git, cache) = (Arc::clone(&self.git), Arc::clone(&self.git_cache));
+        // A remote can hang, and git goes on by itself when the daemon is gone.
+        let _write = match method {
+            "git.fetch" | "git.push" => None,
+            _ => Some(self.writes.read().await),
+        };
         let result = tokio::task::spawn_blocking(move || {
             let repo = cache.repo(&*git, &dir)?;
             change(&*git, &dir, &repo).map_err(Into::into)

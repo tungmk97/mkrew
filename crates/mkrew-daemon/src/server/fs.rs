@@ -171,6 +171,7 @@ impl Daemon {
             Ok(found) => found,
             Err(outcome) => return outcome,
         };
+        let _write = self.writes.read().await;
         let written = tokio::task::spawn_blocking(move || {
             files::write(&file, &params.content, &params.expected_hash)
         })
@@ -280,6 +281,7 @@ impl Daemon {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
+        let _write = self.writes.read().await;
         let ignored = tokio::task::spawn_blocking(move || {
             file_ops::ignore(&target.dir, &path, params.is_dir)
         })

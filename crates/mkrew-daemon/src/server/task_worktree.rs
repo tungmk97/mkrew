@@ -42,6 +42,7 @@ impl Daemon {
             return Outcome::error(ErrorCode::InvalidState, message);
         };
         let _one_at_a_time = GIT_WRITES.lock().await;
+        let _write = self.writes.read().await;
         let git = Arc::clone(&self.git);
         let merged = tokio::task::spawn_blocking(move || {
             worktree::merge(&*git, &recorded.project_dir, &recorded.root, &branch)
@@ -93,6 +94,7 @@ impl Daemon {
             })
             .await;
         let _one_at_a_time = GIT_WRITES.lock().await;
+        let _write = self.writes.read().await;
         let (hub, e2e) = (Arc::clone(&self.hub), Arc::clone(&self.e2e));
         let removed = tokio::task::spawn_blocking(move || {
             let branch = recorded.branch.as_deref();

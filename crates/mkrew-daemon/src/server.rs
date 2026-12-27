@@ -75,6 +75,9 @@ pub struct Daemon {
     git_cache: Arc<GitCache>,
     started_at: i64,
     shutdown: watch::Sender<bool>,
+    /// Read-held while a change to the user's files runs; [`Daemon::serve`] ends only once it
+    /// can write-lock it, so a stop never cuts one.
+    writes: tokio::sync::RwLock<()>,
     /// Serializes run starts and restarts, so a command never runs twice.
     run_starting: tokio::sync::Mutex<()>,
     /// One pull request checkout at a time, so two never make two tasks of one.
@@ -133,6 +136,7 @@ impl Daemon {
             git_cache: Arc::default(),
             started_at: now_ms(),
             shutdown: watch::channel(false).0,
+            writes: Default::default(),
             run_starting: tokio::sync::Mutex::new(()),
             checking_out: Arc::default(),
             db: Arc::new(crate::db::DbHub::new(secrets)),
@@ -196,6 +200,9 @@ impl Daemon {
         self.security.shutdown().await;
         self.meetings.shutdown().await;
         self.hub.shutdown().await;
+        // Without a limit: half of an undo or of a merge is worse than a slow stop.
+        // Never released, so that no change starts now.
+        std::mem::forget(self.writes.write().await);
     }
 
     async fn accept(self: Arc<Self>, listener: Listener) {
@@ -959,6 +966,7 @@ impl Daemon {
             return Outcome::error(ErrorCode::InvalidState, message);
         }
         let git = Arc::clone(&self.git);
+        let _write = self.writes.read().await;
         let undone = tokio::task::spawn_blocking(move || {
             let dir = task_dir(&*git, &target.project_dir, target.worktree.as_deref())?;
             let (previewed, created) = (&params.fingerprint, &params.created);
