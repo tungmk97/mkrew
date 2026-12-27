@@ -127,6 +127,7 @@ icons! {
         Share2 => "share-2",
         Server => "server",
         Settings => "settings",
+        ShieldCheck => "shield-check",
         Smartphone => "smartphone",
         Sparkles => "sparkles",
         Square => "square",
