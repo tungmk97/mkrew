@@ -1411,10 +1411,9 @@ mod tests {
         let error = GitCli
             .is_ancestor(dir.path(), &unknown, "HEAD")
             .unwrap_err();
-        assert!(
-            error.to_string().contains("not a git repository"),
-            "{error}"
-        );
+        // "not a git repository", or in a newer git "gitfile does not point to a valid
+        // repository".
+        assert!(error.to_string().contains("repository"), "{error}");
     }
 
     #[test]

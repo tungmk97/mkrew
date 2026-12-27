@@ -24,6 +24,22 @@ fn sample_profiles() -> Vec<String> {
     names
 }
 
+/// Every file below `dir`, as `<prefix>/<path>`.
+#[cfg(unix)]
+fn files_below(dir: &Path, prefix: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = format!("{prefix}/{}", path.file_name().unwrap().to_string_lossy());
+        if path.is_dir() {
+            files.extend(files_below(&path, &name));
+        } else {
+            files.push(name);
+        }
+    }
+    files
+}
+
 /// A silent in-app update (`/LAUNCH=1`, ADR 0071) reopens Mkrew as the logged-in user (an
 /// all-users setup runs elevated; the app, daemon and agents must not); a normal silent install
 /// does not reopen it.
@@ -108,6 +124,17 @@ fn tarball_layout() {
             .map(|p| format!("{name}/agents/{p}")),
     );
     expected.extend(BINS.iter().map(|b| format!("{name}/bin/{b}")));
+    // The security rules with their licenses (ADR 0137), without the test samples.
+    for part in ["mkrew", "third-party"] {
+        let rules = files_below(
+            &repo_root()
+                .join("crates/mkrew-daemon/security-rules")
+                .join(part),
+            &format!("{name}/security-rules/{part}"),
+        );
+        assert!(!rules.is_empty(), "no rules in {part}");
+        expected.extend(rules);
+    }
     expected.sort();
     assert_eq!(files, expected);
 }
