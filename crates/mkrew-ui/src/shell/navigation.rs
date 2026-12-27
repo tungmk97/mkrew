@@ -343,6 +343,10 @@ impl Shell {
                 },
             )
         };
+        let grouping = (self.tab_scope(window).filter(|_| window_key.is_none()))
+            .and_then(|(project, tab_id)| self.tabs.get(&project)?.tab(tab_id));
+        let tab_groupable = grouping.is_some_and(|tab| !tab.pinned);
+        let tab_grouped = grouping.is_some_and(|tab| tab.group().is_some());
         let run_state = workspace.map(|id| self.run_summary(id)).unwrap_or_default();
         let context = palette::Context {
             workspace: workspace.is_some(),
@@ -389,6 +393,8 @@ impl Shell {
             run_live: run_state.any_live(),
             tab_others: tab_closable(false),
             tab_right: tab_closable(true),
+            tab_groupable,
+            tab_grouped,
             pane: focused.is_some(),
             live_session: focused_info.as_ref().is_some_and(|session| {
                 inspector::stop_action(Some(session)) != inspector::StopAction::Nothing
@@ -967,6 +973,23 @@ impl Shell {
                             .map(|tab| (tab.id, tab.pinned));
                         if let Some((tab_id, pinned)) = active {
                             self.pin_tab(tab_id, !pinned, window, cx);
+                        }
+                    }
+                    Extra::TabGroupNew | Extra::TabGroupLeave | Extra::TabGroupToggle => {
+                        let active = (self.tabs.get(&project_id))
+                            .and_then(Tabs::active)
+                            .map(|tab| (tab.id, tab.group().map(|group| group.id)));
+                        match (extra, active) {
+                            (Extra::TabGroupNew, Some((tab_id, _))) => {
+                                self.new_tab_group(project_id, tab_id, window, cx);
+                            }
+                            (Extra::TabGroupLeave, Some((tab_id, _))) => {
+                                self.leave_tab_group(project_id, tab_id, window, cx);
+                            }
+                            (_, Some((_, Some(group)))) => {
+                                self.toggle_tab_group(project_id, group, window, cx);
+                            }
+                            _ => {}
                         }
                     }
                     Extra::TabCloseOthers | Extra::TabCloseRight => {

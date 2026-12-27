@@ -368,6 +368,15 @@ impl Shell {
                             .map(|menu| self.render_tab_menu(menu, window, &theme, cx)),
                     )
                     .children(
+                        self.group_menu
+                            .filter(|_| {
+                                self.view(self.space_host(window)) == View::Terminals
+                                    && !self.modal_open()
+                                    && self.menu_host == host
+                            })
+                            .and_then(|menu| self.render_group_menu(menu, &theme, cx)),
+                    )
+                    .children(
                         self.layout_menu
                             .as_ref()
                             .filter(|_| {

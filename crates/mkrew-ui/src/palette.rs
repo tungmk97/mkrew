@@ -93,6 +93,10 @@ pub struct Context {
     pub tab_others: bool,
     /// The active terminal tab has unpinned tabs to its right.
     pub tab_right: bool,
+    /// The active tab can join a group: a Space window, and the tab is not pinned.
+    pub tab_groupable: bool,
+    /// The active tab of a Space window is in a group.
+    pub tab_grouped: bool,
     /// A terminal pane is focused.
     pub pane: bool,
     /// The focused pane's session can be stopped (`inspector::stop_action`).
@@ -162,6 +166,9 @@ pub enum Extra {
     WorkspaceRemove,
     WorkspaceMenu,
     TabPin,
+    TabGroupNew,
+    TabGroupLeave,
+    TabGroupToggle,
     TabCloseOthers,
     TabCloseRight,
     TabMoveBack,
@@ -224,6 +231,9 @@ impl Extra {
         Self::WorkspaceRemove,
         Self::WorkspaceMenu,
         Self::TabPin,
+        Self::TabGroupNew,
+        Self::TabGroupLeave,
+        Self::TabGroupToggle,
         Self::TabCloseOthers,
         Self::TabCloseRight,
         Self::TabMoveBack,
@@ -285,6 +295,9 @@ impl Extra {
             Self::WorkspaceRemove => "Workspace: Remove…",
             Self::WorkspaceMenu => "Workspace: Open workspace menu",
             Self::TabPin => "Tab: Pin / Unpin",
+            Self::TabGroupNew => "Tab: Add to new group",
+            Self::TabGroupLeave => "Tab: Remove from group",
+            Self::TabGroupToggle => "Tab: Collapse / Expand group",
             Self::TabCloseOthers => "Tab: Close others",
             Self::TabCloseRight => "Tab: Close tabs to the right",
             Self::TabMoveBack => "Tab: Move back to its workspace window",
@@ -362,6 +375,10 @@ impl Extra {
             | Self::WorkspaceMenu => context.workspace,
             Self::MarkUnread => context.markable,
             Self::TabPin => in_view(View::Terminals) && context.tabs > 0,
+            Self::TabGroupNew => in_view(View::Terminals) && context.tab_groupable,
+            Self::TabGroupLeave | Self::TabGroupToggle => {
+                in_view(View::Terminals) && context.tab_grouped
+            }
             Self::TabCloseOthers => in_view(View::Terminals) && context.tab_others,
             Self::TabCloseRight => in_view(View::Terminals) && context.tab_right,
             Self::TabMoveBack | Self::WindowMoveAllBack | Self::WindowClose => {

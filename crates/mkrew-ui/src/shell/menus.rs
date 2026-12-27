@@ -187,9 +187,9 @@ impl Shell {
         )
     }
 
-    /// The tab menu (right-click a tab): Pin, Split right / down, Rename,
-    /// the moves to other windows, Close, and in a Space window Close others and Close tabs to
-    /// the right (pinned tabs stay); on the active tab also the focused pane's Rename pane,
+    /// The tab menu (right-click a tab): Pin, Split right / down, Rename, in a Space window its
+    /// group (new, another one, out of it), the moves to other windows, Close, and in a Space
+    /// window Close others and Close tabs to the right (pinned tabs stay); on the active tab also the focused pane's Rename pane,
     /// Close pane, Zoom pane (with several panes, or while zoomed) and, for an agent, Follow in
     /// Zed (✓ while on) and Turns…, then its Change color swatches. The panes have no header
     /// and no menu of their own: this is where their actions live.
@@ -236,6 +236,11 @@ impl Shell {
             .keys(key(Command::RenameTab))
             .row(),
         ];
+        if self.menu_host.space().is_some()
+            && let Some(project_id) = project_id
+        {
+            rows.extend(self.tab_group_rows(project_id, tab_id));
+        }
         if let Some(tab) = tab {
             rows.push(MenuRow::Separator);
             rows.extend(self.move_rows(tab));

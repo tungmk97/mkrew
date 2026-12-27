@@ -301,6 +301,11 @@ impl Shell {
                     self.rename_session(session_id, &draft, window, cx);
                 }
                 RenameTarget::NewEntry(entry) => self.create_entry(entry, &draft, window, cx),
+                RenameTarget::Group(project_id, group) => {
+                    let name = draft.as_str().trim().to_owned();
+                    let rename = |group: &mut TabGroup| group.name.clone_from(&name);
+                    self.edit_tab_group(project_id, group, rename, window, cx);
+                }
             }
         }
         if self.rename_focus.is_focused(window) {

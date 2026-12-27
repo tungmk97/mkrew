@@ -323,6 +323,7 @@ impl Shell {
     /// Whether any popover menu is open.
     pub(crate) fn menu_open(&self) -> bool {
         self.tab_menu.is_some()
+            || self.group_menu.is_some()
             || self.layout_menu.is_some()
             || self.pane_menu.is_some()
             || self.share_menu.is_some()
@@ -350,6 +351,9 @@ impl Shell {
     pub(crate) fn open_menu_rows(&self, window: &Window) -> Option<Rows> {
         if let Some(menu) = &self.tab_menu {
             return Some(self.tab_menu_rows(menu, window));
+        }
+        if let Some(menu) = self.group_menu {
+            return self.group_menu_rows(menu);
         }
         if let Some(menu) = &self.layout_menu {
             return Some(self.layout_menu_rows(menu));
