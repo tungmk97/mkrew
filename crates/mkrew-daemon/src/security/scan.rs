@@ -433,7 +433,8 @@ fn read_gitleaks(end: io::Result<End>, report: &Path, dir: &Path) -> Part<Vec<Se
     };
     found.retain_mut(|m| replace(dir, &mut m.place.path));
     // It ends with 0 also after files it could not open; only its log tells.
-    let trouble = |l: &str| (l.contains(" WRN ") || l.contains(" ERR ")) && !l.contains(LEAKS);
+    // Colors may stand around the level, so not " WRN ".
+    let trouble = |l: &str| (l.contains("WRN") || l.contains("ERR")) && !l.contains(LEAKS);
     let note = if hides_secrets(dir) {
         "The .gitleaksignore of this repository hides secrets."
     } else if exited.stderr_cut || exited.stderr.lines().any(trouble) {

@@ -110,10 +110,15 @@ fn secrets_that_gitleaks_skipped_or_hid_make_it_partial() {
     let report = dir.path().join("secrets.sarif");
     std::fs::write(&report, r#"{"runs":[{"results":[]}]}"#).unwrap();
     let state = |stderr| read_gitleaks(exited(0, "", stderr), &report, dir.path()).state;
-    let normal = "11:25AM INF scanned ~50 bytes in 2.68ms\n11:25AM WRN leaks found: 1\n";
+    let normal = "\u{1b}[32mINF\u{1b}[0m scanned ~50 bytes in 2.68ms\n\
+        \u{1b}[33mWRN\u{1b}[0m \u{1b}[1mleaks found: 1\u{1b}[0m\n";
     assert_eq!(state(normal), ScannerState::Done);
-    let skipped = "11:25AM WRN skipping file: permission denied path=x\n";
-    assert_eq!(state(skipped), ScannerState::Partial);
+    for skipped in [
+        "11:25AM WRN skipping file: permission denied path=x\n",
+        "\u{1b}[33mWRN\u{1b}[0m \u{1b}[1mskipping file: permission denied\u{1b}[0m\n",
+    ] {
+        assert_eq!(state(skipped), ScannerState::Partial, "{skipped}");
+    }
 
     let ignore = dir.path().join(".gitleaksignore");
     std::fs::write(&ignore, "# old\nkeys.txt:generic-api-key:1\n").unwrap();
