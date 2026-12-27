@@ -65,6 +65,8 @@ pub enum PaneKey {
     Meeting(Ulid),
     /// An E2E pane, by its leaf's own id.
     E2e(Ulid),
+    /// The security finding of the workspace that is open; one per workspace, like `Diff`.
+    Finding,
 }
 
 impl PaneKey {
@@ -77,7 +79,8 @@ impl PaneKey {
             | PaneKey::Web(_)
             | PaneKey::Db(_)
             | PaneKey::Meeting(_)
-            | PaneKey::E2e(_) => None,
+            | PaneKey::E2e(_)
+            | PaneKey::Finding => None,
         }
     }
 }
@@ -127,6 +130,8 @@ pub enum Leaf {
         e2e: Option<Ulid>,
         id: Ulid,
     },
+    /// A security finding (ADR 0138), by its id. Another one replaces it in place.
+    Finding { finding: Ulid },
     /// A Meeting pane (ADR 0132): the meeting it shows, empty for the list. The key is always
     /// written: without it a broken leaf of another kind would read as this one.
     Meeting {
@@ -224,6 +229,7 @@ impl Leaf {
             Leaf::Web { id, .. } => PaneKey::Web(*id),
             Leaf::Db { id, .. } => PaneKey::Db(*id),
             Leaf::E2e { id, .. } => PaneKey::E2e(*id),
+            Leaf::Finding { .. } => PaneKey::Finding,
             Leaf::Meeting { id, .. } => PaneKey::Meeting(*id),
         }
     }
@@ -240,6 +246,7 @@ impl Leaf {
             (Leaf::Db { id, .. }, PaneKey::Db(key)) => id == key,
             (Leaf::Meeting { id, .. }, PaneKey::Meeting(key)) => id == key,
             (Leaf::E2e { id, .. }, PaneKey::E2e(key)) => id == key,
+            (Leaf::Finding { .. }, PaneKey::Finding) => true,
             _ => false,
         }
     }
@@ -598,7 +605,8 @@ impl Node {
             | Leaf::Web { .. }
             | Leaf::Db { .. }
             | Leaf::Meeting { .. }
-            | Leaf::E2e { .. } => None,
+            | Leaf::E2e { .. }
+            | Leaf::Finding { .. } => None,
         }
     }
 
@@ -611,7 +619,8 @@ impl Node {
             | Leaf::Web { .. }
             | Leaf::Db { .. }
             | Leaf::Meeting { .. }
-            | Leaf::E2e { .. } => None,
+            | Leaf::E2e { .. }
+            | Leaf::Finding { .. } => None,
         }
     }
 
@@ -1629,6 +1638,20 @@ mod tests {
             serde_json::from_value(meeting).unwrap(),
             Leaf::Meeting { .. }
         ));
+    }
+
+    #[test]
+    fn a_finding_leaf_keeps_its_finding_and_changes_in_place() {
+        let (a, b) = (Ulid::new(), Ulid::new());
+        let json = serde_json::to_value(Leaf::Finding { finding: a }).unwrap();
+        assert_eq!(json, serde_json::json!({"finding": a.to_string()}));
+        let mut node = Node::Leaf(serde_json::from_value(json).unwrap());
+        *node.leaf_mut(&PaneKey::Finding).unwrap() = Leaf::Finding { finding: b };
+        assert_eq!(node.keys(), [PaneKey::Finding]);
+        assert_eq!(
+            node.leaf_of(&PaneKey::Finding),
+            Some(&Leaf::Finding { finding: b })
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The right panel's Security tab: loading, scans, the scanner download and rendering (SPEC §20Q,
-//! ADR 0138).
+//! ADR 0138). The open finding is in `finding_pane.rs`.
 
 use gpui::{ScrollStrategy, uniform_list};
 use mkrew_protocol::security::{
@@ -86,7 +86,7 @@ impl Shell {
     }
 
     /// With every change of what is on screen (`sync_panes`): workspaces that came on screen are
-    /// asked once.
+    /// asked once, and the Finding panes follow the layouts.
     pub(crate) fn sync_security(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.connection.is_some() {
             if self.security_status.is_none() {
@@ -99,6 +99,7 @@ impl Shell {
                 }
             }
         }
+        self.sync_findings(window, cx);
     }
 
     fn refresh_security(
@@ -121,13 +122,14 @@ impl Shell {
         let call = connection.call::<SecurityList>(Request::SecurityList(target(project_id)));
         cx.spawn_in(window, async move |this, cx| {
             let list = call.await.map_err(|error| format!("{error:#}"));
-            let _ = Shell::answer(&this, cx, |shell, _, cx| {
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 let Some(ui) = shell.security.get_mut(&project_id) else {
                     return;
                 };
                 if let Err(error) = ui.view.loaded(list) {
                     shell.toast_error(format!("Cannot read the findings: {error}"), cx);
                 }
+                shell.read_finding_code(project_id, window, cx);
                 cx.notify();
             });
         })
@@ -183,6 +185,7 @@ impl Shell {
             Event::GitChanged(changed) if changed.worktree_task_id.is_none() && changed.files => {
                 if let Some(ui) = self.security.get_mut(&changed.project_id) {
                     ui.view.git_changed();
+                    self.read_finding_code(changed.project_id, window, cx);
                     cx.notify();
                 }
             }
@@ -304,7 +307,7 @@ impl Shell {
         }
     }
 
-    /// ↑ ↓ move, `/` goes to the filter, Tab walks the buttons.
+    /// ↑ ↓ move, Enter opens, `/` goes to the filter, Tab walks the buttons.
     fn security_key_down(
         &mut self,
         project_id: Ulid,
@@ -334,6 +337,10 @@ impl Shell {
                 if let Some(row) = ui.view.step(key == "down") {
                     ui.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                 }
+            }
+            "enter" if plain && on_root => {
+                let Some(id) = ui.view.selected else { return };
+                self.open_finding(project_id, id, window, cx);
             }
             "escape" if plain && typing => ui.typing = false,
             "/" if plain && on_root && !typing => ui.typing = true,
@@ -944,11 +951,8 @@ fn finding_row(
             &format!("{title}\n{}", security_view::place_path(f)),
             "",
         ))
-        .on_click(cx.listener(move |shell, _, _, cx| {
-            if let Some(ui) = shell.security.get_mut(&project_id) {
-                ui.view.selected = Some(id);
-            }
-            cx.notify();
+        .on_click(cx.listener(move |shell, _, window, cx| {
+            shell.open_finding(project_id, id, window, cx);
         }));
     // As wide as the panel, not as its text: a long title ends in "…".
     div()

@@ -37,6 +37,7 @@ mod files;
 mod files_preview;
 pub(crate) mod files_render;
 pub(crate) mod files_split;
+pub(crate) mod finding_pane;
 pub(crate) mod git;
 mod git_dialogs;
 pub(crate) mod git_diff;

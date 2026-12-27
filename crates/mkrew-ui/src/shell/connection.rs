@@ -591,6 +591,7 @@ impl Shell {
             security_status: None,
             security_focus: cx.focus_handle(),
             scan_after_install: None,
+            findings: HashMap::new(),
             arrivals: Arrivals::default(),
             edits: Edits::default(),
             git_summary_busy: HashSet::new(),
@@ -1111,6 +1112,7 @@ impl Shell {
                             shell.meetings.retain(|_, ui| known(&ui.project));
                             shell.e2es.retain(|_, ui| known(&ui.project));
                             shell.security.retain(|id, _| known(id));
+                            shell.findings.retain(|id, _| known(id));
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);

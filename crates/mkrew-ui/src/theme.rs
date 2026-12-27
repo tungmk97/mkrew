@@ -1024,6 +1024,10 @@ pub const PLUS_ROW_COLLAPSE_DELAY: Duration = Duration::from_millis(150);
 pub const READABLE_WIDTH: f32 = 560.0;
 /// A row of the Security tab: two lines; a heading is as tall.
 pub const FINDING_ROW_HEIGHT: f32 = 44.0;
+/// The Finding pane's column, the names of its facts and its line numbers.
+pub const FINDING_MAX_WIDTH: f32 = 760.0;
+pub const FINDING_FACT_WIDTH: f32 = 128.0;
+pub const FINDING_LINE_WIDTH: f32 = 40.0;
 
 /// Terminal and code font families by preference; the first one installed is used (SPEC §14).
 #[cfg(windows)]

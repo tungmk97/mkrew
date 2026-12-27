@@ -586,6 +586,13 @@ impl Shell {
             window.focus(&ui.focus, cx);
             return;
         }
+        if self.focused_key(window) == Some(PaneKey::Finding)
+            && let Some((project, _)) = self.tab_scope(window)
+            && let Some(ui) = self.findings.get(&project)
+        {
+            window.focus(&ui.focus, cx);
+            return;
+        }
         if let Some(PaneKey::Meeting(id)) = self.focused_key(window)
             && let Some(ui) = self.meetings.get(&id)
         {

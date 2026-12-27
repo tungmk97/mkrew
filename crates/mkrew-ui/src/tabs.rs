@@ -980,6 +980,8 @@ pub enum PaneIcon {
     Meeting,
     /// An E2E pane.
     E2e,
+    /// A security finding.
+    Finding,
 }
 
 /// What a tab chip shows in front of its title.
@@ -1020,6 +1022,7 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
         PaneKey::Db(_) => Some(PaneIcon::Db),
         PaneKey::Meeting(_) => Some(PaneIcon::Meeting),
         PaneKey::E2e(_) => Some(PaneIcon::E2e),
+        PaneKey::Finding => Some(PaneIcon::Finding),
     });
     TabIcons { status, pane }
 }
@@ -1088,6 +1091,11 @@ pub fn e2e_label(tab: &Tab) -> Option<Ulid> {
         PaneKey::E2e(id) if has_default_title(tab) => Some(*id),
         _ => None,
     }
+}
+
+/// `Finding` when the finding pane names the tab, like [`diff_label`].
+pub fn finding_label(tab: &Tab) -> Option<&'static str> {
+    (tab.focused() == Some(&PaneKey::Finding) && has_default_title(tab)).then_some("Finding")
 }
 
 /// The ids of the database panes among `keys` (the keys of tabs about to close).
