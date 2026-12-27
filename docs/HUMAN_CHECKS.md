@@ -49,6 +49,16 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **Live meeting:** Quit Mkrew asks "End the meeting?"; Cancel keeps both going, End meeting saves it and then quits.
 - [ ] **macOS:** the app menu's three items; after Restart Mkrew the new window opens by itself.
 
+### To verify - 2026-12-27 Security scan engine (ADR 0137)
+
+There is no pane yet; use `mk security`.
+Restart the daemon and the UI together after installing (protocol 73).
+
+- [ ] **Your projects:** `mk security install`, then `mk security scan` in a FastAPI and in a Next.js project; the findings are real, or tell which are not.
+- [ ] **Installed app:** the scan works from the installed Mkrew, not only from the source tree (it needs `security-rules` beside `bin`).
+- [ ] **After an update** of Mkrew, an ignored finding is still ignored.
+- [ ] **macOS and Linux:** install and one scan. Only Windows was tried.
+
 ### To verify - 2026-12-26 Meeting summary, audio file and copy (ADR 0133)
 
 Defaults chosen while you were away: the summary starts with a button (not by itself), it is in English, the audio is off by default and saved as WAV.

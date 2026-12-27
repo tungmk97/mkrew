@@ -30,6 +30,7 @@ SPEC §18), set `status: RUNNING` and restart the loop.
 
 ## Notes for the next session
 
+- 2026-12-27 security scan engine (spec docs/superpowers/specs/2026-12-26-security-scan-design.md, plan docs/superpowers/plans/2026-12-27-security-scan-3-engine.md, ADR 0137, protocol 73, migration 0028, SPEC §20Q): `mkrew_core::security` (parsers, severity, impact, fingerprints, `close::is_fixed`), daemon `security/` (`install`, `process`, `scan`, `workspace`, `hub`), `mk security`, rules in `crates/mkrew-daemon/security-rules`. Verify, fix and the pane are later plans. Checks in HUMAN_CHECKS "2026-12-27 Security scan engine". Outside the milestone loop.
 - 2026-12-27 E2E pane (branch `feat/e2e-pane`, ADR 0136, protocol 72, no migration, SPEC §20P): `mkrew_core::e2e`, `mkrew_protocol::e2e`, daemon `e2e.rs` and `server/e2e.rs`, `mkrew_ui::e2e_view`, `shell/e2e.rs` and `shell/e2e_pane.rs`; the daemon also clears Windows' "ignore Ctrl+C" for every session. Checks in HUMAN_CHECKS "2026-12-27 E2E pane". Outside the milestone loop.
 
 - 2026-12-26 tabs that need you (ADR 0116 amendment, no protocol or migration, SPEC §11): `tab_icons` takes `Viewed`, `TabStatus::Finished`, `tab_frame` takes an `attention` fill, icon `circle-check`. Outside the milestone loop.

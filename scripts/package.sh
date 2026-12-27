@@ -36,6 +36,13 @@ fi
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
+# Rules of the security scan with their licenses (ADR 0137), without the test samples.
+copy_rules() {
+  mkdir -p "$1"
+  cp -R "$root/crates/mkrew-daemon/security-rules/mkrew" \
+    "$root/crates/mkrew-daemon/security-rules/third-party" "$1/"
+}
+
 if [ "$app" = 1 ]; then
   [ "$(uname -s)" = Darwin ] || { echo "package: --app needs macOS" >&2; exit 1; }
   bundle="$stage/Mkrew.app"
@@ -51,6 +58,7 @@ if [ "$app" = 1 ]; then
       *) cp "$profile" "$bundle/Contents/Resources/agents/" ;;
     esac
   done
+  copy_rules "$bundle/Contents/Resources/security-rules"
   # App icon: packaging/macos/mkrew-1024.png (icon/mkrew-1-lanes/tile-dark.svg) at the sizes
   # iconutil wants.
   iconset="$stage/Mkrew.iconset"
@@ -128,6 +136,7 @@ for bin in mkrew mk mkrew-daemon; do
   chmod 755 "$stage/$name/bin/$bin"
 done
 cp "$root"/agents/*.toml "$stage/$name/agents/"
+copy_rules "$stage/$name/security-rules"
 cp "$root/README.md" "$stage/$name/"
 
 mkdir -p "$out"

@@ -66,6 +66,7 @@ mod ports;
 mod remote_reads;
 mod runs;
 mod schedules;
+mod security;
 mod slash;
 mod states;
 mod tabs_tasks;

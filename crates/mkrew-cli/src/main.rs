@@ -11,6 +11,7 @@ mod ports;
 mod project;
 mod proxy;
 mod schedule;
+mod security;
 mod session;
 mod statusline;
 mod task;
@@ -52,6 +53,11 @@ enum Command {
     Schedule {
         #[command(subcommand)]
         command: schedule::ScheduleCommand,
+    },
+    /// Find security problems in a workspace (ADR 0137).
+    Security {
+        #[command(subcommand)]
+        command: security::SecurityCommand,
     },
     /// List or start agent sessions.
     Session {
@@ -387,6 +393,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Schedule { command } => {
             let mut client = project::connect(&paths)?;
             schedule::run(&mut client, command).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Security { command } => {
+            let mut client = project::connect(&paths)?;
+            security::run(&mut client, command).map(|()| ExitCode::SUCCESS)
         }
         Command::Ports { command, json } => {
             let mut client = project::connect(&paths)?;

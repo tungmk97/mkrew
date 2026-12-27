@@ -1,0 +1,11 @@
+import { NextResponse } from 'next/server';
+import { pool } from '@/lib/pg';
+
+export async function GET(request) {
+  const term = request.nextUrl.searchParams.get('q') ?? '';
+  const { rows } = await pool.query(
+    'SELECT id, name, price FROM products WHERE name ILIKE $1 LIMIT 50',
+    [`%${term}%`],
+  );
+  return NextResponse.json(rows);
+}

@@ -28,6 +28,7 @@ mod ports;
 mod retention;
 mod scan;
 mod search;
+pub mod security;
 mod server;
 mod session;
 mod session_log;

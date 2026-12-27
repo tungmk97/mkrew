@@ -1,0 +1,53 @@
+use serde_json::json;
+
+use super::*;
+use crate::{Event, Message, Request};
+
+#[test]
+fn requests_have_their_names_and_stay_off_the_phone_page() {
+    let id = Ulid::from_parts(1_700_000_000_000, 7);
+    let target = SecurityTarget {
+        project_id: id,
+        task_id: None,
+    };
+    let ignore = FindingIgnoreParams {
+        id,
+        task_id: Some(id),
+        reason: "dev only".into(),
+    };
+    for (request, method) in [
+        (Request::SecurityStatus, "security.status"),
+        (Request::SecurityInstall, "security.install"),
+        (Request::SecurityScan(target), "security.scan"),
+        (Request::SecurityCancel(target), "security.cancel"),
+        (Request::SecurityList(target), "security.list"),
+        (
+            Request::SecurityGet(FindingRef { id, task_id: None }),
+            "security.get",
+        ),
+        (Request::SecurityIgnore(ignore), "security.ignore"),
+        (
+            Request::SecurityReopen(FindingRef { id, task_id: None }),
+            "security.reopen",
+        ),
+    ] {
+        assert!(request.is_security(), "{method}");
+        let message = Message::Request { id: 1, request };
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(value["method"], method);
+        assert_eq!(serde_json::from_value::<Message>(value).unwrap(), message);
+    }
+    assert!(!Request::DaemonStatus.is_security());
+    let event = Event::SecurityChanged(SecurityChangedEvent {
+        project_id: Some(id),
+    });
+    let value = serde_json::to_value(Message::Event(event)).unwrap();
+    assert_eq!(value["event"], "security.changed");
+}
+
+#[test]
+fn a_finding_says_its_kind_in_the_detail() {
+    let detail = Detail::Secret { rule: "aws".into() };
+    let value = serde_json::to_value(&detail).unwrap();
+    assert_eq!(value, json!({"kind": "secret", "rule": "aws"}));
+}

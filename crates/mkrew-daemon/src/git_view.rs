@@ -533,7 +533,7 @@ fn since_target(git: &dyn GitBackend, dir: &Path, name: &str) -> Result<Target, 
 }
 
 /// The configured base (if it names a commit) or the auto-detected one: name and commit.
-fn resolve_base(
+pub(crate) fn resolve_base(
     git: &dyn GitBackend,
     dir: &Path,
     configured: Option<&str>,

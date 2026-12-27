@@ -52,6 +52,7 @@ mod resume;
 pub(crate) use resume::replace_session;
 mod run;
 mod schedule;
+mod security;
 mod session_read;
 mod slash;
 mod target;
@@ -80,6 +81,8 @@ pub struct Daemon {
     e2e: Arc<crate::e2e::E2eHub>,
     /// The live meeting and its key (ADR 0132).
     meetings: Arc<crate::meeting::hub::Meetings>,
+    /// Security scans (ADR 0137).
+    security: Arc<crate::security::hub::Security>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
 }
@@ -109,10 +112,14 @@ impl Daemon {
         let hub = Arc::new(Hub::new(store));
         let secrets = crate::db::secret::open();
         let meetings = crate::meeting::hub::Meetings::new(Arc::clone(&hub), Arc::clone(&secrets));
+        let settings = Arc::new(SettingsHolder::load(paths.settings_file()));
+        let security =
+            crate::security::hub::Security::new(Arc::clone(&hub), Arc::clone(&settings), &paths);
         Arc::new(Self {
             git: Arc::clone(&hub.git),
             hub,
-            settings: Arc::new(SettingsHolder::load(paths.settings_file())),
+            settings,
+            security,
             web: Arc::default(),
             paths,
             git_cache: Arc::default(),
@@ -152,6 +159,9 @@ impl Daemon {
         );
         let hub = Arc::clone(&self.hub);
         tokio::task::spawn_blocking(move || crate::turns::delete_expired_refs(&hub, now_ms()));
+        let security = Arc::clone(&self.security);
+        // Awaited: a scan must not start in a folder that is being deleted.
+        let _ = tokio::task::spawn_blocking(move || security.clean()).await;
         self.resume_sessions().await;
         self.autostart_runs().await;
         let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
@@ -168,6 +178,7 @@ impl Daemon {
         if let Some(task) = notifications {
             task.abort();
         }
+        self.security.shutdown().await;
         self.meetings.shutdown().await;
         self.hub.shutdown().await;
     }
@@ -407,6 +418,20 @@ impl Daemon {
                 let tasks = self.store().list_tasks(params.project_id, params.status);
                 (store_outcome(tasks), After::Continue)
             }
+            Request::SecurityStatus => (ok(&self.security.status()), After::Continue),
+            Request::SecurityInstall => {
+                self.security.install();
+                (ok(&()), After::Continue)
+            }
+            Request::SecurityScan(t) => (self.security_scan(t).await, After::Continue),
+            Request::SecurityCancel(t) => {
+                self.security.cancel(t);
+                (ok(&()), After::Continue)
+            }
+            Request::SecurityList(t) => (self.security_list(t), After::Continue),
+            Request::SecurityGet(p) => (self.security_get(p), After::Continue),
+            Request::SecurityIgnore(p) => (self.security_ignore(p), After::Continue),
+            Request::SecurityReopen(p) => (self.security_reopen(p), After::Continue),
             Request::TaskCreate(params) => (self.task_create(params), After::Continue),
             Request::TaskUpdate(params) => (self.task_update(params), After::Continue),
             Request::TaskMove(params) => {
@@ -1970,6 +1995,7 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::DbConnectionNotFound(_)
                 | StoreError::ScheduleNotFound(_)
                 | StoreError::MeetingNotFound(_)
+                | StoreError::FindingNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
                 StoreError::TaskHasLiveSession(_) | StoreError::MeetingLive(_) => {
                     ErrorCode::InvalidState

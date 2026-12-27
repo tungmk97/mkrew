@@ -156,6 +156,9 @@ pub trait GitBackend: Send + Sync {
     /// `git worktree prune`: forgets worktrees whose folder is gone.
     fn worktree_prune(&self, dir: &Path) -> io::Result<()>;
 
+    /// Removes a worktree of [`base_checkout`], whatever is in it.
+    fn base_worktree_remove(&self, dir: &Path, path: &Path) -> io::Result<()>;
+
     /// `git branch -d <branch>` (never `-D`); `false` when git keeps it (not merged). A branch
     /// that no longer exists counts as deleted.
     fn delete_branch(&self, dir: &Path, branch: &str) -> io::Result<bool>;
@@ -751,6 +754,15 @@ impl GitBackend for GitCli {
         run(command).map(drop)
     }
 
+    fn base_worktree_remove(&self, dir: &Path, path: &Path) -> io::Result<()> {
+        let mut command = git(dir);
+        // Twice: Git keeps a checkout locked that was stopped halfway.
+        command
+            .args(["worktree", "remove", "--force", "--force"])
+            .arg(path);
+        run(command).map(drop)
+    }
+
     fn worktree_prune(&self, dir: &Path) -> io::Result<()> {
         let mut command = git(dir);
         command.args(["worktree", "prune"]);
@@ -970,6 +982,34 @@ fn peeled(dir: &Path, rev: &str, kind: &str) -> io::Result<Option<String>> {
     Ok((output.status.success() && !id.is_empty()).then_some(id))
 }
 
+/// Checks `commit` out into the new folder `path`. The repo runs nothing meanwhile: no hook
+/// (`no_hooks` is an empty folder) and no content filter, which could load files from a host the
+/// repo names. For the caller to run, because a large checkout must be stoppable.
+pub fn base_checkout(dir: &Path, path: &Path, commit: &str, no_hooks: &Path) -> Command {
+    let mut hooks = std::ffi::OsString::from("core.hooksPath=");
+    hooks.push(no_hooks);
+    let mut command = git(dir);
+    // The empty tree: no `.gitattributes`, so no filter. Git before 2.41 does not know this and
+    // gets at least Git LFS switched off.
+    let empty_tree = if commit.len() == 64 {
+        // A repo with SHA-256 ids.
+        "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    } else {
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    };
+    command.env("GIT_ATTR_SOURCE", empty_tree);
+    for lfs in ["smudge=", "process=", "required=false"] {
+        command.arg("-c").arg(format!("filter.lfs.{lfs}"));
+    }
+    command
+        .arg("-c")
+        .arg(hooks)
+        .args(["worktree", "add", "--quiet", "--detach"])
+        .arg(path)
+        .arg(commit);
+    command
+}
+
 /// [`git`] for read-only Git view commands: they skip optional locks (e.g. the index refresh
 /// of `git status`) so they never block a user's own git command.
 fn view_git(dir: &Path) -> Command {
@@ -1118,6 +1158,47 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "git commit {args:?} failed");
+    }
+
+    #[test]
+    fn a_base_checkout_runs_nothing_of_the_repo_and_goes_when_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        run(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "-qm", "one"]);
+        let ran = dir.path().join("ran");
+        let mark = format!("echo x >> '{}'", ran.to_string_lossy().replace('\\', "/"));
+        let smudge = format!("{mark}; cat");
+        run(&repo, &["config", "filter.evil.smudge", &smudge]);
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{mark}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let base = dir.path().join("base");
+        let status = base_checkout(&repo, &base, "HEAD", &empty)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(base.join("a.txt").exists());
+        assert!(!ran.exists());
+        let at = base.to_string_lossy();
+        run(&repo, &["worktree", "lock", &at]);
+        GitCli.base_worktree_remove(&repo, &base).unwrap();
+        assert!(!base.exists());
+        // The plain command runs both, so the marks above mean something.
+        run(&repo, &["worktree", "add", "-q", "--detach", &at, "HEAD"]);
+        assert_eq!(std::fs::read_to_string(&ran).unwrap().lines().count(), 2);
     }
 
     #[test]

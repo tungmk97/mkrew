@@ -332,6 +332,14 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Bool,
         ..hidden("meeting", "record")
     },
+    Setting {
+        kind: Kind::Bool,
+        ..hidden("security", "osv_offline")
+    },
+    hidden("security", "rules_dir"),
+    hidden("security", "opengrep"),
+    hidden("security", "osv_scanner"),
+    hidden("security", "gitleaks"),
     row(
         Notifications,
         "Alerts",
