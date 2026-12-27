@@ -1015,6 +1015,24 @@ pub(crate) fn tinted_chip(text: impl Into<SharedString>, fg: u32, theme: &Theme)
         .child(text.into())
 }
 
+/// The keyword of a title (`history::title_badge`), in the color of the agent's status. The
+/// label is `text`: a status color is too light on its own tint. Gives way after the title.
+pub(crate) fn keyword_badge(keyword: &str, color: u32, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_shrink_1()
+        .min_w_0()
+        .px(px(space::XS))
+        .rounded(px(radius::SMALL))
+        .bg(theme.tint(color))
+        .border(px(theme::BORDER_WIDTH))
+        .border_color(rgb(color))
+        .text_size(font_size::META)
+        .font_weight(FontWeight(weight::MEDIUM))
+        .text_color(rgb(theme.text))
+        .truncate()
+        .child(keyword.to_owned())
+}
+
 /// A section overline: 11/600 upper case in `text_subtle` (STAGED, CHANGES).
 pub(crate) fn overline(text: &str, theme: &Theme) -> gpui::Div {
     div()

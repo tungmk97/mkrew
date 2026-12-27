@@ -41,17 +41,7 @@ impl Shell {
                 } else {
                     // A file or the focused pane's title stands in for a default tab name.
                     let file = file_label(tab, self.documents.get(&project_id));
-                    let label = (file.as_ref().map(|file| file.name.as_str()))
-                        .or_else(|| diff_label(tab))
-                        .or_else(|| {
-                            web_label(tab)
-                                .and_then(|id| self.browsers.get(&id))
-                                .map(|b| b.page.label())
-                        })
-                        .or_else(|| db_label(tab).map(|id| self.db_title(id)))
-                        .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
-                        .or_else(|| e2e_label(tab).map(|_| "E2E"))
-                        .or_else(|| finding_label(tab))
+                    let label = (self.pane_label(tab, file.as_ref()))
                         .or_else(|| session_label(tab, self.sidebar.sessions()));
                     let item = DraggedItem {
                         list: ReorderList::Tabs(project_id, tab.pinned),
@@ -196,6 +186,26 @@ impl Shell {
         }))
     }
 
+    /// What a pane that is not a session calls its tab: a file, the diff, a page, a database, a
+    /// meeting, E2E or a finding. `None`: the session's title or the tab's own name.
+    pub(crate) fn pane_label<'a>(
+        &'a self,
+        tab: &Tab,
+        file: Option<&'a FileLabel>,
+    ) -> Option<&'a str> {
+        file.map(|file| file.name.as_str())
+            .or_else(|| diff_label(tab))
+            .or_else(|| {
+                web_label(tab)
+                    .and_then(|id| self.browsers.get(&id))
+                    .map(|b| b.page.label())
+            })
+            .or_else(|| db_label(tab).map(|id| self.db_title(id)))
+            .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
+            .or_else(|| e2e_label(tab).map(|_| "E2E"))
+            .or_else(|| finding_label(tab))
+    }
+
     /// One tab of the title bar's tab area (main or detached): the focused pane's icon
     /// (recolored while an agent works; a bell or a check on a tinted chip while the tab needs
     /// the user), pin, title, ×. `select` makes it the shown tab of its window
@@ -216,18 +226,8 @@ impl Shell {
         // A file or the focused pane's title stands in for a default tab name; a dot marks
         // unsaved text and italics the preview tab.
         let file = file_label(tab, self.documents.get(&project_id));
-        let label = (file.as_ref().map(|file| file.name.as_str()))
-            .or_else(|| diff_label(tab))
-            .or_else(|| {
-                web_label(tab)
-                    .and_then(|id| self.browsers.get(&id))
-                    .map(|b| b.page.label())
-            })
-            .or_else(|| db_label(tab).map(|id| self.db_title(id)))
-            .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
-            .or_else(|| e2e_label(tab).map(|_| "E2E"))
-            .or_else(|| finding_label(tab))
-            .or_else(|| session_label(tab, self.sidebar.sessions()));
+        let pane_label = self.pane_label(tab, file.as_ref());
+        let label = pane_label.or_else(|| session_label(tab, self.sidebar.sessions()));
         // A double-click renames that pane while the tab keeps its default name, else the tab.
         let rename_pane = double_click_renames(tab, self.sidebar.sessions());
         let icons = tab_icons(tab, self.sidebar.sessions(), &self.viewed);
@@ -304,6 +304,17 @@ impl Shell {
             _ => None,
         };
         let title = label.unwrap_or(&tab.title);
+        // Only a session's title or the user's own name has a keyword, never a file or a page.
+        let badge = (pane_label.is_none())
+            .then(|| history::title_badge(title))
+            .flatten();
+        let badge_color = match icons.status {
+            Some(TabStatus::Working) => theme.status_working,
+            Some(TabStatus::NeedsInput) => theme.status_needs_input,
+            Some(TabStatus::Finished(_)) => theme.status_done,
+            None => theme.text_subtle,
+        };
+        let shown_title = badge.map_or(title, |(_, rest)| rest);
         let dirty = file.as_ref().is_some_and(|file| file.dirty);
         let tip = match urgent {
             Some(pane) => format!(
@@ -375,6 +386,7 @@ impl Shell {
                 .text_color(rgb(theme.text_muted))
                 .child(name.to_owned())
         }))
+        .children(badge.map(|(keyword, _)| keyword_badge(keyword, badge_color, theme)))
         .child(
             div()
                 .flex_1()
@@ -386,7 +398,7 @@ impl Shell {
                 .when(file.as_ref().is_some_and(|file| file.preview), |el| {
                     el.italic()
                 })
-                .child(format!("{}{title}", if dirty { "● " } else { "" })),
+                .child(format!("{}{shown_title}", if dirty { "● " } else { "" })),
         )
         .child(
             row_action(

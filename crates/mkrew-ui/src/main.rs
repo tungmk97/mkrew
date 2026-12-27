@@ -118,9 +118,9 @@ use mkrew_ui::split::{Axis, Direction, Divider, Edge, FileKey, Leaf, PaneKey, Pr
 use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
-    FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label, diff_label,
-    double_click_renames, e2e_label, file_label, finding_label, meeting_label, newest_unplaced,
-    on_screen, rename_params, session_label, tab_icons, web_label, web_place,
+    FIRST_TAB_TITLE, FileLabel, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label,
+    diff_label, double_click_renames, e2e_label, file_label, finding_label, meeting_label,
+    newest_unplaced, on_screen, rename_params, session_label, tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
