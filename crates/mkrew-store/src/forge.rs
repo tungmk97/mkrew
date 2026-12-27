@@ -542,20 +542,27 @@ impl Store {
         )?)
     }
 
-    /// Deletes and returns the closed PRs last loaded before `before`, except those with an
-    /// unsent review. An emptied review (no draft, nothing typed, never sent) does not count.
-    pub fn prune_prs(&self, before: i64) -> Result<Vec<PrRef>> {
-        let mut stmt = self.conn.prepare(
+    /// Closed PRs last loaded before `before`, except those with an unsent review. An emptied
+    /// review (no draft, nothing typed, never sent) does not count.
+    pub fn prune_prs(&self, before: i64) -> Result<usize> {
+        Ok(self.conn.execute(
             "DELETE FROM pr_cache WHERE number > 0 AND loaded_at < ?1
                AND json_extract(json, '$.summary.state') <> 'open'
                AND NOT EXISTS (SELECT 1 FROM pr_review r WHERE r.account_id = pr_cache.account_id
                  AND r.path = pr_cache.path AND r.number = pr_cache.number
                  AND (r.summary <> '' OR r.verdict <> 'comment' OR r.state <> 'draft'
                    OR EXISTS (SELECT 1 FROM pr_draft d WHERE d.account_id = r.account_id
-                     AND d.path = r.path AND d.number = r.number)))
-             RETURNING account_id, path, number",
-        )?;
-        let rows = stmt.query_map([before], |r| {
+                     AND d.path = r.path AND d.number = r.number)))",
+            [before],
+        )?)
+    }
+
+    /// Every PR that is cached.
+    pub fn cached_prs(&self) -> Result<Vec<PrRef>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id, path, number FROM pr_cache WHERE number > 0")?;
+        let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,

@@ -2,13 +2,14 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mkrew_protocol::{
-    AccountState, DiffSide, FileDiff, ForgeAccount, ForgeConnectParams, ForgeDiffTarget,
-    ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeFileParams, ForgeKind, ForgeLinkParams,
-    ForgeListParams, ForgePrParams, ForgeRemoveParams, ForgeRepo, ForgeReviewSetParams,
-    ForgeSetViewedParams, LineRef, PrAnchor, PrDetail, PrDraft, PrFiles, PrList, PrRef, PrReview,
-    RepoRef, Secret, SendState, TokenSource, Verdict,
+    AccountState, DiffSide, Event, FileDiff, ForgeAccount, ForgeChangedEvent, ForgeConnectParams,
+    ForgeDiffTarget, ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeFileParams, ForgeKind,
+    ForgeLinkParams, ForgeListParams, ForgePrParams, ForgeRemoveParams, ForgeRepo,
+    ForgeReviewSetParams, ForgeSetViewedParams, LineRef, PrAnchor, PrDetail, PrDraft, PrFiles,
+    PrList, PrRef, PrReview, RepoRef, Secret, SendState, TokenSource, Verdict,
 };
 
 use super::*;
@@ -617,8 +618,23 @@ fn viewed_marks_fall_and_drafts_move_when_the_pr_changes() {
         (&saved.diff_hash, anchor.start_at, anchor.end_at),
         (&None, None, None)
     );
-    // Loading fills them, and the next save of the text keeps them.
-    load(&mut client);
+    // Loading fills them and tells the clients; the next save of the text keeps them.
+    let event = Event::ForgeChanged(ForgeChangedEvent {
+        account_id: pr.account_id,
+        pr: Some(pr.clone()),
+    });
+    let files = |client: &mut Client| -> PrFiles {
+        client.events.clear();
+        let request = Request::ForgeFiles(target.clone());
+        client.call(request).into_result().unwrap()
+    };
+    files(&mut client);
+    client.wait_event(&event);
+    // Nothing moved: nothing to tell. The wait lets a wrong event arrive.
+    files(&mut client);
+    std::thread::sleep(Duration::from_millis(300));
+    client.call(Request::DaemonStatus);
+    assert!(!client.events.contains(&event), "{:?}", client.events);
     let typed = PrDraft {
         body: "why not?".into(),
         ..written
@@ -645,4 +661,55 @@ fn viewed_marks_fall_and_drafts_move_when_the_pr_changes() {
     assert_eq!(moved.body, "why not?");
     let _: () = client.call(view("same.txt", false)).into_result().unwrap();
     assert!(load(&mut client).viewed.is_empty());
+}
+
+#[test]
+fn a_project_in_a_subfolder_takes_paths_from_the_repository_root() {
+    let env = Env::new();
+    let (host, state) = changing_gitlab();
+    let (_daemon, mut client) = start(&env);
+    let repo = repo_on(&env, &host.url);
+    std::fs::create_dir(repo.join("app")).unwrap();
+    std::fs::write(repo.join("app/keep.txt"), "k\n").unwrap();
+    let (base, first, _) = pr_commits(&env, &repo);
+    *state.lock().unwrap() = (base, first);
+    let project = client.add_project(&repo.join("app"));
+    let pr = pr_12(&connect(&mut client, &host.url));
+    let at = RepoRef {
+        project_id: project.id,
+        repo: String::new(),
+    };
+    let target = ForgeDiffTarget {
+        at: at.clone(),
+        pr: pr.clone(),
+        since: None,
+        commit: None,
+    };
+    let files = |client: &mut Client| -> PrFiles {
+        let request = Request::ForgeFiles(target.clone());
+        client.call(request).into_result().unwrap()
+    };
+    // Both changes of the PR are outside the project's folder.
+    let paths: Vec<String> = files(&mut client)
+        .files
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(paths, ["changed.txt", "same.txt"]);
+    let shown: FileDiff = client
+        .call(Request::ForgeDiff(ForgeFileParams {
+            target: target.clone(),
+            path: "same.txt".into(),
+        }))
+        .into_result()
+        .unwrap();
+    assert_eq!((shown.added, shown.removed), (1, 0));
+    let view = Request::ForgeSetViewed(ForgeSetViewedParams {
+        at,
+        pr,
+        path: "same.txt".into(),
+        viewed: true,
+    });
+    let _: () = client.call(view).into_result().unwrap();
+    assert_eq!(files(&mut client).viewed, ["same.txt"]);
 }

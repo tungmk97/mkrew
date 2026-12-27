@@ -152,7 +152,9 @@ fn compared(accounts: &Accounts, target: &ForgeDiffTarget) -> Result<Compared, O
         })?;
     let detail = sync::pr(accounts, &target.pr, false).map_err(|e| refused(e.to_string()))?;
     diff::ensure(git, &dir, &detail, || {
-        let repo = sync::repo(accounts, &project, target.at.clone()).map_err(io::Error::other)?;
+        // Its error can carry git's own text.
+        let repo = sync::repo(accounts, &project, target.at.clone())
+            .map_err(|_| io::Error::other("the remotes of this repository cannot be read"))?;
         let remote = repo.and_then(|repo| repo.remote);
         let remote = remote.ok_or_else(|| io::Error::other("the repository has no remote"))?;
         let head_ref = accounts.head_ref(&target.pr).map_err(io::Error::other)?;
@@ -223,10 +225,20 @@ fn files(accounts: &Accounts, target: ForgeDiffTarget) -> Result<Outcome, Outcom
     let mut marked = Vec::new();
     if target.since.is_none() && target.commit.is_none() {
         let store = || accounts.hub.store();
-        let git = &*accounts.hub.git;
+        let (moved, result) = diff::reanchor_all(
+            &*accounts.hub.git,
+            &compared.dir,
+            store,
+            &compared.detail,
+            (&compared.from, &compared.to),
+            &compared.files,
+        );
         // The files are shown also when the drafts cannot be moved now.
-        if let Err(e) = diff::reanchor_all(git, &compared.dir, store, &compared.detail) {
-            tracing::warn!("drafts not moved: {e}");
+        if result.is_err() {
+            tracing::warn!("some drafts of a pull request could not be moved");
+        }
+        if moved > 0 {
+            sync::changed(accounts, target.pr.account_id, Some(target.pr.clone()));
         }
         marked = viewed(accounts, &target, &compared)?;
     }

@@ -94,13 +94,7 @@ fn serve(paths: &Paths) -> anyhow::Result<()> {
     }
     // Retention before anyone connects, then reclaim what it freed (ADR 0060).
     match retention::run(&store, &paths.sessions_dir(), server::now_ms()) {
-        Ok(purged) => {
-            tracing::info!(?purged, "retention at startup");
-            match store.list_projects() {
-                Ok(projects) => retention::drop_pr_refs(&git::GitCli, &projects, &purged.prs),
-                Err(e) => tracing::warn!("pull request refs not deleted: {e}"),
-            }
-        }
+        Ok(purged) => tracing::info!(?purged, "retention at startup"),
         Err(e) => tracing::warn!("retention at startup failed: {e}"),
     }
     match store.vacuum_if_sparse() {

@@ -299,7 +299,7 @@ fn refresh_detail(
     Ok(detail)
 }
 
-fn changed(accounts: &Accounts, account_id: Ulid, pr: Option<PrRef>) {
+pub fn changed(accounts: &Accounts, account_id: Ulid, pr: Option<PrRef>) {
     let event = Event::ForgeChanged(ForgeChangedEvent { account_id, pr });
     // Without a client nobody has to be told.
     let _ = accounts.hub.events.send(event);

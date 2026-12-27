@@ -60,8 +60,20 @@ pub trait GitBackend: Send + Sync {
     /// Unified diff of `path` (relative to `dir`) on `side`; empty when unchanged or untracked.
     fn file_diff(&self, dir: &Path, path: &str, side: Side<'_>) -> io::Result<String>;
 
-    /// Like [`Self::file_diff`], for a renamed file: both names are in the pathspec.
-    fn rename_diff(&self, dir: &Path, old: &str, new: &str, side: Side<'_>) -> io::Result<String>;
+    /// [`Self::file_diff`] of a pull request, from `from` to `to`: the same text whatever the
+    /// user's git config says, since viewed marks and drafts keep its hash. `old` is the
+    /// former name of a renamed file.
+    fn pr_diff(
+        &self,
+        dir: &Path,
+        from: &str,
+        to: &str,
+        old: Option<&str>,
+        path: &str,
+    ) -> io::Result<String>;
+
+    /// The full names of the refs under `prefix` (ending in `/`).
+    fn refs(&self, dir: &Path, prefix: &str) -> io::Result<Vec<String>>;
 
     /// Unified diff showing the untracked `path` as all-new.
     fn untracked_diff(&self, dir: &Path, path: &str) -> io::Result<String>;
@@ -462,10 +474,36 @@ impl GitBackend for GitCli {
         run(command).map(text)
     }
 
-    fn rename_diff(&self, dir: &Path, old: &str, new: &str, side: Side<'_>) -> io::Result<String> {
-        let mut command = diff_command(dir, side);
-        command.args(["--src-prefix=a/", "--dst-prefix=b/", "--", old, new]);
+    fn pr_diff(
+        &self,
+        dir: &Path,
+        from: &str,
+        to: &str,
+        old: Option<&str>,
+        path: &str,
+    ) -> io::Result<String> {
+        let mut command = view_git(dir);
+        command
+            .args(["-c", "diff.suppressBlankEmpty=false"])
+            .args(["-c", "core.quotePath=true"])
+            .args(["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff"])
+            .args(["--no-textconv", "--relative", "-M", "--submodule=short"])
+            .args(["--full-index", "-U3", "--inter-hunk-context=0"])
+            .args(["--diff-algorithm=default", "--indent-heuristic"])
+            .args(["--src-prefix=a/", "--dst-prefix=b/", from, to, "--"])
+            .args(old)
+            .arg(path);
         run(command).map(text)
+    }
+
+    fn refs(&self, dir: &Path, prefix: &str) -> io::Result<Vec<String>> {
+        let mut command = view_git(dir);
+        command.args(["for-each-ref", "--format=%(refname)", prefix]);
+        let out = run(command)?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     fn untracked_diff(&self, dir: &Path, path: &str) -> io::Result<String> {

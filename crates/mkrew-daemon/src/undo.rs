@@ -272,7 +272,17 @@ mod tests {
         fn file_diff(&self, _: &Path, _: &str, _: Side<'_>) -> io::Result<String> {
             unreachable!()
         }
-        fn rename_diff(&self, _: &Path, _: &str, _: &str, _: Side<'_>) -> io::Result<String> {
+        fn pr_diff(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> io::Result<String> {
+            unreachable!()
+        }
+        fn refs(&self, _: &Path, _: &str) -> io::Result<Vec<String>> {
             unreachable!()
         }
         fn untracked_diff(&self, _: &Path, _: &str) -> io::Result<String> {

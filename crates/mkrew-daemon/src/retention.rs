@@ -5,10 +5,10 @@
 //! newest [`KEEP_RUNS`] runs of each schedule (ADR 0127).
 
 use std::collections::HashSet;
+use std::ops::Deref;
 use std::path::Path;
 
 use mkrew_core::schedule::KEEP_RUNS;
-use mkrew_protocol::{PrRef, Project};
 use mkrew_store::{Store, StoreError};
 use ulid::Ulid;
 
@@ -27,8 +27,8 @@ pub struct Purged {
     /// `db_pane` rows that no saved layout shows (the pane was closed or its tab deleted).
     pub db_panes: usize,
     pub schedule_runs: usize,
-    /// Closed pull requests without an unsent review; [`drop_pr_refs`] deletes their refs.
-    pub prs: Vec<PrRef>,
+    /// Closed pull requests without an unsent review.
+    pub prs: usize,
 }
 
 /// One retention pass at `now_ms`. A file that cannot be deleted is logged and retried next
@@ -55,18 +55,46 @@ pub fn run(store: &Store, sessions_dir: &Path, now_ms: i64) -> Result<Purged, St
     Ok(purged)
 }
 
-/// Deletes the refs that kept the commits of `prs` in the repositories of `projects`. It runs
-/// git: call it without the store's lock.
-pub fn drop_pr_refs(git: &dyn GitBackend, projects: &[Project], prs: &[PrRef]) {
-    if prs.is_empty() {
+const PR_REFS: &str = "refs/mkrew/pr/";
+
+/// Deletes, in the repositories of all projects, the refs under `refs/mkrew/pr/` of pull
+/// requests that are not cached any more. It runs git and takes the store only between the
+/// calls; what fails is tried again by the next run.
+pub fn drop_pr_refs<G: Deref<Target = Store>>(git: &dyn GitBackend, store: impl Fn() -> G) {
+    let projects = store().list_projects();
+    let Ok(projects) = projects else {
+        tracing::warn!("pull request refs not checked: the projects cannot be read");
         return;
-    }
+    };
     for project in projects {
         let root = Path::new(&project.path);
         for repo in sync::repos_of(git, root) {
-            for pr in prs {
-                if let Err(e) = git.delete_refs(&root.join(&repo), &diff::ref_prefix(pr)) {
-                    tracing::warn!(project_id = %project.id, "pull request refs not deleted: {e}");
+            let dir = root.join(&repo);
+            let Ok(refs) = git.refs(&dir, PR_REFS) else {
+                tracing::warn!(project_id = %project.id, "pull request refs not listed");
+                continue;
+            };
+            // `<account>-<path>/<number>/<name>`: nothing of another shape is touched.
+            let prefixes: HashSet<&str> = refs
+                .iter()
+                .filter(|name| {
+                    (name.strip_prefix(PR_REFS)).is_some_and(|rest| rest.split('/').count() == 3)
+                })
+                .filter_map(|name| Some(&name[..=name.rfind('/')?]))
+                .collect();
+            if prefixes.is_empty() {
+                continue;
+            }
+            // Read after the listing: a PR is cached before its refs are written.
+            let cached = store().cached_prs();
+            let Ok(cached) = cached else {
+                tracing::warn!("pull request refs not checked: the cache cannot be read");
+                return;
+            };
+            let kept: HashSet<String> = cached.iter().map(diff::ref_prefix).collect();
+            for prefix in prefixes.into_iter().filter(|p| !kept.contains(*p)) {
+                if git.delete_refs(&dir, prefix).is_err() {
+                    tracing::warn!(project_id = %project.id, "pull request refs not deleted");
                 }
             }
         }
@@ -104,14 +132,17 @@ fn prune_db_panes(store: &Store) -> Result<usize, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mkrew_protocol::{Session, SessionKind, SessionState, StateSource};
+    use mkrew_protocol::{
+        CiState, ForgeAccount, ForgeKind, PrDetail, PrLimits, PrRef, PrState, PrSummary, Session,
+        SessionKind, SessionState, StateSource, TokenSource, Verdict,
+    };
 
     const DAY: i64 = 24 * 60 * 60 * 1000;
     #[test]
-    fn only_the_refs_of_the_pruned_prs_are_deleted() {
+    fn refs_of_prs_that_are_no_longer_cached_are_deleted_and_no_others() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir_all(repo.join("app")).unwrap();
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git")
                 .arg("-C")
@@ -133,26 +164,90 @@ mod tests {
         };
         git(&["init", "-q", "--template="]);
         git(&["commit", "-q", "--allow-empty", "-m", "c"]);
-        let [gone, kept] = [1, 2].map(|number| PrRef {
-            account_id: Ulid::new(),
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        // The same repository through two projects.
+        store.add_project(&repo, None).unwrap();
+        store.add_project(&repo.join("app"), None).unwrap();
+        let account = ForgeAccount {
+            id: Ulid::new(),
+            kind: ForgeKind::Gitlab,
+            base_url: "https://git.example.invalid".into(),
+            login: "lan".into(),
+            version: None,
+            source: TokenSource::Keyring,
+            created_at: 1,
+            state: Default::default(),
+            message: None,
+            synced_at: None,
+        };
+        store.add_forge_account(&account).unwrap();
+        let [open, unsent, gone] = [1, 2, 3].map(|number| PrRef {
+            account_id: account.id,
             path: "acme/shop".into(),
             number,
         });
-        for pr in [&gone, &kept] {
-            git(&[
-                "update-ref",
-                &format!("{}head", diff::ref_prefix(pr)),
-                "HEAD",
-            ]);
+        for (pr, state) in [(&open, PrState::Open), (&unsent, PrState::Merged)] {
+            store.save_pr_detail(&detail(pr, state)).unwrap();
         }
-        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
-        store.add_project(&repo, None).unwrap();
+        store
+            .set_pr_review(&unsent, "not sent", Verdict::Comment)
+            .unwrap();
+        store
+            .save_pr_detail(&detail(&gone, PrState::Merged))
+            .unwrap();
+        let head = |pr| format!("{}head", diff::ref_prefix(pr));
+        let others = ["refs/mkrew/pr/stray", "refs/mkrew/turns/a/b"];
+        for name in [head(&open), head(&unsent), head(&gone)]
+            .iter()
+            .map(String::as_str)
+            .chain(others)
+        {
+            git(&["update-ref", name, "HEAD"]);
+        }
+        run(&store, &dir.path().join("sessions"), 100 * DAY).unwrap();
 
-        let projects = store.list_projects().unwrap();
-        drop_pr_refs(&crate::git::GitCli, &projects, &[gone]);
+        let store = std::sync::Mutex::new(store);
+        drop_pr_refs(&crate::git::GitCli, || store.lock().unwrap());
 
-        let left = git(&["for-each-ref", "--format=%(refname)", "refs/mkrew/"]);
-        assert_eq!(left.trim(), format!("{}head", diff::ref_prefix(&kept)));
+        let listed = git(&["for-each-ref", "--format=%(refname)", "refs/mkrew/"]);
+        let mut left: Vec<&str> = listed.lines().collect();
+        let mut expected = vec![head(&open), head(&unsent)];
+        expected.extend(others.map(str::to_owned));
+        left.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(left, expected);
+    }
+
+    fn detail(pr: &PrRef, state: PrState) -> PrDetail {
+        PrDetail {
+            summary: PrSummary {
+                pr: pr.clone(),
+                title: "T".into(),
+                author: None,
+                url: String::new(),
+                state,
+                draft: false,
+                source_branch: "a".into(),
+                target_branch: "main".into(),
+                head: "h".into(),
+                updated_at: 0,
+                ci: CiState::None,
+                open_threads: None,
+                needs_me: false,
+                mine: false,
+            },
+            description: String::new(),
+            base_sha: "b".into(),
+            start_sha: "s".into(),
+            reviewers: vec![],
+            jobs: vec![],
+            commits: vec![],
+            threads: vec![],
+            limits: PrLimits::default(),
+            loaded_at: 0,
+            reviewed_head: None,
+            checkout_task: None,
+        }
     }
 
     #[test]

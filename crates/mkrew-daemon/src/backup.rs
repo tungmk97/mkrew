@@ -55,15 +55,8 @@ pub fn start(
                     attachment::open_task_prompts(&hub.store(), id, now)
                 });
                 let retained = crate::retention::run(&hub.store(), &sessions, now);
-                if let Ok(purged) = &retained {
-                    let projects = hub.store().list_projects();
-                    match projects {
-                        Ok(projects) => {
-                            crate::retention::drop_pr_refs(&*hub.git, &projects, &purged.prs);
-                        }
-                        Err(e) => tracing::warn!("pull request refs not deleted: {e}"),
-                    }
-                }
+                // Here and not at startup: git in every repository may take a while.
+                crate::retention::drop_pr_refs(&*hub.git, || hub.store());
                 (backed_up, cleaned, cleaned_projects, retained)
             })
             .await;

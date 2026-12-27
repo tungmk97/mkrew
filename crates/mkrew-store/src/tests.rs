@@ -2775,7 +2775,7 @@ fn old_closed_prs_go_but_not_those_with_drafts() {
         number,
     };
     store.save_pr_draft(&at(2), &pr_draft("x")).unwrap();
-    assert_eq!(store.prune_prs(2_000).unwrap().len(), 1);
+    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
     assert!(store.pr_detail(&at(1)).unwrap().is_none());
     assert!(store.pr_detail(&at(2)).unwrap().is_some());
     assert!(store.pr_detail(&at(3)).unwrap().is_some());
@@ -2806,7 +2806,7 @@ fn only_a_review_with_content_keeps_a_closed_pr() {
     store.set_pr_review(&at(3), "", Verdict::Approve).unwrap();
     store.begin_send(&at(4), "h1", 100).unwrap();
     store.interrupted_sends().unwrap();
-    assert_eq!(store.prune_prs(2_000).unwrap().len(), 1);
+    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
     assert!(store.pr_detail(&at(1)).unwrap().is_none());
     for number in 2..=4 {
         assert!(store.pr_detail(&at(number)).unwrap().is_some(), "{number}");
