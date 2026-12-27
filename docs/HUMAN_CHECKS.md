@@ -35,6 +35,8 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **`reports/latest` after Stop:** it points at the stopped run, `summary.md` is there, and `reports/.run.lock` is gone.
 - [ ] **Remote machine:** results and screenshots load.
 - [ ] **Phone access:** no E2E data is reachable.
+- [ ] **Several repositories (`BE_DIR`, `FE_DIR`):** "Show environment" in the project folder and in a task worktree names the folders and branches you expect; Mkrew does not point these variables at a task's worktrees.
+- [ ] **"Keep data" and "All viewports" with the real kit:** the terminal shows no reset, and the case has every viewport.
 - [ ] **Trace command:** "Copy trace command" on a real failure, pasted into PowerShell and cmd, opens the trace viewer.
 - [ ] **Copy buttons:** the error's Copy, "Copy trace command" and "Copy command" (not installed) put the expected text on the clipboard.
 - [ ] **IME in a long scrolled draft:** type Vietnamese or another IME at the end of a composer draft longer than its field: the candidate window is at the field.

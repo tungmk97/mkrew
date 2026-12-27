@@ -1,6 +1,6 @@
 //! The E2E pane's state (spec 2026-12-26 §9): which run and case show, and what can run. Pure.
 
-use mkrew_core::e2e::{Kind, rerun_scope};
+use mkrew_core::e2e::{Kind, one_line, rerun_scope};
 use mkrew_protocol::{E2eActive, E2eCase, E2eRun, E2eRunRow, E2eRuns, E2eShot};
 use ulid::Ulid;
 
@@ -370,6 +370,42 @@ impl E2ePane {
     }
 }
 
+/// The code a run tested, one text per state: `web, e2e: main a1b2c3d dirty`. Repositories that
+/// were at the same state share one, and a run of `e2e/` alone needs no name.
+pub fn code_labels(row: &E2eRunRow) -> Vec<String> {
+    let state = |branch: &Option<String>, sha: &Option<String>, dirty: bool| {
+        let mut parts: Vec<&str> = [branch, sha].into_iter().flatten().map(|s| &**s).collect();
+        if dirty {
+            parts.push("dirty");
+        }
+        if parts.is_empty() {
+            parts.push("not in git");
+        }
+        one_line(&parts.join(" ")).into_owned()
+    };
+    let own = state(&row.branch, &row.sha, row.dirty);
+    if row.repos.is_empty() {
+        return vec![own];
+    }
+    let mut groups: Vec<(String, String)> = vec![(own, "e2e".into())];
+    for repo in &row.repos {
+        let (state, name) = (
+            state(&repo.branch, &repo.sha, repo.dirty),
+            one_line(&repo.name),
+        );
+        match groups.iter_mut().find(|(known, _)| *known == state) {
+            Some((_, names)) => {
+                names.push_str(", ");
+                names.push_str(&name);
+            }
+            None => groups.push((state, name.into_owned())),
+        }
+    }
+    (groups.into_iter())
+        .map(|(state, names)| format!("{names}: {state}"))
+        .collect()
+}
+
 /// Why the expected lines of `case` have no mark on `viewport`; `None` when they have one.
 pub fn marks_note(case: &E2eCase, viewport: &str) -> Option<String> {
     Some(match case.marks_viewport.as_deref() {
@@ -412,6 +448,31 @@ mod tests {
             duration_ms: 500,
             ..E2eRunRow::default()
         }
+    }
+
+    #[test]
+    fn every_repository_of_a_run_is_named_once_per_state() {
+        let mut row = row("r", "main");
+        assert_eq!(code_labels(&row), ["main aaaaaaa"]);
+        let repo = |name: &str, sha: Option<&str>, dirty| mkrew_protocol::E2eRepo {
+            name: name.into(),
+            branch: sha.map(|_| "main".into()),
+            sha: sha.map(Into::into),
+            dirty,
+        };
+        row.repos = vec![
+            repo("be", Some("bbbbbbb"), true),
+            repo("fe", Some("aaaaaaa"), false),
+            repo("docs", None, false),
+        ];
+        assert_eq!(
+            code_labels(&row),
+            [
+                "e2e, fe: main aaaaaaa",
+                "be: main bbbbbbb dirty",
+                "docs: not in git"
+            ]
+        );
     }
 
     fn runs(rows: Vec<E2eRunRow>) -> E2eRuns {

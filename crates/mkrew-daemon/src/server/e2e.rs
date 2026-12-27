@@ -1,6 +1,6 @@
 //! `e2e.*` (spec 2026-12-26): reports of the workspace's `e2e-kit` harness and its runs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use super::db::Job;
 use super::target::Target;
 use super::{Daemon, Start, now_ms, ok};
 use crate::e2e::{self, Active, E2eHub, Harness};
+use crate::git::GitBackend;
 use crate::session::{Command, Hub};
 use crate::{files, session_log};
 
@@ -57,7 +58,9 @@ impl Daemon {
             Request::E2eRun(p) => p.target,
             Request::E2eFile(p) => p.target,
             Request::E2eStart(p) => p.target,
-            Request::E2eStop(target) | Request::E2eRelease(target) => *target,
+            Request::E2eStop(target) | Request::E2eRelease(target) | Request::E2eEnv(target) => {
+                *target
+            }
             _ => return Err(request),
         };
         if let Request::E2eRelease(_) = request {
@@ -111,6 +114,7 @@ impl Daemon {
                 }
             }),
             Request::E2eStart(params) => done(self.e2e_start(params, project, dir).await),
+            Request::E2eEnv(_) => Box::pin(e2e_env(git, dir)),
             Request::E2eStop(target) => done(self.e2e_stop(target, dir).await),
             // Every `e2e.*` request returned above or has an arm.
             other => return Err(other),
@@ -145,10 +149,7 @@ impl Daemon {
             hub.watch(target, &harness, asked, move || {
                 let _ = events.send(Event::E2eChanged(target));
             });
-            answer.branch = (git.current_branch(&dir).ok().flatten()).map(|branch| {
-                (branch.name.strip_prefix("refs/heads/")).map_or(branch.name.clone(), str::to_owned)
-            });
-            answer.head = (git.head(&dir).ok().flatten()).map(|id| id.chars().take(7).collect());
+            (answer.branch, answer.head) = e2e::code_of(&*git, &dir);
             answer.features = e2e::features(&harness);
             answer.active = hub.active(&harness).and_then(|run| {
                 let live = sessions.sender(run.session_id).is_some();
@@ -210,7 +211,7 @@ impl Daemon {
         let name = format!("mkrew-{}", &id[id.len() - 8..]);
         let typed = run::typed_line(
             &crate::launch::program(&profile),
-            &kit::command(&params.scope, &name),
+            &kit::command(&params.scope, params.keep_data, params.all_viewports, &name),
             true,
         );
         if typed.len() > TYPED_MAX {
@@ -315,6 +316,30 @@ impl Daemon {
         (tokio::task::spawn_blocking(move || Harness::find(&*git, &dir)).await)
             .ok()
             .flatten()
+    }
+}
+
+async fn e2e_env(git: Arc<dyn GitBackend>, dir: PathBuf) -> Outcome {
+    let failed = |e| Outcome::error(ErrorCode::Internal, format!("e2e failed: {e}"));
+    let finder = Arc::clone(&git);
+    let harness = match tokio::task::spawn_blocking(move || Harness::find(&*finder, &dir)).await {
+        Ok(Some(harness)) => harness,
+        Ok(None) => return no_harness(),
+        Err(e) => return failed(e),
+    };
+    let mut environment = match e2e::environment(&harness).await {
+        Ok(environment) => environment,
+        Err(message) => return Outcome::error(ErrorCode::InvalidState, message),
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        for repo in &mut environment.repos {
+            (repo.branch, repo.sha) = e2e::code_of(&*git, Path::new(&repo.path));
+        }
+        environment
+    });
+    match read.await {
+        Ok(environment) => ok(&environment),
+        Err(e) => failed(e),
     }
 }
 

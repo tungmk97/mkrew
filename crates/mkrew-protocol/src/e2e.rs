@@ -46,6 +46,12 @@ pub struct E2eStartParams {
     pub target: E2eTarget,
     /// `smoke`, `all`, features or case IDs.
     pub scope: Vec<String>,
+    /// Without the harness's reset of the test data.
+    #[serde(default)]
+    pub keep_data: bool,
+    /// Every viewport of the harness instead of its first one.
+    #[serde(default)]
+    pub all_viewports: bool,
     pub cols: u16,
     pub rows: u16,
 }
@@ -86,8 +92,52 @@ pub struct E2eRunRow {
     pub branch: Option<String>,
     pub sha: Option<String>,
     pub dirty: bool,
+    /// The other repositories the run tested; `branch`, `sha` and `dirty` are those of `e2e/`.
+    #[serde(default)]
+    pub repos: Vec<E2eRepo>,
     /// Why the report cannot be shown.
     pub problem: Option<String>,
+}
+
+/// A repository under test, as the report recorded it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eRepo {
+    pub name: String,
+    pub branch: Option<String>,
+    pub sha: Option<String>,
+    pub dirty: bool,
+}
+
+/// Answer of `e2e.env`: what a run from this target would use. No command, account or password.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eEnvironment {
+    /// URLs come without user, password and query.
+    pub base_url: String,
+    pub repos: Vec<E2eEnvRepo>,
+    pub services: Vec<E2eService>,
+    /// A run resets the test data first.
+    pub reset: bool,
+    pub browser: String,
+    pub viewports: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eEnvRepo {
+    pub name: String,
+    pub path: String,
+    /// `None` when detached or outside git.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// 7 characters.
+    #[serde(default)]
+    pub sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eService {
+    pub name: String,
+    pub path: String,
+    pub ready: String,
 }
 
 /// A run Mkrew started: it goes on, or it ended without a report.
@@ -204,11 +254,14 @@ mod tests {
                 Request::E2eStart(E2eStartParams {
                     target,
                     scope: vec!["smoke".into()],
+                    keep_data: true,
+                    all_viewports: false,
                     cols: 120,
                     rows: 30,
                 }),
                 "e2e.start",
             ),
+            (Request::E2eEnv(target), "e2e.env"),
             (Request::E2eStop(target), "e2e.stop"),
             (Request::E2eRelease(target), "e2e.release"),
         ];

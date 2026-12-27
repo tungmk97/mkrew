@@ -1,12 +1,12 @@
 //! The E2E pane (spec 2026-12-26 §9): header, case list, the shown case and its keys.
 
-use super::e2e::{E2eMenu, E2eUi, e2e_run_label};
+use super::e2e::{E2eEnv, E2eMenu, E2eUi, e2e_run_label};
 use super::widgets::DialogControl;
 use crate::*;
 use gpui::{ClipboardItem, ImageSource, ObjectFit, ScrollStrategy, img, uniform_list};
 use mkrew_core::e2e::{Kind, one_line, scope_label, trace_command};
 use mkrew_protocol::{E2eCase, E2eMark, E2eShot};
-use mkrew_ui::e2e_view::{marks_note, shot_key};
+use mkrew_ui::e2e_view::{code_labels, marks_note, shot_key};
 use mkrew_ui::media::State;
 
 /// The icon and color of a status word; the word itself is always drawn beside it.
@@ -70,6 +70,7 @@ impl Shell {
                 ui.model.runs.as_ref().is_none_or(|runs| runs.harness),
                 |el| el.child(self.e2e_header(id, ui, theme, cx)),
             )
+            .children(self.e2e_environment(id, ui, theme, cx))
             .children(self.e2e_banner(id, ui, theme, cx))
             .child(self.e2e_body(id, ui, width < theme::E2E_NARROW_WIDTH, theme, window, cx))
             .into_any_element()
@@ -218,26 +219,23 @@ impl Shell {
                         theme,
                         cx,
                     ))
-                    // "More" also holds "Fix all failed", which needs no run.
-                    .child(match model.cannot_run().filter(|_| model.failed() < 2) {
-                        None => self.e2e_dropdown(
-                            "e2e-scope",
-                            "More".into(),
-                            E2eMenu::Scope(id),
-                            theme,
-                            cx,
-                        ),
-                        Some(why) => div().flex_none().child(
-                            disabled_button(
-                                "e2e-scope",
-                                chevron_label("More".into(), theme),
-                                theme,
-                                false,
-                            )
-                            .tooltip(tooltip(theme, why, "")),
-                        ),
-                    }),
+                    // Always usable: its run rows are disabled while nothing can run.
+                    .child(self.e2e_dropdown(
+                        "e2e-scope",
+                        "More".into(),
+                        E2eMenu::Scope(id),
+                        theme,
+                        cx,
+                    )),
             );
+        // What differs from a plain run is never hidden in the menu.
+        let options: Vec<&str> = [
+            (ui.keep_data, "keep the test data"),
+            (ui.all_viewports, "use all viewports"),
+        ]
+        .into_iter()
+        .filter_map(|(on, text)| on.then_some(text))
+        .collect();
         let facts = row.filter(|row| row.problem.is_none()).map(|row| {
             let counts = (row.counts.iter())
                 .filter(|(_, n)| *n > 0)
@@ -250,14 +248,7 @@ impl Shell {
                         .child(icon_svg(icon, theme::ICON_SIZE_SMALL, color))
                         .child(muted(format!("{n} {word}"), theme).text_color(rgb(color)))
                 });
-            let mut code = [row.branch.as_deref(), row.sha.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if row.dirty {
-                code.push_str(" dirty");
-            }
+            let code = code_labels(row).into_iter().map(|text| muted(text, theme));
             div()
                 .flex()
                 .flex_wrap()
@@ -265,7 +256,7 @@ impl Shell {
                 .gap(px(space::M))
                 .children(counts)
                 .child(muted(duration(row.duration_ms), theme))
-                .child(muted(code, theme))
+                .children(code)
                 .when(model.code_changed(), |el| {
                     el.child(
                         div()
@@ -295,6 +286,127 @@ impl Shell {
             .border_color(rgb(theme.divider))
             .child(controls)
             .children(facts)
+            .when(!options.is_empty(), |el| {
+                el.child(muted(
+                    format!("The next runs {}", options.join(" and ")),
+                    theme,
+                ))
+            })
+    }
+
+    /// What a run from this pane would use, on request.
+    fn e2e_environment(
+        &self,
+        id: Ulid,
+        ui: &E2eUi,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::Div> {
+        let shown = ui.env.as_ref()?;
+        let fact = |label: &str, text: String| {
+            div()
+                .flex()
+                .gap(px(space::S))
+                .text_size(font_size::META)
+                .child(
+                    muted(one_line(label).into_owned(), theme)
+                        .flex_none()
+                        .w(px(theme::E2E_FACT_WIDTH)),
+                )
+                .child(div().flex_1().min_w_0().child(one_line(&text).into_owned()))
+        };
+        let body = match shown {
+            E2eEnv::Loading => muted("Reading e2e.config.ts…", theme).into_any_element(),
+            E2eEnv::Got(Err(error)) => self
+                .e2e_mono("e2e-env-error", error.clone(), theme)
+                .into_any_element(),
+            E2eEnv::Got(Ok(env)) => div()
+                .id("e2e-env")
+                .flex()
+                .flex_col()
+                .gap(px(space::XS))
+                .max_h(px(theme::E2E_MONO_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .child(fact("App", env.base_url.clone()))
+                .children(env.repos.iter().map(|repo| {
+                    let code: Vec<&str> = [&repo.branch, &repo.sha]
+                        .into_iter()
+                        .flatten()
+                        .map(|s| &**s)
+                        .collect();
+                    let code = match code.is_empty() {
+                        true => "not in git".into(),
+                        false => code.join(" "),
+                    };
+                    fact("Code", format!("{}: {code} · {}", repo.name, repo.path))
+                }))
+                .children(env.services.iter().map(|service| {
+                    let text = format!("{}: {} · {}", service.name, service.ready, service.path);
+                    fact("Service", text)
+                }))
+                .child(fact("Browser", {
+                    // The kit takes the first viewport unless it is told otherwise.
+                    let used = match ui.all_viewports {
+                        true => env.viewports.len(),
+                        false => env.viewports.len().min(1),
+                    };
+                    let mut text = format!("{} {}", env.browser, env.viewports[..used].join(", "));
+                    if used < env.viewports.len() {
+                        text.push_str(&format!(
+                            " ({} more with \"All viewports\")",
+                            env.viewports.len() - used
+                        ));
+                    }
+                    text
+                }))
+                .child(fact(
+                    "Test data",
+                    match (env.reset, ui.keep_data) {
+                        (false, _) => "This harness has no reset",
+                        (true, true) => "Kept (\"Keep data\" is on)",
+                        (true, false) => "Reset before each run",
+                    }
+                    .into(),
+                ))
+                .into_any_element(),
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(space::S))
+                .px(px(space::L))
+                .py(px(space::S))
+                .border_b(px(theme::BORDER_WIDTH))
+                .border_color(rgb(theme.divider))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S))
+                        .child("Environment")
+                        .child(div().flex_1())
+                        .child(
+                            quiet_button("e2e-env-again", "Refresh", theme)
+                                .focus_stop(theme)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.load_e2e_env(id, window, cx);
+                                })),
+                        )
+                        .child(
+                            quiet_button("e2e-env-close", "Close", theme)
+                                .focus_stop(theme)
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    if let Some(ui) = shell.e2es.get_mut(&id) {
+                                        ui.env = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .child(body),
+        )
     }
 
     /// The running run, one that ended without a report, a failed request, the run's errors or

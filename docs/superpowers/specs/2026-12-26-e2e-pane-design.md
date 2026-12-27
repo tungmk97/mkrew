@@ -374,3 +374,6 @@ Reading the code for the plan changed these points; where they differ from the s
 - **Case files (7):** `features` come from `e2e/cases/*.yaml` and `*.yml`, and a prompt names the `.yml` file when only that one exists.
 - **Line marks (9.3):** when no viewport failed and the viewports' statuses differ, the report does not say which one the marks are about, so none shows them.
 - **Prompt size (10.2):** title, note, each expected line and the trace path are cut at 500 characters, and at most 50 expected lines are shown, then how many more.
+- **Code under test (9.2, added 2026-12-27):** the header names every repository of the report, not only the one with `e2e/`.
+- **Run options (8.2, added 2026-12-27):** "Keep data" (`--no-reset`) and "All viewports" (`--all-viewports`) in "More" hold for the runs of that pane. They stay when the pane changes its target.
+- **Environment (added 2026-12-27):** "Show environment" runs `e2e.config.ts` with Node, because the config is a program. It is the workspace's own code, so only a click starts it. The answer names each field it holds; commands, accounts and passwords are not among them.
