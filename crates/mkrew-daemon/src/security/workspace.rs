@@ -240,6 +240,7 @@ async fn scan_repo(
     let (dir, prefix) = (folder(&job.dir, repo), prefix(repo));
     let before = listed(job, &dir).await?;
     let names: Vec<String> = before.keys().cloned().collect();
+    let empty = names.is_empty();
     let work = WorkFolder::new(&job.work)?;
     let mut report = scan::scan(&job.tools, &dir, &names, &work.0, cancel.clone()).await?;
     let tree_changed = listed(job, &dir).await? != before;
@@ -253,6 +254,10 @@ async fn scan_repo(
 
     let mut covered = coverage(&job.rules, &report, names, &prefix, tree_changed);
     covered.prefix.clone_from(&prefix);
+    // Gitleaks says nothing about it.
+    if empty && report.secrets.state == ScannerState::Done {
+        report.secrets.state = ScannerState::NothingToCheck;
+    }
     for (run, (state, note, unread)) in outcome.scanners.iter_mut().zip(states(&report)) {
         // The state that says most about what may be missing.
         if weight(state) > weight(run.state) {

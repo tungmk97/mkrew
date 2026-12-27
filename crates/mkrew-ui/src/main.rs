@@ -119,8 +119,8 @@ use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
     FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label, diff_label,
-    double_click_renames, e2e_label, file_label, meeting_label, newest_unplaced, on_screen,
-    rename_params, session_label, tab_icons, web_label, web_place,
+    double_click_renames, e2e_label, file_label, finding_label, meeting_label, newest_unplaced,
+    on_screen, rename_params, session_label, tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -1066,6 +1066,16 @@ struct Shell {
     git_summaries: HashMap<Ulid, GitSummary>,
     /// The Schedules tab of each workspace it was shown for.
     schedules: HashMap<Ulid, SchedulesView>,
+    /// The Security tab of each workspace on screen: its count shows on the tab button.
+    security: HashMap<Ulid, shell::security::SecurityUi>,
+    /// The scanners, and the download that runs.
+    security_status: Option<mkrew_protocol::security::SecurityStatus>,
+    /// Focused while the Security tab's list or filter has the keyboard.
+    security_focus: FocusHandle,
+    /// "Download and scan": the workspace to scan when the download ends.
+    scan_after_install: Option<Ulid>,
+    /// The Finding pane of each workspace that has one.
+    findings: HashMap<Ulid, shell::finding_pane::FindingUi>,
     /// The rows that just came into a list: they fade in.
     arrivals: Arrivals,
     /// The edits shown before the daemon answered them.

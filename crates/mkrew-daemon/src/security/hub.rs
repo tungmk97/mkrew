@@ -46,6 +46,8 @@ struct State {
     active: Vec<Active>,
     installing: Option<InstallProgress>,
     install_error: Option<String>,
+    /// The user stopped the install.
+    stop_install: bool,
     stopping: bool,
 }
 
@@ -211,6 +213,7 @@ impl Security {
                 return;
             };
             state.install_error = None;
+            state.stop_install = false;
             state.installing = Some(InstallProgress {
                 scanner: first.scanner,
                 done: 0,
@@ -224,10 +227,14 @@ impl Security {
             let done = missing.iter().try_for_each(|p| this.install_one(p));
             let mut state = lock(&this.state);
             state.installing = None;
-            state.install_error = done.err().map(|e| e.to_string());
+            state.install_error = install_error(done);
             drop(state);
             this.changed(None);
         });
+    }
+
+    pub fn cancel_install(&self) {
+        lock(&self.state).stop_install = true;
     }
 
     fn install_one(&self, p: &Package) -> Result<(), InstallError> {
@@ -239,7 +246,7 @@ impl Security {
             }
             last.set(Some(Instant::now()));
             let mut state = lock(&self.state);
-            stop.store(state.stopping, Ordering::Relaxed);
+            stop.store(state.stopping || state.stop_install, Ordering::Relaxed);
             state.installing = Some(InstallProgress {
                 scanner: p.scanner,
                 done,
@@ -253,9 +260,9 @@ impl Security {
 
     /// Reads programs and rules. `Err` is for the user. Blocking.
     fn prepare(&self) -> Result<(Tools, Rules, String), String> {
-        let missing = |s: &Scanner| self.custom(*s).is_some() || own_package(*s).is_some();
         let programs = SCANNERS.map(|s| self.program(s));
-        if (SCANNERS.iter().zip(&programs)).any(|(s, p)| p.is_none() && missing(s)) {
+        // One that is missing is Failed in the result; the others still work.
+        if programs.iter().all(Option::is_none) {
             return Err("The scanners are not installed.".into());
         }
         let settings = self.settings.current().security;
@@ -442,6 +449,25 @@ impl Security {
     }
 }
 
+/// What the user reads about an install that ended; nothing when they stopped it.
+fn install_error(done: Result<(), InstallError>) -> Option<String> {
+    let error = done.err()?;
+    (!matches!(error, InstallError::Canceled)).then(|| error.to_string())
+}
+
 fn own_package(scanner: Scanner) -> Option<Package> {
     install::package(scanner, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_install_is_no_error() {
+        assert_eq!(install_error(Ok(())), None);
+        assert_eq!(install_error(Err(InstallError::Canceled)), None);
+        let broken = InstallError::Unpack("it is missing".into());
+        assert!(install_error(Err(broken)).is_some());
+    }
 }

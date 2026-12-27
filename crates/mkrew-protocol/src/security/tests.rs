@@ -18,6 +18,7 @@ fn requests_have_their_names_and_stay_off_the_phone_page() {
     for (request, method) in [
         (Request::SecurityStatus, "security.status"),
         (Request::SecurityInstall, "security.install"),
+        (Request::SecurityCancelInstall, "security.cancel_install"),
         (Request::SecurityScan(target), "security.scan"),
         (Request::SecurityCancel(target), "security.cancel"),
         (Request::SecurityList(target), "security.list"),

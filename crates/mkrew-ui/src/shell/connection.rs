@@ -189,12 +189,18 @@ impl Shell {
                     // The Schedules tab's "in 5m" and "started 2h" move once a minute.
                     let minute_due = now / 60_000 != last / 60_000
                         && (shell.spaces_shown())
-                            .any(|(key, _)| shell.schedules_shown(HostId::Space(key)));
+                            .any(|(key, _)| {
+                                let host = HostId::Space(key);
+                                shell.schedules_shown(host) || shell.security_shown(host)
+                            });
+                    // A scan's running time.
+                    let scan_due = now / 1_000 != last / 1_000 && shell.scan_on_screen();
                     // The live meeting's running time, in the pane and the title bar.
                     let meeting_due = now / 1_000 != last / 1_000 && shell.live.live().is_some();
                     let due = board_due
                         || meeting_due
                         || minute_due
+                        || scan_due
                         || shell.starting_pane.is_some()
                         || transcribing
                         || jira_busy
@@ -581,6 +587,11 @@ impl Shell {
             no_view: shell::hosts::HostView::default(),
             git_summaries: HashMap::new(),
             schedules: HashMap::new(),
+            security: HashMap::new(),
+            security_status: None,
+            security_focus: cx.focus_handle(),
+            scan_after_install: None,
+            findings: HashMap::new(),
             arrivals: Arrivals::default(),
             edits: Edits::default(),
             git_summary_busy: HashSet::new(),
@@ -987,6 +998,9 @@ impl Shell {
             .collect();
         self.git_summaries.clear();
         self.schedules.clear();
+        self.security.clear();
+        self.security_status = None;
+        self.scan_after_install = None;
         self.edits.clear();
         self.arrivals.clear();
         self.limits.clear();
@@ -1097,6 +1111,8 @@ impl Shell {
                             shell.resend_meeting_notes(cx);
                             shell.meetings.retain(|_, ui| known(&ui.project));
                             shell.e2es.retain(|_, ui| known(&ui.project));
+                            shell.security.retain(|id, _| known(id));
+                            shell.findings.retain(|id, _| known(id));
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);
@@ -1569,6 +1585,9 @@ impl Shell {
                 }
                 if event.is_meeting() {
                     self.meeting_event(event, window, cx);
+                }
+                if matches!(event, Event::SecurityChanged(_) | Event::GitChanged(_)) {
+                    self.security_event(event, window, cx);
                 }
                 if let Event::ScheduleChanged(changed) = event {
                     self.schedules_event(changed.project_id, window, cx);

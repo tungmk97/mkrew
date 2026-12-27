@@ -1022,6 +1022,12 @@ pub const PLUS_ROW_COLLAPSE_DELAY: Duration = Duration::from_millis(150);
 
 /// Max width of free-running text blocks (messages, details) so lines stay readable.
 pub const READABLE_WIDTH: f32 = 560.0;
+/// A row of the Security tab: two lines; a heading is as tall.
+pub const FINDING_ROW_HEIGHT: f32 = 44.0;
+/// The Finding pane's column, the names of its facts and its line numbers.
+pub const FINDING_MAX_WIDTH: f32 = 760.0;
+pub const FINDING_FACT_WIDTH: f32 = 128.0;
+pub const FINDING_LINE_WIDTH: f32 = 40.0;
 
 /// Terminal and code font families by preference; the first one installed is used (SPEC §14).
 #[cfg(windows)]
@@ -1336,6 +1342,9 @@ pub struct Theme {
     pub danger_text: u32,
     /// Added-line numbers.
     pub success_text: u32,
+    /// How bad a security finding is, Low to Critical: text and icons. Not the colors of an
+    /// agent's state.
+    pub severity: [u32; 4],
     /// Dotfiles in the Files tree; a primary button's text while it cannot be used.
     pub text_disabled: u32,
     /// The changed token inside a removed / added diff line.
@@ -1529,6 +1538,7 @@ impl Theme {
             row_hover: 0x252528,
             well: 0x1D1D20,
             danger_text: 0xEF8F82,
+            severity: [0x8DB9F5, 0xDDC25E, 0xF0A05F, 0xF58A80],
             success_text: 0x6FD39B,
             text_disabled: 0x707077,
             layer: layers(0xFFFFFF, true),
@@ -1636,6 +1646,7 @@ impl Theme {
             row_hover: 0xEDEEEE,
             well: 0xF4F4F2,
             danger_text: 0xB4382A,
+            severity: [0x2D62AE, 0x765C00, 0x9C4708, 0xB3261E],
             success_text: 0x1E6B3A,
             text_disabled: 0x8F9198,
             layer: layers(LAYER_INK_LIGHT, false),
@@ -1842,6 +1853,7 @@ impl Theme {
             row_hover: 0,
             well: 0,
             danger_text: 0,
+            severity: [0; 4],
             success_text: 0,
             text_disabled: 0,
             diff_del_word_bg: 0,
@@ -2240,6 +2252,12 @@ impl Theme {
             success_text: text(p.green),
             diff_del_text: text(p.red),
             danger_text: text(p.red),
+            severity: [
+                text(p.blue),
+                text(p.yellow),
+                text(mix(p.yellow, p.red, 0.5)),
+                text(p.red),
+            ],
             diff_mod_text: text(p.yellow),
             git_modified: text(p.yellow),
             git_untracked: text(p.yellow),
@@ -3119,6 +3137,12 @@ pub fn problems(theme: &Theme) -> Vec<Problem> {
     }
     // The taskbar badge numeral on the needs-input amber (WCAG 1.4.11, 3:1).
     check("badge ink", t.badge_ink(), t.status_needs_input, 3.0);
+    // A row of the Security tab, also under the pointer and picked.
+    for fg in t.severity {
+        for bg in [t.bg, t.surface, t.hover, t.selected] {
+            check("severity", fg, bg, 4.5);
+        }
+    }
     // The limits chip (ADR 0106) sits on the title bar (`pane_gap`) in body text: 4.5:1 for the
     // amber (80 to 94%) and the red (95% and more).
     for fg in [t.status_needs_input, t.danger_text] {

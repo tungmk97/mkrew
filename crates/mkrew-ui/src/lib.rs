@@ -106,6 +106,7 @@ pub mod run_setup;
 pub mod schedule_dialog;
 pub mod schedules;
 pub mod scrollbar;
+pub mod security_view;
 pub mod settings_dialog;
 pub mod sidebar;
 pub mod slash_picker;

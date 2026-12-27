@@ -363,6 +363,37 @@ fn a_file_the_base_scan_could_not_read_brings_nothing_new() {
     }
 }
 
+/// A file that grew over the limit is not read any more: its problem is not gone.
+#[test]
+fn a_source_file_that_is_too_large_is_named_and_closes_nothing() {
+    let bench = Bench::new();
+    let (_daemon, mut client, target) = bench.start();
+    scan(&mut client, target);
+    bench.write("api/old.py", &"run(good)\n".repeat(40_000));
+    let list = scan(&mut client, target);
+    let source = &list.last.as_ref().unwrap().scanners[0];
+    assert_eq!(source.state, ScannerState::Partial);
+    assert_eq!(source.unread, ["api/old.py"]);
+    assert_eq!(at(&list, "api/old.py").handling, Handling::Open);
+}
+
+/// No rule reads this language: the scan must not pass for one that found the code clean.
+#[test]
+fn code_without_a_rule_is_nothing_to_check() {
+    let bench = Bench::new();
+    for path in ["api", "ignored"] {
+        std::fs::remove_dir_all(bench.repo.join(path)).unwrap();
+    }
+    bench.write("src/main.rs", "fn main() {}\n");
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan(&mut client, target);
+    let states: Vec<_> = (list.last.unwrap().scanners.iter())
+        .map(|s| s.state)
+        .collect();
+    assert_eq!(states[0], ScannerState::NothingToCheck);
+    assert_eq!(states[2], ScannerState::Done);
+}
+
 #[test]
 fn a_scan_after_a_stop_is_a_new_one() {
     let bench = Bench::new();
@@ -380,6 +411,23 @@ fn a_scan_after_a_stop_is_a_new_one() {
     assert_ne!(wanted.id, stopped.id);
     let list = wait_idle(&mut client, target);
     assert_eq!(list.last.map(|s| s.id), Some(wanted.id));
+}
+
+/// One download failed, or an update of Mkrew brought one newer scanner: the others still work.
+#[test]
+fn a_scan_runs_with_the_scanners_that_are_there() {
+    let bench = Bench::new();
+    let program = built_bin("mkrew-fakeagent");
+    let program = program.display();
+    (bench.env).write_settings(&format!("[security]\nopengrep = '{program}'\n"));
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan(&mut client, target);
+    let last = list.last.as_ref().unwrap();
+    let states: Vec<_> = last.scanners.iter().map(|s| s.state).collect();
+    use ScannerState::{Done, Failed};
+    assert_eq!(states, [Done, Failed, Failed]);
+    assert_eq!(last.scanners[1].note, "It is not installed.");
+    assert_eq!(at(&list, "api/old.py").handling, Handling::Open);
 }
 
 #[test]

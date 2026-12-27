@@ -125,6 +125,10 @@ fn opengrep(dir: &Path) -> Result<Value> {
         if file.extension().is_none_or(|e| e != "py") {
             continue;
         }
+        // Like the real one, without a word.
+        if std::fs::metadata(&file)?.len() > 300_000 {
+            continue;
+        }
         if !lines_with(&file, "UNREADABLE").is_empty() {
             errors.push(json!({"path": file, "message": "cannot parse"}));
             scanned.push(file);

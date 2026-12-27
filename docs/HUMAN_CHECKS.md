@@ -51,9 +51,19 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **Live meeting:** Quit Mkrew asks "End the meeting?"; Cancel keeps both going, End meeting saves it and then quits.
 - [ ] **macOS:** the app menu's three items; after Restart Mkrew the new window opens by itself.
 
+### To verify - 2026-12-27 Security tab (ADR 0138)
+
+Restart the daemon and the UI together after installing (protocol 74).
+
+- [ ] **Your projects:** Ctrl+Shift+8, Download and scan in a FastAPI and in a Next.js project; the titles, problems and fixes read well, and the colors tell Critical, High, Medium and Low apart in your theme.
+- [ ] **Work through a few:** open findings with ↓ and Enter, Open file goes to the line, Ignore with a reason, and the ignored one is under "ignored" in the footer.
+- [ ] **After a real fix:** the tab says "Code changed"; after Scan the finding is under "fixed".
+- [ ] **Two windows:** a Finding tab torn off to its own window still opens files in the workspace's window.
+- [ ] **macOS:** Ctrl+Cmd+8 opens the tab.
+
 ### To verify - 2026-12-27 Security scan engine (ADR 0137)
 
-There is no pane yet; use `mk security`.
+`mk security` in a terminal, or the Security tab.
 Restart the daemon and the UI together after installing (protocol 73).
 
 - [ ] **Your projects:** `mk security install`, then `mk security scan` in a FastAPI and in a Next.js project; the findings are real, or tell which are not.

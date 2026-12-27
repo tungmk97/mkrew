@@ -1,6 +1,6 @@
 //! One folder, three scanners (spec 8.2, 8.3).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -27,8 +27,24 @@ const MAX_SOURCE_BYTES: &str = "300000";
 const RULE_TIMEOUT: &str = "30";
 /// Opengrep skips these by itself. Named as a target, a folder is scanned.
 const SKIPPED: [&str; 4] = ["test", "tests", "build", "dist"];
-/// Code of others: never named as a target.
-const FOREIGN: [&str; 5] = ["node_modules", "vendor", ".venv", "venv", "site-packages"];
+/// Code of others: never named as a target. Opengrep skips most of these by itself.
+const FOREIGN: [&str; 9] = [
+    "node_modules",
+    "vendor",
+    ".venv",
+    "venv",
+    "site-packages",
+    ".yarn",
+    ".npm",
+    ".tox",
+    ".env",
+];
+/// Files the rules are for. One of these that Opengrep does not name was not read: it is over
+/// [`MAX_SOURCE_BYTES`], or could not be opened. Opengrep says nothing about either.
+const SOURCE: [&str; 15] = [
+    "py", "pyi", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "go", "cs", "scala", "java",
+    "swift",
+];
 /// Windows takes 32 767 characters for a whole command line.
 const MAX_TARGET_CHARS: usize = 20_000;
 
@@ -135,7 +151,17 @@ pub async fn scan(
         let command = opengrep(program, &tools.rules, dir, &extra, work);
         let end = process::run(command, LIMITS, None, cancel.clone()).await;
         let at = dir.to_owned();
-        let mut part = off_thread(move || read_opengrep(end, &at)).await;
+        let files = files.to_owned();
+        let read = move || {
+            let mut part = read_opengrep(end, &at);
+            add_not_scanned(&mut part, &at, &files);
+            // No rule is for this code: that is not the same as clean code.
+            if part.state == ScannerState::Done && part.found.scanned.is_empty() {
+                part.state = ScannerState::NothingToCheck;
+            }
+            part
+        };
+        let mut part = off_thread(read).await;
         if !complete && matches!(part.state, ScannerState::Done | ScannerState::Partial) {
             part.state = ScannerState::Partial;
             part.note = "Too many test and build folders to name them all.".into();
@@ -363,6 +389,34 @@ fn read_opengrep(end: io::Result<End>, dir: &Path) -> Part<SourceReport> {
         unread,
         found,
     }
+}
+
+/// Adds the source files of `files` that Opengrep left out without a word. Not the code of others:
+/// a scan would never be complete then.
+fn add_not_scanned(part: &mut Part<SourceReport>, dir: &Path, files: &[String]) {
+    if !matches!(part.state, ScannerState::Done | ScannerState::Partial) {
+        return;
+    }
+    let scanned: HashSet<&str> = part.found.scanned.iter().map(String::as_str).collect();
+    let wanted = |file: &&String| {
+        let name = file.rsplit('/').next().unwrap_or(file);
+        let source = (name.rsplit_once('.')).is_some_and(|(_, end)| SOURCE.contains(&end));
+        source
+            && !scanned.contains(file.as_str())
+            // Opengrep leaves these out by itself.
+            && !name.ends_with(".min.js")
+            && !name.ends_with("_test.go")
+            && !file.split('/').any(|part| FOREIGN.contains(&part))
+            // Not a link, and not a file that is deleted but still in Git's index.
+            && std::fs::symlink_metadata(dir.join(file)).is_ok_and(|m| m.is_file())
+    };
+    let mut missing: Vec<String> = files.iter().filter(wanted).cloned().collect();
+    if missing.is_empty() {
+        return;
+    }
+    missing.sort();
+    part.state = ScannerState::Partial;
+    part.unread.append(&mut missing);
 }
 
 fn replace(dir: &Path, path: &mut String) -> bool {

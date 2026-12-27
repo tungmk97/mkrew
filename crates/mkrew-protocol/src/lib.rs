@@ -22,7 +22,7 @@ pub use message::*;
 pub use schedule::*;
 
 /// Bumped on any incompatible change; `hello` with another value gets `version_mismatch`.
-pub const PROTOCOL_VERSION: u32 = 73;
+pub const PROTOCOL_VERSION: u32 = 74;
 
 /// Errors from encoding or decoding frames.
 #[derive(Debug, thiserror::Error)]

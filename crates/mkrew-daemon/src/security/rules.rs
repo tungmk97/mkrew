@@ -127,6 +127,27 @@ mod tests {
         assert_eq!(rules.folders.len(), 2);
     }
 
+    /// The app splits a message of Mkrew into title, problem and fix (`security_view.rs`).
+    #[test]
+    fn mkrew_messages_say_what_follows_and_how_to_fix_it() {
+        let mut files = Vec::new();
+        collect(&shipped().join("mkrew"), &mut files).unwrap();
+        let mut seen = 0;
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for rest in text.split("message: >-").skip(1) {
+                let message = rest.split("metadata:").next().unwrap();
+                let words: Vec<&str> = message.split_whitespace().collect();
+                let message = words.join(" ");
+                let (problem, fix) = message.split_once(". ").unwrap();
+                assert!(problem.contains(", so "), "{message}");
+                assert!(fix.ends_with('.'), "{message}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 14);
+    }
+
     /// A message with a metavariable would carry source text, even a password, into the database.
     /// GPL files are not shipped. Mkrew's own rules need no license line.
     #[test]

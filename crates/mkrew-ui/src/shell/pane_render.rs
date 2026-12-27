@@ -51,6 +51,7 @@ impl Shell {
                         .or_else(|| db_label(tab).map(|id| self.db_title(id)))
                         .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
                         .or_else(|| e2e_label(tab).map(|_| "E2E"))
+                        .or_else(|| finding_label(tab))
                         .or_else(|| session_label(tab, self.sidebar.sessions()));
                     let item = DraggedItem {
                         list: ReorderList::Tabs(project_id, tab.pinned),
@@ -225,6 +226,7 @@ impl Shell {
             .or_else(|| db_label(tab).map(|id| self.db_title(id)))
             .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
             .or_else(|| e2e_label(tab).map(|_| "E2E"))
+            .or_else(|| finding_label(tab))
             .or_else(|| session_label(tab, self.sidebar.sessions()));
         // A double-click renames that pane while the tab keeps its default name, else the tab.
         let rename_pane = double_click_renames(tab, self.sidebar.sessions());
@@ -278,6 +280,9 @@ impl Shell {
                 icon_svg(Icon::FileDiff, theme::TAB_ICON_SIZE, color).into_any_element()
             }
             PaneIcon::Web => icon_svg(Icon::Globe, theme::TAB_ICON_SIZE, color).into_any_element(),
+            PaneIcon::Finding => {
+                icon_svg(Icon::ShieldCheck, theme::TAB_ICON_SIZE, color).into_any_element()
+            }
             PaneIcon::E2e => {
                 icon_svg(Icon::ListChecks, theme::TAB_ICON_SIZE, color).into_any_element()
             }
@@ -728,6 +733,7 @@ impl Shell {
             PaneKey::Db(id) => self.render_db_pane(project_id, *id, is_focused, theme, window, cx),
             PaneKey::Meeting(id) => self.render_meeting_pane(*id, width, theme, window, cx),
             PaneKey::E2e(id) => self.render_e2e_pane(*id, width, theme, window, cx),
+            PaneKey::Finding => self.render_finding_pane(project_id, theme, window, cx),
         };
         // Reading width caps the terminal grid (and the Chat list); a surface lays out its own
         // columns (`page_column`), so the cap would only narrow its scroll area.
