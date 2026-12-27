@@ -63,7 +63,7 @@ Out of part 1: Git history scans, container and IaC scans, any request to a runn
 | Who judges them | An agent, only on a click; Mkrew never spends tokens by itself |
 | Where scanners run | In the daemon, as child processes |
 | Scanner delivery | Downloaded after the user agrees, pinned version and SHA-256 |
-| Rules | Mkrew's own rules for JavaScript and TypeScript (section 8.6), plus the MIT and LGPL folders of `opengrep-sast-rules` at a pinned commit, shipped as separate files with their licenses. `jetbrains/` and one C# rule that does not parse are left out |
+| Rules | Mkrew's own rules for Python (FastAPI), JavaScript and TypeScript (section 8.6), plus the MIT and LGPL folders of `opengrep-sast-rules` at a pinned commit, shipped as separate files with their licenses. `jetbrains/`, one C# rule that does not parse, and the 17 rules that repeat Mkrew's own (section 8.7) are left out |
 | Severity | Required on every finding (section 6) |
 | Impact on functionality | Required on every finding; "Not assessed" is a visible value (section 7) |
 
@@ -283,6 +283,35 @@ They missed every path, request forgery, scripting and redirect problem.
 - A language that fails a later gate is left out of the source scan, and the app says that its source is not scanned. Secrets and dependencies are still scanned.
 - The numbers count for these samples only. The app never shows them as a detection rate.
 - The samples stay in the repo as a regression test.
+
+### 8.7 Free rules that are left out
+
+The user decided on 2026-12-27 to leave out the free rules that repeat Mkrew's own seven categories.
+On all sample sets they found almost nothing that Mkrew's own rules missed, and they flagged safe files.
+
+A rule is left out when Mkrew's own rules check the same calls, not merely because it has the same CWE:
+
+- `javascript_eval_rule-eval-with-expression`
+- `javascript_react_rule-dangerouslysetinnerhtml`
+- `python_eval_rule-eval`
+- `python_exec_rule-exec-used`
+- `python_exec_rule-os-path`
+- `python_exec_rule-os-popen2`
+- `python_exec_rule-subprocess-call`
+- `python_exec_rule-subprocess-popen-shell-true`
+- `python_exec_rule-subprocess-shell-TRUE`
+- `python_sql_rule-hardcoded-sql-expression`
+- `rules_lgpl_javascript_database_rule-node-knex-sqli-injection`
+- `rules_lgpl_javascript_database_rule-node-sqli-injection`
+- `rules_lgpl_javascript_eval_rule-eval-nodejs`
+- `rules_lgpl_javascript_eval_rule-vm-code-injection`
+- `rules_lgpl_javascript_exec_rule-shelljs-os-command-exec`
+- `rules_lgpl_javascript_ssrf_rule-node-ssrf`
+- `rules_lgpl_javascript_traversal_rule-join-resolve-path-traversal`
+
+- Free rules in the same categories stay when Mkrew has no rule for those calls, for example `tarfile`, zip libraries, Playwright and Puppeteer, Mako, Handlebars, `os.exec*` and Django `extra`. They flagged no sample file.
+- The cost: Mkrew's own Python rules follow FastAPI routes only. In a Flask or Django project these left-out rules would have reported `eval`, `subprocess` and SQL strings, and now nothing does. The app says that Python source is checked for FastAPI.
+- The list is by rule id. A test fails when an id no longer exists in the pinned set, so an update of the set cannot bring a rule back unseen.
 
 ## 9. Verify and fix
 
