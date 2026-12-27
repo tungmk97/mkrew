@@ -20,6 +20,7 @@ use crate::db::{
     DbCancelParams, DbCloseParams, DbListParams, DbPageParams, DbPaneParams, DbPaneSaveParams,
     DbQueryParams, DbRemoveParams, DbSaveParams, DbTablesParams, DbTestParams, DbWriteParams,
 };
+use crate::e2e::{E2eFileParams, E2eRunParams, E2eRunsParams, E2eStartParams, E2eTarget};
 use crate::files::{
     AiGenerateParams, AiGeneratedEvent, FsCreateParams, FsFindParams, FsIgnoreParams, FsListParams,
     FsNewNoteParams, FsReadBytesParams, FsReadParams, FsSearchParams, FsWriteParams,
@@ -43,6 +44,7 @@ use crate::schedule::{
     ScheduleChangedEvent, ScheduleCreateParams, ScheduleListParams, ScheduleRef,
     ScheduleRunsParams, ScheduleUpdateParams,
 };
+use crate::security::{FindingIgnoreParams, FindingRef, SecurityChangedEvent, SecurityTarget};
 
 /// One JSON frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -334,6 +336,28 @@ pub enum Request {
     /// Closes the pane's engine (`forget`: and deletes its saved state); returns `null`.
     #[serde(rename = "db.close")]
     DbClose(DbCloseParams),
+    /// Returns [`E2eRuns`] (spec 2026-12-26 §7).
+    #[serde(rename = "e2e.runs")]
+    E2eRuns(E2eRunsParams),
+    /// Returns [`E2eRun`].
+    #[serde(rename = "e2e.run")]
+    E2eRun(E2eRunParams),
+    /// Returns `FsBytes` of a screenshot.
+    #[serde(rename = "e2e.file")]
+    E2eFile(E2eFileParams),
+    /// Returns [`E2eStarted`].
+    #[serde(rename = "e2e.start")]
+    E2eStart(E2eStartParams),
+    /// Returns [`E2eEnvironment`]. Runs the workspace's `e2e/e2e.config.ts` with Node, so
+    /// clients send it only when the user asks.
+    #[serde(rename = "e2e.env")]
+    E2eEnv(E2eTarget),
+    /// Stops the run Mkrew started; returns `null`, also when nothing runs.
+    #[serde(rename = "e2e.stop")]
+    E2eStop(E2eTarget),
+    /// The client closed its last pane on this target; returns `null`.
+    #[serde(rename = "e2e.release")]
+    E2eRelease(E2eTarget),
     /// Returns `Schedule[]` (SPEC §7, ADR 0127).
     #[serde(rename = "schedule.list")]
     ScheduleList(ScheduleListParams),
@@ -473,6 +497,30 @@ pub enum Request {
     /// (`null`) once the agent runs, also when it already did; `meeting.summary` events follow.
     #[serde(rename = "meeting.summarize")]
     MeetingSummarize(MeetingRef),
+    /// Returns [`crate::security::SecurityStatus`] (ADR 0137).
+    #[serde(rename = "security.status")]
+    SecurityStatus,
+    /// Downloads the missing scanners. Answers at once; `security.changed` events follow.
+    #[serde(rename = "security.install")]
+    SecurityInstall,
+    /// Stops the download; scanners that are complete stay.
+    #[serde(rename = "security.cancel_install")]
+    SecurityCancelInstall,
+    /// Queues a scan and returns it; one that waits or runs already is returned instead.
+    #[serde(rename = "security.scan")]
+    SecurityScan(SecurityTarget),
+    #[serde(rename = "security.cancel")]
+    SecurityCancel(SecurityTarget),
+    /// Returns [`crate::security::SecurityList`].
+    #[serde(rename = "security.list")]
+    SecurityList(SecurityTarget),
+    /// Returns [`crate::security::Finding`], like the two after it.
+    #[serde(rename = "security.get")]
+    SecurityGet(FindingRef),
+    #[serde(rename = "security.ignore")]
+    SecurityIgnore(FindingIgnoreParams),
+    #[serde(rename = "security.reopen")]
+    SecurityReopen(FindingRef),
     #[serde(rename = "glossary.get")]
     GlossaryGet(GlossaryRef),
     #[serde(rename = "glossary.save")]
@@ -567,6 +615,37 @@ impl Request {
         )
     }
 
+    /// An `e2e.*` request. `mk web` refuses them: screenshots stay on the machine.
+    pub fn is_e2e(&self) -> bool {
+        matches!(
+            self,
+            Request::E2eRuns(_)
+                | Request::E2eRun(_)
+                | Request::E2eFile(_)
+                | Request::E2eStart(_)
+                | Request::E2eEnv(_)
+                | Request::E2eStop(_)
+                | Request::E2eRelease(_)
+        )
+    }
+
+    /// A `security.*` request. `mk web` refuses them: a list of weak places is not for a phone
+    /// page.
+    pub fn is_security(&self) -> bool {
+        matches!(
+            self,
+            Request::SecurityStatus
+                | Request::SecurityInstall
+                | Request::SecurityCancelInstall
+                | Request::SecurityScan(_)
+                | Request::SecurityCancel(_)
+                | Request::SecurityList(_)
+                | Request::SecurityGet(_)
+                | Request::SecurityIgnore(_)
+                | Request::SecurityReopen(_)
+        )
+    }
+
     /// A `meeting.*` or `glossary.*` request. `mk web` refuses them.
     pub fn is_meeting(&self) -> bool {
         matches!(
@@ -589,7 +668,7 @@ impl Request {
         )
     }
 
-    /// A `forge.*` request (pull requests, ADR 0135). `mk web` refuses them.
+    /// A `forge.*` request (pull requests, ADR 0139). `mk web` refuses them.
     pub fn is_forge(&self) -> bool {
         matches!(
             self,
@@ -725,6 +804,9 @@ pub enum Event {
     /// first change, 5 s while an agent session of the project is working; SPEC §12B).
     #[serde(rename = "git.changed")]
     GitChanged(GitChangedEvent),
+    /// The reports or the running state of an E2E harness changed: ask `e2e.runs` again.
+    #[serde(rename = "e2e.changed")]
+    E2eChanged(E2eTarget),
     /// A workspace's schedules or runs changed (ADR 0127).
     #[serde(rename = "schedule.changed")]
     ScheduleChanged(ScheduleChangedEvent),
@@ -782,9 +864,16 @@ pub enum Event {
     /// The user clicked the OS notification of a pull request.
     #[serde(rename = "forge.clicked")]
     ForgeClicked(ForgeClickedEvent),
+    #[serde(rename = "security.changed")]
+    SecurityChanged(SecurityChangedEvent),
 }
 
 impl Event {
+    /// `mk web` never forwards it.
+    pub fn is_e2e(&self) -> bool {
+        matches!(self, Event::E2eChanged(_))
+    }
+
     /// Meeting text and state, which `mk web` never forwards.
     pub fn is_meeting(&self) -> bool {
         matches!(

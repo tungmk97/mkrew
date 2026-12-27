@@ -1,4 +1,4 @@
-//! Pull requests of GitHub and GitLab (ADR 0135). Clients block: call them in `spawn_blocking`.
+//! Pull requests of GitHub and GitLab (ADR 0139). Clients block: call them in `spawn_blocking`.
 
 pub mod diff;
 #[cfg(test)]

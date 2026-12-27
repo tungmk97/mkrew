@@ -18,6 +18,7 @@ fn context(view: View) -> Context {
         meetings: false,
         meeting_notes: false,
         meeting_live: false,
+        e2e: false,
         browser: true,
         file_pane: false,
         media_pane: false,
@@ -146,6 +147,27 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     assert_eq!(title(Command::MeetingKeywords), "Meeting: Keywords");
     assert_eq!(title(Command::MeetingOpen), "Meeting: Open");
     assert_eq!(title(Command::MeetingToggle), "Meeting: Start / end");
+}
+
+#[test]
+fn e2e_commands_need_a_harness() {
+    let mut context = context(View::Terminals);
+    let all = [
+        Command::E2eOpen,
+        Command::E2eSmoke,
+        Command::E2eRerunFailed,
+        Command::E2eStop,
+    ];
+    assert!(
+        all.iter()
+            .all(|command| !commands(&context).contains(command))
+    );
+    context.e2e = true;
+    assert!(
+        all.iter()
+            .all(|command| commands(&context).contains(command))
+    );
+    assert_eq!(title(Command::E2eOpen), "E2E: Open");
 }
 
 #[test]

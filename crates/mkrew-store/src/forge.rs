@@ -1,4 +1,4 @@
-//! Accounts, repository links, cached PRs and unsent reviews (ADR 0135).
+//! Accounts, repository links, cached PRs and unsent reviews (ADR 0139).
 
 use std::collections::HashMap;
 

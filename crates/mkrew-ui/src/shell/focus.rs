@@ -173,6 +173,7 @@ impl Shell {
         self.git_menu = None;
         self.db_menu = None;
         self.meeting_menu = None;
+        self.e2e_menu = None;
         self.schedule_menu = None;
         self.schedule_repeat_menu = false;
         self.db_cell_menu = None;
@@ -216,6 +217,11 @@ impl Shell {
     /// The right panel of `host` shows the Git list (header, changes or History, commit box).
     pub(crate) fn git_panel_shown(&self, host: HostId) -> bool {
         self.panel_shown(host) && self.panel(host).tab == PanelTab::Git
+    }
+
+    /// The right panel of `host` shows the Security tab.
+    pub(crate) fn security_shown(&self, host: HostId) -> bool {
+        self.panel_shown(host) && self.panel(host).tab == PanelTab::Security
     }
 
     /// The right panel of `host` shows the Schedules tab.
@@ -276,8 +282,8 @@ impl Shell {
         hosted
     }
 
-    /// The Meeting panes on screen, by the rule of [`Self::hosted_sessions`].
-    pub(crate) fn meetings_on_screen(&self) -> Vec<Ulid> {
+    /// The panes on screen, by the rule of [`Self::hosted_sessions`].
+    pub(crate) fn keys_on_screen(&self) -> Vec<PaneKey> {
         let spaces = (self.spaces_shown()).filter_map(|(key, _)| {
             let space = HostId::Space(key);
             (self.space_visible(space) && self.view(space) == View::Terminals)
@@ -287,9 +293,12 @@ impl Shell {
             let DockTab::Terminal { project, tab_id } = tab;
             self.tabs.get(&project)?.tab(tab_id)
         });
-        spaces
-            .chain(detached)
-            .flat_map(|tab| tab.shown())
+        spaces.chain(detached).flat_map(|tab| tab.shown()).collect()
+    }
+
+    /// The Meeting panes on screen.
+    pub(crate) fn meetings_on_screen(&self) -> Vec<Ulid> {
+        (self.keys_on_screen().into_iter())
             .filter_map(|key| match key {
                 PaneKey::Meeting(id) => Some(id),
                 _ => None,
@@ -404,6 +413,8 @@ impl Shell {
         self.sync_browsers(cx);
         self.sync_dbs(window, cx);
         self.sync_meetings(window, cx);
+        self.sync_e2es(window, cx);
+        self.sync_security(window, cx);
         self.start_db_loads(window, cx);
         let hosted = self.hosted_sessions();
         let here = self.host_of(window);
@@ -569,6 +580,19 @@ impl Shell {
             window.focus(&ui.focus, cx);
             return;
         }
+        if let Some(PaneKey::E2e(id)) = self.focused_key(window)
+            && let Some(ui) = self.e2es.get(&id)
+        {
+            window.focus(&ui.focus, cx);
+            return;
+        }
+        if self.focused_key(window) == Some(PaneKey::Finding)
+            && let Some((project, _)) = self.tab_scope(window)
+            && let Some(ui) = self.findings.get(&project)
+        {
+            window.focus(&ui.focus, cx);
+            return;
+        }
         if let Some(PaneKey::Meeting(id)) = self.focused_key(window)
             && let Some(ui) = self.meetings.get(&id)
         {
@@ -584,9 +608,23 @@ impl Shell {
             window.focus(&self.git_focus, cx);
             return;
         }
+        // The keyboard moved to another session: the handed-off composer lets go of it. Not
+        // when this window does not show that composer's pane.
+        if let Some(to) = self.focused_session(window)
+            && let Some(from) = self.handed_off.get()
+            && from != to
+            && (self.tab_of_session(from))
+                .and_then(|(project, tab)| self.terminal_host(project, tab))
+                == Some(self.host_of(window))
+        {
+            self.handed_off.set(None);
+        }
         // A pane in Chat mode keeps its terminal out of the tree: the keys go to its composer.
+        // So does a composer that just got a draft from outside (`handed_off`).
         if let Some(session) = self.focused_session(window)
-            && self.chat_session(session)
+            && (self.chat_session(session)
+                || (self.handed_off.get() == Some(session)
+                    && self.composer_focus.is_focused(window)))
             && self.composers.shown(session).is_some()
         {
             window.focus(&self.composer_focus, cx);

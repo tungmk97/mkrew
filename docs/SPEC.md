@@ -350,10 +350,14 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 
 `0027_meeting_summary_recording.sql` adds `meeting.summary` (Markdown, null = none) and `meeting.recording` (full path of the audio file, null = not recorded) (§20O, ADR 0133).
 
+`0028_security.sql` adds tables `security_finding` (one row per workspace and fingerprint: detail as JSON, severity, impact as JSON, handling, confidence, a hash of the matched lines, place), `security_scan` (the last 20 of the workspace folder and of each task), `security_occurrence` (what a scan of a task's worktree saw) and `security_base` (fingerprints of the last 20 base commits) (§20Q, ADR 0137). No column holds source text or a secret.
+
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff, web pages, databases or meetings (ADR 0108, 0111, 0123, 0132): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
+Leaves are sessions, files, the diff, web pages, databases, meetings or E2E panes (ADR 0108, 0111, 0123, 0132, 0136).
+An E2E pane (§20P) is `{"e2e": "<task id or empty>", "id": "<pane id>"}`; both keys are always written, and `""` = the project folder.
+The other leaves are: `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
 A key (a session, a file's path with its `task`, the diff, a web page's `id`) appears at most once in a tab, and a file or the diff at most once per workspace; the same path in the project folder and in a worktree are two files.
 The daemon reads only the leaves with a `session` key (`cut`, `layout_sessions`) and keeps the others as they are; a leaf the UI cannot parse is dropped with a warning and the rest of the tab loads.
 
@@ -590,7 +594,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.ports` | `project_id` | `[{session_id, ports}]` of the project's live sessions with ports (kept in daemon memory only) |
 | `port.list` | – | `PortRow[]`: every listening TCP port of the daemon's machine (`port`, `addr`, `pid`, `process`, `project_id?`, `worktree_task_id?`, `branch?` without `mkrew/`, `session_id?`, `session_title?`, `run_command?`); a pid under a live session takes that session's workspace, worktree and run command; else a cwd inside a workspace or task worktree folder (the longest wins) takes it; the daemon and its own children (`mk web`) are left out (spec 2026-11-01, ADR 0091) |
 | `port.stop` | `port`, `pid` | ok - lists again first; `not_found` when `pid` no longer holds `port`; a run command's session is killed like `project.run_stop`; any other process is killed with its descendants, never its parents, so a shell pane or an agent stays; `invalid_state` when the OS refuses, when the daemon is among the descendants (it never kills itself), or when `pid` is a session's own root process |
-| `watch.release` | `project_id`, `worktree_task_id?` | ok (`null`) - the UI no longer shows that workspace (or task worktree): it gives back the file watcher that `doc.*`, `fs.*` and `git.status` keep running. The watcher stops unless a session of the project is live; a later request of those kinds keeps it again (ADR 0087) |
+| `watch.release` | `project_id`, `worktree_task_id?` | ok (`null`) - the UI no longer shows that workspace (or task worktree): it gives back the file watcher that `doc.*`, `fs.*` and `git.status` keep running. The watcher stops unless a session of the project is live or an E2E pane shows the folder (§20P); a later request of those kinds keeps it again (ADR 0087) |
 | `limits.get` | - | `AgentLimits[]`: the newest 5-hour and weekly limits each agent reported (`agent` = claude or codex, `five_hour?` / `weekly?` = `{used_percent, resets_at?}`, `observed_at` Unix seconds); kept in daemon memory only (ADR 0102) |
 | `limits.report` | `AgentLimits` | ok (`null`) - from `mk statusline`; the daemon keeps the newest `observed_at` per agent (a tie: the later report) and announces `agent.limits`; `invalid_request` for an agent other than claude and codex or a percentage that is not a number; percentages are clamped to 0-100 |
 | `task.list/create/update/move/delete` | `project_id`, `status`, `position` | Task (`list`: Task[], filters `project_id?`/`status?`; `create` = Todo card, `title`, `prompt`, `agent_profile?` (none = project `default_agent` at run time, stored as `''`), `position?` (after the last Todo card); `update`: `title`/`prompt`/`agent_profile`, absent = unchanged, `null` agent = default; `move`: `status` + `position`; `delete` returns ok, `invalid_state` while a session of the task is not exited, its exited sessions stay as history with `task_id` = NULL — ADR 0004) |
@@ -664,6 +668,13 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.update_info` | `id`, `title?`, `notes?` | `null` |
 | `meeting.remove` | `id` | `null`, its audio file goes too; `invalid_state` for the live meeting or while that file cannot be deleted |
 | `meeting.summarize` | `id` | `null` once the agent runs (also when it already did), then `meeting.summary {id, state}` events: `writing`, `{done: markdown}` or `{failed: why}`; `invalid_state` for the live meeting, an empty one, or without an agent that has `ask` or `oneshot` (ADR 0133) |
+| `e2e.runs` | `project_id`, `worktree_task_id?`, `brief?` | `{harness, installed, branch?, head?, features[], runs[], active?}` of the target's `e2e/` (§20P, ADR 0136); `brief` answers `harness` and `installed` only, reads no report and starts no watch |
+| `e2e.run` | `project_id`, `worktree_task_id?`, `run` | the parsed report of one run; `not_found` for an unreadable or missing one, with the reason |
+| `e2e.file` | `project_id`, `worktree_task_id?`, `run`, `path`, `offset`, `len` | as `fs.read_bytes`, for a `.png` under the run's `shots/` only; anything else is `not_found` |
+| `e2e.start` | `project_id`, `worktree_task_id?`, `scope[]`, `keep_data?`, `all_viewports?`, `cols`, `rows` | `{session_id}`; `keep_data` adds the kit's `--no-reset` and `all_viewports` its `--all-viewports`; `invalid_request` for a scope that is not plain names or is too long, `invalid_state` without `e2e/node_modules` or while a run Mkrew started goes on for the same reports folder |
+| `e2e.env` | `project_id`, `worktree_task_id?` | `{base_url, repos[], services[], reset, browser, viewports[]}`: what a run from this target would use, each repo with its path, branch and commit. Runs the workspace's `e2e/e2e.config.ts` with Node (20 s at most), so the UI sends it only on a click; commands, service variables, personas and passwords are left out, and URLs lose user, password and query. `invalid_state` with the config's own error |
+| `e2e.stop` | `project_id`, `worktree_task_id?` | `null`, also when nothing runs; on a run that ended without a report it forgets it |
+| `e2e.release` | `project_id`, `worktree_task_id?` | `null` - the client closed its last pane on this target; its watches end (the Files and Git views' claim on the folder stays) |
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
 | `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
@@ -707,13 +718,14 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `comment.updated` | comment created/replied/state changed (incl. agent replies via CLI) |
 | `session.forked` | a `session.fork` placed its session (`session_id`, `project_id`); the UI focuses that pane |
 | `notification.clicked` | user clicked an OS notification on Linux (UI focuses that pane; Windows uses a `mkrew://` link, §8) |
-| `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing) |
+| `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing). `files` is true when working files changed, false when only the git state did; the daemon's own announcements after a git request send false and the watcher reports the files |
 | `ai.generated` | answer to an `ai.generate` (`generation_id`, `project_id?` = the request's, `text?` trimmed and, except for `ask`, unfenced, `error?`) |
 | `project.cloned` | end of a `project.clone` (`clone_id`, `project?` the added workspace, `error?` git's message) |
 | `meeting.update {id, rev, segments, pending}` | rows of the live meeting are new or changed, or its unfinished text changed; `rev` grows by one; each unfinished text has `start_ms` and `row`, the `seq` of the segment it continues, if any |
 | `meeting.status {live?}` | something shown about the live meeting changed (state per source, error, devices, translation, `recording` and `recording_error`), or it ended |
 | `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
 | `meeting.summary {id, state}` | an agent began (`writing`) or ended (`{done: markdown}`, saved already, or `{failed: why}`) the summary of a finished meeting |
+| `e2e.changed {project_id, worktree_task_id?}` | the reports or the run of an E2E target changed; ask `e2e.runs` again; sent to every watched target that reads the same reports folder |
 
 **Framing.** Every frame = `u32` big-endian length + `u8` kind + payload. Kind `0x01` = JSON
 (requests, responses, events). Kind `0x02` = terminal output: 16-byte binary ULID of the session
@@ -786,6 +798,15 @@ Protocol 69 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.u
 
 Protocol 70 (ADR 0133): request `meeting.summarize`, event `meeting.summary`, `meeting.start` takes `record`, and `MeetingDetail` and `LiveMeeting` have new fields.
 
+Protocol 72 (ADR 0136): requests `e2e.*`, event `e2e.changed`, and a layout leaf can be an E2E pane.
+`mk web` refuses these requests and does not forward the event.
+71 is not used.
+
+Protocol 73 (ADR 0137): requests `security.status`, `security.install`, `security.scan`, `security.cancel`, `security.list`, `security.get`, `security.ignore` and `security.reopen`, event `security.changed { project_id }` (`null` = the install). `mk web` refuses the requests and does not forward the event.
+
+Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.clicked`.
+`mk web` refuses these requests and does not forward these events.
+
 Protocol 41: `session.move` and `Session.position`.
 
 Protocol 45: `Project.jira_keys`, `project.update` `jira_keys?` (ADR 0066).
@@ -803,6 +824,8 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Spawn:** create the PTY with `portable-pty`, `cwd` = project path, env `MKREW_SESSION_ID`,
   `MKREW_SOCKET`, `MKREW_MK`, `TERM=xterm-256color`. The daemon removes `OMPCODE` from the PTY environment,
   so a daemon started from an omp shell does not make the omp extension turn itself off.
+  On Windows the daemon is started in a new process group, which makes it ignore Ctrl+C, and every session process would inherit that.
+  The daemon clears the flag at startup, so Ctrl+C reaches the programs in a session (`ping -t` in cmd, a node program in PowerShell).
 - **PTY reader threads:** `portable-pty` reads are blocking, so each session gets ONE dedicated OS
   thread that reads into a buffer and forwards chunks over a bounded channel to tokio. Never call
   blocking PTY reads inside async tasks.
@@ -860,6 +883,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Session logs:** `<data>/mkrew/sessions/<session_id>.log`, rotated at 5 MB; deleted 7 days after the session ended unless a tab still shows it (ADR 0060).
 - **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `hook`, `edited` older than 7 days. Session rows, turns and `usage` events stay.
 - **Project watcher:** skips `.git`, `node_modules`, `target` and `.worktrees/`; honours every `.gitignore` from the project root down and `.git/info/exclude`, with git's precedence (the deepest level with a match decides each path prefix; nothing inside an ignored folder is reported or read, except Markdown, which stays reported when gitignored (not under `.git`, `node_modules`, `target`, `.worktrees`) for doc review). One `files_changed` row per batch, stored on the project's newest live session.
+  A batch of files only under an `e2e/reports/` folder, without a git state change, sends no `git.changed`: an e2e-kit run writes ignored `.md` reports there (§20P).
 - **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7.
 - **Live meeting (§20O, ADR 0132):** at most one, owned by the daemon, so it goes on without a UI.
   A live meeting holds the sleep inhibitor, whatever `[awake]` says (§20A.5).
@@ -908,6 +932,14 @@ mk schedule edit <id> [the add flags] [--enable | --disable]   # --agent default
 mk schedule rm <id>
 mk schedule run <id>                   # runs it now; prints the session or task id
 mk schedule runs <id> [--limit 20] [--json]
+mk security status [--json]            # the scanners, and what would be downloaded
+mk security install                    # downloads the missing ones
+mk security scan [project] [--task ID] [--no-wait]
+mk security cancel [project] [--task ID]
+mk security list [project] [--task ID] [--all] [--json]
+mk security show <id> [--task ID]      # --task: as the list of that task shows it
+mk security ignore <id> --reason "..." [--task ID]
+mk security reopen <id> [--task ID]
 mk proxy                               # stdin/stdout ↔ daemon socket, for machine windows over ssh (ADR 0089)
 ```
 
@@ -1021,12 +1053,12 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   - **Tab area:** the pinned tabs, a 1 px rule, the other tabs (terminal tabs, file tabs and the Diff tab alike), and the `+` row (below).
     The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a chip shrinks to `TAB_MIN_WIDTH` before the area scrolls, `TAB_TITLE_MAX_WIDTH` is its maximum; the `+` row stays visible after the scrolled tabs.
     Only the drag space moves the window, so a click on a tab never does.
-    A tab shows a status icon, pane icons (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill; a click activates the tab and shows Terminals.
+    A tab shows one icon (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill, or tinted with full text while they need the user (§11); a click activates the tab and shows Terminals.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
-    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O).
+    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O; the E2E item only in a workspace with `e2e/e2e.config.ts`, §20P).
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
-    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
+    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a list-checks icon (tooltip "New E2E pane", §20P; the `▾` menu has no row for it), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
     A click on an agent, shell or note item opens a new tab right after the active one; a drag starts the same thing as a leaf at the drop edge of a pane (see Drops below) or a new tab on the tab area.
     `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Meeting, Empty tab; each row opens a new tab; it is not draggable.
     Keyboard: Tab reaches `+`, ← / → move between the items, Enter picks, Esc collapses.
@@ -1037,7 +1069,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     Board and Docs show in the accent color while their view is shown.
   - **Pane toggles** (ADR 0106; only while an agent pane has the focus and its terminals are on screen; they act on that pane): Terminal | Chat (`MessageSquare`, only for a pane that can chat, accent while Chat shows, Ctrl+Alt+T and the palette "Agent: Toggle chat view"; new agent panes follow `[ui] chat_default`; on an omp pane with TSP it restarts omp in the other view, see §11 and ADR 0121), Reading width (`AlignCenter`, accent while on, the palette "Pane: Reading width (on / off)") and, only with `[features] share`, Share (`Share2`, accent while following; its menu has "Follow in Zed").
   - History (palette "Global: History…"), the theme toggle (Ctrl+Shift+J, palette, Settings > Appearance), Phone access (palette "Global: Phone access…"), the branch chip and repository menu (the Git panel, Ctrl+Shift+4) and the logo are not in the bar.
-  - Every icon is gray (`text-muted`, `text` on hover); color is for status (the tab's hourglass and bell), an agent's brand logo in its tab chip and the accent of a toggle or view icon that is on.
+  - Every icon is gray (`text-muted`, `text` on hover); color is for status (the tab's icon, §11) and the accent of a toggle or view icon that is on.
     The Git tab's count comes from `git.repos` and one `git.status` per repository, asked for the shown workspace only, on a workspace switch and on its `git.changed`; no polling, nothing for hidden workspaces.
   - Window: the empty part (the drag space) is the drag area; it keeps a minimum width of 32 px so the window stays movable with many tabs.
     **Windows:** double-click maximizes or restores, ─ □ ✕ at the right (hovering □ shows the Windows 11 Snap Layouts flyout), all edges resize; ✕ and Alt+F4 hide the window to the tray while `[ui] close_to_tray` is on (§20J); the controls are hidden in full screen.
@@ -1087,9 +1119,8 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   A file or the diff opens as a tab right after the active tab, or as a pane when dropped on a pane (below).
   Panes sit on a frame with an 8 px gap and no border; a stripe at the top edge marks the focused pane, a pane that needs input or a pane color (§14).
   Each file and the diff exist at most once per workspace, in one pane across all tabs and windows.
-  Each tab chip starts with a status icon only when the user should notice (§11): an hourglass in `status-working` while an agent works, a bell in `status-needs-input` when a pane needs input (needs input wins); none for idle, done, exited and starting.
-  Then come the pane icons, all 14 px: `square-terminal` in `text-muted` for a shell, `play` in `text-muted` for a run pane, an agent's brand logo (claude, codex, copilot, omp) in its brand color (`brand-claude`, `brand-codex`, `brand-copilot`, `brand-omp`; each 3:1 on `chrome` and `tab-active`, a `theme::problems()` rule), and an agent without a logo its glyph in `text-muted`.
-  The active tab shows one icon per pane in pane order, at most three, then `+N`; an inactive tab shows only its focused pane's icon; a tab without panes shows none.
+  Each tab chip starts with one 12 px icon (ADR 0116): the focused pane's (`square-terminal` for a shell, `play` for a run pane, an agent's logo or glyph) in a neutral color, or in `status-working` while an agent works; a tab without panes shows none.
+  While the tab needs the user, a bell or a check replaces that icon and the chip is tinted (§11).
   Next come a pin icon when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
   activates the tab first.
   The chip's tooltip says the status in words.
@@ -1138,10 +1169,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   `[ui] reading_width` (default `true`); the toggle holds per pane until restart. Shell and run
   panes are always full width.
 - **Right panel** (ADR 0038, ADR 0081, ADR 0084): a column right of the Terminals view (the tab's panes) with
-  tabs `Files │ Session │ Git │ Schedules` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count). The title bar's `◨` and `Ctrl+Shift+Y` hide
+  tabs `Files │ Session │ Git │ Schedules │ Security` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count, the `Security` tab the open findings that are new in the branch). The title bar's `◨` and `Ctrl+Shift+Y` hide
   and show it and keep the tab; from the Board or Docs view the key shows Terminals with the
-  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"`, `"schedules"` or `"hidden"`, default hidden) remembers
-  it across restarts. Drag its left edge to resize (240–560 px, one width for all four tabs, saved as
+  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"`, `"schedules"`, `"security"` or `"hidden"`, default hidden) remembers
+  it across restarts. Drag its left edge to resize (240–560 px, one width for all tabs, saved as
   `[ui] inspector_width` when the button is released); the terminals lose that width, so an agent
   redraws once. **Files tab:** the file tree of §12A. **Session tab:** the session of the active
   tab's focused pane (nothing for a file or diff pane); shown only while `[features] session` is
@@ -1155,6 +1186,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   The list refreshes on `schedule.changed`; relative times tick once a minute.
   The create and edit dialog has Name, Do (`Agent | Command`), the agent's profile, Prompt, Run as (`Session | Task`) and Worktree (Task only, git workspaces only), or a one-line Command, and When (`Once`: date and time; `Repeat`: Hourly, Daily, Weekdays, Weekly or Custom cron, stored as cron).
   It shows the next 3 runs and, folded, the grace minutes; Create and Save stay disabled while a field is invalid.
+  **Security tab** (icon ShieldCheck, ADR 0138): the findings of the shown workspace, §20Q item 9.
   **Session card:** agent, title, state + time, the usage of §20E.3 (context
   share, tokens, cache, model; rows without data are left out), **Open transcript** (the agent's
   `.jsonl` in Zed; disabled until the daemon located it) and **Stop** (`session.kill`; a running
@@ -1334,7 +1366,13 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
-The tab icon shows only a pane that needs input (bell) or an agent that works (hourglass).
+The tab chip marks only a state to notice, the first that holds for any of its panes:
+
+1. A pane needs input: a bell in `status-needs-input` on a `warning-bg` chip, until it no longer asks.
+2. A pane finished and was not viewed, or was marked unread (the "Needs you" rule of the sidebar): `circle-check` in `status-done` on a `success-bg` chip, until that pane is focused.
+3. An agent works: the pane icon in `status-working`, no fill.
+
+The active tab keeps its `tab_active` fill and shows only the icon.
 The tooltip gives the status in words, the time and the turns, so color is never the only signal.
 
 | State | Icon | Extra |
@@ -1437,7 +1475,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   The tab menu has Rename pane, Close pane, Zoom pane, Follow in Zed, Turns… and Change color for the focused pane.
   The palette has "Pane: Pin / Unpin" and "Agent: Mark unread".
   A colored pane draws a 2 px line of its color at its top; the border still shows state (ADR 0037).
-- Tab icon: a bell while any pane needs input, else an hourglass while an agent works, else none (§10, Terminals).
+- Tab chip: a bell, a check or the working color (above, and §10, Terminals).
 - Workspace row: `● N working` (a pill, a still dot) while an agent works, else `N idle`; amber
   `? N` while N need input; no token total (the Session tab shows usage). Sidebar session rows
   sit indented in the workspace's card (ADR 0062): agent chip (an accent chip while working;
@@ -1768,6 +1806,7 @@ word before / after the caret: blanks, then a run of letters / digits / `_` or o
 like the Editor), Ctrl+C / Ctrl+X / Ctrl+V, and Ctrl+Z / Ctrl+Y (a typed word is one undo
 step). A click puts the caret under the pointer, Shift+click or a drag selects, a double / triple
 click selects the word / line. Where a field sits over a list, ↑/↓ move in the list.
+In a pane's composer ↑/↓ go by the rows drawn (a wrapped line is walked row by row), and the composer, omp's too, scrolls to keep the caret in view.
 Shift+Enter sends `ESC CR` (the Alt+Enter form), which agents read as a new line; Mkrew has no
 kitty / win32-input keyboard mode, so this is the one form every agent gets through ConPTY.
 On macOS (ADR 0098) fields and the Editor follow the Mac text keys instead: Option+←/→ by word, Cmd+←/→ to the line's start / end, Cmd+↑/↓ to the text's start / end, Option+Backspace / Option+Delete the word before / after the caret, Cmd+Backspace / Cmd+Delete to the line's start / end, Cmd+A / C / X / V / Z, Cmd+Shift+Z (and Cmd+Y) redo, Cmd+Enter or Ctrl+Enter save or send, and the Emacs keys Ctrl+A / E (line start / end), Ctrl+B / F / P / N (← → ↑ ↓), Ctrl+D (Delete), Ctrl+H (Backspace) and Ctrl+K (delete to the line's end); Ctrl+←/→ are left to macOS (Spaces).
@@ -1800,6 +1839,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | View | Show the diff: opens the Diff tab after the active tab, or focuses the Diff pane where it is open (ADR 0108) | Ctrl+Shift+7 |
 | View | Show file tree (right panel, the tree gets the keyboard; ADR 0081) | Ctrl+Shift+3 |
 | Workspace | Schedules (palette "Workspace: Schedules"; right panel, the Schedules tab; ADR 0127) | Ctrl+Shift+6 |
+| Workspace | Security (palette "Workspace: Security"; right panel, the Security tab; ADR 0138); "Security: Scan" and "Security: Stop the scan" have no key | Ctrl+Shift+8 |
 | Inbox | Jump to next / previous item needing attention (sessions asking for input first, then newest first) | Ctrl+Shift+I / Ctrl+Alt+I |
 | Task | New task / run selected task | Ctrl+Shift+N / Ctrl+Enter |
 | Board | Select a card (↑/↓ in the column, ←/→ the same row of the next column with cards) / move it one column (the same `task.move`s as a drag) | ↑↓←→ / Shift+← Shift+→ |
@@ -1834,6 +1874,8 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
+| E2E | Open / Run smoke / Rerun failed / Stop (§20P; only in a workspace with `e2e/`) | command palette only ("E2E: …"), no default shortcut |
+| E2E pane | Move in the case list / show the case / filter / back or leave the filter | ↑ ↓ / Enter / `/` / Esc |
 | Terminal | Copy / paste | Ctrl+Shift+C (or Ctrl+C while text is selected) / Ctrl+V or Ctrl+Shift+V |
 | Terminal / Editor / Docs | Find in scrollback / in the opened file / filter the Docs list | Ctrl+Shift+F |
 | Terminal | Page up / down | Shift+PgUp / Shift+PgDn |
@@ -2110,6 +2152,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   its bottom-right on hover: a dialog of 90% of the window shows it as wide as fits, up to 2x
   its natural size (a tall one scrolls); Esc or Close closes it.
 - Meeting pane (ADR 0132): the tokens above. The notes are a third column from `MEETING_WIDE_MIN` (900) pane width, `MEETING_NOTES_MIN_WIDTH` to `MEETING_NOTES_MAX_WIDTH` (300 to 440) wide, else a `Transcript | Notes` tab; a two-column transcript is at most `MEETING_TRANSCRIPT_WIDTH` (1120) wide and centered; the live header is one row from `MEETING_ONE_ROW_MIN` (860); below `MEETING_COMPACT_WIDTH` (480) Keywords and the list's New meeting are icons, and below `MEETING_SWITCH_WORD_MIN` (400) the translate switch has no word; search matches are marked with `terminal_match_bg`. The Keywords dialog is `KEYWORDS_DIALOG_WIDTH` by `KEYWORDS_DIALOG_HEIGHT` (640 by 600), the device menu `MEETING_MENU_WIDTH` (480). Waits: notes are saved `MEETING_NOTES_DELAY` (500 ms) after typing stops, a close waits `MEETING_CLOSE_WAIT` (2 s) for unsaved notes or keywords, a form renews its probe every `MEETING_PROBE_RENEW` (5 s), and an end without an answer is stuck after `MEETING_END_WAIT` (14 s). `MEETING_LIST_OVERDRAW` (2400 px) of rows is laid out beyond the view.
+- E2E pane (ADR 0136): colors, spacing and radius from the tokens above; the case list is `E2E_LIST_WIDTH` wide, a pane under `E2E_NARROW_WIDTH` (640 px) shows the list or the case, a screenshot thumbnail is `E2E_SHOT_WIDTH` × `E2E_SHOT_HEIGHT`, program output scrolls at `E2E_MONO_MAX_HEIGHT`; status is always an icon, a color and the kit's word.
 - Database pane (ADR 0123): colors, spacing and radius from the tokens above; a grid row is `DB_ROW_HEIGHT` (26 px), the row-number gutter `DB_GUTTER_WIDTH`, a cell pads `DB_CELL_PAD`, a column is `DB_COLUMN_MIN_CHARS` to `DB_COLUMN_MAX_CHARS` characters wide; the table picker is `DB_PICKER_WIDTH`, "Filter in any column" `DB_SEARCH_WIDTH`, "Go to row" `DB_GOTO_WIDTH`, the pane's password field `DB_PASSWORD_WIDTH`, the dialog's port field `DB_PORT_WIDTH`, the SQL editor at least `DB_EDITOR_MIN_HEIGHT` and the log strip at most `DB_LOG_MAX_HEIGHT` tall; a filter waits `DB_FILTER_DELAY` (200 ms) and the pane state saves after `DB_SAVE_DELAY` (1 s).
   Every grid cell, text and number, is drawn in the mono font at body size; cells are a selection surface with no hover color (mkrew-ui-design rule 11).
   The dark `syntax_keyword` is `0xB69CF8` (SQL keywords, and the Files editor).
@@ -2663,7 +2706,7 @@ light_theme = "Mkrew Light" # §14; a built-in theme name or the name of a file 
 dark_theme = "Mkrew Dark"   # §14; the same for Dark mode / a dark OS
 diff_mode = "unified"       # §12B; "unified" | "split"; the Git diff header toggle writes it
 inspector_width = 300       # §10; px, the right panel's width (dragging its edge writes it; kept 240–560)
-right_panel = "hidden"      # §10; "files" | "session" | "git" | "schedules" | "hidden"; the right panel's toggle and tabs write it
+right_panel = "hidden"      # §10; "files" | "session" | "git" | "schedules" | "security" | "hidden"; the right panel's toggle and tabs write it
 sidebar_width = 280         # §10; px, the workspace sidebar's width (dragging its edge writes it; kept 200–480)
 close_to_tray = true        # §20J, §20L; Windows: ✕ of the last Space window hides every window to the tray icon; macOS: ✕ hides the app (false: ✕ quits the UI)
 window_mode = "single"      # §10 Window modes; "single" (one window, sidebar) | "per_workspace" (a window per workspace, no sidebar)
@@ -2693,6 +2736,13 @@ input_device = ""           # "" = the Windows default
 translate = true
 record = false              # ADR 0133; save the audio
 recording_folder = ""       # a full path; "" = <data>/recordings (set in Settings, not by the form)
+
+[security]                  # §20Q, ADR 0137
+osv_offline = false         # true: look packages up in OSV-Scanner's local database, not at osv.dev
+rules_dir = ""              # a folder with more Opengrep rules
+opengrep = ""               # your own programs, full paths; empty = the ones Mkrew downloads
+osv_scanner = ""
+gitleaks = ""
 [features]                  # ADR 0046; optional modules, off by default
 docs = false                # §12 Docs view, "Review in Docs"; applies live
 turns = false               # §20C.1–2 turn snapshots + "Turns…"; read when a session starts
@@ -3521,3 +3571,115 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
     A failed try says why and keeps the summary there is; "Write again" replaces it.
 13. **Not done.**
     Free questions about a meeting, names for speakers, a floating window, macOS and Linux, echo cancellation.
+
+### §20P E2E pane (outside the milestones, ADR 0136)
+
+A pane that shows the runs of a workspace's Playwright harness from the `e2e-kit` skill, hands a failure to an agent and starts runs.
+The kit owns the runner, the case format and the pass rules; Mkrew reads its reports and stores nothing of its own.
+Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lists what changed while building).
+
+1. **Target and harness.**
+   A pane works on the project folder or on the worktree of a task.
+   The harness exists when `<target>/e2e/e2e.config.ts` exists.
+   Reports are in `e2e/reports/` of the main git worktree (the kit's `sharedDir()` rule), else of the target's own `e2e/`.
+2. **Runs.**
+   A run is a folder named `yyyy-mm-dd-HHMMSS-<label>` with a `results.json`; the newest 50 are listed.
+   Neither the run folder nor `results.json` may be a link or a junction.
+   A report over 8 MiB, one that cannot be read, or one with a `schema` above 1 stays in the list with the reason; no `schema` means 1.
+   A report is refused as a whole when a case ID, or a feature that is not empty, is not `^[A-Za-z0-9][A-Za-z0-9-]*$`.
+   A screenshot path that is not a plain `shots/**.png` path is dropped, and so is a trace path with characters a shell reads inside double quotes.
+   Error text over 20,000 characters is cut, with a note.
+   The pane shows the runs of the target's branch, and unreadable ones; "All branches" shows all.
+3. **Watch.**
+   The daemon watches the reports folder without its subfolders, or `e2e/` while there is no `reports/`, and renews the watch at each `e2e.runs`.
+   A full (not `brief`) `e2e.runs` also keeps the target's folder watched for `git.changed`, also without a live session.
+   `e2e.release` ends both.
+   The Files and Git views share the folder watch: it stays while either they or an E2E pane hold it, and a task worktree's removal ends it.
+   On `git.changed` for its target a pane on screen asks `e2e.runs` again, and a hidden one when it is shown; one request is out at a time, with one more after it when an event came meanwhile.
+   A commit, or a branch switch that changes no file, in a task worktree or in a project below the repository root raises no event.
+4. **Screenshots.**
+   `e2e.file` serves only a `.png` that, with links followed, is under the run's `shots/`.
+   Traces, videos and logs can hold typed passwords and are never sent.
+   The UI keeps screenshots in the media cache (§12A) under `e2e-run://` keys.
+5. **Running.**
+   `e2e.start` opens a `shell` session in `<target>/e2e/`, titled `e2e:<scope>`, and types `node lib/cli.ts run <scope…> --name mkrew-<id>` with an exit after it.
+   "Keep data" adds `--no-reset` and "All viewports" adds `--all-viewports`; both hold for every run started from that pane until it closes, and the header says so while one is on.
+   A scope is at most 200 plain names and 4,000 typed characters; `e2e/node_modules` must exist.
+   The session is not a run command: it is not in the Run tab, does not start with the daemon and is not resumed.
+   Mkrew starts one run at a time per reports folder; the kit's own lock refuses a run that overlaps one started elsewhere.
+   A run that ends without a report is shown as "The run ended without a report" with the last 20 lines of its terminal, "Run again here" (it starts in the pane's own folder) and "Dismiss".
+   Stop sends one Ctrl+C, so the kit can write its report; a second Stop does nothing.
+   A session that has not exited 2 s after the report is there, or 10 s after Stop, is killed (its pseudoconsole is closed, then its shell terminated; the process tree is not walked).
+6. **Pane.**
+   The `+` row item, and the palette's "E2E: Open", "Run smoke", "Rerun failed" and "Stop" (no default shortcuts).
+   "Open" shows the pane that already has this target.
+   The header has the target (only with task worktrees), the run, "Rerun failed (n)", "Run smoke" (the view's one primary button) and "More": "Fix all failed" when two or more cases failed, "Run all", "Keep data", "All viewports", "Show environment" and one row per feature.
+   A run button that cannot start is disabled with the reason.
+   Under it are the kit's counts, the duration, the branch, commit and "dirty" of every repository in the report (those in the same state together), and "Code changed since this run" when the target has another commit, or files changed after the run ended (seen while the pane is open; a change of the git state alone does not count).
+   The newest run is selected when it arrives; after the user picked another one, "New results" shows instead.
+   A run started from the pane is selected when its report arrives, unless the user picked a run after starting it.
+   Features come from `e2e/cases/*.yaml` and `*.yml`.
+   **Environment:** "Show environment" lists the app's URL, each repository with branch, commit and path, the services, the browser and whether a run resets the test data (`e2e.env`), with Refresh and Close; it is read only and never loads by itself.
+   **Case list:** failures first, then the report's order; "Failed only" and a filter over ID, title and feature.
+   **Case:** its status, "Fix with agent" (failing cases), "Run this case", "Copy trace command", the viewports when there are several, the expected lines with their mark and screenshot, other screenshots, the note, the failed step and error with Copy, and folded diagnostics.
+   The report keeps line marks for one viewport, so other viewports show their shots without marks.
+   When no viewport failed and their statuses differ, no viewport shows marks.
+   A screenshot opens in the floating preview (§12A), where Left and Right go to the other shots of the case.
+   Under 640 px the pane shows the list or the case, with Back.
+   A status that is not one of the kit's words is shown as text and counts as failed, like FAIL, INCOMPLETE and NOT RUN.
+   "Rerun failed" names the failed cases, or their features when there are more than 200.
+   "Copy trace command" copies `node "<workspace>/e2e/node_modules/@playwright/test/cli.js" show-trace "<trace>"`; it is disabled for a workspace path a shell would not take literally.
+7. **Fix with agent.**
+   The draft holds the case file, the spec when it exists, the run, the viewport, the expected lines with their marks, the error (at most 4,000 characters, marked as data), the failure screenshot, the trace and the rules (fix the application, do not weaken the case).
+   Title, note, each expected line and the trace path are cut at 500 characters, and at most 50 expected lines are shown, then how many more.
+   "Fix all failed" writes one draft for at most 10 cases.
+   Control characters of the report are removed.
+   The agents offered are the live agent sessions that work in the target folder, the last active first, then "New agent session" (project folder only); with exactly one, the button uses it.
+   The text goes into omp's own field while Mkrew edits it (§11), at the caret after a blank line; else it is added after the composer's draft.
+   An omp session that was not shown since the app started has no field copy yet, so its draft goes to the composer.
+   It is never typed into a terminal and never sent; the user sends it.
+8. **Phone access.**
+   `mk web` refuses every `e2e.*` request and drops `e2e.changed`.
+9. **Not done.**
+   Live progress per case, comparing runs, flaky cases, a Board badge, traces or videos inside Mkrew, an `e2e/` folder below the workspace folder.
+
+### §20Q Security scan (outside the milestones, ADR 0137, ADR 0138)
+
+Finds problems in the source, packages and secrets of a workspace; design: `docs/superpowers/specs/2026-12-26-security-scan-design.md`.
+
+1. **Scanners.** Opengrep, OSV-Scanner and Gitleaks, downloaded into `<data>/scanners` after `security.install`.
+   A download with a wrong SHA-256 is deleted, with no way around it.
+   `[security]` can name the user's own programs.
+2. **Scan.** One at a time per daemon; others wait.
+   Each repo of the workspace is scanned, a submodule as a repo of its own; files that Git ignores are left out, and each scanner has 10 minutes and 64 MB of output.
+   Removing a task's worktree stops its scan first.
+   Stop, a timeout and the end of the daemon end the whole process tree.
+   Source files over 300 KB are not scanned; they and files that cannot be opened are named, and the scan is Partial.
+   Minified files and the folders of other people's code are left out without a word.
+3. **States.** Done, Partial (something was not read, even with exit code 0, or the repo's `.gitleaksignore` hides secrets), Nothing to check, Failed.
+   A scan needs one installed scanner; one that is missing is Failed.
+   An empty result says which frameworks and languages the rules cover, in the tab and in `mk`.
+   "No findings" is said only when no scanner is Partial or Failed, and what was not there to check is named: code in a language without a rule is not clean code.
+4. **Findings.** Source: one place and CWE. Package: one per lockfile with all its advisories. Secret: one match.
+   Each has a severity and the impact of its fix; the impact of a package update is estimated from the version numbers and is never "None".
+5. **New in this branch.** Compared with the merge base, scanned in a temporary checkout under `<data>/security`.
+   The checkout runs no hook and no content filter of the repo.
+   Without a base the list says why; a problem in a file the base scan could not read counts as neither old nor new.
+6. **Fixed** is set by a scan only: the scanner finished, ran the rules of the finding, read its file (or the file is gone), and no file changed meanwhile.
+   A finding that comes back opens again; an ignored package opens again with a new advisory.
+   The list of a task shows what the scan of its worktree saw; "fixed" in the workspace does not count there.
+7. **Privacy.** Source code stays on the machine. Package names and versions go to osv.dev unless `osv_offline` is on.
+   No source text or secret reaches the database, logs or events, and `mk web` refuses every `security.*` request.
+   A rule from `rules_dir` is shown by its name, because its message can quote source.
+8. **Rules** are files in `security-rules/mkrew` and `security-rules/third-party` beside the programs.
+   Tests score Mkrew's own against sample sets when `MKREW_TEST_OPENGREP` names an Opengrep program.
+   `MKREW_SECURITY_RULES` names another folder, and `MKREW_FAKE_SCANNER` turns `mkrew-fakeagent` into the scanners.
+9. **Security tab.** It covers the workspace folder; a task's worktree is scanned with `mk security scan --task`.
+   Before the first scan it lists the scanners with version and size, says that package names go to osv.dev, and **Download and scan** starts a scan when the download ends; **Cancel** stops the download.
+   Then: Scan or Stop, the age of the results, "Code changed" when Git reported a change after the scan while the app ran, a filter, and the open findings, new in this branch first, then the worst.
+   A row has the severity (icon, color and word), the impact of the fix and the place; the footer opens the fixed and the ignored ones.
+   Old results stay during a scan. A scan that is not complete says what was not read and offers Retry, or the download when a scanner is missing.
+   Keys: ↑ ↓ move, Enter opens, `/` filters.
+10. **Finding pane.** One per workspace (`{ "finding": id }` in the layout); another finding replaces it.
+   It shows severity, impact, confidence and place, then Problem with the data path, Code, Fix, Impact on functionality and History; Open file, Rescan, and Ignore with a reason or Reopen.
+   The code is read from the file when it is shown; the daemon does not send it. If a finding says that the file holds a secret or a hard-coded credential, no line of it is shown: after an edit the secret is in another line than the scan found.

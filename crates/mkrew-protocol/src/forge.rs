@@ -1,4 +1,4 @@
-//! Pull requests of GitHub and GitLab (spec 2026-12-26, ADR 0135): `forge.*`.
+//! Pull requests of GitHub and GitLab (spec 2026-12-26, ADR 0139): `forge.*`.
 //! "PR" means a GitHub pull request or a GitLab merge request.
 
 use serde::{Deserialize, Serialize};

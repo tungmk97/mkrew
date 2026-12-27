@@ -50,6 +50,8 @@ impl Shell {
                         })
                         .or_else(|| db_label(tab).map(|id| self.db_title(id)))
                         .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
+                        .or_else(|| e2e_label(tab).map(|_| "E2E"))
+                        .or_else(|| finding_label(tab))
                         .or_else(|| session_label(tab, self.sidebar.sessions()));
                     let item = DraggedItem {
                         list: ReorderList::Tabs(project_id, tab.pinned),
@@ -195,7 +197,8 @@ impl Shell {
     }
 
     /// One tab of the title bar's tab area (main or detached): the focused pane's icon
-    /// (recolored by the status), pin, title, ×. `select` makes it the shown tab of its window
+    /// (recolored while an agent works; a bell or a check on a tinted chip while the tab needs
+    /// the user), pin, title, ×. `select` makes it the shown tab of its window
     /// (a click); `prefix` (the workspace name, in a detached strip) leads the title. The
     /// caller wraps it for drag and drop.
     #[allow(clippy::too_many_arguments)]
@@ -222,22 +225,38 @@ impl Shell {
             })
             .or_else(|| db_label(tab).map(|id| self.db_title(id)))
             .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
+            .or_else(|| e2e_label(tab).map(|_| "E2E"))
+            .or_else(|| finding_label(tab))
             .or_else(|| session_label(tab, self.sidebar.sessions()));
         // A double-click renames that pane while the tab keeps its default name, else the tab.
         let rename_pane = double_click_renames(tab, self.sidebar.sessions());
-        // The most urgent pane (SPEC §11): the tooltip states its status in words.
-        let urgent = status::most_urgent(self.sidebar.sessions(), &tab.sessions());
-        let icons = tab_icons(tab, self.sidebar.sessions());
+        let icons = tab_icons(tab, self.sidebar.sessions(), &self.viewed);
+        // The pane the mark is about, else the most urgent one (SPEC §11): the tooltip states
+        // its status in words.
+        let urgent = match icons.status {
+            Some(TabStatus::Finished(id)) => self.sidebar.sessions().iter().find(|s| s.id == id),
+            _ => status::most_urgent(self.sidebar.sessions(), &tab.sessions()),
+        };
         let group = SharedString::from(format!("tab-{tab_id}"));
+        // A tab that needs the user: this icon instead of the pane's, on this fill.
+        let attention = match icons.status {
+            Some(TabStatus::NeedsInput) => {
+                Some((Icon::Bell, theme.status_needs_input, theme.warning_bg))
+            }
+            Some(TabStatus::Finished(_)) => {
+                Some((Icon::CircleCheck, theme.status_done, theme.success_bg))
+            }
+            Some(TabStatus::Working) | None => None,
+        };
         // One icon, never a brand color: `text_subtle` (`text_muted` on the shown chip), or the
-        // color of a state to notice: Working or Needs input.
+        // working color.
         let color = match icons.status {
             Some(TabStatus::Working) => theme.status_working,
-            Some(TabStatus::NeedsInput) => theme.status_needs_input,
-            None if is_active => theme.text_muted,
-            None => theme.text_subtle,
+            _ if is_active => theme.text_muted,
+            _ => theme.text_subtle,
         };
-        let pane_icon = icons.pane.as_ref().map(|pane| match pane {
+        let pane_icon = icons.pane.as_ref().filter(|_| attention.is_none());
+        let pane_icon = pane_icon.map(|pane| match pane {
             PaneIcon::Agent(profile) => match self.agent_badge(profile) {
                 sidebar::Badge::Logo(logo) => {
                     icons::logo_svg(logo, theme::TAB_ICON_SIZE, color).into_any_element()
@@ -261,6 +280,12 @@ impl Shell {
                 icon_svg(Icon::FileDiff, theme::TAB_ICON_SIZE, color).into_any_element()
             }
             PaneIcon::Web => icon_svg(Icon::Globe, theme::TAB_ICON_SIZE, color).into_any_element(),
+            PaneIcon::Finding => {
+                icon_svg(Icon::ShieldCheck, theme::TAB_ICON_SIZE, color).into_any_element()
+            }
+            PaneIcon::E2e => {
+                icon_svg(Icon::ListChecks, theme::TAB_ICON_SIZE, color).into_any_element()
+            }
             PaneIcon::Meeting => {
                 icon_svg(Icon::Captions, theme::TAB_ICON_SIZE, color).into_any_element()
             }
@@ -282,7 +307,7 @@ impl Shell {
         let dirty = file.as_ref().is_some_and(|file| file.dirty);
         let tip = match urgent {
             Some(pane) => format!(
-                "{}\n{}",
+                "{}\n{}{}",
                 worktree_target::with_worktree(title, worktree.as_deref()),
                 pane_text::pill_text(
                     pane.state,
@@ -290,95 +315,105 @@ impl Shell {
                     pane.state_changed_at,
                     status::now_ms(),
                     self.turns.get(pane.id),
-                )
+                ),
+                match icons.status {
+                    Some(TabStatus::Finished(_)) => ", not viewed yet",
+                    _ => "",
+                }
             ),
             None if dirty => {
                 worktree_target::with_worktree(&format!("{title} (unsaved)"), worktree.as_deref())
             }
             None => worktree_target::with_worktree(title, worktree.as_deref()),
         };
-        tab_frame(group.clone(), is_active, theme)
-            // Shrinks to `TAB_MIN_WIDTH` before the tab area scrolls.
-            .flex_shrink_1()
-            .min_w(px(theme::TAB_MIN_WIDTH))
-            .on_press(
-                true,
-                cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
-                    select(shell);
-                    // A tab of a Space window shows its terminals, also from Board or
-                    // Docs.
-                    if shell.host_of(window).space().is_some() {
-                        shell.show_view(View::Terminals, window, cx);
+        tab_frame(
+            group.clone(),
+            is_active,
+            attention.map(|(.., fill)| fill),
+            theme,
+        )
+        // Shrinks to `TAB_MIN_WIDTH` before the tab area scrolls.
+        .flex_shrink_1()
+        .min_w(px(theme::TAB_MIN_WIDTH))
+        .on_press(
+            true,
+            cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                select(shell);
+                // A tab of a Space window shows its terminals, also from Board or
+                // Docs.
+                if shell.host_of(window).space().is_some() {
+                    shell.show_view(View::Terminals, window, cx);
+                }
+                shell.sync_panes(window, cx);
+                if event.click_count() == 2 {
+                    match rename_pane {
+                        Some(session) => shell.start_pane_rename(session, window, cx),
+                        None => shell.start_rename(window, cx),
                     }
-                    shell.sync_panes(window, cx);
-                    if event.click_count() == 2 {
-                        match rename_pane {
-                            Some(session) => shell.start_pane_rename(session, window, cx),
-                            None => shell.start_rename(window, cx),
-                        }
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
-                    shell.open_tab_menu(tab_id, event.position, window, cx);
-                }),
-            )
-            .children(pane_icon)
-            // The tooltip states the status in words and the time: color is never the only
-            // signal.
-            .tooltip(tooltip(theme, &tip, ""))
-            .when(tab.pinned, |el| el.child(pin_mark(theme)))
-            .children(prefix.map(|name| {
-                div()
-                    .max_w(theme::rems_px(theme::TITLE_CHIP_MAX_WIDTH))
-                    .pb(px(theme::TEXT_LIFT * 2.0))
-                    .truncate()
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.text_muted))
-                    .child(name.to_owned())
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .max_w(px(theme::TAB_TITLE_MAX_WIDTH))
-                    // See `TEXT_LIFT`: the name reads centered in the chip.
-                    .pb(px(theme::TEXT_LIFT * 2.0))
-                    .truncate()
-                    .when(file.as_ref().is_some_and(|file| file.preview), |el| {
-                        el.italic()
-                    })
-                    .child(format!("{}{title}", if dirty { "● " } else { "" })),
-            )
-            .child(
-                row_action(
-                    SharedString::from(format!("tab-close-{tab_id}")),
-                    icon_svg(Icon::X, theme::TAB_ICON_SIZE, theme.text_muted),
-                    theme,
-                )
-                // Always on the active tab, on hover for the others.
-                .when(!is_active, |el| {
-                    el.opacity(opacity::HIDDEN)
-                        .group_hover(group, |style| style.opacity(opacity::FULL))
+                }
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
+                shell.open_tab_menu(tab_id, event.position, window, cx);
+            }),
+        )
+        .children(attention.map(|(glyph, color, _)| icon_svg(glyph, theme::TAB_ICON_SIZE, color)))
+        .children(pane_icon)
+        // The tooltip states the status in words and the time: color is never the only
+        // signal.
+        .tooltip(tooltip(theme, &tip, ""))
+        .when(tab.pinned, |el| el.child(pin_mark(theme)))
+        .children(prefix.map(|name| {
+            div()
+                .max_w(theme::rems_px(theme::TITLE_CHIP_MAX_WIDTH))
+                .pb(px(theme::TEXT_LIFT * 2.0))
+                .truncate()
+                .text_size(font_size::META)
+                .text_color(rgb(theme.text_muted))
+                .child(name.to_owned())
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(theme::TAB_TITLE_MAX_WIDTH))
+                // See `TEXT_LIFT`: the name reads centered in the chip.
+                .pb(px(theme::TEXT_LIFT * 2.0))
+                .truncate()
+                .when(file.as_ref().is_some_and(|file| file.preview), |el| {
+                    el.italic()
                 })
-                .tooltip(tooltip(
-                    theme,
-                    "Close tab",
-                    if is_active {
-                        self.keymap.label(Command::CloseTab)
-                    } else {
-                        String::new()
-                    },
-                ))
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    // Never activate the tab being closed.
-                    cx.stop_propagation();
-                    shell.close_tab(project_id, tab_id, window, cx);
-                })),
+                .child(format!("{}{title}", if dirty { "● " } else { "" })),
+        )
+        .child(
+            row_action(
+                SharedString::from(format!("tab-close-{tab_id}")),
+                icon_svg(Icon::X, theme::TAB_ICON_SIZE, theme.text_muted),
+                theme,
             )
+            // Always on the active tab, on hover for the others.
+            .when(!is_active, |el| {
+                el.opacity(opacity::HIDDEN)
+                    .group_hover(group, |style| style.opacity(opacity::FULL))
+            })
+            .tooltip(tooltip(
+                theme,
+                "Close tab",
+                if is_active {
+                    self.keymap.label(Command::CloseTab)
+                } else {
+                    String::new()
+                },
+            ))
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                // Never activate the tab being closed.
+                cx.stop_propagation();
+                shell.close_tab(project_id, tab_id, window, cx);
+            })),
+        )
     }
 
     /// The title being renamed inline: the draft with its caret and selection, in the active
@@ -697,6 +732,8 @@ impl Shell {
             }
             PaneKey::Db(id) => self.render_db_pane(project_id, *id, is_focused, theme, window, cx),
             PaneKey::Meeting(id) => self.render_meeting_pane(*id, width, theme, window, cx),
+            PaneKey::E2e(id) => self.render_e2e_pane(*id, width, theme, window, cx),
+            PaneKey::Finding => self.render_finding_pane(project_id, theme, window, cx),
         };
         // Reading width caps the terminal grid (and the Chat list); a surface lays out its own
         // columns (`page_column`), so the cap would only narrow its scroll area.

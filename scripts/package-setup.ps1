@@ -51,6 +51,7 @@ $outDir = (Resolve-Path $Out).Path
   "/DMyVersion=$version" `
   "/DBinDir=$((Resolve-Path $BinDir).Path)" `
   "/DAgentsDir=$(Join-Path $root 'agents')" `
+  "/DRulesDir=$(Join-Path $root 'crates\mkrew-daemon\security-rules')" `
   "/DOutDir=$outDir" `
   (Join-Path $root 'packaging\mkrew.iss')
 if ($LASTEXITCODE -ne 0) { throw 'package-setup: ISCC failed' }

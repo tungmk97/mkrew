@@ -1,7 +1,7 @@
 ; Windows setup .exe (SPEC §4), built by scripts/package-setup.ps1 with Inno Setup 6 (ISCC).
 ; The first page asks "Install for me only" (no admin: %LOCALAPPDATA%\Programs\Mkrew, user PATH)
 ; or "Install for all users" (UAC: Program Files\Mkrew, system PATH). Silent: /CURRENTUSER or
-; /ALLUSERS with /VERYSILENT. Defines: MyVersion, BinDir, AgentsDir, OutDir.
+; /ALLUSERS with /VERYSILENT. Defines: MyVersion, BinDir, AgentsDir, RulesDir, OutDir.
 ; Keep AppId fixed forever: upgrades replace the previous install of the same scope.
 
 #ifndef MyVersion
@@ -47,6 +47,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; A rule that Mkrew no longer ships must not stay from the version before.
+Type: filesandordirs; Name: "{app}\security-rules"
+
 [Files]
 Source: "{#BinDir}\mkrew.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#BinDir}\mk.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
@@ -57,6 +61,9 @@ Source: "{#BinDir}\conpty.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#BinDir}\OpenConsole.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 ; Reference copies: the daemon seeds the config dir from profiles compiled into it.
 Source: "{#AgentsDir}\*.toml"; DestDir: "{app}\agents"; Flags: ignoreversion
+; Rules of the security scan with their licenses (ADR 0137), read by the daemon.
+Source: "{#RulesDir}\mkrew\*"; DestDir: "{app}\security-rules\mkrew"; Flags: ignoreversion recursesubdirs
+Source: "{#RulesDir}\third-party\*"; DestDir: "{app}\security-rules\third-party"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{autoprograms}\Mkrew"; Filename: "{app}\bin\mkrew.exe"; WorkingDir: "{app}\bin"

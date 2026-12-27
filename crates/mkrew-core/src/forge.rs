@@ -1,4 +1,4 @@
-//! Pull requests (spec 2026-12-26, ADR 0135): the pure rules. No network, no git.
+//! Pull requests (spec 2026-12-26, ADR 0139): the pure rules. No network, no git.
 
 use std::collections::{HashMap, HashSet};
 

@@ -68,6 +68,42 @@ impl Shell {
         self.focus_file_pane(project_id, &file, window, cx);
     }
 
+    /// Puts a new pane's `leaf` on an edge of a pane (`at`), else in a new tab of `project`
+    /// (`None`: the workspace of `window`), hopping to a window that shows it first.
+    pub(crate) fn place_new_leaf(
+        &mut self,
+        leaf: Leaf,
+        at: Option<(Ulid, PaneKey, Edge)>,
+        project: Option<Ulid>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(project_id) = (at.as_ref().map(|(project, ..)| *project))
+            .or(project)
+            .or_else(|| self.tab_scope(window).map(|(project, _)| project))
+            .or(self.workspace_in(window))
+        else {
+            return;
+        };
+        let place = match at {
+            Some((_, key, edge)) => documents::Place::Split(key, edge),
+            None => {
+                if !self.acts_here(project_id, window) {
+                    return self.in_workspace(project_id, window, cx, move |shell, window, cx| {
+                        shell.place_new_leaf(leaf, None, Some(project_id), window, cx);
+                    });
+                }
+                self.views.insert(project_id, View::Terminals);
+                if self.workspace_in(window) != Some(project_id) {
+                    self.activate_workspace(self.space_host(window), project_id, window, cx);
+                }
+                documents::Place::NewTab
+            }
+        };
+        self.place_leaf(project_id, leaf, place, window, cx);
+        cx.notify();
+    }
+
     /// Puts `leaf` in the layouts as `place` resolves (`documents::resolve_place`): it is
     /// focused where it is open already, replaces the preview tab, opens a new tab right after
     /// the active one, or splits a pane at an edge. Saves the layout.
@@ -179,6 +215,45 @@ impl Shell {
                 self.sync_panes(window, cx);
             }
         }
+    }
+
+    /// [`Self::show_pane`] for something asked from anywhere: a pane of a Space window brings
+    /// its workspace's terminals up first (in that window, hopping to it) and takes the
+    /// keyboard. A detached one is only raised.
+    pub(crate) fn show_pane_in_workspace(
+        &mut self,
+        project_id: Ulid,
+        key: PaneKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let detached = (self.tabs.get(&project_id))
+            .and_then(|tabs| tabs.tab_with(&key))
+            .is_some_and(|tab| self.is_detached_tab(project_id, tab.id));
+        if !detached {
+            if !self.acts_here(project_id, window) {
+                return self.in_workspace(project_id, window, cx, move |shell, window, cx| {
+                    shell.show_pane_in_workspace(project_id, key, window, cx);
+                });
+            }
+            self.views.insert(project_id, View::Terminals);
+            if self.workspace_in(window) != Some(project_id) {
+                self.activate_workspace(self.space_host(window), project_id, window, cx);
+            }
+        }
+        self.show_pane(project_id, &key, window, cx);
+        if !detached {
+            let focus = match &key {
+                PaneKey::Meeting(id) => self.meetings.get(id).map(|ui| &ui.focus),
+                PaneKey::E2e(id) => self.e2es.get(id).map(|ui| &ui.focus),
+                PaneKey::Finding => self.findings.get(&project_id).map(|ui| &ui.focus),
+                _ => None,
+            };
+            if let Some(focus) = focus {
+                window.focus(focus, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// The pane of `file` has the keyboard in its editor (a new file, a link, a note).

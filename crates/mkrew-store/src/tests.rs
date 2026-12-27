@@ -2560,6 +2560,29 @@ fn migration_0026_adds_the_meeting_tables_to_a_populated_database() {
     assert!(store.meetings(project, None).unwrap().is_empty());
 }
 
+#[test]
+fn migration_0029_adds_the_forge_tables_to_a_database_of_0028() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mkrew.db");
+    let project = Ulid::new();
+    {
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..28] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 28).unwrap();
+        conn.execute(
+            "INSERT INTO project (id, name, path, created_at) VALUES (?1, 'old', '/old', 0)",
+            [project.to_string()],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    assert!(store.security_findings(project, None).unwrap().is_empty());
+    assert!(store.forge_accounts().unwrap().is_empty());
+}
+
 fn forge_account(store: &Store) -> ForgeAccount {
     let account = ForgeAccount {
         id: Ulid::new(),

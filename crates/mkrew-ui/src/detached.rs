@@ -350,6 +350,10 @@ pub fn handles(command: Command) -> bool {
             | Command::MeetingToggle
             | Command::MeetingStamp
             | Command::MeetingKeywords
+            | Command::E2eOpen
+            | Command::E2eSmoke
+            | Command::E2eRerunFailed
+            | Command::E2eStop
             | Command::Layout(_)
             | Command::EqualizePanes
             | Command::Focus(_)

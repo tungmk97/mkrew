@@ -1,5 +1,5 @@
 //! The files and diffs of a pull request from local git, and the drafts that move with it
-//! (ADR 0135). Blocking. Everything a host sends is checked before git sees it, and errors
+//! (ADR 0139). Blocking. Everything a host sends is checked before git sees it, and errors
 //! carry no output of git: it can hold a URL with credentials.
 
 use std::collections::HashMap;

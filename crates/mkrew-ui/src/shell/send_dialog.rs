@@ -270,7 +270,7 @@ impl Shell {
             .map_or("", |d| d.prompt.text.text());
         let text = prompt_picker::on_new_line(before, &prefill);
         self.composers.insert(session, &text);
-        self.composer_scroll.scroll_to_bottom();
+        self.composer_reveal.set(true);
         self.open_session(session, window, cx);
         // The composer can sit in a detached window: give it the keyboard there, after
         // `open_session` brought that window forward.

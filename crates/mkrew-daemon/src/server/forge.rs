@@ -1,4 +1,4 @@
-//! `forge.*` handlers (ADR 0135). The writes to the unsent review only touch the store and are
+//! `forge.*` handlers (ADR 0139). The writes to the unsent review only touch the store and are
 //! applied in request order, so a later save of the same text wins. The others are jobs beside
 //! the connection's read loop: they wait for the host, git, gh or the keyring.
 

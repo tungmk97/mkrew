@@ -277,6 +277,8 @@ impl Shell {
         if on {
             self.composers.enter_chat(session);
         } else {
+            // It may hide the composer.
+            self.handed_off.set(None);
             self.composers.leave_chat(session);
         }
         if let Some(write) = write {

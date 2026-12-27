@@ -1,7 +1,7 @@
 # Agent Review - Design
 
 - Date: 2026-12-26
-- Status: design approved by the user in chat (2026-12-26); written spec awaiting review.
+- Status: approved by the user (2026-12-26); section 6 changed after the gate (`2026-12-26-agent-review-gate.md`).
 - ADR, protocol version and migration: take the next free numbers when the plan starts. The Security spec (2026-12-26) already claims ADR 0135, protocol 71 and migration 0028, and other specs of this week may claim more.
 - SPEC sections to update with the implementation: a new §20 subsection (Agent Review), §5 (store), §7 (protocol), §10 (pane), §13 (command), §15 (privacy).
 
@@ -89,11 +89,11 @@ The plan checks them once against the real omp history before the UI is built (s
 
 | # | Group | Counted | Becomes a finding when |
 |---|---|---|---|
-| 1 | Hidden failures | Check commands piped to `tail` or `head`; those with failure text but no error are "suspect" | 5 commands in at least 2 sessions, or 1 suspect |
+| 1 | Hidden failures | Check commands piped to `tail` or `head`; those with failure text but no error, followed by a commit of the same agent with no clean check in between, are "suspect" | 5 commands in at least 2 sessions, or 1 suspect |
 | 2 | Repeated review | Prompts under 400 characters that ask for a review, in one session | 3 in one session |
 | 3 | Long sessions | User and assistant messages of the main transcript; local days with activity | Over 400 messages, or 3 days |
 | 4 | Heavy context files | `.md` and `.txt` files read by the main agent, and the characters returned | Read in half of the project's sessions (at least 5 sessions) and 16 KB or more on disk |
-| 5 | Commit without verify | Commits of code with no successful verify after the last code edit | 1 commit |
+| 5 | Commit without verify | Commits of code with no check after the last code edit; apart from them, commits with only a check narrower than the verify | 1 commit with no check |
 | 6 | Unclear answers | Prompts that ask to explain again, or more simply or briefly | 3 prompts in at least 2 sessions |
 
 Rules in detail:
@@ -101,7 +101,7 @@ Rules in detail:
 - **Group 1:** a check command is a known build, test or lint command (cargo, npm, pnpm, yarn, bun, pytest, tsc, dotnet, go) or the project's verify command. A command that uses `pipefail` or `PIPESTATUS` does not count.
 - **Groups 2 and 6:** fixed Vietnamese and English phrase lists.
 - **Group 4:** files the harness loads by itself, such as `AGENTS.md`, leave no read in the transcript and are not counted. The pane says so.
-- **Group 5:** each project has its own list of verify commands, set in the pane. Without one the group shows "Not configured" and gives no finding. A verify command whose failure could be hidden by a pipe does not count as successful. Edits to `.md` and `.txt` files are not code. omp commits made through `eval` count as commits. Files changed by a shell command are not seen.
+- **Group 5:** each project has its own list of verify commands, set in the pane. Without one the group shows "Not configured" and gives no finding. A verify whose exit code is lost, or that only started in the background, does not count as successful. A narrower check, such as the tests of one crate, is enough to give no finding, but the pane shows "N commits without the full verify". Edits to `.md` and `.txt` files are not code. omp commits made through `eval` count as commits. Files changed by a shell command are not seen.
 - A group that a format cannot measure shows "Not measured" with the reason, never 0.
 
 A finding is identified by its group and scope.

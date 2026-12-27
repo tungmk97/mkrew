@@ -217,41 +217,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.place_meeting_leaf(Leaf::meeting(meeting), at, None, window, cx);
-    }
-
-    fn place_meeting_leaf(
-        &mut self,
-        leaf: Leaf,
-        at: Option<(Ulid, PaneKey, Edge)>,
-        project: Option<Ulid>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(project_id) = (at.as_ref().map(|(project, ..)| *project))
-            .or(project)
-            .or_else(|| self.tab_scope(window).map(|(project, _)| project))
-            .or(self.workspace_in(window))
-        else {
-            return;
-        };
-        let place = match at {
-            Some((_, key, edge)) => documents::Place::Split(key, edge),
-            None => {
-                if !self.acts_here(project_id, window) {
-                    return self.in_workspace(project_id, window, cx, move |shell, window, cx| {
-                        shell.place_meeting_leaf(leaf, None, Some(project_id), window, cx);
-                    });
-                }
-                self.views.insert(project_id, View::Terminals);
-                if self.workspace_in(window) != Some(project_id) {
-                    self.activate_workspace(self.space_host(window), project_id, window, cx);
-                }
-                documents::Place::NewTab
-            }
-        };
-        self.place_leaf(project_id, leaf, place, window, cx);
-        cx.notify();
+        self.place_new_leaf(Leaf::meeting(meeting), at, None, window, cx);
     }
 
     /// The meeting commands (the keymap's and the palette's).
@@ -277,7 +243,7 @@ impl Shell {
                     if let PaneKey::Meeting(id) = leaf.key() {
                         self.meeting_setup = Some(id);
                     }
-                    self.place_meeting_leaf(leaf, None, None, window, cx);
+                    self.place_new_leaf(leaf, None, None, window, cx);
                 }
             },
             Command::MeetingStamp => {
@@ -313,7 +279,9 @@ impl Shell {
             })
             .map(|(id, _)| *id);
         match (project, pane) {
-            (Some(project), Some(pane)) => self.show_meeting_pane(project, pane, window, cx),
+            (Some(project), Some(pane)) => {
+                self.show_pane_in_workspace(project, PaneKey::Meeting(pane), window, cx)
+            }
             _ => self.new_meeting_pane(None, None, window, cx),
         }
     }
@@ -343,42 +311,12 @@ impl Shell {
             .map(|(id, _)| *id)
             .min();
         match pane {
-            Some(pane) => self.show_meeting_pane(project, pane, window, cx),
+            Some(pane) => self.show_pane_in_workspace(project, PaneKey::Meeting(pane), window, cx),
             None => {
                 let leaf = Leaf::meeting(Some(meeting));
-                self.place_meeting_leaf(leaf, None, Some(project), window, cx);
+                self.place_new_leaf(leaf, None, Some(project), window, cx);
             }
         }
-    }
-
-    /// Selects the workspace and the tab of `pane` and gives it the keyboard.
-    fn show_meeting_pane(
-        &mut self,
-        project: Ulid,
-        pane: Ulid,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let key = PaneKey::Meeting(pane);
-        let detached = (self.tabs.get(&project))
-            .and_then(|tabs| tabs.tab_with(&key))
-            .is_some_and(|tab| self.is_detached_tab(project, tab.id));
-        if !detached {
-            if !self.acts_here(project, window) {
-                return self.in_workspace(project, window, cx, move |shell, window, cx| {
-                    shell.show_meeting_pane(project, pane, window, cx);
-                });
-            }
-            self.views.insert(project, View::Terminals);
-            if self.workspace_in(window) != Some(project) {
-                self.activate_workspace(self.space_host(window), project, window, cx);
-            }
-        }
-        self.show_pane(project, &key, window, cx);
-        if !detached && let Some(ui) = self.meetings.get(&pane) {
-            window.focus(&ui.focus, cx);
-        }
-        cx.notify();
     }
 
     /// Every Meeting leaf of every layout has its state, and only those. A new pane reads the

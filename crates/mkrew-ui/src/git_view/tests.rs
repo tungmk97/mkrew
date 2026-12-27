@@ -615,6 +615,7 @@ fn git_changed_refreshes_the_status_and_the_shown_diff() {
     let mut view = GitView::new(Ulid::new(), None);
     let changed = |project_id| {
         Event::GitChanged(GitChangedEvent {
+            files: true,
             project_id,
             worktree_task_id: None,
         })
@@ -628,6 +629,7 @@ fn git_changed_refreshes_the_status_and_the_shown_diff() {
     view.status_loaded(Ok(working()));
     assert_eq!(view.apply(&changed(Ulid::new())), Requests::default());
     let in_worktree = Event::GitChanged(GitChangedEvent {
+        files: true,
         project_id: view.project_id,
         worktree_task_id: Some(Ulid::new()),
     });
@@ -651,6 +653,7 @@ fn a_worktree_view_asks_its_worktree_and_follows_only_its_changes() {
     let project_id = view.project_id;
     let changed = |worktree_task_id| {
         Event::GitChanged(GitChangedEvent {
+            files: true,
             project_id,
             worktree_task_id,
         })
@@ -1202,6 +1205,7 @@ fn git_changed_waits_for_the_stages_in_line() {
     let b = view.file_change(&target(Group::Unstaged, "b.rs")).unwrap();
     view.begin_stage(b);
     let changed = Event::GitChanged(GitChangedEvent {
+        files: true,
         project_id: view.project_id,
         worktree_task_id: None,
     });
@@ -1405,6 +1409,7 @@ fn the_history_refreshes_its_log_and_goes_back_to_the_changes_it_left() {
     let mut view = history();
     assert_eq!(
         view.apply(&Event::GitChanged(GitChangedEvent {
+            files: true,
             project_id: view.project_id,
             worktree_task_id: None,
         })),

@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mkrew_protocol::security::SecurityTarget;
 use mkrew_protocol::{
-    ErrorCode, Outcome, RemoveWorktreeResult, SessionState, TaskConfirmParams, TaskMergeResult,
+    E2eTarget, ErrorCode, Outcome, RemoveWorktreeResult, SessionState, TaskConfirmParams,
+    TaskMergeResult,
 };
 use ulid::Ulid;
 
@@ -16,6 +18,7 @@ static GIT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A task's worktree as recorded.
 struct Recorded {
+    project_id: Ulid,
     project_dir: PathBuf,
     root: PathBuf,
     branch: Option<String>,
@@ -82,12 +85,25 @@ impl Daemon {
             let message = format!("task {task_id} is running in its worktree; stop it first");
             return Outcome::error(ErrorCode::InvalidState, message);
         }
+        // Scanners hold files open, and Windows does not delete those.
+        self.security
+            .stop(SecurityTarget {
+                project_id: recorded.project_id,
+                task_id: Some(task_id),
+            })
+            .await;
         let _one_at_a_time = GIT_WRITES.lock().await;
-        let hub = Arc::clone(&self.hub);
+        let (hub, e2e) = (Arc::clone(&self.hub), Arc::clone(&self.e2e));
         let removed = tokio::task::spawn_blocking(move || {
             let branch = recorded.branch.as_deref();
             // An open watcher handle can make the removal fail on Windows.
-            let release = || hub.unwatch_worktree(task_id);
+            let release = || {
+                hub.unwatch_worktree(task_id);
+                e2e.release(&E2eTarget {
+                    project_id: recorded.project_id,
+                    worktree_task_id: Some(task_id),
+                });
+            };
             worktree::remove(
                 &*hub.git,
                 &recorded.project_dir,
@@ -145,6 +161,7 @@ impl Daemon {
             return Err(Outcome::error(ErrorCode::InvalidState, message));
         };
         Ok(Recorded {
+            project_id: project.id,
             project_dir: PathBuf::from(project.path),
             root: PathBuf::from(root),
             branch: task.branch,

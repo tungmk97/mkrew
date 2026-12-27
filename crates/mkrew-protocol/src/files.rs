@@ -363,6 +363,11 @@ pub struct GitChangedEvent {
     /// Something changed in this task's worktree; `None` = in the project folder.
     #[serde(default)]
     pub worktree_task_id: Option<Ulid>,
+    /// Working files changed (code, not only e2e reports). `false` = as far as this event
+    /// knows only the git state did: the daemon's own git requests leave the files to the
+    /// watcher.
+    #[serde(default)]
+    pub files: bool,
 }
 
 // ---- ai ----
@@ -1184,6 +1189,7 @@ mod tests {
         let changed = round_trip(&Message::Event(Event::GitChanged(GitChangedEvent {
             project_id: sid(),
             worktree_task_id: None,
+            files: true,
         })));
         assert_eq!(changed["event"], "git.changed");
         assert_eq!(changed["data"]["project_id"], sid().to_string());

@@ -662,12 +662,14 @@ impl Sidebar {
                     | Event::AiGenerated(_)
                     | Event::ProjectCloned(_)
                     | Event::ScheduleChanged(_)
+                    | Event::E2eChanged(_)
                     | Event::MeetingUpdate(_)
                     | Event::MeetingStatus(_)
                     | Event::MeetingLevel(_)
                     | Event::MeetingSummary(_)
                     | Event::ForgeChanged(_)
                     | Event::ForgeClicked(_)
+                    | Event::SecurityChanged(_)
             )
         {
             since_load.push(event.clone());
@@ -705,6 +707,7 @@ impl Sidebar {
             | Event::CommentUpdated(_)
             | Event::GitChanged(_)
             | Event::ScheduleChanged(_)
+            | Event::E2eChanged(_)
             | Event::SessionTurn(_)
             | Event::SessionQueue(_)
             | Event::SessionEdited(_)
@@ -720,6 +723,7 @@ impl Sidebar {
             | Event::MeetingSummary(_)
             | Event::ForgeChanged(_)
             | Event::ForgeClicked(_)
+            | Event::SecurityChanged(_)
             | Event::ProjectCloned(_) => Change::None,
         }
     }

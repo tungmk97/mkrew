@@ -7,8 +7,10 @@
 //! `tailscale` CLI in [`tailscale`], shared by `mk web`, the daemon and the UI, and reading the
 //! skill, command and prompt files of an agent CLI in [`slash`].
 
+pub mod agent_review;
 pub mod conflict;
 pub mod db;
+pub mod e2e;
 pub mod forge;
 pub mod git;
 pub mod hook;
@@ -26,6 +28,7 @@ pub mod prompt;
 pub mod review;
 pub mod run;
 pub mod schedule;
+pub mod security;
 pub mod settings;
 pub mod settings_fields;
 pub mod slash;
