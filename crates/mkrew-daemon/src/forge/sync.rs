@@ -418,7 +418,8 @@ fn round(accounts: &Accounts) -> HashMap<Ulid, Vec<News>> {
             return news;
         }
     };
-    if all.is_empty() {
+    // No git in any repository when no host may be asked.
+    if !all.iter().any(|a| accounts.due(a.id, now_ms())) {
         return news;
     }
     // After a failure of an account its other repositories wait for the next round.

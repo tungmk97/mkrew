@@ -926,7 +926,7 @@ fn writable_gitlab() -> (fake::Host, Arc<Mutex<Mr>>) {
             return if now.cut {
                 fake::Say::Cut(json!(null))
             } else {
-                fake::Say::Json(201, json!({}))
+                fake::Say::Json(201, json!({"id": 1, "iid": 12}))
             };
         }
         match asked.path.split('?').next().unwrap() {
@@ -942,6 +942,12 @@ fn writable_gitlab() -> (fake::Host, Arc<Mutex<Mr>>) {
                     json!({"base_sha": now.base, "start_sha": now.base, "head_sha": now.head});
                 fake::Say::Json(200, body)
             }
+            p if p == format!("{MRS}/12/discussions") => fake::Say::Json(
+                200,
+                json!([{"id": "d1", "individual_note": false, "notes": [{"id": 1, "body": "x",
+                    "system": false, "resolvable": true, "resolved": false,
+                    "created_at": "2026-12-01T10:00:00.000Z", "author": {"username": "minh"}}]}]),
+            ),
             _ => gitlab(asked),
         }
     });
@@ -1140,6 +1146,58 @@ fn another_head_or_an_empty_text_sends_nothing() {
     let moved = refusal(w.client.call(merge(&pr, &head, MergeMethod::Merge)));
     assert!(moved.contains("new commits"), "{moved}");
     assert_eq!(writes(&w.host), []);
+}
+
+#[test]
+fn a_thread_of_another_pr_is_not_written_to() {
+    let mut w = writable();
+    let pr = w.pr.clone();
+    let requests = [
+        Request::ForgeReply(ForgeReplyParams {
+            pr: pr.clone(),
+            thread: "d9".into(),
+            body: "yes".into(),
+        }),
+        Request::ForgeResolve(ForgeResolveParams {
+            pr,
+            thread: "d9".into(),
+            resolved: true,
+        }),
+    ];
+    let asked = w.host.asked().len();
+    for request in requests {
+        let said = refusal(w.client.call(request));
+        assert!(said.contains("thread"), "{said}");
+    }
+    assert_eq!(w.host.asked().len(), asked);
+}
+
+#[test]
+fn a_github_account_is_for_github_com_only() {
+    let env = Env::new();
+    let (_daemon, mut client) = start(&env);
+    for url in [
+        "https://github.example.com",
+        "https://github.com/enterprise",
+    ] {
+        let outcome = client.call(params(ForgeKind::Github, url, Some("x"), None));
+        match outcome.into_result::<Value>() {
+            Err(ResponseError::Daemon(e)) => {
+                assert_eq!(e.code, ErrorCode::InvalidRequest, "{}", e.message);
+                assert!(
+                    e.message.contains("Enterprise is not supported"),
+                    "{}",
+                    e.message
+                );
+            }
+            other => panic!("{url}: {other:?}"),
+        }
+    }
+    // Loopback stays open for tests: the host is asked, and says no.
+    let host = fake::Host::start(|_| fake::Say::Json(401, json!({})));
+    let outcome = client.call(params(ForgeKind::Github, &host.url, Some("x"), None));
+    assert_eq!(error_code(outcome), ErrorCode::InvalidState);
+    assert_eq!(host.asked().len(), 1);
 }
 
 #[test]

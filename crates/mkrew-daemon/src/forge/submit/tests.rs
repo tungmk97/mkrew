@@ -63,6 +63,8 @@ struct Server {
     refuse_publish: bool,
     /// The next `bulk_publish` publishes its first note only and answers 500.
     half_publish: bool,
+    /// The next `bulk_publish` is answered by a page with 200; nothing is published.
+    page_publish: bool,
 }
 
 /// A position as GitLab answers it for a note that has none.
@@ -182,6 +184,9 @@ impl Server {
             ("POST", "bulk_publish") if self.refuse_publish => {
                 (400, json!({"message": "cannot publish"}))
             }
+            ("POST", "bulk_publish") if std::mem::take(&mut self.page_publish) => {
+                (200, json!("<html>"))
+            }
             ("POST", "bulk_publish") if std::mem::take(&mut self.half_publish) => {
                 let (_, first) = self.drafts.remove(0);
                 self.publish(first);
@@ -233,6 +238,8 @@ struct Reviews {
     pending: bool,
     behind: i64,
     undated: bool,
+    /// The next review that is posted is answered by a page with 200; the host does not act.
+    page: bool,
     /// What goes wrong with the next review that is posted; the host does not act.
     fail: Option<Fail>,
 }
@@ -265,6 +272,7 @@ impl Reviews {
                 let id: usize = comments.split('/').nth(1).unwrap().parse().unwrap();
                 self.all[id].1.clone()
             }
+            ("POST", _, Some("")) if std::mem::take(&mut self.page) => json!("<html>"),
             ("POST", _, Some("")) if self.pending => {
                 return Say::Json(
                     422,
@@ -899,6 +907,34 @@ fn a_note_published_on_the_web_after_a_cut_withdraw_is_not_sent_again() {
     case.submit().unwrap();
     let wanted = ["one", "two"].map(|body| (body.to_owned(), Some(12)));
     assert_eq!(case.server().published(), wanted);
+}
+
+#[test]
+fn a_page_in_place_of_gitlabs_publish_answer_keeps_the_drafts() {
+    let case = Case::gitlab(Server {
+        page_publish: true,
+        ..Server::default()
+    });
+    case.draft("one");
+    let error = case.submit().unwrap_err();
+    assert!(matches!(error, ForgeError::Lost(_)), "{error:?}");
+    assert_eq!(case.stored().review.state, SendState::Unknown);
+    assert_eq!(case.stored().review.drafts.len(), 1);
+}
+
+#[test]
+fn a_page_in_place_of_githubs_answer_keeps_the_drafts() {
+    let case = Case::github(Reviews {
+        page: true,
+        ..Reviews::default()
+    });
+    case.draft("one");
+    let error = case.submit().unwrap_err();
+    assert!(matches!(error, ForgeError::Lost(_)), "{error:?}");
+    assert_eq!(case.stored().review.state, SendState::Unknown);
+    assert_eq!(case.stored().review.drafts.len(), 1);
+    case.submit().unwrap();
+    assert_eq!(case.server().all.len(), 1);
 }
 
 #[test]

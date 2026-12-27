@@ -114,6 +114,10 @@ fn unused<'a>(store: &Store, prefixes: &[&'a str]) -> Result<Vec<&'a str>, Store
 /// request is not cached any more. It runs git and takes the store only between the calls; what
 /// fails is tried again by the next run.
 pub fn drop_pr_refs<G: Deref<Target = Store>>(git: &dyn GitBackend, store: impl Fn() -> G) {
+    // No ref is ours without an account: no git in any repository.
+    if (store().forge_accounts()).is_ok_and(|accounts| accounts.is_empty()) {
+        return;
+    }
     let projects = store().list_projects();
     let Ok(projects) = projects else {
         tracing::warn!("pull request refs not checked: the projects cannot be read");
@@ -330,9 +334,10 @@ mod tests {
         let taken = std::cell::Cell::new(0);
         drop_pr_refs(&crate::git::GitCli, || {
             let store = store.lock().unwrap();
-            // The projects, then the first look at the cache: the PR is loaded after it.
+            // The accounts, the projects, then the first look at the cache: the PR is loaded
+            // after it.
             taken.set(taken.get() + 1);
-            if taken.get() == 3 {
+            if taken.get() == 4 {
                 store.save_pr_detail(&detail(&pr, PrState::Open)).unwrap();
             }
             store

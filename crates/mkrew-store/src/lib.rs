@@ -21,7 +21,7 @@ mod security;
 
 pub use security::Seen as SeenFinding;
 
-pub use forge::{SendPhase, StoredReview};
+pub use forge::{PR_LIST_CAP, SendPhase, StoredReview};
 
 /// Numbered migrations; `PRAGMA user_version` records how many have run. Append only.
 const MIGRATIONS: &[&str] = &[

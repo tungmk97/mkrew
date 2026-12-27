@@ -17,6 +17,8 @@ use super::{
 /// ponytail: pages read at most (200 pull requests, 1000 threads); what was read is returned.
 const LIST_PAGES: usize = 4;
 const THREAD_PAGES: usize = 10;
+// Pruning takes a list this long as cut (50 per page, see `LIST`).
+const _: () = assert!(LIST_PAGES * 50 == mkrew_store::PR_LIST_CAP);
 /// Pages of reviews, or of the comments of one, read to find what was sent. They are oldest
 /// first, so a list that is longer is an error and not cut.
 const SENT_PAGES: usize = 30;
@@ -53,7 +55,8 @@ const HEAD: &str = "query($owner: String!, $name: String!, $number: Int!) { \
 /// What says whether the branch of a merged pull request may be deleted.
 const BRANCH: &str = "query($owner: String!, $name: String!, $number: Int!) { \
   repository(owner: $owner, name: $name) { defaultBranchRef { name } \
-    pullRequest(number: $number) { headRefName baseRefName headRepository { nameWithOwner } } } }";
+    pullRequest(number: $number) { headRefName baseRefName headRef { target { oid } } \
+    headRepository { nameWithOwner } } } }";
 
 const REPLY: &str = "mutation($thread: ID!, $body: String!) { \
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) \
@@ -99,7 +102,7 @@ impl GitHub {
             .send("POST", "/graphql", Some(body), Intent::Write)?;
         let first = &reply.body["errors"][0];
         if first.is_null() {
-            return Ok(());
+            return self.http.wrote(&reply, "data");
         }
         if first["type"] == "RATE_LIMITED" {
             return Err(self.http.limited(&reply.headers));
@@ -110,8 +113,9 @@ impl GitHub {
     }
 
     /// Deletes the head branch of a merged pull request when it is a branch of this repository
-    /// that is neither its target nor the default one.
-    fn delete_head_branch(&self, pr: &PrRef) -> Result<()> {
+    /// that is neither its target nor the default one, and still at `merged`: a commit pushed
+    /// since would be lost with it.
+    fn delete_head_branch(&self, pr: &PrRef, merged: &str) -> Result<()> {
         let (owner, name) = split(&pr.path)?;
         let variables = json!({"owner": owner, "name": name, "number": pr.number});
         let body = self.query(BRANCH.into(), variables, "pullRequest")?;
@@ -125,7 +129,9 @@ impl GitHub {
         let ours = pull["headRepository"]["nameWithOwner"]
             .as_str()
             .is_some_and(|from| from.eq_ignore_ascii_case(&pr.path));
-        if !ours || branch == target || branch == default {
+        // Null when the branch is gone already.
+        let moved = pull["headRef"]["target"]["oid"].as_str() != Some(merged);
+        if !ours || moved || branch == target || branch == default {
             return Ok(());
         }
         let segments: Vec<String> = branch.split('/').map(encode).collect();
@@ -648,7 +654,8 @@ impl Forge for GitHub {
             repo_url(&review.pr.path)?,
             review.pr.number
         );
-        self.http
+        let reply = self
+            .http
             .send("POST", &url, Some(request), Intent::Write)
             .map_err(|error| match error {
                 ForgeError::Refused(reason) if reason.contains("pending review") => {
@@ -660,6 +667,7 @@ impl Forge for GitHub {
                 }
                 other => other,
             })?;
+        self.http.wrote(&reply, "id")?;
         saved(Step::Verdict)
     }
 
@@ -721,8 +729,8 @@ impl Forge for GitHub {
                 json!({"body": body}),
             ),
         };
-        self.http.send("POST", &url, Some(request), Intent::Write)?;
-        Ok(())
+        let reply = self.http.send("POST", &url, Some(request), Intent::Write)?;
+        self.http.wrote(&reply, "id")
     }
 
     fn reply(&self, _pr: &PrRef, thread: &str, body: &str) -> Result<()> {
@@ -743,9 +751,10 @@ impl Forge for GitHub {
         };
         let url = format!("{}/pulls/{}/merge", repo_url(&pr.path)?, pr.number);
         let request = json!({"sha": detail.summary.head, "merge_method": method});
-        self.http.send("PUT", &url, Some(request), Intent::Write)?;
+        let reply = self.http.send("PUT", &url, Some(request), Intent::Write)?;
+        self.http.wrote(&reply, "merged")?;
         // It is merged: a branch that stays does not make that fail.
-        if delete_branch && let Err(e) = self.delete_head_branch(pr) {
+        if delete_branch && let Err(e) = self.delete_head_branch(pr, &detail.summary.head) {
             tracing::warn!("branch of a merged pull request not deleted: {e}");
         }
         Ok(())
@@ -1127,7 +1136,8 @@ mod tests {
             ),
         ];
         for (write, method, path, body) in writes {
-            let (host, github) = answering(|_| Say::Json(200, json!({})));
+            let (host, github) =
+                answering(|_| Say::Json(200, json!({"id": 1, "data": {}, "merged": true})));
             write(&github, &loaded).unwrap();
             let asked = host.asked();
             assert_eq!(asked.len(), 1, "{path}");
@@ -1140,7 +1150,12 @@ mod tests {
                 assert_eq!(asked[0].path, "/graphql");
                 assert_eq!(asked[0].body["variables"], body);
             }
-            let lost: [fn() -> Say; 2] = [|| Say::Cut(json!(null)), || Say::Json(502, json!({}))];
+            // The last one: a 200 that is not the host's, as of a proxy page.
+            let lost: [fn() -> Say; 3] = [
+                || Say::Cut(json!(null)),
+                || Say::Json(502, json!({})),
+                || Say::Json(200, json!("<html>")),
+            ];
             for say in lost {
                 let (host, github) = answering(move |_| say());
                 let lost = write(&github, &loaded);
@@ -1170,12 +1185,13 @@ mod tests {
     fn merged(change: impl FnOnce(&mut Value), delete: u16) -> Vec<Asked> {
         let mut repo = json!({"defaultBranchRef": {"name": "main"}, "pullRequest": {
             "headRefName": "feat/đ#1", "baseRefName": "release",
-            "headRepository": {"nameWithOwner": "Acme/Shop"}}});
+            "headRepository": {"nameWithOwner": "Acme/Shop"},
+            "headRef": {"target": {"oid": "h1"}}}});
         change(&mut repo);
         let (host, github) = answering(move |asked| match asked.method.as_str() {
             "DELETE" => Say::Json(delete, json!({})),
             "POST" => Say::Json(200, json!({"data": {"repository": repo}})),
-            _ => Say::Json(200, json!({})),
+            _ => Say::Json(200, json!({"merged": true})),
         });
         github.merge(&loaded(), MergeMethod::Merge, true).unwrap();
         host.asked()
@@ -1199,6 +1215,9 @@ mod tests {
             ("headRepository", json!(null)),
             ("headRefName", json!("main")),
             ("headRefName", json!("release")),
+            // A commit was pushed after the merged one; the branch is gone already.
+            ("headRef", json!({"target": {"oid": "h2"}})),
+            ("headRef", json!(null)),
         ] {
             let kept = merged(|repo| repo["pullRequest"][key] = value.clone(), 204);
             assert_eq!(deleted(kept), Vec::<String>::new(), "{key} {value}");

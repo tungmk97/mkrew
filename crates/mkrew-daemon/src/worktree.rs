@@ -108,7 +108,7 @@ pub fn create(
     for entry in candidates {
         if !ignored.contains(&entry) {
             warnings.push(format!("{entry}: not ignored by git"));
-        } else if let Err(e) = copy(&root.join(&entry), &dest.join(&entry)) {
+        } else if let Err(e) = include(&root, dest, &entry) {
             warnings.push(format!("{entry}: {e}"));
         }
     }
@@ -235,6 +235,25 @@ fn inside(path: &str) -> bool {
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
+/// Copies the included `entry` of the checkout at `root` into the worktree at `dest`.
+fn include(root: &Path, dest: &Path, entry: &str) -> io::Result<()> {
+    // The checked out commit may hold a link where a parent of the entry goes.
+    let mut to = dest.to_path_buf();
+    for part in Path::new(entry).components() {
+        to.push(part);
+        refuse_link(&to)?;
+    }
+    copy(&root.join(entry), &to)
+}
+
+/// An error when `path` is a symlink or a junction: a copy would be written where it points.
+fn refuse_link(path: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        return Err(io::Error::other("the worktree has a link there"));
+    }
+    Ok(())
+}
+
 /// Copies a file, or a folder recursively (links inside a folder are copied as what they point
 /// to; a link to a folder fails). A file already in the worktree is never overwritten: git
 /// calls a folder holding tracked files not ignored, so this is only a safety net.
@@ -248,6 +267,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         return std::fs::copy(from, to).map(drop);
     }
+    refuse_link(to)?;
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;

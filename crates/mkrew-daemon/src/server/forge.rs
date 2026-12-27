@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mkrew_core::Paths;
-use mkrew_core::forge::counters;
+use mkrew_core::forge::{counters, host_of};
 use mkrew_core::viewed::{Mark, resolve, text_hash};
 use mkrew_protocol::{
     ChangedFile, ErrorCode, Event, ForgeCheckoutParams, ForgeCommentParams, ForgeConnectParams,
@@ -471,12 +471,22 @@ fn answered_by_comment(kind: ForgeKind, threads: &[PrThread], thread: &str) -> b
     kind == ForgeKind::Github && threads.iter().any(|t| t.id == thread && !t.resolvable)
 }
 
+/// The cached threads of `pr`, refused when `thread` is not one of them: a GitHub thread id is
+/// good on every pull request, so one of another PR would be written to.
+fn threads_with(accounts: &Accounts, pr: &PrRef, thread: &str) -> Result<Vec<PrThread>, Outcome> {
+    let found = accounts.hub.store().pr_detail(pr).map_err(store_failed)?;
+    found
+        .map(|detail| detail.threads)
+        .filter(|threads| threads.iter().any(|t| t.id == thread))
+        .ok_or_else(|| refused("This thread is not in this pull request. Load it again."))
+}
+
 fn reply(accounts: &Accounts, params: ForgeReplyParams) -> Result<Outcome, Outcome> {
     let ForgeReplyParams { pr, thread, body } = params;
     check_body(&body)?;
     let kind = accounts.account(pr.account_id).map_err(forge_failed)?.kind;
-    let found = accounts.hub.store().pr_detail(&pr).map_err(store_failed)?;
-    let general = found.is_some_and(|d| answered_by_comment(kind, &d.threads, &thread));
+    let threads = threads_with(accounts, &pr, &thread)?;
+    let general = answered_by_comment(kind, &threads, &thread);
     Ok(wrote(accounts, &pr, |c| {
         if general {
             c.comment(&pr, None, &body)
@@ -720,9 +730,10 @@ fn answer(accounts: &Accounts, request: Request) -> Outcome {
         Request::ForgeUnlock(pr) => unlock(accounts, pr),
         Request::ForgeComment(p) => comment(accounts, p).unwrap_or_else(|e| e),
         Request::ForgeReply(p) => reply(accounts, p).unwrap_or_else(|e| e),
-        Request::ForgeResolve(p) => {
-            wrote(accounts, &p.pr, |c| c.resolve(&p.pr, &p.thread, p.resolved))
-        }
+        Request::ForgeResolve(p) => match threads_with(accounts, &p.pr, &p.thread) {
+            Ok(_) => wrote(accounts, &p.pr, |c| c.resolve(&p.pr, &p.thread, p.resolved)),
+            Err(refused) => refused,
+        },
         Request::ForgeMerge(p) => merge(accounts, p).unwrap_or_else(|e| e),
         // The writes to the unsent review and the checkout are answered by `forge_job`.
         _ => Outcome::error(ErrorCode::Internal, "not a forge request of this kind"),
@@ -739,6 +750,13 @@ fn connect(accounts: &Accounts, params: ForgeConnectParams) -> Outcome {
         Ok(origin) => origin,
         Err(message) => return invalid(message),
     };
+    // Loopback: the tests.
+    if params.kind == ForgeKind::Github
+        && base_url != "https://github.com"
+        && !matches!(host_of(&base_url), "127.0.0.1" | "localhost")
+    {
+        return invalid("Only https://github.com works: GitHub Enterprise is not supported.");
+    }
     let sign_in = match (params.token, params.gh_login) {
         (Some(token), None) if !token.0.is_empty() => SignIn::Token(token),
         (None, Some(login)) => {

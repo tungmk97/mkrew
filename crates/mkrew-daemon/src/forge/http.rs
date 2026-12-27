@@ -37,6 +37,7 @@ pub enum Intent {
 }
 
 pub struct Reply {
+    pub status: u16,
     pub headers: HeaderMap,
     pub body: Value,
 }
@@ -304,7 +305,11 @@ impl Http {
         intent: Intent,
     ) -> Result<Reply> {
         if (200..300).contains(&status) {
-            return Ok(Reply { headers, body });
+            return Ok(Reply {
+                status,
+                headers,
+                body,
+            });
         }
         let host = self.host();
         tracing::debug!(%host, status, "forge answered");
@@ -321,6 +326,15 @@ impl Http {
                 reason(&body).unwrap_or_else(|| format!("{host} answered {status}")),
             ),
         })
+    }
+
+    /// A write counts only when its 2xx answer has `key`, as the host documents it: a proxy may
+    /// answer with a page of its own, and then nothing is known.
+    pub(super) fn wrote(&self, reply: &Reply, key: &str) -> Result<()> {
+        if reply.body.get(key).is_none_or(Value::is_null) {
+            return Err(ForgeError::Lost(self.host()));
+        }
+        Ok(())
     }
 
     /// The rate limit the headers of an answer describe; a minute when they name no end.

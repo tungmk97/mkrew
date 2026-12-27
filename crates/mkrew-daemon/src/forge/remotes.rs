@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use mkrew_core::forge::parse_remote;
 use mkrew_protocol::{ForgeRemote, Secret};
@@ -20,11 +22,28 @@ pub struct Aliases(Mutex<HashMap<String, String>>);
 impl Aliases {
     /// The lower-case host behind `alias`; `alias` itself when ssh does not say.
     fn resolve(&self, alias: &str) -> String {
+        // `parse_remote` refuses a leading `-`, so the alias is never an option.
+        self.resolve_with(alias, || output("ssh", &["-G", alias]))
+    }
+
+    /// [`Aliases::resolve`] with `ask` for what ssh says; `Err` = it did not answer in time,
+    /// which is not remembered.
+    fn resolve_with(
+        &self,
+        alias: &str,
+        ask: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> String {
         if let Some(host) = lock(&self.0).get(alias) {
             return host.clone();
         }
-        // `parse_remote` refuses a leading `-`, so the alias is never an option.
-        let host = output("ssh", &["-G", alias])
+        let said = match ask() {
+            Ok(said) => said,
+            Err(e) => {
+                tracing::warn!("{e}");
+                return alias.to_ascii_lowercase();
+            }
+        };
+        let host = said
             .and_then(|text| hostname(&text))
             .unwrap_or_else(|| alias.to_ascii_lowercase());
         lock(&self.0).insert(alias.to_owned(), host.clone());
@@ -68,7 +87,8 @@ pub fn of(
 pub fn gh_logins() -> Vec<String> {
     // gh exits with 1 when any account is broken, and then may write to stderr.
     let status = run("gh", &["auth", "status", "--hostname", "github.com"]);
-    status.map_or_else(Vec::new, |out| {
+    let status = status.inspect_err(|e| tracing::warn!("{e}"));
+    status.ok().flatten().map_or_else(Vec::new, |out| {
         let text = [out.stdout, out.stderr].concat();
         logins(&String::from_utf8_lossy(&text))
     })
@@ -94,27 +114,30 @@ pub fn valid_login(login: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-pub fn gh_token(login: &str) -> Option<Secret> {
+/// `None` when gh is not signed in as `login`; `Err` says that gh did not answer.
+pub fn gh_token(login: &str) -> Result<Option<Secret>, String> {
     if !valid_login(login) {
-        return None;
+        return Ok(None);
     }
     let args = ["auth", "token", "--hostname", "github.com", "--user", login];
     let token = output("gh", &args)?;
-    let token = token.trim();
-    (!token.is_empty()).then(|| Secret(token.to_owned()))
+    Ok(token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(|token| Secret(token.to_owned())))
 }
 
 /// Stdout of a program that succeeds.
-fn output(program: &str, args: &[&str]) -> Option<String> {
-    let output = run(program, args)?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+fn output(program: &str, args: &[&str]) -> Result<Option<String>, String> {
+    Ok(run(program, args)?
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
-/// What a program printed, whatever its exit code; it is never logged.
-fn run(program: &str, args: &[&str]) -> Option<Output> {
+/// What a program printed, whatever its exit code; it is never logged. `None` when it cannot
+/// be run, `Err` when it did not end within [`LIMIT`].
+fn run(program: &str, args: &[&str]) -> Result<Option<Output>, String> {
     // As for git: on macOS the daemon's own `PATH` lacks Homebrew.
     let login_path = mkrew_core::login_path::path();
     let found = login_path.and_then(|_| mkrew_core::lookup::find(OsStr::new(program)));
@@ -128,7 +151,67 @@ fn run(program: &str, args: &[&str]) -> Option<Output> {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    command.output().ok()
+    match within(&mut command, LIMIT) {
+        Ok(output) => Ok(Some(output)),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(format!(
+            "{program} did not answer within {} seconds.",
+            LIMIT.as_secs()
+        )),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Past this a `gh` or `ssh` call is ended.
+const LIMIT: Duration = Duration::from_secs(15);
+
+/// What `command` printed, when it ends within `limit`; else the process is ended and the error
+/// is `TimedOut`.
+fn within(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    let deadline = Instant::now() + limit;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Read while waiting: a full pipe must not look like a hang.
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            // It may have exited since `try_wait`; there is nothing to do then.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // A process the program started may keep a pipe open.
+    let read = |pipe: Receiver<Vec<u8>>| {
+        pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
+    };
+    Ok(Output {
+        status,
+        stdout: read(stdout)?,
+        stderr: read(stderr)?,
+    })
+}
+
+/// Reads `pipe` to its end on a thread.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            // A read error ends the text early; what was read so far is still what it said.
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        // Nobody listens any more after the limit.
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 #[cfg(test)]
@@ -162,6 +245,43 @@ mod tests {
         let text = "user git\nhostname Git.Example.com\nport 22\n";
         assert_eq!(hostname(text).as_deref(), Some("git.example.com"));
         assert_eq!(hostname("user git\n"), None);
+    }
+
+    /// A program that runs for `seconds`.
+    fn sleeper(seconds: u32) -> Command {
+        #[cfg(windows)]
+        let (program, args) = (
+            "ping",
+            [
+                "-n".into(),
+                (seconds + 1).to_string(),
+                "127.0.0.1".to_string(),
+            ],
+        );
+        #[cfg(unix)]
+        let (program, args) = ("sleep", [seconds.to_string()]);
+        let mut command = Command::new(program);
+        command.args(args).stdin(Stdio::null());
+        command
+    }
+
+    #[test]
+    fn a_program_that_does_not_answer_is_ended_at_the_limit() {
+        let started = std::time::Instant::now();
+        let error = within(&mut sleeper(20), Duration::from_millis(300)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let done = within(&mut sleeper(0), Duration::from_secs(10)).unwrap();
+        assert!(done.status.success());
+    }
+
+    #[test]
+    fn an_alias_ssh_did_not_answer_for_is_asked_again() {
+        let aliases = Aliases::default();
+        let late = aliases.resolve_with("Work", || Err("ssh did not answer".into()));
+        assert_eq!(late, "work");
+        let said = || Ok(Some("hostname git.example.com\n".into()));
+        assert_eq!(aliases.resolve_with("Work", said), "git.example.com");
     }
 
     #[test]

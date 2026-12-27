@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 use ureq::http::HeaderMap;
 
-use super::http::{Http, Intent, encode};
+use super::http::{Http, Intent, Reply, encode};
 use super::{
     Arrived, Forge, ForgeError, Identity, Outgoing, Result, Step, field, nodes, normal, time,
     unreadable, window_start,
@@ -23,6 +23,8 @@ use super::{
 /// returned.
 const LIST_PAGES: usize = 2;
 const THREAD_PAGES: usize = 10;
+// Pruning takes a list this long as cut (100 per page).
+const _: () = assert!(LIST_PAGES * 100 == mkrew_store::PR_LIST_CAP);
 /// Commits and jobs.
 const PART_PAGES: usize = 2;
 /// Notes read at most to find what a lost publish left.
@@ -85,6 +87,15 @@ impl GitLab {
         Ok((out, false))
     }
 
+    /// A note counts with its `id`, or with `commands_changes`: GitLab makes no note of a
+    /// text that holds only quick actions.
+    fn noted(&self, reply: &Reply) -> Result<()> {
+        if reply.body.get("commands_changes").is_some() {
+            return Ok(());
+        }
+        self.http.wrote(reply, "id")
+    }
+
     /// The draft notes of the user that are not published.
     fn draft_notes(&self, mr: &str) -> Result<Vec<Value>> {
         self.all(&format!("{mr}/draft_notes"), THREAD_PAGES)
@@ -134,7 +145,9 @@ impl GitLab {
                 let body = json!({"sha": review.head});
                 let url = format!("{mr}/approve");
                 match self.http.send("POST", &url, Some(body), Intent::Write) {
-                    Ok(_) => Ok(()),
+                    // Which fields it has differs between editions: any object is GitLab's.
+                    Ok(reply) if reply.body.is_object() => Ok(()),
+                    Ok(_) => Err(ForgeError::Lost(self.http.host())),
                     // GitLab answers 401 also to a user who may not approve.
                     Err(ForgeError::SignedOut(_)) => Err(ForgeError::Refused(
                         "GitLab did not accept the approval.".into(),
@@ -158,7 +171,7 @@ impl GitLab {
                 ];
                 match refused.into_iter().find_map(Value::as_str) {
                     Some(reason) => Err(ForgeError::Refused(reason.chars().take(300).collect())),
-                    None => Ok(()),
+                    None => self.http.wrote(&reply, "data"),
                 }
             }
         }
@@ -299,10 +312,12 @@ impl GitLab {
     }
 
     fn limits(&self, mr: &Value, approvals: &Value, project: &Value, mine: bool) -> PrLimits {
-        // GitLab also answers `user_can_approve: false` to one who has approved.
-        let approve = if !mine && approvals["user_has_approved"] == true {
+        // GitLab also answers `user_can_approve: false` to one who has approved. Some projects
+        // let the author approve: only a server that does not say is assumed not to.
+        let can = approvals["user_can_approve"].as_bool();
+        let approve = if approvals["user_has_approved"] == true {
             Some("You already approved it.")
-        } else if mine || approvals["user_can_approve"] == false {
+        } else if !can.unwrap_or(!mine) {
             Some("GitLab does not let you approve this one.")
         } else {
             None
@@ -745,7 +760,11 @@ impl Forge for GitLab {
         if staged {
             saved(Step::Publishing)?;
             let url = format!("{mr}/draft_notes/bulk_publish");
-            self.http.send("POST", &url, None, Intent::Write)?;
+            let reply = self.http.send("POST", &url, None, Intent::Write)?;
+            // It has no body to check: any other 2xx may be a proxy's page.
+            if reply.status != 204 {
+                return Err(ForgeError::Lost(self.http.host()));
+            }
         }
         saved(Step::Published)?;
         self.send_verdict(&mr, review)?;
@@ -858,22 +877,22 @@ impl Forge for GitLab {
             }
             None => (format!("{mr}/notes"), json!({"body": body})),
         };
-        self.http.send("POST", &url, Some(request), Intent::Write)?;
-        Ok(())
+        let reply = self.http.send("POST", &url, Some(request), Intent::Write)?;
+        self.noted(&reply)
     }
 
     fn reply(&self, pr: &PrRef, thread: &str, body: &str) -> Result<()> {
         let url = format!("{}/discussions/{}/notes", mr_url(pr), encode(thread));
         let request = json!({"body": body});
-        self.http.send("POST", &url, Some(request), Intent::Write)?;
-        Ok(())
+        let reply = self.http.send("POST", &url, Some(request), Intent::Write)?;
+        self.noted(&reply)
     }
 
     fn resolve(&self, pr: &PrRef, thread: &str, resolved: bool) -> Result<()> {
         let url = format!("{}/discussions/{}", mr_url(pr), encode(thread));
         let request = json!({"resolved": resolved});
-        self.http.send("PUT", &url, Some(request), Intent::Write)?;
-        Ok(())
+        let reply = self.http.send("PUT", &url, Some(request), Intent::Write)?;
+        self.http.wrote(&reply, "id")
     }
 
     fn merge(&self, detail: &PrDetail, method: MergeMethod, delete_branch: bool) -> Result<()> {
@@ -885,7 +904,7 @@ impl Forge for GitLab {
         }
         let url = format!("{}/merge", mr_url(&detail.summary.pr));
         match self.http.send("PUT", &url, Some(request), Intent::Write) {
-            Ok(_) => Ok(()),
+            Ok(reply) => self.http.wrote(&reply, "iid"),
             // GitLab answers 401 also to a user who may not merge.
             Err(ForgeError::SignedOut(_)) => Err(ForgeError::Refused(
                 "GitLab did not accept the merge.".into(),
@@ -1204,6 +1223,40 @@ mod tests {
     }
 
     #[test]
+    fn approving_your_own_follows_the_host_where_it_says() {
+        for (can, refused) in [(Some(true), false), (Some(false), true), (None, true)] {
+            let (_host, gitlab) = client("17.1.0", move |asked| {
+                let path = asked.path.split('?').next().unwrap();
+                if path.ends_with("/approvals") {
+                    return Say::Json(
+                        200,
+                        can.map_or(json!({}), |can| json!({"user_can_approve": can})),
+                    );
+                }
+                let mut said = answer(asked);
+                if let Say::Json(_, body) = &mut said
+                    && path.ends_with("/merge_requests/12")
+                {
+                    body["author"]["username"] = json!("lan");
+                }
+                said
+            });
+            let limits = gitlab.detail(&pr()).unwrap().limits;
+            assert_eq!(limits.approve.is_some(), refused, "{can:?}");
+            assert!(limits.request_changes.is_some());
+        }
+    }
+
+    #[test]
+    fn a_note_of_quick_actions_only_counts() {
+        let (_host, gitlab) = client("17.1.0", |_| {
+            Say::Json(202, json!({"commands_changes": {}}))
+        });
+        gitlab.comment(&pr(), None, "/close").unwrap();
+        gitlab.reply(&pr(), "d1", "/close").unwrap();
+    }
+
+    #[test]
     fn discussions_follow_the_next_page() {
         let (_host, gitlab) = client("17.1.0", |asked| {
             if asked.path.contains("/discussions") && !asked.path.ends_with("&page=2") {
@@ -1472,7 +1525,12 @@ mod tests {
         let (_host, gitlab) = client("17.1.0", answer);
         let detail = gitlab.detail(&pr()).unwrap();
         for (write, method, path, body) in writes(&detail) {
-            let (host, gitlab) = client("17.1.0", |_| Say::Json(200, json!({})));
+            let (host, gitlab) = client("17.1.0", |_| {
+                Say::Json(
+                    200,
+                    json!({"id": 1, "iid": 12, "approved_by": [], "data": {"mergeRequestRequestChanges": {}}}),
+                )
+            });
             write(&gitlab, &detail).unwrap();
             let asked = host.asked();
             assert_eq!(asked.len(), 1, "{path}");
@@ -1480,7 +1538,12 @@ mod tests {
                 (asked[0].method.as_str(), &asked[0].path, &asked[0].body),
                 (method, &path, &body)
             );
-            let lost: [fn() -> Say; 2] = [|| Say::Cut(json!(null)), || Say::Json(502, json!({}))];
+            // The last one: a 200 that is not the host's, as of a proxy page.
+            let lost: [fn() -> Say; 3] = [
+                || Say::Cut(json!(null)),
+                || Say::Json(502, json!({})),
+                || Say::Json(200, json!("<html>")),
+            ];
             for say in lost {
                 let (host, gitlab) = client("17.1.0", move |_| say());
                 let lost = write(&gitlab, &detail);
@@ -1497,7 +1560,7 @@ mod tests {
 
     #[test]
     fn squash_is_left_to_a_project_that_always_does_it() {
-        let (host, gitlab) = client("17.1.0", |_| Say::Json(200, json!({})));
+        let (host, gitlab) = client("17.1.0", |_| Say::Json(200, json!({"iid": 12})));
         let mut detail = loaded();
         detail.limits.merge_methods = vec![MergeMethod::Squash];
         gitlab.merge(&detail, MergeMethod::Squash, false).unwrap();

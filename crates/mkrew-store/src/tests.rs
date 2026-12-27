@@ -3021,3 +3021,65 @@ fn pr_draft_moves_only_if_it_is_still_the_one_that_was_read() {
     assert!(!store.move_pr_draft(&pr, &moved, &read).unwrap());
     assert_eq!(store.pr_draft(&pr, read.id).unwrap(), None);
 }
+
+#[test]
+fn an_old_open_pr_goes_once_a_newer_list_has_it_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let account = forge_account(&store).id;
+    let project = store.add_project(dir.path(), None).unwrap();
+    let task = store
+        .create_task(project.id, "review", "", None, None, false)
+        .unwrap();
+    let at = |path: &str, number| PrRef {
+        account_id: account,
+        path: path.into(),
+        number,
+    };
+    // 1: gone from the list. 2: in it. 3: a summary typed. 4: checked out. 5: loaded lately.
+    // 6: loaded after the list was.
+    for (number, loaded_at) in [(1, 10), (2, 10), (3, 10), (4, 10), (5, 3_000), (6, 1_500)] {
+        let mut detail = pr_detail(account, number, loaded_at);
+        detail.summary.state = PrState::Open;
+        store.save_pr_detail(&detail).unwrap();
+    }
+    store
+        .set_pr_review(&at("acme/shop", 3), "Looks good", Verdict::Comment)
+        .unwrap();
+    store
+        .set_checkout_task(&at("acme/shop", 4), task.id)
+        .unwrap();
+    let listed = vec![pr_detail(account, 2, 10).summary];
+    store
+        .save_pr_list(account, "acme/shop", &listed, 1_000)
+        .unwrap();
+    // A repository whose list was never loaded, and one whose list stops at the page cap.
+    for (path, listed) in [("acme/nolist", None), ("acme/big", Some(PR_LIST_CAP))] {
+        let mut detail = pr_detail(account, 1_000, 10);
+        detail.summary.pr.path = path.into();
+        detail.summary.state = PrState::Open;
+        store.save_pr_detail(&detail).unwrap();
+        if let Some(count) = listed {
+            let mut one = detail.summary;
+            let listed: Vec<PrSummary> = (1..=count as u64)
+                .map(|number| {
+                    one.pr.number = number;
+                    one.clone()
+                })
+                .collect();
+            store.save_pr_list(account, path, &listed, 1_000).unwrap();
+        }
+    }
+    assert_eq!(store.prune_prs(2_000).unwrap(), 1);
+    assert!(store.pr_detail(&at("acme/shop", 1)).unwrap().is_none());
+    for number in 2..=6 {
+        let kept = store.pr_detail(&at("acme/shop", number)).unwrap();
+        assert!(kept.is_some(), "{number}");
+    }
+    for path in ["acme/nolist", "acme/big"] {
+        assert!(
+            store.pr_detail(&at(path, 1_000)).unwrap().is_some(),
+            "{path}"
+        );
+    }
+}

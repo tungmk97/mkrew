@@ -41,6 +41,9 @@ pub enum SendPhase {
     Withdrawing,
 }
 
+/// The longest list a client of a host loads: one this long may be cut by its page cap.
+pub const PR_LIST_CAP: usize = 200;
+
 impl SendPhase {
     fn as_str(self) -> &'static str {
         match self {
@@ -694,20 +697,26 @@ impl Store {
         )?)
     }
 
-    /// Closed PRs last loaded before `before`, except those with an unsent review or with the
-    /// task of a checkout. An emptied review (no draft, nothing typed, never sent) does not
-    /// count.
+    /// PRs last loaded before `before` that are closed, or that a later list of their repository
+    /// (one short of [`PR_LIST_CAP`], so complete) no longer has; except those with an unsent
+    /// review or with the task of a checkout. An emptied review (no draft, nothing typed, never
+    /// sent) does not count.
     pub fn prune_prs(&self, before: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "DELETE FROM pr_cache WHERE number > 0 AND loaded_at < ?1
-               AND json_extract(json, '$.summary.state') <> 'open'
+               AND (json_extract(json, '$.summary.state') <> 'open'
+                 OR EXISTS (SELECT 1 FROM pr_cache l WHERE l.account_id = pr_cache.account_id
+                   AND l.path = pr_cache.path AND l.number = 0
+                   AND l.loaded_at >= pr_cache.loaded_at AND json_array_length(l.json) < ?2
+                   AND NOT EXISTS (SELECT 1 FROM json_each(l.json) p
+                     WHERE json_extract(p.value, '$.pr.number') = pr_cache.number)))
                AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id = pr_cache.checkout_task)
                AND NOT EXISTS (SELECT 1 FROM pr_review r WHERE r.account_id = pr_cache.account_id
                  AND r.path = pr_cache.path AND r.number = pr_cache.number
                  AND (r.summary <> '' OR r.verdict <> 'comment' OR r.state <> 'draft'
                    OR EXISTS (SELECT 1 FROM pr_draft d WHERE d.account_id = r.account_id
                      AND d.path = r.path AND d.number = r.number)))",
-            [before],
+            params![before, PR_LIST_CAP as i64],
         )?)
     }
 

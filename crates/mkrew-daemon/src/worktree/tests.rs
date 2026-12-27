@@ -458,3 +458,47 @@ fn long_path_lists_are_cut() {
     assert_eq!(listed(&paths[..2]), "f1, f2");
     assert_eq!(listed(&paths), "f1, f2, f3, f4, f5 and 2 more");
 }
+
+/// A symlink, or on Windows a junction, which needs no rights.
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let done = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "mklink failed");
+    }
+}
+
+#[test]
+fn nothing_is_copied_through_a_link_of_the_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, dest, outside) = (
+        temp.path().join("repo"),
+        temp.path().join("worktree"),
+        temp.path().join("outside"),
+    );
+    for dir in [
+        &root.join("config"),
+        &root.join("local").join("sub"),
+        &dest,
+        &outside,
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(root.join("config").join(".env"), "s").unwrap();
+    std::fs::write(root.join("local").join("sub").join(".env"), "s").unwrap();
+    std::fs::create_dir(dest.join("local")).unwrap();
+    // The entry's parent, the destination itself, and a folder inside a copied one.
+    link_dir(&outside, &dest.join("config"));
+    link_dir(&outside, &dest.join("local").join("sub"));
+    for entry in ["config/.env", "config", "local"] {
+        let error = include(&root, &dest, entry).unwrap_err();
+        assert!(error.to_string().contains("link"), "{entry}: {error}");
+    }
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}

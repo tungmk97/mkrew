@@ -465,7 +465,8 @@ impl Accounts {
                 .secrets
                 .get(&secret::forge_account(id))
                 .map_err(|e| ForgeError::Refused(e.to_string()))?,
-            TokenSource::Gh => remotes::gh_token(&account.login),
+            // A gh that hangs says nothing about the sign-in.
+            TokenSource::Gh => remotes::gh_token(&account.login).map_err(ForgeError::Refused)?,
         };
         // A keyring or store failure above is no answer of the host; a missing token is one.
         let Some(token) = token else {
@@ -563,7 +564,8 @@ impl Accounts {
         let (token, source) = match sign_in {
             SignIn::Token(token) => (token, TokenSource::Keyring),
             SignIn::Gh(login) => {
-                let token = remotes::gh_token(&login).ok_or_else(|| {
+                let token = remotes::gh_token(&login).map_err(ForgeError::Refused)?;
+                let token = token.ok_or_else(|| {
                     ForgeError::Refused(format!("gh is not signed in to github.com as {login}"))
                 })?;
                 (token, TokenSource::Gh)
