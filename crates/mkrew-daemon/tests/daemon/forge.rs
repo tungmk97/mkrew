@@ -1300,3 +1300,52 @@ fn a_failed_checkout_leaves_no_task_branch_or_worktree() {
         "Checkout works for the repository of the workspace folder only."
     );
 }
+
+#[test]
+fn a_new_review_request_notifies_once() {
+    for (settings, expected) in [("", 1), ("[notify]\npull_requests = false\n", 0)] {
+        let env = Env::new();
+        env.write_settings(settings);
+        let asks = Arc::new(AtomicBool::new(false));
+        let switch = Arc::clone(&asks);
+        // 12 asks `lan` from the first load on; 13 starts to after it.
+        let host = fake::Host::start(move |asked| {
+            if switch.load(Ordering::SeqCst) && asked.path.contains("reviewer_username=lan") {
+                fake::Say::Json(200, json!([mr(12), mr(13)]))
+            } else if asked.path.starts_with(&format!("{MRS}/13/reviewers")) {
+                fake::Say::Json(
+                    200,
+                    json!([{"user": {"username": "lan"}, "state": "unreviewed"}]),
+                )
+            } else {
+                gitlab(asked)
+            }
+        });
+        let (_daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
+        let project = client.add_project(&repo_on(&env, &host.url));
+        connect(&mut client, &host.url);
+        let lines = || std::fs::read_to_string(env.notifications()).unwrap_or_default();
+        let asked = |prs: &[PrList]| prs[0].prs.iter().filter(|p| p.needs_me).count();
+        assert_eq!(asked(&list(&mut client, true)), 1);
+
+        asks.store(true, Ordering::SeqCst);
+        assert_eq!(asked(&list(&mut client, true)), 2);
+        list(&mut client, true);
+        let deadline = Instant::now() + TIMEOUT;
+        while lines().lines().count() < expected {
+            assert!(Instant::now() < deadline, "no notification");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Long enough for a second notice to show up.
+        std::thread::sleep(Duration::from_millis(500));
+        let text = lines();
+        assert_eq!(text.lines().count(), expected, "{text}");
+        if let Some(line) = text.lines().next() {
+            let notice: Value = serde_json::from_str(line).unwrap();
+            // Not 12: the first load is no news.
+            assert_eq!(notice["title"], "!13 Add retry");
+            assert_eq!(notice["pr"]["project"], project.id.to_string());
+            assert_eq!(notice["pr"]["pr"]["number"], 13);
+        }
+    }
+}

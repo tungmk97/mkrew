@@ -12,9 +12,9 @@ pub mod sync;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use mkrew_core::forge::host_of;
+use mkrew_core::forge::{News, host_of};
 use mkrew_protocol::{
     AccountState, Event, ForgeAccount, ForgeChangedEvent, ForgeKind, MergeMethod, PrAnchor,
     PrDetail, PrDraft, PrRef, PrSummary, Secret, TokenSource, Verdict,
@@ -22,6 +22,7 @@ use mkrew_protocol::{
 use mkrew_store::{SendPhase, StoreError};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::mpsc;
 use ulid::Ulid;
 use ureq::http::HeaderMap;
 
@@ -313,6 +314,8 @@ pub struct Accounts {
     sending: Mutex<HashSet<PrRef>>,
     /// [`SETTLE_MS`]; a field for the tests.
     settle_ms: AtomicI64,
+    /// Where [`sync`] tells what needs the user, see [`Self::listen`].
+    news: OnceLock<mpsc::UnboundedSender<Vec<(Ulid, News)>>>,
 }
 
 impl Accounts {
@@ -336,7 +339,17 @@ impl Accounts {
             stopping: AtomicBool::new(false),
             sending: Mutex::default(),
             settle_ms: AtomicI64::new(SETTLE_MS),
+            news: OnceLock::new(),
         })
+    }
+
+    /// What needs the user from now on, one batch per account and refresh, each item with the
+    /// project that shows it. Without this call nothing is told. Called once.
+    pub fn listen(&self) -> mpsc::UnboundedReceiver<Vec<(Ulid, News)>> {
+        let (tell, news) = mpsc::unbounded_channel();
+        // A second receiver would find its channel closed.
+        let _ = self.news.set(tell);
+        news
     }
 
     /// Runs `call` with the client of `account` and records what its error says about it.
@@ -640,6 +653,13 @@ impl Accounts {
             tracing::warn!(account = %id, "token not deleted: {e}");
         }
     }
+}
+
+/// What no title of a host may keep where it is shown on one line: control characters, what
+/// else breaks a line or turns the text around, and what no toast XML may hold.
+pub(crate) fn unwanted_in_a_title(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fffe}' | '\u{ffff}')
 }
 
 /// RFC 3339 to Unix ms; 0 when it does not parse.

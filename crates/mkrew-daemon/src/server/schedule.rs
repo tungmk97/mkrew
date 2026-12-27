@@ -591,6 +591,7 @@ impl Daemon {
             body,
             sound: settings.sound,
             machine: None,
+            pr: None,
         };
         notifier.show(notice, clicked.clone());
     }

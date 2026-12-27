@@ -256,6 +256,80 @@ fn an_answer_in_a_thread_of_the_user_is_news_of_the_background_round() {
 }
 
 #[test]
+fn after_a_write_the_answer_of_another_is_announced_once_and_the_users_reply_never() {
+    let (host, mr) = host(Mr::default());
+    let fixture = Fixture::new();
+    let account = fixture.account(&host.url);
+    fixture.repo("repo", &format!("{}/acme/shop.git", host.url));
+    let mut announced = fixture.accounts.listen();
+    let thirteen = thirteen(account);
+    fixture.lists(false).unwrap();
+    pr(&fixture.accounts, &thirteen, false).unwrap();
+    let thread = |notes: Value| {
+        *mr.lock().unwrap() = Mr {
+            updated: LATE,
+            notes,
+            ..Mr::default()
+        };
+        reload(&fixture.accounts, &thirteen);
+    };
+
+    thread(json!([note(1, "lan"), note(2, "lan")]));
+    assert!(announced.try_recv().is_err(), "the user's own reply");
+    let both = json!([
+        note(1, "lan"),
+        note(2, "lan"),
+        note(3, "lan"),
+        note(4, "minh")
+    ]);
+    thread(both.clone());
+    let news = announced.try_recv().unwrap();
+    let kinds: Vec<_> = news.iter().map(|(_, n)| (n.kind, &n.pr)).collect();
+    assert_eq!(kinds, [(NewsKind::Answered, &thirteen)]);
+    thread(both);
+    assert!(announced.try_recv().is_err(), "only once");
+}
+
+#[test]
+fn news_goes_once_to_the_first_unarchived_project_of_its_repository() {
+    let (host, _) = host(Mr::default());
+    let fixture = Fixture::new();
+    let account = fixture.account(&host.url);
+    for name in ["old", "first", "second"] {
+        fixture.repo(name, &format!("{}/acme/shop.git", host.url));
+    }
+    fixture.lists(false).unwrap();
+    let projects = fixture.accounts.hub.store().list_projects().unwrap();
+    fixture
+        .accounts
+        .hub
+        .store()
+        .archive_project(projects[0].id)
+        .unwrap();
+    let mut announced = fixture.accounts.listen();
+    let news = |path: &str| News {
+        pr: PrRef {
+            path: path.into(),
+            ..thirteen(account)
+        },
+        title: "Retry".into(),
+        kind: NewsKind::Answered,
+        thread: None,
+    };
+    let asked = host.asked().len();
+    announce(
+        &fixture.accounts,
+        account,
+        vec![news("acme/shop"), news("acme/gone")],
+    );
+    let found = announced.try_recv().unwrap();
+    assert_eq!(found, [(projects[1].id, news("acme/shop"))]);
+    announce(&fixture.accounts, account, vec![news("acme/gone")]);
+    assert!(announced.try_recv().is_err(), "no project, no notice");
+    assert_eq!(host.asked().len(), asked);
+}
+
+#[test]
 fn a_young_list_still_loads_the_prs_that_moved() {
     let (fixture, host, pr) = looked_once();
     // A request of the user loaded the list a moment ago.

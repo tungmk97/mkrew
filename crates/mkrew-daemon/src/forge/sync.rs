@@ -198,7 +198,7 @@ pub fn list(accounts: &Accounts, projects: &[Project], refresh: bool) -> Result<
         }
     }
     for (account, news) in news {
-        announce(account, news);
+        announce(accounts, account, news);
     }
     match failure {
         Some(e) if lists.is_empty() => Err(e),
@@ -265,7 +265,7 @@ pub fn pr(accounts: &Accounts, pr: &PrRef, refresh: bool) -> Result<PrDetail> {
         Reuse::Any
     };
     let detail = refresh_detail(accounts, pr, reuse, &mut news);
-    announce(pr.account_id, news);
+    announce(accounts, pr.account_id, news);
     detail
 }
 
@@ -273,14 +273,14 @@ pub fn pr(accounts: &Accounts, pr: &PrRef, refresh: bool) -> Result<PrDetail> {
 pub fn loaded(accounts: &Accounts, pr: &PrRef) -> Result<PrDetail> {
     let mut news = Vec::new();
     let detail = refresh_detail(accounts, pr, Reuse::Never, &mut news);
-    announce(pr.account_id, news);
+    announce(accounts, pr.account_id, news);
     detail
 }
 
-/// Loads `pr` again after a write of the user. A failure keeps the cached one.
+/// Loads `pr` again after a write of the user. A failure keeps the cached one. The news rules
+/// leave out what the user did; what they find is of others, and no later load finds it again.
 pub fn reload(accounts: &Accounts, pr: &PrRef) {
-    // What the user did is no news to them.
-    if let Err(e) = refresh_detail(accounts, pr, Reuse::Never, &mut Vec::new()) {
+    if let Err(e) = loaded(accounts, pr) {
         tracing::warn!("pull request not loaded again: {e}");
     }
 }
@@ -348,10 +348,59 @@ pub fn changed(accounts: &Accounts, account_id: Ulid, pr: Option<PrRef>) {
 
 /// What one round, or one request, found new for the user of `account`. Notifications start
 /// here.
-fn announce(account: Ulid, news: Vec<News>) {
-    if !news.is_empty() {
-        tracing::debug!(%account, count = news.len(), "pull request news");
+fn announce(accounts: &Accounts, account: Ulid, news: Vec<News>) {
+    if news.is_empty() {
+        return;
     }
+    tracing::debug!(%account, count = news.len(), "pull request news");
+    let Some(tell) = accounts.news.get() else {
+        return;
+    };
+    let found = placed(accounts, account, news);
+    if !found.is_empty() {
+        // The listener ends with the daemon.
+        let _ = tell.send(found);
+    }
+}
+
+/// Each of `news` with the first unarchived project that links its repository to `account`;
+/// one without such a project is left out. The host is asked only for a repository whose list
+/// was never loaded, whether `account` reads it.
+fn placed(accounts: &Accounts, account: Ulid, news: Vec<News>) -> Vec<(Ulid, News)> {
+    let found = {
+        let store = accounts.hub.store();
+        (store.forge_accounts()).and_then(|all| Ok((all, store.list_projects()?)))
+    };
+    let (all, projects) = match found {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::warn!("pull request news not placed: {e}");
+            return Vec::new();
+        }
+    };
+    let mut at: HashMap<String, Option<Ulid>> =
+        news.iter().map(|n| (n.pr.path.clone(), None)).collect();
+    for project in projects.iter().filter(|p| !p.archived) {
+        if at.values().all(Option::is_some) {
+            break;
+        }
+        for (repo, path) in links(accounts, &all, project, |a| a == account) {
+            if repo.account_id == Some(account)
+                && let Some(slot @ None) = path.and_then(|path| at.get_mut(&path))
+            {
+                *slot = Some(project.id);
+            }
+        }
+    }
+    news.into_iter()
+        .filter_map(|news| {
+            let project = at.get(&news.pr.path).copied().flatten();
+            if project.is_none() {
+                tracing::debug!(%account, "pull request news without a project");
+            }
+            Some((project?, news))
+        })
+        .collect()
 }
 
 /// Loads the old lists of the unarchived projects, then the PRs that moved and concern the
@@ -446,9 +495,14 @@ pub async fn run(accounts: Arc<Accounts>) {
     loop {
         ticks.tick().await;
         let shared = Arc::clone(&accounts);
-        match tokio::task::spawn_blocking(move || round(&shared)).await {
-            Ok(news) => news.into_iter().for_each(|(id, news)| announce(id, news)),
-            Err(e) => tracing::error!("pull request refresh failed: {e}"),
+        // `announce` runs git, so it stays on the blocking thread.
+        let done = tokio::task::spawn_blocking(move || {
+            for (account, news) in round(&shared) {
+                announce(&shared, account, news);
+            }
+        });
+        if let Err(e) = done.await {
+            tracing::error!("pull request refresh failed: {e}");
         }
     }
 }

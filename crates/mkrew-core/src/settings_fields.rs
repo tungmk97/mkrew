@@ -361,6 +361,15 @@ pub const SETTINGS: &[Setting] = &[
     ),
     row(
         Notifications,
+        "Alerts",
+        "notify",
+        "pull_requests",
+        Bool,
+        "When a pull request needs you",
+        "A review asked for, an answer in your thread, requested changes or failed checks.",
+    ),
+    row(
+        Notifications,
         "Delivery",
         "notify",
         "sound",

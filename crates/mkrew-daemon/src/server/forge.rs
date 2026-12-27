@@ -22,7 +22,9 @@ use ulid::Ulid;
 use super::db::Job;
 use super::{Daemon, ok, store_outcome};
 use crate::emulator::TITLE_MAX_CHARS;
-use crate::forge::{Accounts, Forge, ForgeError, SignIn, diff, http, remotes, submit, sync};
+use crate::forge::{
+    Accounts, Forge, ForgeError, SignIn, diff, http, remotes, submit, sync, unwanted_in_a_title,
+};
 use crate::git::{GitBackend, Side};
 use crate::git_view;
 use crate::retention;
@@ -515,12 +517,9 @@ fn task_title(kind: ForgeKind, number: u64, title: &str) -> String {
         ForgeKind::Github => '#',
         ForgeKind::Gitlab => '!',
     };
-    // Also what breaks a line or turns the text around without being a control character.
-    let unwanted =
-        |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     format!("Review {sigil}{number}: {title}")
         .chars()
-        .map(|c| if unwanted(c) { ' ' } else { c })
+        .map(|c| if unwanted_in_a_title(c) { ' ' } else { c })
         .take(TITLE_MAX_CHARS)
         .collect()
 }
