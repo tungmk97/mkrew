@@ -10,6 +10,7 @@ mod backup;
 pub mod conpty;
 pub mod db;
 mod docs;
+mod e2e;
 mod emulator;
 mod file_ops;
 mod files;

@@ -56,6 +56,8 @@ impl Shell {
                 .drop_floating_if(|f| f.host == host, window, cx)
                 .is_some();
         if switched {
+            // A handed-off composer lets go of the keyboard with its workspace.
+            self.handed_off.set(None);
             if self.menu_host == host {
                 self.close_menus();
             }

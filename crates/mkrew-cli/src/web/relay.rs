@@ -293,6 +293,9 @@ pub fn daemon_request(text: &str) -> FromBrowser {
         Ok(Message::Request { request, .. }) if request.is_meeting() => {
             refuse("the web client has no meetings".into())
         }
+        Ok(Message::Request { request, .. }) if request.is_e2e() => {
+            refuse("the web client has no E2E pane".into())
+        }
         Ok(message @ Message::Request { .. }) => {
             let tail = match &message {
                 Message::Request {
@@ -325,7 +328,7 @@ pub fn browser_message(frame: Frame) -> serde_json::Result<WsMessage> {
 /// False for what the page cannot use: `tsp.update` (omp's surface, ADR 0107) is a frame per redraw and the page never draws it.
 fn for_browser(frame: &Frame) -> bool {
     !matches!(frame, Frame::Message(Message::Event(e))
-        if e.is_meeting() || matches!(e, Event::TspUpdate(_)))
+        if e.is_meeting() || e.is_e2e() || matches!(e, Event::TspUpdate(_)))
 }
 
 /// The (id, session, log files) of a reply to a browser `session.history` request. Any reply
@@ -612,6 +615,22 @@ mod tests {
             data: vec![b'x'],
         };
         assert!(for_browser(&output));
+    }
+
+    #[test]
+    fn e2e_reports_stay_off_the_phone_page() {
+        let project = Ulid::new();
+        let text = format!(
+            r#"{{"type":"request","id":5,"method":"e2e.runs","params":{{"project_id":"{project}"}}}}"#
+        );
+        assert!(
+            matches!(daemon_request(&text), FromBrowser::Reply(r) if r.contains("no E2E pane"))
+        );
+        let changed = Event::E2eChanged(mkrew_protocol::E2eTarget {
+            project_id: project,
+            worktree_task_id: None,
+        });
+        assert!(!for_browser(&Frame::Message(Message::Event(changed))));
     }
 
     #[test]

@@ -461,6 +461,9 @@ impl Shell {
             | Command::MeetingToggle
             | Command::MeetingStamp
             | Command::MeetingKeywords => self.meeting_command(*command, window, cx),
+            Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
+                self.e2e_command(*command, window, cx);
+            }
             Command::Layout(preset) => self.apply_layout(preset, window, cx),
             Command::Focus(direction) => self.move_focus(direction, window, cx),
             Command::Resize(direction) => {

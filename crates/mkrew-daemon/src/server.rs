@@ -41,6 +41,7 @@ mod clone;
 mod comment;
 mod db;
 mod doc;
+mod e2e;
 mod fanout;
 mod fork;
 mod fs;
@@ -75,6 +76,8 @@ pub struct Daemon {
     run_starting: tokio::sync::Mutex<()>,
     /// Database panes' engines and the keyring (ADR 0123).
     db: Arc<crate::db::DbHub>,
+    /// Parsed E2E reports, their folder watches and the runs started here.
+    e2e: Arc<crate::e2e::E2eHub>,
     /// The live meeting and its key (ADR 0132).
     meetings: Arc<crate::meeting::hub::Meetings>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
@@ -117,6 +120,7 @@ impl Daemon {
             shutdown: watch::channel(false).0,
             run_starting: tokio::sync::Mutex::new(()),
             db: Arc::new(crate::db::DbHub::new(secrets)),
+            e2e: Arc::default(),
             meetings: Arc::new(meetings),
             schedule_wake: tokio::sync::Notify::new(),
         })
@@ -257,15 +261,18 @@ impl Daemon {
                     });
                     continue;
                 }
-                // The long `db.*` requests and the `meeting.*` requests that wait for a device,
-                // the network or the keyring also run beside the read loop: a slow one must not
-                // block the client's other requests, and `db.cancel` has to be read while a
-                // query runs. The inner spawn turns a panic into an `internal` reply instead of
-                // a request that never answers.
+                // The long `db.*` requests, the `e2e.*` reads and the `meeting.*` requests that
+                // wait for a device, the network or the keyring also run beside the read loop:
+                // a slow one must not block the client's other requests, and `db.cancel` has to
+                // be read while a query runs. The inner spawn turns a panic into an `internal`
+                // reply instead of a request that never answers.
                 let request = if conn.greeted {
                     // Not `or_else`: clippy objects to a closure whose `Err` is a whole request.
                     let job = match self.db_job(request) {
-                        Err(request) => self.meeting_job(request),
+                        Err(request) => match self.meeting_job(request) {
+                            Err(request) => self.e2e_job(request).await,
+                            job => job,
+                        },
                         job => job,
                     };
                     match job {

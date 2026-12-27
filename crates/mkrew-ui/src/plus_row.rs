@@ -19,6 +19,8 @@ pub enum NewKind {
     Database,
     /// A Meeting pane (ADR 0132).
     Meeting,
+    /// An E2E pane (spec 2026-12-26).
+    E2e,
 }
 
 /// One item after `+` in the row.
@@ -39,6 +41,7 @@ pub enum RowItem {
     /// A database pane on one of the workspace's connections.
     Database,
     Meeting,
+    E2e,
     /// `▾`: today's full menu.
     More,
 }
@@ -53,6 +56,7 @@ impl RowItem {
             RowItem::Browser => Some(NewKind::Browser),
             RowItem::Database => Some(NewKind::Database),
             RowItem::Meeting => Some(NewKind::Meeting),
+            RowItem::E2e => Some(NewKind::E2e),
             RowItem::More => None,
         }
     }
@@ -68,6 +72,7 @@ impl RowItem {
             RowItem::Browser => "New browser".to_owned(),
             RowItem::Database => "New database pane".to_owned(),
             RowItem::Meeting => "New meeting pane".to_owned(),
+            RowItem::E2e => "New E2E pane".to_owned(),
             RowItem::More => "More…".to_owned(),
         }
     }
@@ -85,6 +90,7 @@ impl RowItem {
             | (RowItem::Browser, true)
             | (RowItem::Database, _)
             | (RowItem::Meeting, _)
+            | (RowItem::E2e, _)
             | (RowItem::More, _) => None,
         }
     }
@@ -98,15 +104,16 @@ pub fn default_agent(agents: &[PaneAgent]) -> Option<&PaneAgent> {
 
 /// The items after `+`, in order. `main`: a Space window, which also has `▾` (a detached
 /// window has Split ▾ in its title bar and no new-tab menu). `browser`: pages can show here.
-/// `meetings`: this window can run a meeting.
+/// `meetings`: this window can run a meeting. `e2e`: there is an e2e harness to open.
 pub fn plus_row_items(
     default_agent: Option<&PaneAgent>,
     shell_name: Option<&str>,
     main: bool,
     browser: bool,
     meetings: bool,
+    e2e: bool,
 ) -> Vec<RowItem> {
-    let mut items = Vec::with_capacity(7);
+    let mut items = Vec::with_capacity(8);
     if let Some(agent) = default_agent {
         items.push(RowItem::Agent {
             id: agent.id.clone(),
@@ -122,6 +129,9 @@ pub fn plus_row_items(
         items.push(RowItem::Browser);
     }
     items.push(RowItem::Database);
+    if e2e {
+        items.push(RowItem::E2e);
+    }
     if meetings {
         items.push(RowItem::Meeting);
     }
@@ -234,7 +244,7 @@ mod tests {
     #[test]
     fn the_row_lists_agent_shell_note_database_and_more() {
         let claude = agent("claude", true);
-        let items = plus_row_items(Some(&claude), Some("PowerShell"), true, false, false);
+        let items = plus_row_items(Some(&claude), Some("PowerShell"), true, false, false, false);
         assert_eq!(
             items,
             [
@@ -255,7 +265,7 @@ mod tests {
 
     #[test]
     fn without_a_default_agent_the_row_starts_at_the_shell() {
-        let items = plus_row_items(None, None, true, false, false);
+        let items = plus_row_items(None, None, true, false, false, false);
         assert_eq!(
             items,
             [
@@ -269,18 +279,28 @@ mod tests {
 
     #[test]
     fn the_meeting_item_comes_after_database_where_meetings_work() {
-        let items = plus_row_items(None, None, true, false, true);
+        let items = plus_row_items(None, None, true, false, true, false);
         let at = items.iter().position(|i| *i == RowItem::Meeting).unwrap();
         assert_eq!(items[at - 1], RowItem::Database);
         assert_eq!(items[at + 1], RowItem::More);
-        assert!(!plus_row_items(None, None, true, false, false).contains(&RowItem::Meeting));
+        assert!(!plus_row_items(None, None, true, false, false, false).contains(&RowItem::Meeting));
         assert_eq!(RowItem::Meeting.kind(), Some(NewKind::Meeting));
         assert_eq!(RowItem::Meeting.label(true), "New meeting pane");
     }
 
     #[test]
+    fn the_e2e_item_shows_only_with_a_harness() {
+        let with = plus_row_items(None, None, true, true, true, true);
+        let at = with.iter().position(|i| *i == RowItem::E2e).unwrap();
+        assert_eq!(with[at - 1], RowItem::Database);
+        assert!(!plus_row_items(None, None, true, true, true, false).contains(&RowItem::E2e));
+        assert_eq!(RowItem::E2e.kind(), Some(NewKind::E2e));
+        assert_eq!(RowItem::E2e.label(true), "New E2E pane");
+    }
+
+    #[test]
     fn the_browser_item_comes_after_note_when_pages_can_show() {
-        let items = plus_row_items(None, None, true, true, false);
+        let items = plus_row_items(None, None, true, true, false, false);
         assert_eq!(
             items,
             [
@@ -291,19 +311,19 @@ mod tests {
                 RowItem::More
             ]
         );
-        assert!(!plus_row_items(None, None, true, false, false).contains(&RowItem::Browser));
+        assert!(!plus_row_items(None, None, true, false, false, false).contains(&RowItem::Browser));
         assert_eq!(RowItem::Browser.kind(), Some(NewKind::Browser));
         assert_eq!(RowItem::Browser.label(true), "New browser");
         assert_eq!(RowItem::Browser.command(true), None, "a tab has no key");
         assert_eq!(RowItem::Browser.command(false), Some(Command::SplitBrowser));
         // A detached window splits.
-        assert!(plus_row_items(None, None, false, true, false).contains(&RowItem::Browser));
+        assert!(plus_row_items(None, None, false, true, false, false).contains(&RowItem::Browser));
     }
 
     #[test]
     fn the_database_item_is_listed_everywhere_and_starts_the_picker() {
         for (main, browser) in [(true, true), (true, false), (false, true), (false, false)] {
-            let items = plus_row_items(None, None, main, browser, false);
+            let items = plus_row_items(None, None, main, browser, false, false);
             assert!(items.contains(&RowItem::Database), "{main} {browser}");
             // Right before `▾` when there is one, and after the browser item.
             let at = items.iter().position(|i| *i == RowItem::Database).unwrap();
@@ -335,7 +355,7 @@ mod tests {
     #[test]
     fn a_detached_window_has_no_menu_item_and_splits_instead() {
         let claude = agent("claude", true);
-        let items = plus_row_items(Some(&claude), None, false, false, false);
+        let items = plus_row_items(Some(&claude), None, false, false, false, false);
         assert!(!items.contains(&RowItem::More));
         assert_eq!(items[0].label(false), "New CLAUDE pane");
         assert_eq!(items[0].command(false), Some(Command::SplitAgent));

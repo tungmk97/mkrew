@@ -62,6 +62,8 @@ pub struct Context {
     pub meeting_notes: bool,
     /// A meeting is live: "Meeting: Start / end" says which of the two it does.
     pub meeting_live: bool,
+    /// The shown workspace has an E2E harness.
+    pub e2e: bool,
     /// A terminal pane had the keyboard (copy, paste, find… act on it).
     pub terminal: bool,
     /// The Git list's selected file can be discarded (unstaged or untracked).
@@ -686,6 +688,10 @@ pub fn title(command: Command) -> String {
         Command::MeetingToggle => "Meeting: Start / end".into(),
         Command::MeetingStamp => "Meeting: Insert the time in the notes".into(),
         Command::MeetingKeywords => "Meeting: Keywords".into(),
+        Command::E2eOpen => "E2E: Open".into(),
+        Command::E2eSmoke => "E2E: Run smoke".into(),
+        Command::E2eRerunFailed => "E2E: Rerun failed".into(),
+        Command::E2eStop => "E2E: Stop".into(),
         Command::Layout(preset) => format!("Panes: Layout {}", preset.label()),
         Command::EqualizePanes => "Panes: Equalize pane sizes".into(),
         Command::Focus(d) => format!("Panes: Move focus {}", direction(d)),
@@ -853,6 +859,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::DbRefresh
         | Command::DbShowBrowse
         | Command::DbShowExecute => context.db_pane,
+        Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
+            context.workspace && context.e2e
+        }
         Command::MeetingOpen | Command::MeetingToggle | Command::MeetingKeywords => {
             context.meetings
         }

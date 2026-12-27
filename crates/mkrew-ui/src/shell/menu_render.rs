@@ -339,6 +339,7 @@ impl Shell {
             || self.git_menu.is_some()
             || self.db_menu.is_some()
             || self.meeting_menu.is_some()
+            || self.e2e_menu.is_some()
             || self.db_cell_menu.is_some()
             || self.schedule_menu.is_some()
             || self.schedule_repeat_menu
@@ -387,6 +388,9 @@ impl Shell {
         }
         if let Some((pane, source)) = self.meeting_menu {
             return Some(self.meeting_menu_rows(pane, source));
+        }
+        if let Some(menu) = self.e2e_menu {
+            return Some(self.e2e_menu_rows(menu));
         }
         if let Some(menu) = self.db_cell_menu {
             return Some(self.db_cell_menu_rows(&menu));

@@ -30,6 +30,8 @@ SPEC §18), set `status: RUNNING` and restart the loop.
 
 ## Notes for the next session
 
+- 2026-12-27 E2E pane (branch `feat/e2e-pane`, ADR 0136, protocol 72, no migration, SPEC §20P): `mkrew_core::e2e`, `mkrew_protocol::e2e`, daemon `e2e.rs` and `server/e2e.rs`, `mkrew_ui::e2e_view`, `shell/e2e.rs` and `shell/e2e_pane.rs`; the daemon also clears Windows' "ignore Ctrl+C" for every session. Checks in HUMAN_CHECKS "2026-12-27 E2E pane". Outside the milestone loop.
+
 - 2026-12-26 tabs that need you (ADR 0116 amendment, no protocol or migration, SPEC §11): `tab_icons` takes `Viewed`, `TabStatus::Finished`, `tab_frame` takes an `attention` fill, icon `circle-check`. Outside the milestone loop.
 - 2026-12-26 Quit Mkrew / Restart Mkrew (ADR 0134, no protocol or migration, SPEC §20J item 8): `mkrew_ui::exit` (texts, `relaunch`, `wait_for_previous`), `shell/leave.rs`, `connect::stop`, `Shell::leaving` (nothing connects meanwhile), `TrayEvent::Leave`, `Extra::Restart` / `Extra::Quit`. Checks in HUMAN_CHECKS "2026-12-26 Quit Mkrew and Restart Mkrew". Outside the milestone loop.
 - 2026-12-26 meeting summary, audio file, copy (ADR 0133, protocol 70, migration 0027, SPEC §20O items 11 and 12): daemon `meeting/recorder.rs` (mixed WAV), `meeting/summary.rs` (prompt) and `meeting_summarize` in `server/meeting.rs`; UI `shell/meeting_summary.rs`, `meeting_view::Summary` / `Tab`; `mkrew_core::meeting::transcript_text`; settings `[meeting] record` / `recording_folder`. Checks in HUMAN_CHECKS "2026-12-26 Meeting summary". Outside the milestone loop.

@@ -842,6 +842,13 @@ impl Shell {
         true
     }
 
+    /// [`tsp::LocalEditor::start_block`] of the field Mkrew edits.
+    pub(crate) fn tsp_start_block(&mut self, session: Ulid) -> &'static str {
+        (self.tsps.get_mut(&session))
+            .and_then(|ui| ui.editor.as_mut())
+            .map_or("", tsp::LocalEditor::start_block)
+    }
+
     /// A press or drag in the composer field Mkrew edits: the caret goes to byte `at` (omp gets
     /// it with the next edit or key).
     fn tsp_caret(&mut self, session: Ulid, caret: mkrew_ui::field::Caret) {
