@@ -3,3 +3,5 @@
 pub mod install;
 pub mod process;
 pub mod rules;
+pub mod scan;
+pub mod workspace;

@@ -156,6 +156,19 @@ pub trait GitBackend: Send + Sync {
     /// `git worktree prune`: forgets worktrees whose folder is gone.
     fn worktree_prune(&self, dir: &Path) -> io::Result<()>;
 
+    /// Checks out `commit` at `path` without a branch and without running a hook of the repo.
+    /// `no_hooks` is an empty folder.
+    fn base_worktree_add(
+        &self,
+        dir: &Path,
+        path: &Path,
+        commit: &str,
+        no_hooks: &Path,
+    ) -> io::Result<()>;
+
+    /// Removes a worktree of [`GitBackend::base_worktree_add`], whatever is in it.
+    fn base_worktree_remove(&self, dir: &Path, path: &Path) -> io::Result<()>;
+
     /// `git branch -d <branch>` (never `-D`); `false` when git keeps it (not merged). A branch
     /// that no longer exists counts as deleted.
     fn delete_branch(&self, dir: &Path, branch: &str) -> io::Result<bool>;
@@ -748,6 +761,31 @@ impl GitBackend for GitCli {
     fn worktree_remove(&self, dir: &Path, path: &Path) -> io::Result<()> {
         let mut command = git(dir);
         command.args(["worktree", "remove"]).arg(path);
+        run(command).map(drop)
+    }
+
+    fn base_worktree_add(
+        &self,
+        dir: &Path,
+        path: &Path,
+        commit: &str,
+        no_hooks: &Path,
+    ) -> io::Result<()> {
+        let mut hooks = std::ffi::OsString::from("core.hooksPath=");
+        hooks.push(no_hooks);
+        let mut command = git(dir);
+        command
+            .arg("-c")
+            .arg(hooks)
+            .args(["worktree", "add", "--quiet", "--detach"])
+            .arg(path)
+            .arg(commit);
+        run(command).map(drop)
+    }
+
+    fn base_worktree_remove(&self, dir: &Path, path: &Path) -> io::Result<()> {
+        let mut command = git(dir);
+        command.args(["worktree", "remove", "--force"]).arg(path);
         run(command).map(drop)
     }
 

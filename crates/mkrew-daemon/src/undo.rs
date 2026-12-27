@@ -356,6 +356,12 @@ mod tests {
         fn worktree_prune(&self, _: &Path) -> io::Result<()> {
             unreachable!()
         }
+        fn base_worktree_add(&self, _: &Path, _: &Path, _: &str, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn base_worktree_remove(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
         fn delete_branch(&self, _: &Path, _: &str) -> io::Result<bool> {
             unreachable!()
         }
