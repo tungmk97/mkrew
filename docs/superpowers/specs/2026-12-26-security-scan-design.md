@@ -51,7 +51,7 @@ Out of part 1: Git history scans, container and IaC scans, any request to a runn
 - [Opengrep](https://github.com/opengrep/opengrep) (LGPL-2.1) has Windows, macOS and Linux binaries, JSON output and [taint traces](https://www.opengrep.dev/docs/flags/dataflow-traces.html).
 - [OSV-Scanner JSON](https://google.github.io/osv-scanner/output/) carries package versions and full advisories, and it has an [offline mode](https://google.github.io/osv-scanner/usage/offline-mode/).
 - [Gitleaks](https://github.com/gitleaks/gitleaks) (MIT) redacts secrets and writes SARIF. Its author ships only security patches from now on.
-- [qodana/opengrep-sast-rules](https://github.com/qodana/opengrep-sast-rules) collects rules under MIT and LGPL-3.0. Its `jetbrains/` folder has a Commons Clause. It has no Rust rules.
+- [qodana/opengrep-sast-rules](https://github.com/qodana/opengrep-sast-rules) collects rules under MIT, Apache-2.0, LGPL-3.0 and, in its C rules, GPL-2.0; each file names its license. Its `jetbrains/` folder has a Commons Clause. It has no Rust rules.
 - The probe (Opengrep 2.2.0, OSV-Scanner 2.8.1, Gitleaks 8.30.1 on Windows): the scanners work from a path with spaces and Vietnamese letters, without admin rights. The rules found 4 of 4 Python samples, but 2 of 4 JavaScript and 1 of 4 TypeScript samples. They have no `child_process` rule, and their SQL rule misses `import`.
 - Four trial rules found all 8 JavaScript and TypeScript samples with a data path. They were written with those samples in view.
 
@@ -63,7 +63,7 @@ Out of part 1: Git history scans, container and IaC scans, any request to a runn
 | Who judges them | An agent, only on a click; Mkrew never spends tokens by itself |
 | Where scanners run | In the daemon, as child processes |
 | Scanner delivery | Downloaded after the user agrees, pinned version and SHA-256 |
-| Rules | Mkrew's own rules for Python (FastAPI), JavaScript and TypeScript (section 8.6), plus the MIT and LGPL folders of `opengrep-sast-rules` at a pinned commit, shipped as separate files with their licenses. `jetbrains/`, one C# rule that does not parse, and the 17 rules that repeat Mkrew's own (section 8.7) are left out |
+| Rules | Mkrew's own rules for Python (FastAPI), JavaScript and TypeScript (section 8.6), plus the MIT, Apache-2.0 and LGPL-3.0 files of `opengrep-sast-rules` at a pinned commit (273 rules), shipped as separate files with their licenses. `jetbrains/`, one C# rule that does not parse, the 62 C and C++ rules marked GPL-2.0, and the 17 rules that repeat Mkrew's own (section 8.7) are left out |
 | Severity | Required on every finding (section 6) |
 | Impact on functionality | Required on every finding; "Not assessed" is a visible value (section 7) |
 
@@ -187,7 +187,7 @@ Automatic estimate for dependencies:
 - Every repo of a workspace is scanned. Mkrew checks that the folder exists first, because Gitleaks reports success for a missing one.
 - Git-ignored files are dropped from the results.
 - Opengrep skips folders such as `test`, `tests`, `build` and `dist` by itself. Mkrew names those that hold files Git does not ignore, at any depth, as extra targets. It never writes a file into the repo.
-- `node_modules`, `vendor` and virtual environments stay skipped. So do files over 5 MB, and the tab says how many.
+- `node_modules`, `vendor` and virtual environments stay skipped. So do source files over 300 KB (section 8.6), and the tab says how many.
 - OSV-Scanner runs with `--no-ignore`; otherwise it skips a worktree that lies in an ignored folder.
 - The exit code is read before the output. OSV-Scanner without network writes an empty result file and exits with 127.
 
