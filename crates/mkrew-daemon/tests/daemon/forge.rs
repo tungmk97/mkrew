@@ -713,3 +713,32 @@ fn a_project_in_a_subfolder_takes_paths_from_the_repository_root() {
     let _: () = client.call(view).into_result().unwrap();
     assert_eq!(files(&mut client).viewed, ["same.txt"]);
 }
+
+#[test]
+fn removing_an_account_deletes_its_refs_and_no_others() {
+    let env = Env::new();
+    let host = fake::Host::start(gitlab);
+    let (_daemon, mut client) = start(&env);
+    let repo = repo_on(&env, &host.url);
+    pr_commits(&env, &repo);
+    client.add_project(&repo);
+    let account = connect(&mut client, &host.url);
+    let kept = format!("refs/mkrew/pr/{}-0123456789abcdef/12/head", Ulid::new());
+    let gone = format!("refs/mkrew/pr/{}-0123456789abcdef/12/head", account.id);
+    for name in [&kept, &gone] {
+        git_alone(&env, &repo, &["update-ref", name, "HEAD"]);
+    }
+    let request = Request::ForgeRemove(ForgeRemoveParams {
+        account_id: account.id,
+        confirm: true,
+    });
+    let _: () = client.call(request).into_result().unwrap();
+    let left = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["for-each-ref", "--format=%(refname)", "refs/mkrew/"])
+        .envs(git_env(&env))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(left.stdout).unwrap().trim(), kept);
+}

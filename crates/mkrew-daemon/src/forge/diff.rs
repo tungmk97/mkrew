@@ -202,8 +202,9 @@ pub fn reanchor_all<G: Deref<Target = Store>>(
                             Some(Ok(shown)) => shown,
                             None => String::new(),
                             Some(Err(e)) => {
-                                result = Err(e);
-                                break;
+                                // The first one is reported; the others go on.
+                                result = result.and(Err(e));
+                                continue;
                             }
                         };
                         // Over the size limit it has no lines, like on screen.
@@ -731,17 +732,18 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_that_git_cannot_read_does_not_undo_the_earlier_ones() {
+    fn a_draft_that_git_cannot_read_does_not_stop_the_others() {
         let repo = init();
         let root = repo.path();
         let base = commit(root, &[("f.txt", "a\n"), ("g.txt", "g\n")]);
         let head = commit(root, &[("f.txt", "target line\na\n"), ("g.txt", "h\n")]);
         let (_data, store, detail) = reviewing(&base, &head);
         store.lock().unwrap().save_pr_detail(&detail).unwrap();
-        save(&store, &detail, &draft(&head));
+        // The one git cannot read comes first: the other is still searched.
         let mut broken = draft(&head);
         broken.anchor.as_mut().unwrap().new_path = "g.txt".into();
         save(&store, &detail, &broken);
+        save(&store, &detail, &draft(&head));
         let (from, to, files) = whole(root, &detail);
         let blob = sh(root, &["rev-parse", &format!("{head}:g.txt")]);
         let object = root.join(".git/objects").join(&blob[..2]).join(&blob[2..]);

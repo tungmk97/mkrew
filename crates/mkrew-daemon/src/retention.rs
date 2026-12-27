@@ -6,9 +6,10 @@
 
 use std::collections::HashSet;
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mkrew_core::schedule::KEEP_RUNS;
+use mkrew_protocol::Project;
 use mkrew_store::{Store, StoreError};
 use ulid::Ulid;
 
@@ -57,46 +58,98 @@ pub fn run(store: &Store, sessions_dir: &Path, now_ms: i64) -> Result<Purged, St
 
 const PR_REFS: &str = "refs/mkrew/pr/";
 
-/// Deletes, in the repositories of all projects, the refs under `refs/mkrew/pr/` of pull
-/// requests that are not cached any more. It runs git and takes the store only between the
-/// calls; what fails is tried again by the next run.
+/// In each repository of `projects`, the prefixes under [`PR_REFS`] of one pull request each.
+fn pr_prefixes<'a>(
+    git: &'a dyn GitBackend,
+    projects: &'a [Project],
+) -> impl Iterator<Item = (Ulid, PathBuf, HashSet<String>)> + 'a {
+    projects.iter().flat_map(move |project| {
+        let root = Path::new(&project.path);
+        sync::repos_of(git, root)
+            .into_iter()
+            .filter_map(move |repo| {
+                let dir = root.join(repo);
+                let Ok(refs) = git.refs(&dir, PR_REFS) else {
+                    tracing::warn!(project_id = %project.id, "pull request refs not listed");
+                    return None;
+                };
+                // `<account>-<path>/<number>/<name>`: nothing of another shape is touched.
+                let prefixes = refs
+                    .iter()
+                    .filter(|name| {
+                        (name.strip_prefix(PR_REFS))
+                            .is_some_and(|rest| rest.split('/').count() == 3)
+                    })
+                    .filter_map(|name| Some(name[..=name.rfind('/')?].to_owned()))
+                    .collect();
+                Some((project.id, dir, prefixes))
+            })
+    })
+}
+
+/// The start of the prefixes of `account`.
+fn account_refs(account: Ulid) -> String {
+    format!("{PR_REFS}{account}-")
+}
+
+fn delete_prefix(git: &dyn GitBackend, project: Ulid, dir: &Path, prefix: &str) {
+    if git.delete_refs(dir, prefix).is_err() {
+        tracing::warn!(project_id = %project, "pull request refs not deleted");
+    }
+}
+
+/// Those of `prefixes` that belong to an account of this store and to no cached PR. Other data
+/// folders use the same clones: the refs of their accounts are not ours to delete.
+fn unused<'a>(store: &Store, prefixes: &[&'a str]) -> Result<Vec<&'a str>, StoreError> {
+    let accounts: Vec<String> = (store.forge_accounts()?.iter())
+        .map(|account| account_refs(account.id))
+        .collect();
+    let cached: HashSet<String> = store.cached_prs()?.iter().map(diff::ref_prefix).collect();
+    Ok((prefixes.iter().copied())
+        .filter(|p| accounts.iter().any(|a| p.starts_with(a)) && !cached.contains(*p))
+        .collect())
+}
+
+/// Deletes, in the repositories of all projects, the refs of this store's accounts whose pull
+/// request is not cached any more. It runs git and takes the store only between the calls; what
+/// fails is tried again by the next run.
 pub fn drop_pr_refs<G: Deref<Target = Store>>(git: &dyn GitBackend, store: impl Fn() -> G) {
     let projects = store().list_projects();
     let Ok(projects) = projects else {
         tracing::warn!("pull request refs not checked: the projects cannot be read");
         return;
     };
-    for project in projects {
-        let root = Path::new(&project.path);
-        for repo in sync::repos_of(git, root) {
-            let dir = root.join(&repo);
-            let Ok(refs) = git.refs(&dir, PR_REFS) else {
-                tracing::warn!(project_id = %project.id, "pull request refs not listed");
-                continue;
+    let unread = || tracing::warn!("pull request refs not checked: the store cannot be read");
+    for (project, dir, prefixes) in pr_prefixes(git, &projects) {
+        if prefixes.is_empty() {
+            continue;
+        }
+        let prefixes: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+        // Read after the listing: a PR is cached before its refs are written.
+        let found = unused(&store(), &prefixes);
+        let Ok(found) = found else {
+            return unread();
+        };
+        for prefix in found {
+            // Read again: the PR may have been loaded while git deleted another.
+            let still = unused(&store(), &[prefix]);
+            let Ok(still) = still else {
+                return unread();
             };
-            // `<account>-<path>/<number>/<name>`: nothing of another shape is touched.
-            let prefixes: HashSet<&str> = refs
-                .iter()
-                .filter(|name| {
-                    (name.strip_prefix(PR_REFS)).is_some_and(|rest| rest.split('/').count() == 3)
-                })
-                .filter_map(|name| Some(&name[..=name.rfind('/')?]))
-                .collect();
-            if prefixes.is_empty() {
-                continue;
+            if !still.is_empty() {
+                delete_prefix(git, project, &dir, prefix);
             }
-            // Read after the listing: a PR is cached before its refs are written.
-            let cached = store().cached_prs();
-            let Ok(cached) = cached else {
-                tracing::warn!("pull request refs not checked: the cache cannot be read");
-                return;
-            };
-            let kept: HashSet<String> = cached.iter().map(diff::ref_prefix).collect();
-            for prefix in prefixes.into_iter().filter(|p| !kept.contains(*p)) {
-                if git.delete_refs(&dir, prefix).is_err() {
-                    tracing::warn!(project_id = %project.id, "pull request refs not deleted");
-                }
-            }
+        }
+    }
+}
+
+/// Deletes the refs of the removed `account` in the repositories of `projects`, as far as git
+/// lets it.
+pub fn drop_account_refs(git: &dyn GitBackend, projects: &[Project], account: Ulid) {
+    let ours = account_refs(account);
+    for (project, dir, prefixes) in pr_prefixes(git, projects) {
+        for prefix in prefixes.iter().filter(|p| p.starts_with(&ours)) {
+            delete_prefix(git, project, &dir, prefix);
         }
     }
 }
@@ -196,7 +249,13 @@ mod tests {
             .save_pr_detail(&detail(&gone, PrState::Merged))
             .unwrap();
         let head = |pr| format!("{}head", diff::ref_prefix(pr));
-        let others = ["refs/mkrew/pr/stray", "refs/mkrew/turns/a/b"];
+        // Another data folder that uses this clone has accounts this store never saw.
+        let theirs = format!("refs/mkrew/pr/{}-0123456789abcdef/1/head", Ulid::new());
+        let others = [
+            "refs/mkrew/pr/stray",
+            "refs/mkrew/turns/a/b",
+            theirs.as_str(),
+        ];
         for name in [head(&open), head(&unsent), head(&gone)]
             .iter()
             .map(String::as_str)
@@ -216,6 +275,71 @@ mod tests {
         left.sort_unstable();
         expected.sort_unstable();
         assert_eq!(left, expected);
+    }
+
+    #[test]
+    fn a_pr_loaded_while_the_refs_are_cleaned_keeps_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=no-hooks",
+                ])
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q", "--template="]);
+        git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        store.add_project(&repo, None).unwrap();
+        let account = ForgeAccount {
+            id: Ulid::new(),
+            kind: ForgeKind::Gitlab,
+            base_url: "https://git.example.invalid".into(),
+            login: "lan".into(),
+            version: None,
+            source: TokenSource::Keyring,
+            created_at: 1,
+            state: Default::default(),
+            message: None,
+            synced_at: None,
+        };
+        store.add_forge_account(&account).unwrap();
+        let pr = PrRef {
+            account_id: account.id,
+            path: "acme/shop".into(),
+            number: 1,
+        };
+        let head = format!("{}head", diff::ref_prefix(&pr));
+        git(&["update-ref", &head, "HEAD"]);
+
+        let store = std::sync::Mutex::new(store);
+        let taken = std::cell::Cell::new(0);
+        drop_pr_refs(&crate::git::GitCli, || {
+            let store = store.lock().unwrap();
+            // The projects, then the first look at the cache: the PR is loaded after it.
+            taken.set(taken.get() + 1);
+            if taken.get() == 3 {
+                store.save_pr_detail(&detail(&pr, PrState::Open)).unwrap();
+            }
+            store
+        });
+
+        let left = git(&["for-each-ref", "--format=%(refname)", "refs/mkrew/"]);
+        assert_eq!(left.trim(), head);
     }
 
     fn detail(pr: &PrRef, state: PrState) -> PrDetail {

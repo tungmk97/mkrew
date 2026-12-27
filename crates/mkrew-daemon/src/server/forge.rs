@@ -21,6 +21,7 @@ use super::{Daemon, ok, store_outcome};
 use crate::forge::{Accounts, ForgeError, SignIn, diff, http, remotes, sync};
 use crate::git::{GitBackend, Side};
 use crate::git_view;
+use crate::retention;
 
 /// The longest comment GitHub takes is 65,536 characters; a margin for what is added.
 const BODY_MAX: usize = 60_000;
@@ -366,8 +367,23 @@ fn remove(accounts: &Accounts, params: ForgeRemoveParams) -> Outcome {
         }
     }
     match accounts.remove(params.account_id) {
-        Ok(removed) => store_outcome(removed),
+        Ok(removed) => {
+            if removed.is_ok() {
+                drop_refs(accounts, params.account_id);
+            }
+            store_outcome(removed)
+        }
         Err(e) => outcome::<()>(Err(e)),
+    }
+}
+
+/// The commits kept for the pull requests of a removed account. A failure does not undo or
+/// fail the removal.
+fn drop_refs(accounts: &Accounts, account: Ulid) {
+    let projects = accounts.hub.store().list_projects();
+    match projects {
+        Ok(projects) => retention::drop_account_refs(&*accounts.hub.git, &projects, account),
+        Err(_) => tracing::warn!("pull request refs of a removed account not deleted"),
     }
 }
 
