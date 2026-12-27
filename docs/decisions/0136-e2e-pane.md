@@ -37,6 +37,10 @@ The user read those reports as loose files and copied a failure to an agent by h
 - **An omp session gets the draft in its own field only while Mkrew edits that field.**
   A session not shown since the app started has no copy of the field yet, so the draft goes to Mkrew's composer.
 
+- **"Show environment" runs the workspace's `e2e.config.ts`,** because the config is a program and reads `.env` and variables.
+  Opening a pane must not run a workspace's code, so only a click does.
+  A fixed list of fields is printed; commands, accounts and passwords stay in that process.
+
 ## Alternatives
 
 - A pane over `fs.*` only: it cannot reach the shared reports folder from a worktree.

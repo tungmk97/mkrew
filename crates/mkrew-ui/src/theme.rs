@@ -486,6 +486,8 @@ pub const E2E_LIST_WIDTH: f32 = 280.0;
 pub const E2E_LABEL_WIDTH: f32 = 200.0;
 pub const E2E_SHOT_WIDTH: f32 = 224.0;
 pub const E2E_SHOT_HEIGHT: f32 = 140.0;
+/// The label column of the environment.
+pub const E2E_FACT_WIDTH: f32 = 88.0;
 /// Program output (errors, diagnostics, a run's last lines) scrolls above this height.
 pub const E2E_MONO_MAX_HEIGHT: f32 = 280.0;
 /// The selection rests this long before its screenshots are read, so a held ↓ decodes none.

@@ -45,6 +45,16 @@ fn a_report_becomes_a_run() {
         (run.row.sha.as_deref(), run.row.dirty),
         (Some("a1b2c3d"), true)
     );
+    // `e2e` is the row's own code.
+    assert_eq!(
+        run.row.repos,
+        [E2eRepo {
+            name: "web".into(),
+            branch: Some("other".into()),
+            sha: Some("fffffff".into()),
+            dirty: false,
+        }]
+    );
     // The kit's order, not the file's.
     assert_eq!(run.row.counts[0], ("PASS".to_owned(), 1));
     assert_eq!(run.row.counts[1], ("FAIL".to_owned(), 1));
@@ -110,13 +120,31 @@ fn only_plain_tokens_reach_the_shell() {
     }
     let scope = ["LEAVE-003".to_owned(), "LEAVE-007".to_owned()];
     assert_eq!(
-        command(&scope, "mkrew-abc"),
+        command(&scope, false, false, "mkrew-abc"),
         "node lib/cli.ts run LEAVE-003 LEAVE-007 --name mkrew-abc"
+    );
+    assert_eq!(
+        command(&scope[..1], true, true, "mkrew-abc"),
+        "node lib/cli.ts run LEAVE-003 --no-reset --all-viewports --name mkrew-abc"
     );
     assert_eq!(
         scope_label(&vec!["A-001".to_owned(); 5]),
         "A-001 A-001 A-001 +2"
     );
+}
+
+#[test]
+fn the_environment_is_found_among_other_output() {
+    let answer = r#"{"base_url":"http://localhost:1/","repos":[{"name":"be","path":"/r"}],"services":[],"reset":true,"browser":"chrome","viewports":[]}"#;
+    let read = parse_environment(&format!(
+        "loading\r\n{ENVIRONMENT_MARK}{answer}\r\nafterwards\n"
+    ))
+    .unwrap();
+    assert_eq!((read.repos[0].name.as_str(), read.reset), ("be", true));
+    let failed = format!("{ENVIRONMENT_MARK}{{\"error\":\"no such host\"}}\n");
+    assert_eq!(parse_environment(&failed).unwrap_err(), "no such host");
+    assert!(parse_environment("nothing").is_err());
+    assert!(ENVIRONMENT_SCRIPT.contains(ENVIRONMENT_MARK));
 }
 
 #[test]
