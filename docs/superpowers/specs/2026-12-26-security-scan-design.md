@@ -154,8 +154,8 @@ Automatic estimate for dependencies:
 
 | Update | Estimate |
 |---|---|
-| Patch or minor, from 1.0 | Low |
-| Major, or a minor change below 1.0 | High |
+| Patch or minor, from 1.0; patch below 1.0 | Low |
+| Major; a minor change below 1.0; any change below 0.1 | High |
 | Not semver, or no fixed version | Not assessed |
 
 - Mkrew never estimates None from a version number.
@@ -183,7 +183,7 @@ Automatic estimate for dependencies:
 - The three scanners run in parallel, each with a 10 minute limit and a 64 MiB output limit.
 - Stop, a timeout and daemon exit kill the whole process tree.
 - Programs are started with an argument list, never through a shell.
-- Each scanner's results appear when it finishes.
+- Results appear when the whole scan ends, in one step, so the list never shows half a scan.
 - Every repo of a workspace is scanned. Mkrew checks that the folder exists first, because Gitleaks reports success for a missing one.
 - Git-ignored files are dropped from the results.
 - Opengrep skips folders such as `test`, `tests`, `build` and `dist` by itself. Mkrew names those that hold files Git does not ignore, at any depth, as extra targets. It never writes a file into the repo.
@@ -211,7 +211,9 @@ Each scanner ends in one of these states:
 
 ### 8.4 New in this branch
 
-- Mkrew scans the merge base in a temporary detached worktree under its data folder, then removes it.
+- Mkrew scans the merge base in a temporary detached worktree under its data folder, then removes it. The checkout runs no hook of the repo.
+- When the working tree equals the merge base, nothing is new and the base is not scanned.
+- In a workspace folder that is no repo but holds repos, only the repos are scanned.
 - A finding whose fingerprint is not in the base is "New in this branch".
 - When `HEAD` is the merge base, uncommitted code is what counts as new.
 - Source and secret results of the base are cached by commit, scanner version and rules hash.
@@ -368,7 +370,7 @@ Confidence shows as a check mark for Confirmed and a muted title for Likely fals
 |---|---|
 | Never scanned | One sentence, what will be downloaded, "Download and scan" |
 | Downloading | Each scanner with its progress, Cancel |
-| Scanning | Each scanner with its state; results appear as they arrive |
+| Scanning | Each scanner with its state; the last results stay until the scan ends |
 | Partial or failed | A banner naming what was not scanned and why, Retry, View log |
 | Nothing to check | "No lockfile found" beside Dependencies; not an error |
 | No findings | "No findings", scanners used, time, languages without rules |
@@ -403,10 +405,10 @@ Migration 0028:
 |---|---|
 | `security_scan` | project, optional task, start and end, commit, state per scanner, versions, rules hash |
 | `security_finding` | project, fingerprint (unique per project), kind, rule ids, CWE, title, severity and its basis, handling, ignore reason and advisories, confidence, verdict and its code hash, impact fields, verify session, fix task |
-| `security_occurrence` | scan, finding, path, range, "in base" |
+| `security_occurrence` | what a scan of a task's worktree saw: scan, finding, path, range, new or not. The place of a finding of the workspace is in its own row, so it survives old scans |
 | `security_base` | cached base fingerprints by commit, scanner version and rules hash |
 
-Mkrew keeps the last 20 scans per project; findings stay.
+Mkrew keeps the last 20 scans of the workspace folder and of each task; findings stay.
 
 | Request | Purpose |
 |---|---|
@@ -470,7 +472,8 @@ Order of the remaining work:
 
 1. **Rules plan:** Mkrew's own rules and the quality gate of section 8.6. It stops there if the gate fails.
 2. **Engine plan:** protocol, core, store, daemon and `mk security`.
-3. **UI plan:** the tab, the pane, verify and fix.
+3. **Agent plan:** verify and fix, with the verdict and impact an agent reports.
+4. **UI plan:** the tab and the pane.
 
 Not proven yet: macOS and Linux, dependencies outside npm and Cargo, and scan time on a large JavaScript project.
 The engine plan measures the last one on a project the user names.
