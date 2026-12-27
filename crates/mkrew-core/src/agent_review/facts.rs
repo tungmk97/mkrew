@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
+pub use mkrew_protocol::agent_review::Hit;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,15 +12,6 @@ use super::phrases;
 use super::shell::{self, Verify};
 use crate::profile::UsageFormat;
 use crate::thread::{self, Format, Line};
-
-/// Where something happened. `turn` counts the prompts of the file from 1, as the Chat view
-/// does; 0 is before the first one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hit {
-    pub turn: u32,
-    /// Epoch milliseconds.
-    pub at: Option<i64>,
-}
 
 /// A check whose exit code a pipe hid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,9 +22,9 @@ pub struct Hidden {
 }
 
 /// Reads of one document.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reads {
-    pub count: u32,
+    pub hits: Vec<Hit>,
     /// Characters returned to the agent.
     pub chars: u64,
 }
@@ -75,14 +67,21 @@ pub struct FileFacts {
     pub work: Vec<Work>,
     /// The verify commands of the folder's project were known.
     pub verify_known: bool,
+    /// Started with a question and without a user (`claude -p`, `codex exec`).
+    pub one_shot: bool,
 }
 
 /// The verify commands of each project folder.
 pub type VerifyCommands = [(String, Vec<String>)];
 
-/// `path` with `/` separators and without one at the end.
+/// `path` with `/` separators and without one at the end. The drive letter is upper case: some
+/// agents write it in lower case, and one folder must not become two projects.
 pub fn slashes(path: &str) -> String {
-    path.replace('\\', "/").trim_end_matches('/').to_owned()
+    let mut path = path.replace('\\', "/").trim_end_matches('/').to_owned();
+    if path.as_bytes().get(1) == Some(&b':') {
+        path[..1].make_ascii_uppercase();
+    }
+    path
 }
 
 /// `path` relative to `folder`, when it is inside. Upper and lower case are equal, as on
@@ -145,6 +144,8 @@ impl<'a> FactsReader<'a> {
             return;
         };
         self.folder(&value);
+        self.facts.one_shot |= value["entrypoint"] == "sdk-cli"
+            || (value["type"] == "session_meta" && value["payload"]["source"] == "exec");
         let at = value["timestamp"].as_str().and_then(thread::stamp_ms);
         if let Some(at) = at {
             self.facts.start = Some(self.facts.start.map_or(at, |start| start.min(at)));
@@ -340,7 +341,7 @@ impl<'a> FactsReader<'a> {
             Call::Edit if !is_error => work(WorkKind::Edit, hit),
             Call::Read(path) if !is_error => {
                 let reads = self.facts.reads.entry(path).or_default();
-                reads.count += 1;
+                reads.hits.push(hit);
                 reads.chars += text.chars().count() as u64;
             }
             _ => {}
@@ -349,7 +350,7 @@ impl<'a> FactsReader<'a> {
 }
 
 /// The command line of a shell call: a string, or an argument list (`bash -lc "…"`).
-fn command_text(input: &Value) -> Option<String> {
+pub(super) fn command_text(input: &Value) -> Option<String> {
     let command = [&input["command"], &input["cmd"]]
         .into_iter()
         .find(|v| !v.is_null())?;
@@ -494,7 +495,11 @@ mod tests {
             kinds(&omp),
             [WorkKind::Edit, WorkKind::Verified, WorkKind::Commit]
         );
-        assert_eq!(omp.reads["docs/PROGRESS.md"], Reads { count: 1, chars: 5 });
+        let document = &omp.reads["docs/PROGRESS.md"];
+        assert_eq!(
+            (document.hits.len(), document.hits[0].turn, document.chars),
+            (1, 1, 5)
+        );
         assert_eq!(read(&UsageFormat::ClaudeJsonl, false, CLAUDE), omp);
         // Codex reads files through shell commands, so it has no reads.
         let codex = read(&UsageFormat::CodexJsonl, false, CODEX);
@@ -662,7 +667,8 @@ mod tests {
         lines.push(result("4", "no", false));
         let facts = omp(&lines);
         assert_eq!(facts.reads.len(), 1);
-        assert_eq!(facts.reads["docs/P.md"], Reads { count: 3, chars: 6 });
+        let document = &facts.reads["docs/P.md"];
+        assert_eq!((document.hits.len(), document.chars), (3, 6));
     }
 
     #[test]
@@ -674,6 +680,34 @@ mod tests {
         let sub = read(&UsageFormat::OmpJsonl, true, OMP);
         assert!(sub.prompts.is_empty() && sub.reads.is_empty());
         assert_eq!((sub.responses, sub.work.len()), (0, 3));
+    }
+
+    #[test]
+    fn a_folder_has_one_spelling() {
+        assert_eq!(slashes(r"c:\repo\"), "C:/repo");
+        assert_eq!(slashes("/home/đ/"), "/home/đ");
+        assert_eq!(slashes(""), "");
+    }
+
+    #[test]
+    fn a_run_without_a_user_is_marked() {
+        let one_shot = |format, line: &str| read(&format, false, line).one_shot;
+        assert!(one_shot(
+            UsageFormat::ClaudeJsonl,
+            r#"{"type":"user","entrypoint":"sdk-cli"}"#
+        ));
+        assert!(!one_shot(
+            UsageFormat::ClaudeJsonl,
+            r#"{"type":"user","entrypoint":"cli"}"#
+        ));
+        assert!(one_shot(
+            UsageFormat::CodexJsonl,
+            r#"{"type":"session_meta","payload":{"source":"exec"}}"#
+        ));
+        assert!(!one_shot(
+            UsageFormat::CodexJsonl,
+            r#"{"type":"session_meta","payload":{"source":"cli"}}"#
+        ));
     }
 
     #[test]

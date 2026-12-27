@@ -361,10 +361,13 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 
 `0030_tab_group.sql` adds `terminal_tab.tab_group TEXT` (JSON `{id, name, color, collapsed}`, the same on every tab of the group; NULL = no group; §10, ADR 0140).
 
+`0031_agent_review.sql` adds tables `agent_review_file(path, bytes, modified, rules, format, session, agent, end_at, facts)`, one row per read transcript (`facts` = JSON of counts, times, turn numbers and file names, never text), `agent_review_scan(id, info)`, the last finished scan, `agent_review_finding(kind, scope, state, applied_at, file, answer)`, what the user or an agent did about a finding, and `agent_review_project(folder, excerpts, verify)`, the settings of a project folder (§20S, ADR 0135).
+
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff, web pages, databases, meetings or E2E panes (ADR 0108, 0111, 0123, 0132, 0136).
+Leaves are sessions, files, the diff, web pages, databases, meetings, E2E panes or Agent Review (ADR 0108, 0111, 0123, 0132, 0135, 0136).
+An Agent Review pane (§20S) is `{"review": true}`.
 An E2E pane (§20P) is `{"e2e": "<task id or empty>", "id": "<pane id>"}`; both keys are always written, and `""` = the project folder.
 The other leaves are: `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
 A key (a session, a file's path with its `task`, the diff, a web page's `id`) appears at most once in a tab, and a file or the diff at most once per workspace; the same path in the project folder and in a worktree are two files.
@@ -719,6 +722,15 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `git.branches` | `project_id`, `worktree_task_id?`, `repo?` (ADR 0029) | `Branch[]`, newest commit first: `{name, remote, current, upstream?, last_commit_at, subject}`; `refs/remotes/*/HEAD` and remote branches that have a local branch are left out; `invalid_state` outside a repository |
 | `git.checkout` | `project_id`, `worktree_task_id?`, `repo?`, `branch` | `null`; `git switch <branch>`, for a remote branch `git switch --track <remote>/<name>`; git's stderr is the `invalid_state` message; broadcasts `git.changed` |
 | `daemon.status/stop` | – | info / ok; `status` carries `web` = `{enabled, running, error?}`: the `mk web` child the daemon supervises while `[web] enabled` (§20.0, ADR 0053); `error` = the child's last stderr line |
+| `agent_review.scan` | `days` (7, 14 or 30) | `null` once the scan runs, then `agent_review.changed` events; `invalid_state` while one runs (ADR 0135) |
+| `agent_review.cancel` | - | `null` - stops the scan and keeps the results of the last one |
+| `agent_review.get` | `project?` (a folder); the period is that of the last scan | `Overview {scan?, running?, folders, sessions_read, items, sessions, projects, not_measured}`; runs beside the read loop |
+| `agent_review.preview` | `group`, `scope`, `skip?` (excerpt ids) | `Preview {prompt, excerpts, withheld}`: the exact prompt; excerpts only from projects that allow them; `not_found` when the finding is gone |
+| `agent_review.assess` | `group`, `scope`, `agent_profile`, `prompt` (of the preview) | `null` once the agent runs; the answer or the error is in the item after `agent_review.changed` |
+| `agent_review.apply` | `group`, `scope`, `project_id`, `agent_profile?` | `{session_id}` of a new session, which the app places beside the pane; `invalid_state` without a suggestion or for a checklist, `invalid_request` for another workspace |
+| `agent_review.set_state` | `group`, `scope`, `action` (`applied`, `dismiss`, `reopen`, `delete_answer`) | `null` |
+| `agent_review.set_project` | `folder`, `excerpts`, `verify` | `null`; new verify commands make the next scan read the project again; `invalid_state` while a scan runs |
+| `agent_review.clear` | - | `null` - deletes everything the feature stored, not the transcripts; `invalid_state` while a scan runs |
 
 `git.status`, `git.diff`, `git.stage`/`git.unstage`, `git.discard`, `git.commit`, `git.log`, `git.show`, `git.fetch`/`git.push`, `git.viewed`, `git.set_viewed`, `git.branches`, `git.checkout` and `ai.generate` accept `repo?`: one folder name from `git.repos`; the request runs in that child repository. Paths in requests and replies stay relative to the project folder (`fe/src/a.ts`); a path outside the repo, a bad name or `repo` together with `worktree_task_id` is `invalid_request`. `git.changed` has no repo: clients refresh the shown repo (ADR 0029).
 
@@ -751,6 +763,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.status {live?}` | something shown about the live meeting changed (state per source, error, devices, translation, `recording` and `recording_error`), or it ended |
 | `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
 | `meeting.summary {id, state}` | an agent began (`writing`) or ended (`{done: markdown}`, saved already, or `{failed: why}`) the summary of a finished meeting |
+| `agent_review.changed {running?, error?}` | a scan moved on (at most 4 times a second), ended, or an item changed; `running` is `{done, total}`; holds no transcript text |
 | `e2e.changed {project_id, worktree_task_id?}` | the reports or the run of an E2E target changed; ask `e2e.runs` again; sent to every watched target that reads the same reports folder |
 | `forge.changed {account_id, pr?}` | an account, a list or a pull request changed; a client asks again for what it shows (§20R) |
 | `forge.clicked {project_id, pr?, thread?}` | the user clicked the OS notification of a pull request on Linux; no `pr` = the page of all pull requests (Windows uses a `mkrew://pr` link) |
@@ -836,6 +849,9 @@ Protocol 76 (ADR 0140): request `tab.arrange` and `TerminalTab.group`; `tab.move
 
 Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.clicked`.
 `mk web` refuses these requests and does not forward these events.
+
+Protocol 77 (ADR 0135): requests `agent_review.*`, event `agent_review.changed`.
+`mk web` refuses these requests and does not forward this event.
 
 Protocol 41: `session.move` and `Session.position`.
 
@@ -1450,7 +1466,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   A tab still named `Terminal` / `Terminal N` shows its focused pane's session title (cut with `…`, full on hover) and follows the focus to another pane.
   A name the user gave the tab always wins.
   A double-click on a default-named tab renames the focused pane, on a named tab the tab.
-  The focused pane decides the chip's title and icon for every kind of leaf (ADR 0108): a session as above; a file shows its file-type icon and file name, `●` while unsaved, and an italic title while it is the preview tab; the Diff pane shows the diff icon and `Diff`.
+  The focused pane decides the chip's title and icon for every kind of leaf (ADR 0108): a session as above; a file shows its file-type icon and file name, `●` while unsaved, and an italic title while it is the preview tab; the Diff pane shows the diff icon and `Diff`; Agent Review a light bulb and its name.
   Only a session pane can be renamed: F2 and a double-click on a tab whose focused pane is a file or the diff rename the tab.
   Without a title an agent pane shows the title its agent gave the terminal, e.g. Claude's conversation summary.
   Everywhere a session is named the order is: user title > terminal title > agent name.
@@ -1920,6 +1936,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Browser pane | Back, Forward, Reload, Open in system browser | command palette only |
 | Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
 | Meeting | Open / Start or end / Keywords (§20O) | command palette only ("Meeting: …") |
+| Agent Review | Open, scan and the actions on the selected finding (§20S) | command palette only ("Global: Agent Review", "Agent Review: …") |
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
@@ -2446,6 +2463,7 @@ The omp dock (§11) draws by node `role`, from the Chat composer's tokens:
 | Idle CPU | UI + daemon < 1% of the machine with no output (GPUI's Windows vsync floor alone is 1–2% of one core) |
 | Memory | UI < 150 MB, daemon < 50 MB with 6 sessions (agents excluded) |
 | Security | IPC endpoint accessible by the current user only; the daemon has no network listener (`mk web` — started by the user, or by the daemon as a child while the user turned phone access on, ADR 0053 — listens on 127.0.0.1 by default and requires its token on every WebSocket, ADR 0052); with `[web] push = true` `mk web` also POSTs encrypted Web Push messages to the push service host (Apple, Google, Mozilla, Microsoft only) of each subscribed phone, ADR 0067; `hook.report` rejected unless the session id belongs to a live session; other computers reach it only through SSH and `mk proxy` (ADR 0089) |
+| Privacy | Agent Review stores counts, times, turn numbers and file names of transcripts, never their text; an excerpt leaves the machine only when its project allows it and the user has seen the prompt (§20S) |
 | Data | SQLite WAL; daily DB backup, keep 7 |
 | Errors | panics logged with backtrace; UI shows an error instead of dying silently |
 | History | per-session output log, rotated at 5 MB; the History dialog replays its newest 1 MiB, built off the UI thread (ADR 0088) |
@@ -3807,3 +3825,50 @@ The daemon side is implemented; the UI of the design (section 6) is a later plan
 15. **Limits.** `mk` has no command for PRs and `mk web` refuses every `forge.*` request.
     This prevents accidents and is not a security boundary: an agent runs as the user.
     The GitLab client was written from the documentation and has not run against a real server (HUMAN_CHECKS).
+
+### §20S Agent Review (outside the milestones, ADR 0135)
+
+Reads the recent transcripts of omp, Claude Code and Codex, and shows what goes wrong repeatedly.
+One Agent Review pane per workspace (leaf `{"review": true}`) shows it; all of them share one state.
+
+1. **Scan.**
+   Starts on a click, for 7, 14 or 30 days, one at a time, and can be cancelled.
+   A session is a main transcript with its subagents; it belongs to the period when its last activity does, and it is counted whole.
+   Its project is the workspace of its folder (a task worktree belongs to its workspace), else the folder itself.
+   Sessions without a user (`claude -p`, `codex exec`, Mkrew's scratch folder) are not counted.
+   A scan also reads the 30 days before every applied finding, up to 90 days back.
+2. **Groups.**
+   Hidden failures: checks piped to `tail` or `head`; a suspect is one that looks failed and is followed by a commit with no clean check.
+   Repeated review: 3 review prompts in one session.
+   Long sessions: over 400 messages, or prompts on 3 days.
+   Heavy files: `.md` and `.txt` files of 16 KB or more, read in half of the project's sessions (at least 5).
+   Commit without verify: commits of code with no check after the last edit; it needs the project's verify commands. Commits with only a narrower check are counted apart.
+   Unclear answers: 3 prompts in 2 sessions that ask to explain again or shorter.
+   A finding belongs to one project, or to all when 2 projects have it; a heavy file always belongs to its project.
+3. **Assess.**
+   The prompt holds the numbers, at most 20 masked excerpts (24 KB) and the file to change (64 KB).
+   The agent runs in the scratch folder for at most 5 minutes and answers in JSON: verdict, reason, target file, and a diff or a checklist.
+   An answer that cannot be read, or a target that is outside the project, a folder or in `.git`, changes nothing.
+   A finding with an answer stays in the list when it is no longer found, until the user marks it, dismisses it or deletes the answer.
+4. **Apply.**
+   Opens a session "Apply suggestion" with the proposal beside the pane; Mkrew writes no file.
+   Its agent is the workspace's default one, else the one picked on the Assess page; the button's tooltip names it.
+   A finding about all projects asks in which workspace.
+   Repeated review and long sessions give a checklist to copy instead.
+   The user marks the finding as applied; that is the date of the comparison.
+5. **Before and after.**
+   The average per session of the 30 days before the date and of the time after it, without sessions across the date.
+   Fewer than 5 sessions on a side: not enough data. Under 20%: no clear change.
+6. **Pane.**
+   "Global: Agent Review" opens it as a tab, or focuses the one of the workspace.
+   The header has the period of the next scan, the project filter, what the results cover, and Scan or Cancel.
+   The list groups the findings, each with its number and state; under it stand the groups that were not measured and the number of projects without a verify command.
+   The right side shows the finding: what was counted, the suggestion, before and after, the actions, then the sessions and turns (at most 20 sessions with 12 turns each, and how many more).
+   Under 760 px the pane shows the list or the right side; every page and the narrow right side have a back button.
+   A turn of a session Mkrew knows opens that session, in the Chat view at that turn when it has one, and says why when it cannot; the name of any other session goes to the clipboard.
+   The Assess page shows the agents, each excerpt with a check box, and the whole prompt; only "Send to agent" sends it.
+   The Projects page filters the list and has per project "Allow excerpts" and the verify commands, and "Clear all data" with a question.
+   Saving other verify commands scans again, because the old facts are gone.
+   Keys: Up and Down select, Enter shows the finding in a narrow pane, Esc goes back, Tab reaches every control; every action is also a palette command "Agent Review: …".
+7. **Not done.**
+   `mk` commands, the phone page, scheduled scans, Codex file reads (it reads through shell commands).

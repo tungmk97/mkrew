@@ -218,7 +218,7 @@ impl Shell {
         file: Option<&'a FileLabel>,
     ) -> Option<&'a str> {
         file.map(|file| file.name.as_str())
-            .or_else(|| diff_label(tab))
+            .or_else(|| fixed_label(tab))
             .or_else(|| {
                 web_label(tab)
                     .and_then(|id| self.browsers.get(&id))
@@ -312,6 +312,9 @@ impl Shell {
             }
             PaneIcon::Meeting => {
                 icon_svg(Icon::Captions, theme::TAB_ICON_SIZE, color).into_any_element()
+            }
+            PaneIcon::Review => {
+                icon_svg(Icon::Lightbulb, theme::TAB_ICON_SIZE, color).into_any_element()
             }
             PaneIcon::Db => {
                 icon_svg(Icon::Database, theme::TAB_ICON_SIZE, color).into_any_element()
@@ -768,6 +771,7 @@ impl Shell {
             }
             PaneKey::Db(id) => self.render_db_pane(project_id, *id, is_focused, theme, window, cx),
             PaneKey::Meeting(id) => self.render_meeting_pane(*id, width, theme, window, cx),
+            PaneKey::Review => self.render_review_pane(width, theme, window, cx),
             PaneKey::E2e(id) => self.render_e2e_pane(*id, width, theme, window, cx),
             PaneKey::Finding => self.render_finding_pane(project_id, theme, window, cx),
         };

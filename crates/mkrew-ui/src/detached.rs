@@ -350,6 +350,16 @@ pub fn handles(command: Command) -> bool {
             | Command::MeetingToggle
             | Command::MeetingStamp
             | Command::MeetingKeywords
+            | Command::ReviewOpen
+            | Command::ReviewScan
+            | Command::ReviewAssess
+            | Command::ReviewApply
+            | Command::ReviewCopy
+            | Command::ReviewApplied
+            | Command::ReviewDismiss
+            | Command::ReviewDeleteAnswer
+            | Command::ReviewProjects
+            | Command::ReviewClear
             | Command::E2eOpen
             | Command::E2eSmoke
             | Command::E2eRerunFailed

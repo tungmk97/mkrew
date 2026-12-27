@@ -106,6 +106,26 @@ pub enum Command {
     MeetingStamp,
     /// The keywords of the workspace's meetings.
     MeetingKeywords,
+    /// Open or focus the Agent Review pane (ADR 0135).
+    ReviewOpen,
+    /// Agent Review only: scan, or cancel the running scan.
+    ReviewScan,
+    /// Agent Review only: show the prompt for an agent.
+    ReviewAssess,
+    /// Agent Review only: open a session that makes the suggested change.
+    ReviewApply,
+    /// Agent Review only: copy the suggestion.
+    ReviewCopy,
+    /// Agent Review only: the change is made.
+    ReviewApplied,
+    /// Agent Review only: dismiss the finding, or reopen it.
+    ReviewDismiss,
+    /// Agent Review only: delete the agent's suggestion.
+    ReviewDeleteAnswer,
+    /// Agent Review only: the project filter and settings.
+    ReviewProjects,
+    /// Agent Review only: delete everything it stored.
+    ReviewClear,
     /// Show the E2E pane (spec 2026-12-26).
     E2eOpen,
     /// Run the smoke cases.
@@ -503,6 +523,16 @@ impl Command {
             Command::MeetingToggle,
             Command::MeetingStamp,
             Command::MeetingKeywords,
+            Command::ReviewOpen,
+            Command::ReviewScan,
+            Command::ReviewAssess,
+            Command::ReviewApply,
+            Command::ReviewCopy,
+            Command::ReviewApplied,
+            Command::ReviewDismiss,
+            Command::ReviewDeleteAnswer,
+            Command::ReviewProjects,
+            Command::ReviewClear,
             Command::E2eOpen,
             Command::E2eSmoke,
             Command::E2eRerunFailed,
@@ -553,6 +583,16 @@ impl Command {
             Command::MeetingToggle => "meeting_toggle".into(),
             Command::MeetingStamp => "meeting_stamp".into(),
             Command::MeetingKeywords => "meeting_keywords".into(),
+            Command::ReviewOpen => "review_open".into(),
+            Command::ReviewScan => "review_scan".into(),
+            Command::ReviewAssess => "review_assess".into(),
+            Command::ReviewApply => "review_apply".into(),
+            Command::ReviewCopy => "review_copy".into(),
+            Command::ReviewApplied => "review_applied".into(),
+            Command::ReviewDismiss => "review_dismiss".into(),
+            Command::ReviewDeleteAnswer => "review_delete_answer".into(),
+            Command::ReviewProjects => "review_projects".into(),
+            Command::ReviewClear => "review_clear".into(),
             Command::E2eOpen => "e2e_open".into(),
             Command::E2eSmoke => "e2e_smoke".into(),
             Command::E2eRerunFailed => "e2e_rerun_failed".into(),
@@ -824,6 +864,16 @@ impl Command {
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingKeywords
+            | Command::ReviewOpen
+            | Command::ReviewScan
+            | Command::ReviewAssess
+            | Command::ReviewApply
+            | Command::ReviewCopy
+            | Command::ReviewApplied
+            | Command::ReviewDismiss
+            | Command::ReviewDeleteAnswer
+            | Command::ReviewProjects
+            | Command::ReviewClear
             | Command::E2eOpen
             | Command::E2eSmoke
             | Command::E2eRerunFailed

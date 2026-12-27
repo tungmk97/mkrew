@@ -219,7 +219,7 @@ impl Shell {
         let file = file_label(tab, self.documents.get(&project)).map(|label| label.name);
         let label = file
             .as_deref()
-            .or_else(|| diff_label(tab))
+            .or_else(|| fixed_label(tab))
             .or_else(|| {
                 web_label(tab)
                     .and_then(|id| self.browsers.get(&id))

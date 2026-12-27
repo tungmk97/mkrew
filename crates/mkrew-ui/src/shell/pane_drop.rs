@@ -152,6 +152,7 @@ impl Shell {
                 .into(),
             PaneKey::Db(id) => self.db_title(*id).to_owned().into(),
             PaneKey::Meeting(id) => self.meeting_title(*id).to_owned().into(),
+            PaneKey::Review => "Agent Review".into(),
             PaneKey::E2e(_) => "E2E".into(),
             PaneKey::Finding => "Finding".into(),
         }
@@ -501,6 +502,7 @@ impl Shell {
                 self.open_document(project_id, file, None, place, window, cx);
             }
             Leaf::Diff { .. } => self.open_diff(project_id, place, window, cx),
+            Leaf::Review { .. } => self.open_review_in(project_id, place, window, cx),
             Leaf::Web { web, id } => {
                 self.place_leaf(project_id, Leaf::Web { web, id }, place, window, cx);
             }

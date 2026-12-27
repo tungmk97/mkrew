@@ -33,6 +33,8 @@ pub struct Shown {
     pub all_board: bool,
     /// A Diff pane is drawn (in this Space window or a visible detached one).
     pub diff: bool,
+    /// An Agent Review pane is drawn.
+    pub review: bool,
 }
 
 /// Whether an event whose model reported "my data changed" must re-render the root. Events
@@ -117,6 +119,7 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         Event::ScheduleChanged(e) => {
             in_workspace(e.project_id) && shown.panel == Some(PanelTab::Schedules)
         }
+        Event::AgentReviewChanged(_) => shown.review,
         // `Shell::meeting_event` draws what changed: the Meeting panes, or all of it.
         Event::MeetingUpdate(_)
         | Event::MeetingStatus(_)
@@ -226,6 +229,7 @@ mod tests {
             modal: false,
             all_board: false,
             diff: false,
+            review: false,
         }
     }
 
@@ -242,6 +246,7 @@ mod tests {
             modal: false,
             all_board: false,
             diff: false,
+            review: false,
         }
     }
 
@@ -316,6 +321,16 @@ mod tests {
 
     fn redraws(w: &World, shown: &Shown, event: &Event) -> bool {
         event_needs_redraw(event, shown, &w.sessions)
+    }
+
+    #[test]
+    fn a_review_event_redraws_only_its_pane() {
+        let w = world();
+        let event = Event::AgentReviewChanged(Default::default());
+        let mut shown = terminals(&w);
+        assert!(!redraws(&w, &shown, &event));
+        shown.review = true;
+        assert!(redraws(&w, &shown, &event));
     }
 
     /// A visible pane shows its context share; a session of a hidden tab or another workspace

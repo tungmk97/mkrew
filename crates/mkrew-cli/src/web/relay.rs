@@ -293,6 +293,9 @@ pub fn daemon_request(text: &str) -> FromBrowser {
         Ok(Message::Request { request, .. }) if request.is_meeting() => {
             refuse("the web client has no meetings".into())
         }
+        Ok(Message::Request { request, .. }) if request.is_agent_review() => {
+            refuse("the web client has no agent review".into())
+        }
         Ok(Message::Request { request, .. }) if request.is_forge() => {
             refuse("the web client has no pull requests".into())
         }
@@ -337,7 +340,7 @@ fn for_browser(frame: &Frame) -> bool {
         if e.is_meeting()
             || e.is_forge()
             || e.is_e2e()
-            || matches!(e, Event::TspUpdate(_) | Event::SecurityChanged(_)))
+            || matches!(e, Event::TspUpdate(_) | Event::SecurityChanged(_) | Event::AgentReviewChanged(_)))
 }
 
 /// The (id, session, log files) of a reply to a browser `session.history` request. Any reply
@@ -600,6 +603,16 @@ mod tests {
         assert!(matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no meetings")));
         let status = Event::MeetingStatus(mkrew_protocol::MeetingStatus::default());
         assert!(!for_browser(&Frame::Message(Message::Event(status))));
+    }
+
+    #[test]
+    fn agent_review_stays_off_the_phone_page() {
+        let text = r#"{"type":"request","id":4,"method":"agent_review.clear"}"#;
+        assert!(
+            matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no agent review"))
+        );
+        let changed = Event::AgentReviewChanged(Default::default());
+        assert!(!for_browser(&Frame::Message(Message::Event(changed))));
     }
 
     #[test]

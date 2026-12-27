@@ -21,6 +21,15 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-26 Agent Review (ADR 0135)
+
+- [ ] **Real history:** palette "Global: Agent Review", Scan for 14 days: the numbers look right, and the sessions named under a finding are the ones you remember.
+- [ ] **Real agent:** Assess a finding with Claude Code and with omp: the prompt on screen has nothing that must stay here, and the answer is useful.
+- [ ] **Apply:** "Apply with agent" opens the session beside the pane with the proposal typed in, and the agent changes only the named file.
+- [ ] **A long prompt:** open the whole prompt of a finding with a large `AGENTS.md` (up to 64 KB); scrolling stays smooth.
+- [ ] **Before and after:** a week after "Mark as applied", the comparison has 5 sessions on each side and its words fit what you saw.
+- [ ] **Telex:** type a verify command in the Projects page with Unikey on.
+
 ### To verify - 2026-12-27 Pull requests engine (ADR 0139, SPEC §20R)
 
 Restart the daemon and the UI together after installing (protocol 75).

@@ -18,6 +18,7 @@ fn context(view: View) -> Context {
         meetings: false,
         meeting_notes: false,
         meeting_live: false,
+        review: None,
         e2e: false,
         browser: true,
         file_pane: false,
@@ -119,6 +120,46 @@ fn sidebar_commands_hide_with_a_window_per_workspace() {
         assert!(!extra.available(&spaces), "{extra:?}");
     }
     assert!(available(Command::TogglePanelSide, &spaces));
+}
+
+#[test]
+fn review_commands_follow_the_pane() {
+    use crate::review_view::Can;
+    let mut context = context(View::Terminals);
+    let listed = commands(&context);
+    assert!(listed.contains(&Command::ReviewOpen), "any workspace");
+    assert!(!listed.contains(&Command::ReviewScan) && !listed.contains(&Command::ReviewProjects));
+    context.review = Some(Can {
+        scan: true,
+        apply: true,
+        ..Can::default()
+    });
+    let listed = commands(&context);
+    for command in [
+        Command::ReviewScan,
+        Command::ReviewApply,
+        Command::ReviewProjects,
+        Command::ReviewClear,
+    ] {
+        assert!(listed.contains(&command), "{command:?}");
+    }
+    for command in [
+        Command::ReviewAssess,
+        Command::ReviewCopy,
+        Command::ReviewApplied,
+        Command::ReviewDismiss,
+        Command::ReviewDeleteAnswer,
+    ] {
+        assert!(!listed.contains(&command), "{command:?}");
+    }
+    context.review = Some(Can {
+        reopen: true,
+        ..Can::default()
+    });
+    assert!(commands(&context).contains(&Command::ReviewDismiss));
+    context.workspace = false;
+    assert!(!commands(&context).contains(&Command::ReviewOpen));
+    assert_eq!(title(Command::ReviewOpen), "Global: Agent Review");
 }
 
 #[test]

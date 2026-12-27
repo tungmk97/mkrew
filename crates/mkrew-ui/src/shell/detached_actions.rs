@@ -402,6 +402,10 @@ impl Shell {
             cx.propagate();
             return;
         }
+        if self.review_typing(window) {
+            cx.propagate();
+            return;
+        }
         // The composer keeps its keys (Ctrl+Shift+Enter would read as Ctrl+Enter: send), except
         // the Chat switch.
         if self.composer_focus.is_focused(window)

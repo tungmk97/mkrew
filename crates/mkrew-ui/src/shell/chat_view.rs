@@ -4,8 +4,9 @@
 
 use mkrew_core::thread::ToolCall;
 use mkrew_ui::chat;
-use mkrew_ui::thread_view::{Page, PageItem};
+use mkrew_ui::thread_view::{Page, PageItem, Seek};
 
+use super::review::Wanted;
 use crate::*;
 
 /// A keyboard stop of the chat page (Tab reaches it, Enter / Space press it).
@@ -413,6 +414,11 @@ impl Shell {
                 cx.listener(move |shell, _, _, cx| shell.open_transcript(session, cx)),
             )
         });
+        // A turn asked for by Agent Review: shown once the transcript is read to its end.
+        let target = match self.wanted_turn() {
+            Some((id, Seek::Show(key))) if id == session => Some(key),
+            _ => None,
+        };
         let turns: Vec<_> = view
             .turns
             .iter()
@@ -422,7 +428,12 @@ impl Shell {
                 arrive(
                     SharedString::from(format!("turn-arrive-{session}-{key}")),
                     self.arrivals.fresh(("turn", session, key), Instant::now()),
-                    div().child(self.chat_turn(session, page, index, turn, theme, cx)),
+                    div()
+                        .relative()
+                        .when(target == Some(key), |el| {
+                            el.child(scroll_here(&ui.scroll, &self.review.wanted))
+                        })
+                        .child(self.chat_turn(session, page, index, turn, theme, cx)),
                 )
             })
             .collect();
@@ -435,7 +446,7 @@ impl Shell {
         // key hint appearing): `at_bottom` reads the last frame, the jump uses this frame's size.
         // Scrolled up from the end, a quiet chevron button jumps back down.
         let at_end = super::thread_panel::at_bottom(&ui.scroll);
-        if at_end {
+        if at_end && target.is_none() {
             ui.scroll.scroll_to_bottom();
         }
         div()
@@ -1145,6 +1156,24 @@ fn chat_question(
             ),
         );
     chat_column(card).pb(px(space::M)).into_any_element()
+}
+
+/// Scrolls the list so that the turn this is in starts at the top, once.
+fn scroll_here(scroll: &ScrollHandle, wanted: &Rc<Cell<Option<Wanted>>>) -> impl IntoElement {
+    let (scroll, wanted) = (scroll.clone(), wanted.clone());
+    gpui::canvas(
+        move |bounds, window, _| {
+            if wanted.take().is_some() {
+                let mut offset = scroll.offset();
+                offset.y += scroll.bounds().top() - bounds.top();
+                scroll.set_offset(offset);
+                window.refresh();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// `el` as a Tab stop on `handle` with the focus ring: a 1 px border, transparent at rest, so

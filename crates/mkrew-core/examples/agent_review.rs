@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use mkrew_core::UsageFormat;
 use mkrew_core::agent_review::facts::{FactsReader, FileFacts, inside, slashes};
-use mkrew_core::agent_review::rules::{Context, Scope, Session, findings};
+use mkrew_core::agent_review::rules::{Context, Session, findings};
+use mkrew_protocol::agent_review::Scope;
 
 type Error = Box<dyn std::error::Error>;
 /// A session's main transcript, if seen, and its subagents by name.

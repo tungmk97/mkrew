@@ -174,7 +174,7 @@ impl Shell {
                     list: ReorderList::Detached(key),
                     index,
                     title: (file.as_ref().map(|file| file.name.as_str()))
-                        .or_else(|| diff_label(tab))
+                        .or_else(|| fixed_label(tab))
                         .or_else(|| {
                             web_label(tab)
                                 .and_then(|id| self.browsers.get(&id))

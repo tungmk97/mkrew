@@ -36,6 +36,7 @@ use crate::settings::{self, SettingsHolder};
 use crate::{awake, backup, plan, session_log, undo, web, worktree};
 pub(crate) use git::check_ref;
 
+mod agent_review;
 mod ai;
 mod attachment;
 mod clone;
@@ -92,6 +93,8 @@ pub struct Daemon {
     security: Arc<crate::security::hub::Security>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
+    /// Agent Review's scan and assessments (spec 2026-12-26).
+    reviews: Arc<agent_review::Reviews>,
     /// GitHub and GitLab accounts (ADR 0139).
     forge: Arc<crate::forge::Accounts>,
 }
@@ -120,6 +123,7 @@ impl Daemon {
     pub fn new(store: Store, paths: Paths) -> Arc<Self> {
         let hub = Arc::new(Hub::new(store));
         let secrets = crate::db::secret::open();
+        let reviews = agent_review::Reviews::new(Arc::clone(&hub), paths.clone());
         let meetings = crate::meeting::hub::Meetings::new(Arc::clone(&hub), Arc::clone(&secrets));
         let settings = Arc::new(SettingsHolder::load(paths.settings_file()));
         let security =
@@ -143,6 +147,7 @@ impl Daemon {
             e2e: Arc::default(),
             meetings: Arc::new(meetings),
             schedule_wake: tokio::sync::Notify::new(),
+            reviews: Arc::new(reviews),
         })
     }
 
@@ -182,6 +187,8 @@ impl Daemon {
         let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
         let pull_requests = tokio::spawn(crate::forge::sync::run(Arc::clone(&self.forge)));
         Arc::clone(&self).accept(listener).await;
+        // The runtime waits for its blocking threads; a scan can take minutes.
+        self.reviews.cancel_scan();
         // The flag also ends a round that is already on a blocking thread.
         self.forge.stop();
         pull_requests.abort();
@@ -310,6 +317,10 @@ impl Daemon {
                     };
                     let job = match job {
                         Err(request) => self.forge_job(request),
+                        job => job,
+                    };
+                    let job = match job {
+                        Err(request) => self.agent_review_job(request),
                         job => job,
                     };
                     match job {
@@ -607,6 +618,7 @@ impl Daemon {
             Request::DbPane(params) => (self.db_pane(params), After::Continue),
             Request::DbPaneSave(params) => (self.db_pane_save(params), After::Continue),
             Request::DbClose(params) => (self.db_close(params), After::Continue),
+            Request::AgentReviewApply(params) => (self.agent_review_apply(params), After::Continue),
             Request::ScheduleList(params) => (self.schedule_list(params), After::Continue),
             Request::ScheduleCreate(params) => (self.schedule_create(params), After::Continue),
             Request::ScheduleUpdate(params) => (self.schedule_update(params), After::Continue),

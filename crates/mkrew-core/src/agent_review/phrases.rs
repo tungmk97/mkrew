@@ -22,7 +22,7 @@ pub fn asks_review(prompt: &str) -> bool {
 pub fn asks_clearer(prompt: &str) -> bool {
     static RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)\b(?:(?:chưa|không|ko|k) hiểu|giải thích|dễ hiểu|ngắn gọn|(?:đơn giản|gọn|rõ) hơn|explain (?:it )?(?:again|simply|more simply)|(?:don't|do not|didn't) understand|(?:simple|plain) (?:terms|words|english)|eli5)\b",
+            r"(?i)\b(?:(?:chưa|không|ko|k) hiểu|giải thích (?:lại|rõ|kỹ|đơn giản|dễ hiểu|cho dễ)|(?:cho|nói|viết) dễ hiểu|dễ hiểu hơn|ngắn gọn (?:lại|hơn|thôi)|(?:nói|trả lời|viết lại) ngắn gọn|(?:đơn giản|gọn|rõ) hơn|explain (?:it )?(?:again|simply|more simply)|(?:don't|do not|didn't) understand|(?:simple|plain) (?:terms|words|english)|eli5)\b",
         )
         .ok()
     });
@@ -62,12 +62,20 @@ mod tests {
         for prompt in [
             "tôi chưa hiểu",
             "Viết ngắn gọn lại",
+            "giải thích lại đi",
+            "nói dễ hiểu hơn",
             "explain it simply",
             "I don't understand",
         ] {
             assert!(asks_clearer(prompt), "{prompt}");
         }
-        for prompt in ["ok", "I understand", "explain the plan"] {
+        for prompt in [
+            "ok",
+            "I understand",
+            "explain the plan",
+            "giải thích hàm này làm gì",
+            "viết commit message ngắn gọn",
+        ] {
             assert!(!asks_clearer(prompt), "{prompt}");
         }
     }

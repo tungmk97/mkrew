@@ -1337,13 +1337,13 @@ fn a_tab_whose_focused_pane_is_the_diff_is_titled_diff() {
     let mut tabs = Tabs::new(project);
     tabs.load(vec![wire(project, "Terminal", 1.0, tree)]);
     assert_eq!(
-        diff_label(tabs.active().unwrap()),
+        fixed_label(tabs.active().unwrap()),
         None,
         "a session has the focus"
     );
     assert!(tabs.focus(&PaneKey::Diff));
     let tab = tabs.active().unwrap();
-    assert_eq!(diff_label(tab), Some("Diff"));
+    assert_eq!(fixed_label(tab), Some("Diff"));
     assert_eq!(
         tab_icons(tab, &[], &Viewed::default()).pane,
         Some(PaneIcon::Diff)
@@ -1351,7 +1351,25 @@ fn a_tab_whose_focused_pane_is_the_diff_is_titled_diff() {
     // A name the user gave the tab wins.
     let mut named = Tabs::new(project);
     named.load(vec![wire(project, "Review", 1.0, json!({"diff": true}))]);
-    assert_eq!(diff_label(named.active().unwrap()), None);
+    assert_eq!(fixed_label(named.active().unwrap()), None);
+}
+
+#[test]
+fn a_review_pane_names_its_tab() {
+    let project = Ulid::new();
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![wire(
+        project,
+        "Terminal",
+        1.0,
+        json!({"review": true}),
+    )]);
+    let tab = tabs.active().unwrap();
+    assert_eq!(fixed_label(tab), Some("Agent Review"));
+    assert_eq!(
+        tab_icons(tab, &[], &Viewed::default()).pane,
+        Some(PaneIcon::Review)
+    );
 }
 
 #[test]

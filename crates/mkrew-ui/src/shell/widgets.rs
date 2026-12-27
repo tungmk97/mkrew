@@ -107,7 +107,10 @@ pub(crate) fn notice(color: u32, text: String) -> gpui::Div {
 /// The shared frame of [`button`], [`quiet_button`] and [`danger_button`]: a control-height
 /// row, no colors, no hover (gpui allows one `hover` per element). `label` is text or an
 /// [`icon_svg`].
-pub(crate) fn button_frame(id: &'static str, label: impl IntoElement) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button_frame(
+    id: impl Into<gpui::ElementId>,
+    label: impl IntoElement,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -365,7 +368,7 @@ pub(crate) fn secondary_button(
 
 /// A ghost [`button`]: muted label, the `Look::Icon` hover (a layer step, the label to `text`).
 pub(crate) fn quiet_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: impl IntoElement,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
