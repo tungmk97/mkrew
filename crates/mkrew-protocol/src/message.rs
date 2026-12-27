@@ -496,6 +496,9 @@ pub enum Request {
     /// Downloads the missing scanners. Answers at once; `security.changed` events follow.
     #[serde(rename = "security.install")]
     SecurityInstall,
+    /// Stops the download; scanners that are complete stay.
+    #[serde(rename = "security.cancel_install")]
+    SecurityCancelInstall,
     /// Queues a scan and returns it; one that waits or runs already is returned instead.
     #[serde(rename = "security.scan")]
     SecurityScan(SecurityTarget),
@@ -559,6 +562,7 @@ impl Request {
             self,
             Request::SecurityStatus
                 | Request::SecurityInstall
+                | Request::SecurityCancelInstall
                 | Request::SecurityScan(_)
                 | Request::SecurityCancel(_)
                 | Request::SecurityList(_)
