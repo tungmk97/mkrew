@@ -16,6 +16,9 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use ulid::Ulid;
 
 mod meeting;
+mod security;
+
+pub use security::Seen as SeenFinding;
 
 /// Numbered migrations; `PRAGMA user_version` records how many have run. Append only.
 const MIGRATIONS: &[&str] = &[
@@ -46,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0025_schedule.sql"),
     include_str!("../migrations/0026_meeting.sql"),
     include_str!("../migrations/0027_meeting_summary_recording.sql"),
+    include_str!("../migrations/0028_security.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.
@@ -89,6 +93,8 @@ pub enum StoreError {
     DuplicateDbName(String),
     #[error("schedule not found: {0}")]
     ScheduleNotFound(Ulid),
+    #[error("security finding not found: {0}")]
+    FindingNotFound(Ulid),
     #[error("meeting not found: {0}")]
     MeetingNotFound(Ulid),
     #[error("meeting {0} is still live; end it first")]
