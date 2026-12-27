@@ -276,3 +276,6 @@ pub struct SecurityChangedEvent {
     #[serde(default)]
     pub project_id: Option<Ulid>,
 }
+
+#[cfg(test)]
+mod tests;

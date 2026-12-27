@@ -667,6 +667,7 @@ impl Sidebar {
                     | Event::MeetingStatus(_)
                     | Event::MeetingLevel(_)
                     | Event::MeetingSummary(_)
+                    | Event::SecurityChanged(_)
             )
         {
             since_load.push(event.clone());
@@ -718,6 +719,7 @@ impl Sidebar {
             | Event::MeetingStatus(_)
             | Event::MeetingLevel(_)
             | Event::MeetingSummary(_)
+            | Event::SecurityChanged(_)
             | Event::ProjectCloned(_) => Change::None,
         }
     }
