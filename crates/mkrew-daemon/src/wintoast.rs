@@ -1,8 +1,8 @@
 //! Windows toasts (ADR 0079): shown through WinRT with `activationType="protocol"`, so a click
-//! on the banner, or later in the Notification Center, opens the session's `mkrew://` link
+//! on the banner, or later in the Notification Center, opens the notice's `mkrew://` link
 //! even after this process forgot the toast.
 
-use mkrew_core::link::session_link;
+use mkrew_core::link::{pr_link, session_link};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::core::HSTRING;
@@ -19,16 +19,21 @@ const POWERSHELL_APP_ID: &str =
 /// Where `mkrew://` is registered for the user.
 const CLASSES_KEY: &str = r"Software\Classes\mkrew";
 
-/// The toast for `notice`: title, body, the OS default sound or silence, and, when it has a
-/// session, the link a click opens.
+/// The toast for `notice`: title, body, the OS default sound or silence, and, when it is about
+/// pull requests or a session, the link a click opens.
 pub(crate) fn toast_xml(notice: &Notice) -> String {
     let audio = if notice.sound {
         r#"<audio src="ms-winsoundevent:Notification.Default"/>"#
     } else {
         r#"<audio silent="true"/>"#
     };
-    let launch = notice.session_id.map_or_else(String::new, |session_id| {
-        let link = session_link(session_id, notice.project_id, notice.machine.as_deref());
+    let link = match &notice.pr {
+        Some(pr) => Some(pr_link(pr)),
+        None => notice
+            .session_id
+            .map(|id| session_link(id, notice.project_id, notice.machine.as_deref())),
+    };
+    let launch = link.map_or_else(String::new, |link| {
         format!(r#" activationType="protocol" launch="{}""#, escape(&link))
     });
     format!(
@@ -146,6 +151,7 @@ fn set(key: &str, name: Option<&str>, value: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use mkrew_core::link::PrLink;
     use ulid::Ulid;
 
     use super::*;
@@ -158,6 +164,7 @@ mod tests {
             body: "Needs input".into(),
             sound,
             machine: None,
+            pr: None,
         }
     }
 
@@ -201,6 +208,24 @@ mod tests {
             !toast_xml(&notice("a", true)).contains("machine="),
             "a notice without a machine keeps today's link"
         );
+    }
+
+    #[test]
+    fn a_pr_toast_opens_the_pr_link() {
+        let mut about = notice("#12 a <b> & \"c\"", true);
+        about.session_id = None;
+        about.pr = Some(PrLink {
+            project: about.project_id,
+            pr: None,
+            thread: None,
+        });
+        let xml = toast_xml(&about);
+        let launch = format!(
+            r#"activationType="protocol" launch="{}""#,
+            pr_link(about.pr.as_ref().unwrap())
+        );
+        assert!(xml.contains(&launch), "{xml}");
+        assert!(xml.contains("#12 a &lt;b&gt; &amp; &quot;c&quot;"), "{xml}");
     }
 
     #[test]

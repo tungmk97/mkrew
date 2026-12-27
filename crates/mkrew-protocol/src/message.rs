@@ -28,6 +28,13 @@ use crate::files::{
     GitDiscardParams, GitLogParams, GitRemoteParams, GitSetBaseParams, GitSetViewedParams,
     GitShowParams, GitStageParams, GitStatusParams, ProjectRef, WatchReleaseParams,
 };
+use crate::forge::{
+    ForgeChangedEvent, ForgeCheckoutParams, ForgeClickedEvent, ForgeCommentParams,
+    ForgeConnectParams, ForgeDiffTarget, ForgeDraftRemoveParams, ForgeDraftSaveParams,
+    ForgeFileParams, ForgeLinkParams, ForgeListParams, ForgeMergeParams, ForgePrParams,
+    ForgeRemoveParams, ForgeReplyParams, ForgeResolveParams, ForgeReviewSetParams,
+    ForgeSetViewedParams, ForgeSubmitParams, PrRef,
+};
 use crate::meeting::{
     GlossaryRef, GlossarySaveParams, MeetingInfoParams, MeetingLevel, MeetingListParams,
     MeetingProbeParams, MeetingRef, MeetingSetKeyParams, MeetingSetParams, MeetingStartParams,
@@ -518,6 +525,73 @@ pub enum Request {
     GlossaryGet(GlossaryRef),
     #[serde(rename = "glossary.save")]
     GlossarySave(GlossarySaveParams),
+    /// What this computer offers for a new account: [`ForgeSetup`].
+    #[serde(rename = "forge.setup")]
+    ForgeSetup,
+    /// The connected accounts: [`ForgeAccount`]s.
+    #[serde(rename = "forge.accounts")]
+    ForgeAccounts,
+    /// Checks the sign-in and saves it; returns the [`ForgeAccount`].
+    #[serde(rename = "forge.connect")]
+    ForgeConnect(ForgeConnectParams),
+    /// Forgets an account and its stored token.
+    #[serde(rename = "forge.remove")]
+    ForgeRemove(ForgeRemoveParams),
+    /// A workspace's git repositories and their hosts: [`ForgeRepo`]s.
+    #[serde(rename = "forge.repos")]
+    ForgeRepos(ProjectRef),
+    /// Chooses a repository's remote or account; returns the [`ForgeRepo`].
+    #[serde(rename = "forge.link")]
+    ForgeLink(ForgeLinkParams),
+    /// The PRs of one or every workspace: [`PrList`]s.
+    #[serde(rename = "forge.list")]
+    ForgeList(ForgeListParams),
+    /// One PR: [`PrDetail`].
+    #[serde(rename = "forge.pr")]
+    ForgePr(ForgePrParams),
+    /// The changed files of a PR diff: [`PrFiles`].
+    #[serde(rename = "forge.files")]
+    ForgeFiles(ForgeDiffTarget),
+    /// One file's [`FileDiff`] of a PR diff.
+    #[serde(rename = "forge.diff")]
+    ForgeDiff(ForgeFileParams),
+    /// Marks a file of a PR as viewed or not.
+    #[serde(rename = "forge.set_viewed")]
+    ForgeSetViewed(ForgeSetViewedParams),
+    /// The unsent review of a PR: [`PrReview`].
+    #[serde(rename = "forge.review")]
+    ForgeReview(PrRef),
+    /// Keeps the summary and verdict of the unsent review.
+    #[serde(rename = "forge.review_set")]
+    ForgeReviewSet(ForgeReviewSetParams),
+    /// Keeps one comment of the unsent review; returns the [`PrDraft`].
+    #[serde(rename = "forge.draft_save")]
+    ForgeDraftSave(ForgeDraftSaveParams),
+    /// Deletes one comment of the unsent review.
+    #[serde(rename = "forge.draft_remove")]
+    ForgeDraftRemove(ForgeDraftRemoveParams),
+    /// Sends the review of a PR; returns the [`PrReview`] left over (empty when all arrived).
+    #[serde(rename = "forge.submit")]
+    ForgeSubmit(ForgeSubmitParams),
+    /// The user checked the host: a review of unknown state can be edited again. Returns the
+    /// [`PrReview`].
+    #[serde(rename = "forge.unlock")]
+    ForgeUnlock(PrRef),
+    /// Sends one comment now, outside the review.
+    #[serde(rename = "forge.comment")]
+    ForgeComment(ForgeCommentParams),
+    /// Replies to a thread.
+    #[serde(rename = "forge.reply")]
+    ForgeReply(ForgeReplyParams),
+    /// Resolves or reopens a thread.
+    #[serde(rename = "forge.resolve")]
+    ForgeResolve(ForgeResolveParams),
+    /// Merges a PR on the host.
+    #[serde(rename = "forge.merge")]
+    ForgeMerge(ForgeMergeParams),
+    /// Puts the PR's branch in a worktree; returns its [`Task`].
+    #[serde(rename = "forge.checkout")]
+    ForgeCheckout(ForgeCheckoutParams),
 }
 
 impl Request {
@@ -591,6 +665,35 @@ impl Request {
                 | Request::MeetingSummarize(_)
                 | Request::GlossaryGet(_)
                 | Request::GlossarySave(_)
+        )
+    }
+
+    /// A `forge.*` request (pull requests, ADR 0139). `mk web` refuses them.
+    pub fn is_forge(&self) -> bool {
+        matches!(
+            self,
+            Request::ForgeSetup
+                | Request::ForgeAccounts
+                | Request::ForgeConnect(_)
+                | Request::ForgeRemove(_)
+                | Request::ForgeRepos(_)
+                | Request::ForgeLink(_)
+                | Request::ForgeList(_)
+                | Request::ForgePr(_)
+                | Request::ForgeFiles(_)
+                | Request::ForgeDiff(_)
+                | Request::ForgeSetViewed(_)
+                | Request::ForgeReview(_)
+                | Request::ForgeReviewSet(_)
+                | Request::ForgeDraftSave(_)
+                | Request::ForgeDraftRemove(_)
+                | Request::ForgeSubmit(_)
+                | Request::ForgeUnlock(_)
+                | Request::ForgeComment(_)
+                | Request::ForgeReply(_)
+                | Request::ForgeResolve(_)
+                | Request::ForgeMerge(_)
+                | Request::ForgeCheckout(_)
         )
     }
 }
@@ -755,6 +858,12 @@ pub enum Event {
     MeetingLevel(MeetingLevel),
     #[serde(rename = "meeting.summary")]
     MeetingSummary(MeetingSummaryEvent),
+    /// Accounts or pull requests changed; a client asks again for what it shows.
+    #[serde(rename = "forge.changed")]
+    ForgeChanged(ForgeChangedEvent),
+    /// The user clicked the OS notification of a pull request.
+    #[serde(rename = "forge.clicked")]
+    ForgeClicked(ForgeClickedEvent),
     #[serde(rename = "security.changed")]
     SecurityChanged(SecurityChangedEvent),
 }
@@ -774,6 +883,11 @@ impl Event {
                 | Event::MeetingLevel(_)
                 | Event::MeetingSummary(_)
         )
+    }
+
+    /// Pull request news, which `mk web` never forwards.
+    pub fn is_forge(&self) -> bool {
+        matches!(self, Event::ForgeChanged(_) | Event::ForgeClicked(_))
     }
 }
 

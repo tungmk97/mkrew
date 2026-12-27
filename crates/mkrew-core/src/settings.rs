@@ -116,6 +116,8 @@ pub struct NotifySettings {
     pub done: bool,
     /// OS notification when a schedule starts or fails (SPEC §8, ADR 0127).
     pub schedules: bool,
+    /// OS notification when a pull request needs the user.
+    pub pull_requests: bool,
     /// The notification plays the OS default sound.
     pub sound: bool,
     /// Windows: the taskbar button flashes while a session needs input and the window is not
@@ -129,6 +131,7 @@ impl Default for NotifySettings {
             needs_input: true,
             done: true,
             schedules: true,
+            pull_requests: true,
             sound: true,
             flash_taskbar: true,
         }
@@ -791,6 +794,7 @@ pub fn template() -> &'static str {
      # needs_input = true\n\
      # done = true\n\
      # schedules = true\n\
+     # pull_requests = true\n\
      # sound = true\n\
      # flash_taskbar = true\n\
      \n\
@@ -1092,6 +1096,7 @@ mod tests {
 needs_input = false
 done = false
 schedules = false
+pull_requests = false
 sound = false
 flash_taskbar = false
 
@@ -1129,6 +1134,7 @@ push = true
                     needs_input: false,
                     done: false,
                     schedules: false,
+                    pull_requests: false,
                     sound: false,
                     flash_taskbar: false,
                 },
@@ -1440,6 +1446,17 @@ push = true
         let settings = |src: &str| parse(Path::new("s.toml"), src).unwrap();
         assert!(settings("").notify.schedules);
         assert!(!settings("[notify]\nschedules = false\n").notify.schedules);
+    }
+
+    #[test]
+    fn pull_request_notices_default_on_and_parse() {
+        let settings = |src: &str| parse(Path::new("s.toml"), src).unwrap();
+        assert!(settings("").notify.pull_requests);
+        assert!(
+            !settings("[notify]\npull_requests = false\n")
+                .notify
+                .pull_requests
+        );
     }
 
     #[test]

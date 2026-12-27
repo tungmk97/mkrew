@@ -55,6 +55,7 @@ mod ctrl_c;
 mod db;
 mod docs;
 mod e2e;
+mod forge;
 mod fs_ai;
 mod fs_bytes;
 mod git;

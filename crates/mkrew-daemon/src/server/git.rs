@@ -472,6 +472,7 @@ impl Daemon {
             Err(outcome) => return outcome,
         };
         let (git, cache) = (Arc::clone(&self.git), Arc::clone(&self.git_cache));
+        let _write = self.writes.read().await;
         let switched = tokio::task::spawn_blocking(move || {
             cache.repo(&*git, &dir)?;
             git.checkout(&dir, &branch).map_err(ViewError::from)
@@ -554,6 +555,11 @@ impl Daemon {
             Err(outcome) => return outcome,
         };
         let (git, cache) = (Arc::clone(&self.git), Arc::clone(&self.git_cache));
+        // A remote can hang, and git goes on by itself when the daemon is gone.
+        let _write = match method {
+            "git.fetch" | "git.push" => None,
+            _ => Some(self.writes.read().await),
+        };
         let result = tokio::task::spawn_blocking(move || {
             let repo = cache.repo(&*git, &dir)?;
             change(&*git, &dir, &repo).map_err(Into::into)
@@ -714,7 +720,7 @@ fn prefix_files(repo: Option<&str>, files: &mut [ChangedFile]) {
 
 /// Rejects what can never be a ref and would change a git command line: a leading `-` (read
 /// as an option), whitespace and control characters.
-fn check_ref(what: &str, name: &str) -> Result<(), String> {
+pub(crate) fn check_ref(what: &str, name: &str) -> Result<(), String> {
     if name.starts_with('-') {
         return Err(format!("invalid {what} {name:?}: starts with '-'"));
     }

@@ -34,6 +34,7 @@ use crate::notify::{self, Notifier};
 use crate::session::{Command, Hub, INPUT_CHUNK_BYTES, SpawnError, SpawnSpec};
 use crate::settings::{self, SettingsHolder};
 use crate::{awake, backup, plan, session_log, undo, web, worktree};
+pub(crate) use git::check_ref;
 
 mod ai;
 mod attachment;
@@ -43,6 +44,7 @@ mod db;
 mod doc;
 mod e2e;
 mod fanout;
+mod forge;
 mod fork;
 mod fs;
 mod git;
@@ -73,8 +75,13 @@ pub struct Daemon {
     git_cache: Arc<GitCache>,
     started_at: i64,
     shutdown: watch::Sender<bool>,
+    /// Read-held while a change to the user's files runs; [`Daemon::serve`] ends only once it
+    /// can write-lock it, so a stop never cuts one.
+    writes: tokio::sync::RwLock<()>,
     /// Serializes run starts and restarts, so a command never runs twice.
     run_starting: tokio::sync::Mutex<()>,
+    /// One pull request checkout at a time, so two never make two tasks of one.
+    checking_out: Arc<tokio::sync::Mutex<()>>,
     /// Database panes' engines and the keyring (ADR 0123).
     db: Arc<crate::db::DbHub>,
     /// Parsed E2E reports, their folder watches and the runs started here.
@@ -85,6 +92,8 @@ pub struct Daemon {
     security: Arc<crate::security::hub::Security>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
+    /// GitHub and GitLab accounts (ADR 0139).
+    forge: Arc<crate::forge::Accounts>,
 }
 
 /// Where and to what `task.undo` resets (ADR 0005).
@@ -115,7 +124,9 @@ impl Daemon {
         let settings = Arc::new(SettingsHolder::load(paths.settings_file()));
         let security =
             crate::security::hub::Security::new(Arc::clone(&hub), Arc::clone(&settings), &paths);
+        let forge = crate::forge::Accounts::new(Arc::clone(&hub), Arc::clone(&secrets));
         Arc::new(Self {
+            forge,
             git: Arc::clone(&hub.git),
             hub,
             settings,
@@ -125,7 +136,9 @@ impl Daemon {
             git_cache: Arc::default(),
             started_at: now_ms(),
             shutdown: watch::channel(false).0,
+            writes: Default::default(),
             run_starting: tokio::sync::Mutex::new(()),
+            checking_out: Arc::default(),
             db: Arc::new(crate::db::DbHub::new(secrets)),
             e2e: Arc::default(),
             meetings: Arc::new(meetings),
@@ -143,8 +156,10 @@ impl Daemon {
             .inspect_err(|e| tracing::warn!("settings.toml is not watched: {e}"))
             .ok();
         let schedule_notifier = notifier.clone();
-        let notifications =
-            notifier.map(|n| notify::start(Arc::clone(&self.hub), Arc::clone(&self.settings), n));
+        let notifications = notifier.map(|n| {
+            let news = self.forge.listen();
+            notify::start(Arc::clone(&self.hub), Arc::clone(&self.settings), news, n)
+        });
         let keep_awake = awake::start(
             Arc::clone(&self.hub),
             Arc::clone(&self.settings),
@@ -165,7 +180,11 @@ impl Daemon {
         self.resume_sessions().await;
         self.autostart_runs().await;
         let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
+        let pull_requests = tokio::spawn(crate::forge::sync::run(Arc::clone(&self.forge)));
         Arc::clone(&self).accept(listener).await;
+        // The flag also ends a round that is already on a blocking thread.
+        self.forge.stop();
+        pull_requests.abort();
         // Awaited, so no schedule starts a session after the hub shut down.
         schedules.abort();
         let _ = schedules.await;
@@ -181,6 +200,9 @@ impl Daemon {
         self.security.shutdown().await;
         self.meetings.shutdown().await;
         self.hub.shutdown().await;
+        // Without a limit: half of an undo or of a merge is worse than a slow stop.
+        // Never released, so that no change starts now.
+        std::mem::forget(self.writes.write().await);
     }
 
     async fn accept(self: Arc<Self>, listener: Listener) {
@@ -284,6 +306,10 @@ impl Daemon {
                             Err(request) => self.e2e_job(request).await,
                             job => job,
                         },
+                        job => job,
+                    };
+                    let job = match job {
+                        Err(request) => self.forge_job(request),
                         job => job,
                     };
                     match job {
@@ -637,6 +663,7 @@ impl Daemon {
             },
             Request::TspSnapshot(params) => (self.tsp_snapshot(params).await, After::Continue),
             Request::TspEvent(params) => (self.tsp_event(params).await, After::Continue),
+            request if request.is_forge() => (self.forge_now(request), After::Continue),
             other => {
                 let message = format!("{} is not implemented yet", method_name(&other));
                 (
@@ -863,7 +890,7 @@ impl Daemon {
             let Some(dir) = worktree::project_dir(&*git, &project_dir, &dest)? else {
                 return Ok(None);
             };
-            let warnings = worktree::create(&*git, &project_dir, &dest, &new_branch)?;
+            let warnings = worktree::create(&*git, &project_dir, &dest, &new_branch, "HEAD")?;
             Ok(Some((dir, warnings, true)))
         })
         .await;
@@ -939,6 +966,7 @@ impl Daemon {
             return Outcome::error(ErrorCode::InvalidState, message);
         }
         let git = Arc::clone(&self.git);
+        let _write = self.writes.read().await;
         let undone = tokio::task::spawn_blocking(move || {
             let dir = task_dir(&*git, &target.project_dir, target.worktree.as_deref())?;
             let (previewed, created) = (&params.fingerprint, &params.created);
@@ -1999,11 +2027,13 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::DbConnectionNotFound(_)
                 | StoreError::ScheduleNotFound(_)
                 | StoreError::MeetingNotFound(_)
+                | StoreError::ForgeAccountNotFound(_)
+                | StoreError::PrDraftNotFound(_)
                 | StoreError::FindingNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
-                StoreError::TaskHasLiveSession(_) | StoreError::MeetingLive(_) => {
-                    ErrorCode::InvalidState
-                }
+                StoreError::TaskHasLiveSession(_)
+                | StoreError::MeetingLive(_)
+                | StoreError::PrReviewLocked => ErrorCode::InvalidState,
                 _ => {
                     tracing::error!("store error: {e}");
                     ErrorCode::Internal

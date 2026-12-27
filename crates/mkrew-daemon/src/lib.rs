@@ -14,6 +14,7 @@ mod e2e;
 mod emulator;
 mod file_ops;
 mod files;
+mod forge;
 mod git;
 mod git_view;
 pub mod ipc;
@@ -54,6 +55,9 @@ pub use notify::{Alert, Clicked, ENV_NOTIFY, Notice, Notifier, Throttle, decide,
 pub use spawn::ENV_MK_EXE;
 pub use usage::transcript_path;
 
+/// How long a stop waits for blocking work that is still running.
+const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Process exit code when another daemon already owns the data dir.
 pub const EXIT_ALREADY_RUNNING: u8 = 2;
 
@@ -87,6 +91,12 @@ fn serve(paths: &Paths) -> anyhow::Result<()> {
     if interrupted > 0 {
         tracing::info!(interrupted, "a meeting was live when the daemon stopped");
     }
+    let unknown = store
+        .interrupted_sends()
+        .context("mark interrupted reviews")?;
+    if unknown > 0 {
+        tracing::info!(unknown, "a review was being sent when the daemon stopped");
+    }
     // Retention before anyone connects, then reclaim what it freed (ADR 0060).
     match retention::run(&store, &paths.sessions_dir(), server::now_ms()) {
         Ok(purged) => tracing::info!(?purged, "retention at startup"),
@@ -100,7 +110,7 @@ fn serve(paths: &Paths) -> anyhow::Result<()> {
     seed_profiles(&paths.agents_dir())?;
 
     let runtime = tokio::runtime::Runtime::new().context("start tokio runtime")?;
-    runtime.block_on(async {
+    let served = runtime.block_on(async {
         let listener =
             ipc::listen(&paths.socket).with_context(|| format!("listen on {}", paths.socket))?;
         tracing::info!(socket = %paths.socket, "listening");
@@ -108,7 +118,11 @@ fn serve(paths: &Paths) -> anyhow::Result<()> {
             .serve(listener, notify::from_env())
             .await;
         anyhow::Ok(())
-    })?;
+    });
+    // A host request, `gh` or `git fetch` still on a blocking thread must not hold up a stop:
+    // the writes of the user are waited for in `serve`, and the rest is safe to cut.
+    runtime.shutdown_timeout(SHUTDOWN_LIMIT);
+    served?;
     tracing::info!("daemon stopped");
     Ok(())
 }

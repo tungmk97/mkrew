@@ -293,6 +293,9 @@ pub fn daemon_request(text: &str) -> FromBrowser {
         Ok(Message::Request { request, .. }) if request.is_meeting() => {
             refuse("the web client has no meetings".into())
         }
+        Ok(Message::Request { request, .. }) if request.is_forge() => {
+            refuse("the web client has no pull requests".into())
+        }
         Ok(Message::Request { request, .. }) if request.is_e2e() => {
             refuse("the web client has no E2E pane".into())
         }
@@ -332,6 +335,7 @@ pub fn browser_message(frame: Frame) -> serde_json::Result<WsMessage> {
 fn for_browser(frame: &Frame) -> bool {
     !matches!(frame, Frame::Message(Message::Event(e))
         if e.is_meeting()
+            || e.is_forge()
             || e.is_e2e()
             || matches!(e, Event::TspUpdate(_) | Event::SecurityChanged(_)))
 }
@@ -596,6 +600,19 @@ mod tests {
         assert!(matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no meetings")));
         let status = Event::MeetingStatus(mkrew_protocol::MeetingStatus::default());
         assert!(!for_browser(&Frame::Message(Message::Event(status))));
+    }
+
+    #[test]
+    fn pull_requests_stay_off_the_phone_page() {
+        let text = r#"{"type":"request","id":4,"method":"forge.accounts"}"#;
+        assert!(
+            matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no pull requests"))
+        );
+        let changed = Event::ForgeChanged(mkrew_protocol::ForgeChangedEvent {
+            account_id: Ulid::new(),
+            pr: None,
+        });
+        assert!(!for_browser(&Frame::Message(Message::Event(changed))));
     }
 
     #[test]

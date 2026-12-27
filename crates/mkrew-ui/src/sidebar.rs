@@ -667,6 +667,8 @@ impl Sidebar {
                     | Event::MeetingStatus(_)
                     | Event::MeetingLevel(_)
                     | Event::MeetingSummary(_)
+                    | Event::ForgeChanged(_)
+                    | Event::ForgeClicked(_)
                     | Event::SecurityChanged(_)
             )
         {
@@ -719,6 +721,8 @@ impl Sidebar {
             | Event::MeetingStatus(_)
             | Event::MeetingLevel(_)
             | Event::MeetingSummary(_)
+            | Event::ForgeChanged(_)
+            | Event::ForgeClicked(_)
             | Event::SecurityChanged(_)
             | Event::ProjectCloned(_) => Change::None,
         }
