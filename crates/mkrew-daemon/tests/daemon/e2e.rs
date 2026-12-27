@@ -436,7 +436,11 @@ fn a_replaced_latest_link_is_announced() {
     let target = target(&project);
     runs(&mut client, target);
     client.events.clear();
+    // A junction is removed like a folder, a symlink like a file.
+    #[cfg(windows)]
     std::fs::remove_dir(&latest).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&latest).unwrap();
     link_dir(&latest, &reports.join("two"));
     client.wait_event(&Event::E2eChanged(target));
     client.stop();
