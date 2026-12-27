@@ -1,8 +1,8 @@
-# 0139 - Tab groups
+# 0140 - Tab groups
 
 - Date: 2026-12-27
 - Status: accepted (SPEC §5, §7, §10, §11, §14)
-- Protocol: 74 to 75 (`tab.arrange` added, `tab.move` removed). Migration: `0029_tab_group.sql`.
+- Protocol: 75 to 76 (`tab.arrange` added, `tab.move` removed). Migration: `0030_tab_group.sql`.
 
 ## Context
 

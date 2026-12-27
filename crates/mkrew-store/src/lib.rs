@@ -15,10 +15,13 @@ use mkrew_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use ulid::Ulid;
 
+mod forge;
 mod meeting;
 mod security;
 
 pub use security::Seen as SeenFinding;
+
+pub use forge::{PR_LIST_CAP, SendPhase, StoredReview};
 
 /// Numbered migrations; `PRAGMA user_version` records how many have run. Append only.
 const MIGRATIONS: &[&str] = &[
@@ -50,7 +53,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0026_meeting.sql"),
     include_str!("../migrations/0027_meeting_summary_recording.sql"),
     include_str!("../migrations/0028_security.sql"),
-    include_str!("../migrations/0029_tab_group.sql"),
+    include_str!("../migrations/0029_forge.sql"),
+    include_str!("../migrations/0030_tab_group.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.
@@ -102,6 +106,12 @@ pub enum StoreError {
     MeetingNotFound(Ulid),
     #[error("meeting {0} is still live; end it first")]
     MeetingLive(Ulid),
+    #[error("forge account {0} not found")]
+    ForgeAccountNotFound(Ulid),
+    #[error("this review is being sent; wait until Mkrew has checked what arrived")]
+    PrReviewLocked,
+    #[error("draft {0} belongs to another pull request")]
+    PrDraftNotFound(Ulid),
 }
 
 impl StoreError {
@@ -684,6 +694,24 @@ impl Store {
                 worktree,
             ],
         )?;
+        Ok(task)
+    }
+
+    /// A worktree task that has its folder and branch from the start, so it is never seen
+    /// without them; `place` names both for the new task's id.
+    pub fn create_task_in_worktree(
+        &self,
+        project_id: Ulid,
+        title: &str,
+        place: impl FnOnce(Ulid) -> (String, String),
+    ) -> Result<Task> {
+        let tx = self.conn.unchecked_transaction()?;
+        let id = self
+            .create_task(project_id, title, "", None, None, true)?
+            .id;
+        let (path, branch) = place(id);
+        let task = self.set_task_worktree(id, Some((&path, &branch)))?;
+        tx.commit()?;
         Ok(task)
     }
 

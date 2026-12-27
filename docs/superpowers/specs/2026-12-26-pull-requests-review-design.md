@@ -1,9 +1,9 @@
 # Pull requests: review GitHub and GitLab changes inside Mkrew (design, phase 1)
 
 - Date: 2026-12-26
-- Status: approved; engine plan `docs/superpowers/plans/2026-12-26-pull-requests-engine.md`
+- Status: engine implemented, UI open; engine plan `docs/superpowers/plans/2026-12-26-pull-requests-engine.md`
 - Inspired by: the pull request tool windows of IntelliJ IDEA
-- ADR: next free number (0135 when this was written), in the first plan task, with the SPEC updates
+- ADR: 0139
 - Protocol: +1 (71 when this was written); migration: next free number (0028 when this was written)
 
 "PR" below means a GitHub pull request or a GitLab merge request.
@@ -26,7 +26,7 @@ Success for phase 1:
 
 - After connecting a host once, every workspace whose remote is on that host shows its PRs with no further setup.
 - A full review (read, comment on lines, submit with a verdict) works on both GitHub and GitLab.
-- With the VPN off, loaded PRs and drafts stay readable and editable, and nothing is lost or posted twice.
+- With the VPN off, loaded PRs and drafts stay readable and editable, and nothing is lost or posted twice (section 9.2 names the accepted exceptions).
 
 Out of scope for phase 1:
 
@@ -56,6 +56,7 @@ Out of scope for phase 1:
 - Its certificate comes from a company CA. Windows trusts it; a client with a bundled CA list does not. This is why the OS store is required.
 - 41 of the 44 remote URLs on that host use SSH, and `~/.ssh/config` has host aliases for both GitLab and GitHub.
 - Not known: the GitLab version, and which token scopes the user can create. Both are checked when connecting.
+- The GitLab version and the API behavior the client relies on are still unchecked: the GitLab client was written from the documentation and has not run against a real server.
 
 ## 3. Connecting a host
 
@@ -72,6 +73,7 @@ Connecting asks for the URL and a token, then the daemon:
 3. Stores the account, and the token in the keyring under `forge/<account id>`.
 
 Nothing is stored when step 1 fails, and the form keeps what was typed.
+A GitHub account is for `https://github.com` only (and loopback, for tests): GitHub Enterprise is not supported, and the token goes nowhere else.
 When `gh` is installed and signed in, the form offers "Use gh sign-in".
 That account stores no token: the daemon asks `gh auth token` for that host and login when it needs one, and keeps it in memory only.
 
@@ -81,6 +83,7 @@ Where the keyring is not available (Linux), only "Use gh sign-in" is offered, wi
 
 For each repository of a workspace, the daemon reads its remotes and takes host and path from HTTPS, `ssh://` and `user@host:path` URLs.
 SSH aliases are resolved with `ssh -G <alias>`, once per alias until the daemon restarts.
+A `gh` or `ssh` call that does not end within 15 s is ended.
 An SSH port is ignored; the API always uses the account's HTTPS URL.
 Host names compare without case.
 
@@ -96,9 +99,9 @@ The UI draws from this list only and never checks which host it is.
 | Capability | GitHub | GitLab |
 |---|---|---|
 | Comment, reply, resolve | yes | yes |
-| Approve | not on your own PR | when the host says so |
-| Request changes | not on your own PR | from version 16.9, through GraphQL |
-| Summary required | for Comment and Request changes | never |
+| Approve | not on your own PR | when the host says so; where it does not say, not on your own MR |
+| Request changes | not on your own PR | not on your own MR; from version 16.9, through GraphQL |
+| Summary required | for Comment and Request changes | only for a Comment with no drafts |
 | Merge methods | those the repository allows | those the project allows |
 
 Names follow the host: "PR" and `#12` on GitHub, "MR" and `!12` on GitLab. Mixed lists say "Pull requests".
@@ -107,12 +110,16 @@ Names follow the host: "PR" and `#12` on GitHub, "MR" and `!12` on GitLab. Mixed
 
 | Unit | Does | Depends on |
 |---|---|---|
-| `mkrew-core::forge` | Shared types, remote URL parsing, draft re-anchoring, "what needs the user" decisions. Pure. | nothing |
+| `mkrew-protocol::forge` | Wire types and requests, shared by daemon and UI | nothing |
+| `mkrew-core::forge` | Rules only: remote URL parsing, draft re-anchoring, "what needs the user" decisions. Pure. | protocol types |
 | daemon `forge/github.rs` | GitHub GraphQL and REST to the shared types | HTTP |
 | daemon `forge/gitlab.rs` | GitLab REST and GraphQL to the shared types | HTTP |
-| daemon `forge/mod.rs` | Accounts, repository links, choosing the client | store, keyring |
-| daemon `forge/sync.rs` | Refresh timers, back-off, cache writes, events | the units above |
-| daemon `forge/submit.rs` | Sending a review and recovering from a cut | client, store |
+| daemon `forge/http.rs` | One origin and token, limits, error classes | `ureq` |
+| daemon `forge/mod.rs` | The client trait, accounts, account states, choosing the client | store, keyring |
+| daemon `forge/remotes.rs` | Remotes, SSH aliases, `gh` sign-in | git, `ssh`, `gh` |
+| daemon `forge/diff.rs` | Fetching the commits, the sides of a diff, moving drafts | git, store |
+| daemon `forge/sync.rs` | Repository links, refresh, back-off, cache writes, events, news | the units above |
+| daemon `forge/submit.rs` | Sending a review, recovering from a cut, unlock | client, store |
 | daemon `server/forge.rs` | Requests from the UI | the units above |
 | UI `pr_view.rs` | View model: lists, PR pane state, inline thread rows. No gpui drawing. | protocol |
 | UI `shell/pr*.rs` | Drawing: tab, pane, submit dialog, page, connect form | `pr_view.rs`, `widgets.rs` |
@@ -120,15 +127,24 @@ Names follow the host: "PR" and `#12` on GitHub, "MR" and `!12` on GitLab. Mixed
 Both clients implement one trait, because the two hosts are two real implementations.
 HTTP uses `ureq`, already in the workspace, with its `platform-verifier` feature.
 Calls block, so they run in `spawn_blocking`, and `forge.*` requests run beside the connection's read loop like `db.*`.
+Saving the review text, saving a draft and removing one touch only the store; they are answered in request order, so a later save wins.
+On GitHub a PR is loaded with at most its first 100 commits and its last 100 general comments.
+
+A request that needs a repository of a workspace (files, diff, viewed mark, submit, comment, checkout) carries a `RepoRef`: the workspace and the repository folder.
+A diff line is a pair of an old and a new line number: a removed line has only the old one, an added line only the new one.
+The daemon fills the line counters GitLab needs from its own diff and never takes them from a client.
 
 ### 4.1 Git
 
-- `git fetch` of the head ref (`refs/pull/<n>/head` or `refs/merge-requests/<n>/head`) into `refs/mkrew/pr/<repo key>/<n>`, and of the target branch into a ref beside it.
+- `git fetch` of the head ref (`refs/pull/<n>/head` or `refs/merge-requests/<n>/head`) into `refs/mkrew/pr/<account id>-<path hash>/<n>/head`.
+  The target branch is fetched into `base` beside it only while the base commit is still missing, so a deleted target branch does not fail the head.
   No branch, tag, remote-tracking ref, index or file of the user changes. ADR 0010 gets this as a new exception.
-- The diff goes from the merge base to the head with the existing `Side::Between`, so the diff cache and the Diff pane's row drawing are reused.
-  On GitLab the merge base is `diff_refs.base_sha`, so that comment positions match the server.
-- Fetch runs when a PR is opened or its head changed while open, never for a whole list.
-- Refs of PRs closed for more than 7 days are deleted, unless the PR still has drafts.
+- The diff goes from the merge base of `base_sha` and the head to the head. The file list uses the existing `Side::Between`, and the UI reuses the Diff pane's row drawing.
+  GitHub's base can be the tip of the target branch; on GitLab `diff_refs.base_sha` is the merge base, so comment positions match the server.
+  PR diffs pin their diff options, so viewed marks and drafts do not depend on the user's git config.
+- Fetch runs when a request needs the diff and a commit is missing, never for a whole list.
+- Refs of PRs that left the cache (section 5) are deleted. Removing an account deletes its refs, as far as git allows.
+  Only refs of accounts in this data folder are touched: other data folders use the same clones.
 
 ## 5. Data
 
@@ -136,16 +152,17 @@ Five tables, in one migration:
 
 - **`forge_account`**: id, kind (`github` or `gitlab`), base URL, login, version, token source (`keyring` or `gh`), created time. Unique on base URL and login.
 - **`forge_repo`**: project, repository folder, chosen remote, chosen account.
-- **`pr_cache`**: account, repository path, number, JSON of the last loaded PR, load time, head at the user's last submitted review.
-  Rows of closed PRs go after 30 days, unless they have drafts.
-- **`pr_review`**: one unsent review per account and PR: summary, verdict, state (`draft`, `sending`, `unknown`, `partial`), the head it is for, start time.
-- **`pr_draft`**: comments of a review: author (`user` or an agent profile id), body, finished or not, old and new path, side (`old` or `new`), first and last line, quoted lines, the base, start and head commits, server id once created there, position (`ok` or `outdated`).
+- **`pr_cache`**: account, repository path, number (0 is the list of the repository), JSON of the last load, load time, head at the user's last review sent from Mkrew, the task of a checkout.
+  Rows of closed PRs go 7 days after their last load, unless they have an unsent review or their checkout task still exists.
+  So do rows still cached as open that a later list of their repository no longer has; a list of 200 PRs (the page cap) may be cut and removes nothing.
+- **`pr_review`**: one unsent review per account and PR: summary, verdict, state (`draft`, `sending`, `unknown`, `partial`), why the last submit stopped, the head, base and start commits it is sent against, start time, the send phase, the server id of the summary, when an answer was lost.
+- **`pr_draft`**: comments of a review, each with its server id once the host has it: author (`user` or an agent profile id), body, finished or not, old and new path, first and last line, quoted lines, its head, the hash of the file's diff text, outdated or not.
 
 `author` exists in phase 1 so that phase 2 needs no migration of drafts; phase 1 writes only `user`.
 `doc_comment` is not reused: it anchors to a file in the working tree and carries agent delivery states.
 Viewed marks reuse `viewed_file` with the list key `pr:<account id>:<repository path>:<number>`; a mark falls when that file's diff text changes, as today.
 
-Removing an account asks first and names the number of unsent drafts it deletes.
+Removing an account asks first and names the number of unsent comments it deletes.
 
 ## 6. UI
 
@@ -155,8 +172,8 @@ One rule changes: status colors may also mark CI and review results, always with
 ### 6.1 PRs tab (right panel, `Ctrl+Shift+8`)
 
 - A filter field, then the groups **Needs my review**, **Mine**, **Others** (folded at first), each with its count.
-- "Needs my review" holds open, non-draft PRs that ask for the user's review, directly or through a team, and that the user has not reviewed since it was last asked.
-- A row: number, title, author, age, CI mark, open threads. Draft PRs are dimmed.
+- "Needs my review" holds open, non-draft PRs that ask for the user's review, directly or (on GitHub) through a team, and that the user has not reviewed since it was last asked.
+- A row: number, title, author, age, CI mark, open threads when the list answer says them. Draft PRs are dimmed.
 - Several repositories give the same Repo chip row as the Git tab.
 - The sidebar shows the "Needs my review" count per workspace; zero shows nothing.
 - Empty states: no matching account ("Connect <host> to see its pull requests." with Connect), no remote on a known host, no open PR.
@@ -184,8 +201,8 @@ Raw HTML shows as text, and remote images show as links: loading them could leak
 - Threads and drafts are rows of the diff list right under their last line, in Unified and Split.
 - A sent thread has a solid border; a draft has a dashed accent border and the label "Draft".
 - Clicking a line, then Shift+click, picks a range on one side, old or new. The comment field opens under it.
-- **Add to review** (default, `Ctrl+Enter`) saves a draft. **Send now** posts that single comment.
-- Reply, Resolve and Reopen go to the host at once.
+- **Add to review** (default, `Ctrl+Enter`) saves a draft. **Send now** posts that single comment; on lines it is refused when the head moved or the lines are not in the diff.
+- Reply, Resolve and Reopen go to the host at once. A reply to a GitHub conversation comment is posted as a new comment.
 - A resolved thread folds to one line. Threads whose line is no longer in the diff are listed at the top of the file as "Outdated".
 - Text being typed is saved within a second as an unfinished draft, so closing the app does not lose it.
   Submit never sends an unfinished draft: the dialog names their number and asks to add or discard them first.
@@ -196,6 +213,9 @@ The dialog shows the draft count, the summary, and Comment, Approve or Request c
 A choice that is not possible is disabled and shows its reason.
 Where the host requires a summary, Submit stays disabled until there is one and the field says so.
 An Approve with no drafts and no summary is allowed.
+On GitLab the dialog names the number of pending comments on the host, which Submit publishes too, and says that some may be from an earlier try.
+Submit carries that number (0 when none was shown) and is refused before anything is sent when the host has more.
+The number is unknown, not 0, when the host could not be asked.
 
 ### 6.5 All pull requests (`Ctrl+Shift+9`)
 
@@ -207,10 +227,15 @@ A row opens the workspace and the PR pane; with several workspaces, the most rec
 
 - **Merge** is enabled only when the host says the PR can be merged; else it shows the host's reason.
   A dialog confirms, with the allowed methods and "Delete source branch" (preset from the host).
-  The request names the head commit on screen, so a push in between makes the host refuse.
+  It warns when an unsent or unknown review of this PR exists.
+  The request names the head commit on screen. The daemon loads the PR again and refuses when the head moved or a merge is no longer allowed.
+  On GitHub Mkrew deletes the branch itself: only in the same repository, never the target or default branch, only while it is still at the merged commit, and never after a lost answer.
 - **Checkout** creates a task "Review !12: <title>" with a worktree whose new branch starts at the PR's head.
+  It works for the repository of the workspace folder only, not for child repositories.
   Terminals, agents, the Git tab and removal then work as for any task worktree.
-  A second Checkout of the same PR opens the existing task.
+  A `.worktreeinclude` entry is skipped where the PR's files have a symlink or junction at or above its destination, so no copy leaves the worktree.
+  A second Checkout of the same PR returns the same task while it has its worktree.
+  The worktree is never moved, also when the PR has new commits, so it can be behind the PR.
   When the PR closes, the PR pane offers to remove the worktree; Mkrew never removes it by itself.
 
 ### 6.7 Keyboard
@@ -221,10 +246,13 @@ Every action is in the command palette.
 
 ## 7. Refresh
 
-- Lists: every 60 s while a PRs tab or the page is on screen, else every 5 min. An open PR: every 60 s while on screen.
-- Opening a tab or a PR refreshes it at once, unless it was loaded in the last 10 s. Refresh is also a button.
-- Requests to one host run at most 4 at a time.
-- A rate limit answer pauses that host until the time the host names.
+- The daemon loads each list every 5 min. It also loads the changed PRs that concern the user: a review is asked, the PR is theirs, or they wrote in a thread.
+- The daemon does not know what is on screen. For a PRs tab, the page or an open PR on screen, the UI asks again every 60 s with `refresh: true`.
+- The daemon answers from its cache when the data is younger than 10 s. Opening a tab or a PR asks at once. Refresh is also a button.
+- Requests of one account run at most 4 at a time.
+- After a failure the background refresh of that account waits 30 s, 1, 2 and then 5 min.
+- A rate limit answer pauses the account until the time the host names. Reads the user asks for are answered from the cache meanwhile.
+- After a write of the user the PR is loaded again. News of others found by that load is announced too.
 - The UI gets `forge.changed` events with ids, then asks for what it shows.
 
 ## 8. Notifications
@@ -232,20 +260,22 @@ Every action is in the command palette.
 One OS notification when:
 
 - someone asks for the user's review;
-- someone answers a thread the user takes part in;
+- someone answers a thread the user wrote in;
 - the user's own PR gets "changes requested", or its CI goes from another state to failed.
 
 Rules:
 
-- What one refresh of a host finds is one notification: the item itself, or "5 pull requests need you".
+- What one refresh of an account finds is one notification: the item itself, or "5 pull requests need you", counting distinct PRs.
+  Several kinds of news about one PR name the first kind.
+- A repository that several workspaces share notifies once, for the first unarchived one.
 - The first load of an account or a repository never notifies, and neither do the user's own actions.
-- A PR whose pane is focused does not notify.
+- A PR whose pane is focused does not notify (UI).
 - A click opens the PR and its thread, or the all pull requests page for a combined one.
 - `[notify] pull_requests` (default on) turns them off; `sound` applies as today.
 
 ## 9. Errors and offline
 
-Each account has its own state: `ok`, `offline`, `signed_out`, `limited`.
+Each account has its own state: `ok`, `offline`, `signed_out`, `limited`, `untrusted`.
 A state change shows inside the views; it never raises a toast by itself.
 
 | Case | Behavior |
@@ -254,42 +284,75 @@ A state change shows inside the views; it never raises a toast by itself.
 | While offline | Reading loaded data and writing drafts work. Submit, Send now, Reply, Resolve and Merge are disabled with the reason. |
 | A PR whose commits were never fetched, while offline | Overview works; Files says the diff needs a connection. |
 | Token expired or revoked (401) | `signed_out`: refreshes stop, the views show "Sign in again". Drafts stay. |
+| GitLab answers 401 to an approve or a merge | A refusal of that action, not a lost sign-in: GitLab also answers so when the user may not, or has already approved. |
 | Not allowed (403, 404 on a write) | The action's own place shows the host's text. |
+| A 5xx answer | On a read: offline. On a write: the answer counts as lost, because part of it may be done. |
+| A 2xx answer to a write without the field the host documents (such as `id` or `data`) | Lost, as above: it may be a proxy's page. Drafts stay. |
+| Reply or Resolve on a thread that is not in the cached PR | Refused without a request. |
+| The answer to Send now, Reply, Resolve or Merge is lost | It is not sent again. The PR is loaded again and the user is told to check on the page. |
 | Certificate not trusted | A message of its own that names the certificate problem, not "offline". |
-| `git fetch` fails | Files shows git's text and Retry. The rest of the pane works. |
+| `git fetch` fails | Files says what could not be fetched and what to check, with Retry. Git's own text is not shown: it can hold credentials. The rest of the pane works. |
 | An answer Mkrew cannot read | That PR shows "Could not read the answer of <host>"; the log has the field, never the body. |
 
 Requests time out after 10 s to connect and 30 s in total.
 Only reads are repeated automatically; a write is never repeated without the checks below.
+A stop of the daemon waits 3 s for a request that is running; a cut send becomes `unknown` at the next start.
 
 ### 9.1 New commits during a review
 
-Submit first asks the host for the current head.
+Before a send, the daemon places the drafts on the current diff and asks the host for the current head.
 If it is not the head on screen, nothing is sent: the pane loads the new commits and the dialog says how many there are.
 
-Loading a new head re-anchors each draft: the quoted lines are searched on the same side of the new diff.
-Found once, the draft moves there. Else it becomes `outdated`, moves to the top of its file, and stays editable.
+Loading the files of the whole PR re-anchors each draft. It stays where it is when its file's diff text did not change.
+Else the quoted lines are searched on the same side of the new diff. Found exactly once, the draft moves there.
+Else it becomes `outdated`, moves to the top of its file, and stays editable.
+An outdated draft is searched again at each load. A file over the diff size limit makes its drafts outdated on a move.
 Submit is disabled while an outdated draft exists; the user moves it to a line, turns it into a general comment (with file and quote in its text), or discards it.
 
 ### 9.2 Sending a review
 
-The review is saved as `sending` before the first request.
+The review is saved as `sending`, with the commits it is sent against, before the first request. One sender runs per PR.
+Every step is saved before the next request.
 
 - **GitHub:** one request creates the review with its comments and verdict, pinned to the head. It succeeds or fails as a whole.
+  The body is the summary and the comments without lines.
   If the user has a pending review from the web, GitHub refuses; the dialog says so and links to it.
-- **GitLab:** each draft becomes a server draft note, its server id saved after each one; then all are published together; then the verdict is sent with the head's SHA.
+- **GitLab:** each draft becomes a server draft note, its server id saved after each one; then all are published together; then the verdict is sent.
+  Approve names the head's SHA. Request changes cannot name one.
   The summary is a draft note without a position.
-  Publishing also sends draft notes the user wrote on the web, so the dialog names their number before Submit.
+  Publishing also sends draft notes the user wrote on the web (section 6.4).
+  The review stores its phase: `staging`, `publishing` or `withdrawing`.
 
 When GitLab refuses a note after it took others, Mkrew deletes those notes again and the review is a draft as before, so an edit is never overtaken by an old text.
+If they cannot be deleted, or the host goes offline or limits requests while it holds notes, the review is `unknown`.
 
-When an answer is lost, the review becomes `unknown`.
-Before anything is sent again, Mkrew reads the PR and looks for what arrived: on GitHub a review by the user on that head with the same body and comments; on GitLab the saved server ids, then unsaved notes with the same position and text.
-Only what is missing is sent. If the host cannot be asked, the review waits, and its drafts are locked with "Checking what was sent".
+When an answer is lost (a cut connection, or a 5xx answer to a write), the review becomes `unknown` and its drafts are locked.
+The next Submit of an `unknown` review first reads what arrived, and stays on the commits it was written for.
 
-When GitLab took the comments but refused the verdict, the state is `partial`: "Comments sent. Approve failed: <reason>", and Retry sends only the verdict.
+- **GitHub:** a review by the user on that head with the same verdict, body and comments, not older than the send. A dismissed approval or change request counts.
+- **GitLab:** the saved server ids in the list of draft notes, and unsaved notes there with the same place and text.
+  A note that is not in the list is looked for among the user's published notes since the send, by place and text.
+  Found, it is public. Else it is sent again.
+  In the `publishing` phase the saved ids left the list together: one of them found shows that all are public. With none found the review stays `unknown`.
+- The time of the send is compared on the host's clock, with 1 min of tolerance, or 5 min when the host sends no date.
+
+If everything arrived, the submit finishes at once.
+Else nothing is concluded absent or sent again until 60 s after the answer was lost, because the host may still be working.
+Only what is missing is sent. If the host cannot be asked, the review waits.
+
+**Unlock** (`forge.unlock`) is the user's way out of an `unknown` review, after checking the host.
+It also waits 60 s, tries to delete Mkrew's own draft notes, and makes the review a draft again with all text.
+The UI warns that this can post a comment twice.
+
+When the comments are public but the verdict is not, the state is `partial`: "Comments sent. Approve failed: <reason>", and Retry sends only the verdict.
+A `partial` review with verdict Comment, no drafts and no summary is closed by Submit without sending anything.
 Drafts are deleted only after the host confirms them.
 A daemon that starts and finds `sending` treats it as `unknown`.
+
+Accepted exceptions, where a comment can be posted twice or taken for another:
+the user publishes or deletes Mkrew's pending notes on the web during a cut send;
+the user has an equal comment on the host within the time window;
+this computer's clock is corrected by more than a minute between a lost answer and the retry.
 
 ## 10. Security
 
@@ -301,6 +364,8 @@ A daemon that starts and finds `sending` treats it as `unknown`.
 - Links open only for `http` and `https`.
 - `mk` has no command that submits, approves or merges, and the relay of `mk web` refuses `forge.*` requests.
   This prevents accidents and is not a security boundary: an agent runs as the user and could call `gh` itself.
+- A machine window can use `forge.*`: `mk proxy` passes every request on.
+  A token typed there is stored on that machine, not on this computer.
 - SPEC §1 gets the new outbound requests: only to hosts the user connected.
 
 ## 11. Testing
@@ -340,4 +405,5 @@ Two plans, as for meetings:
 1. **Engine:** core types, accounts, clients, git, sync, submit, protocol, notifications.
 2. **UI:** connect form, PRs tab, PR pane, threads, submit, page, merge, checkout.
 
-The first plan's first task reads the GitLab version and checks one real MR's `diff_refs` and capabilities with the user's token, read-only, before the client is written.
+The first plan's first task, which reads the GitLab version and checks one real MR's `diff_refs` and capabilities with the user's token, read-only, has not run.
+It is still to be done before the branch is finished.

@@ -1,4 +1,4 @@
-//! Tab groups on the strip (SPEC §10, ADR 0139): the label, its menu and what they do. Which
+//! Tab groups on the strip (SPEC §10, ADR 0140): the label, its menu and what they do. Which
 //! tab goes where is decided in `mkrew_ui::tabs`.
 
 use crate::*;

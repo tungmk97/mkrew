@@ -47,11 +47,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// Caps the WebSocket library after the user's own directives: at `trace` it writes whole
-/// messages, which hold meeting text, and the handshake with the API key (ADR 0132).
+/// Caps libraries that write secrets, after the user's own directives. At `trace` the WebSocket
+/// library writes whole messages, which hold meeting text, and the handshake with the API key
+/// (ADR 0132); `ureq_proto` writes the raw bytes of a request, its token included, and of the
+/// answer, and `ureq` writes paths with their query and `Location` headers (ADR 0139).
 // ponytail: a user who names a deeper module of the library still gets it.
-fn quiet_websocket(mut filter: EnvFilter) -> EnvFilter {
-    for directive in ["tungstenite=info", "tokio_tungstenite=info"] {
+fn quiet_libraries(mut filter: EnvFilter) -> EnvFilter {
+    for directive in [
+        "tungstenite=info",
+        "tokio_tungstenite=info",
+        "ureq=info",
+        "ureq_proto=info",
+    ] {
         // A constant that the test below parses.
         if let Ok(directive) = directive.parse() {
             filter = filter.add_directive(directive);
@@ -92,7 +99,7 @@ fn init_logging(paths: &Paths) -> anyhow::Result<tracing_appender::non_blocking:
     tracing_subscriber::fmt()
         .with_writer(writer)
         .with_ansi(false)
-        .with_env_filter(quiet_websocket(filter))
+        .with_env_filter(quiet_libraries(filter))
         .init();
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
@@ -106,10 +113,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trace_does_not_turn_the_websocket_messages_on() {
-        for wanted in ["trace", "tungstenite=trace,tokio_tungstenite=trace"] {
-            let filter = quiet_websocket(EnvFilter::new(wanted)).to_string();
-            for library in ["tungstenite", "tokio_tungstenite"] {
+    fn trace_does_not_turn_on_libraries_that_write_secrets() {
+        for wanted in [
+            "trace",
+            "tungstenite=trace,tokio_tungstenite=trace,ureq=trace,ureq_proto=trace",
+        ] {
+            let filter = quiet_libraries(EnvFilter::new(wanted)).to_string();
+            for library in ["tungstenite", "tokio_tungstenite", "ureq", "ureq_proto"] {
                 let directives: Vec<&str> = (filter.split(','))
                     .filter(|d| d.split('=').next() == Some(library))
                     .collect();

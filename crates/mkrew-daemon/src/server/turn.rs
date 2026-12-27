@@ -72,6 +72,7 @@ impl Daemon {
             return Outcome::error(ErrorCode::InvalidState, message);
         }
         let hub = Arc::clone(&self.hub);
+        let _write = self.writes.read().await;
         let restored = tokio::task::spawn_blocking(move || {
             let (dir, start) = (&target.dir, &target.start_tree);
             let (previewed, created) = (&params.fingerprint, &params.created);

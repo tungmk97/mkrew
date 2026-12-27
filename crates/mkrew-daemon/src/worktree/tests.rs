@@ -158,7 +158,7 @@ fn creating_a_worktree_branches_from_head_and_leaves_the_checkout_alone() {
     let branch = "mkrew/fix-it-0123abcd";
 
     // From the project folder (a subfolder of the repo).
-    let warnings = create(&GitCli, &app, &dest, branch).unwrap();
+    let warnings = create(&GitCli, &app, &dest, branch, "HEAD").unwrap();
     assert_eq!(
         project_dir(&GitCli, &app, &dest).unwrap(),
         Some(dest.join("app"))
@@ -222,7 +222,7 @@ fn without_an_include_file_nothing_is_copied() {
     git(&root, &["commit", "-q", "-m", "one"]);
     let dest = temp.path().join("wt");
 
-    let warnings = create(&GitCli, &root, &dest, "mkrew/task-00000000").unwrap();
+    let warnings = create(&GitCli, &root, &dest, "mkrew/task-00000000", "HEAD").unwrap();
 
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(dest.join(".gitignore").exists());
@@ -242,7 +242,7 @@ fn an_existing_branch_is_an_error_and_nothing_moves() {
     let before = state(&root);
 
     let dest = temp.path().join("wt");
-    assert!(create(&GitCli, &root, &dest, "mkrew/taken-00000000").is_err());
+    assert!(create(&GitCli, &root, &dest, "mkrew/taken-00000000", "HEAD").is_err());
 
     assert_eq!(state(&root), before);
     assert!(!dest.join("a.txt").exists());
@@ -264,7 +264,7 @@ fn repo_with_worktree(temp: &Path) -> (PathBuf, PathBuf) {
     git(&root, &["add", "."]);
     git(&root, &["commit", "-q", "-m", "one"]);
     let dest = temp.join("wt");
-    create(&GitCli, &root, &dest, BRANCH).unwrap();
+    create(&GitCli, &root, &dest, BRANCH, "HEAD").unwrap();
     (root, dest)
 }
 
@@ -457,4 +457,48 @@ fn long_path_lists_are_cut() {
     let paths: Vec<String> = (1..=7).map(|n| format!("f{n}")).collect();
     assert_eq!(listed(&paths[..2]), "f1, f2");
     assert_eq!(listed(&paths), "f1, f2, f3, f4, f5 and 2 more");
+}
+
+/// A symlink, or on Windows a junction, which needs no rights.
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let done = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "mklink failed");
+    }
+}
+
+#[test]
+fn nothing_is_copied_through_a_link_of_the_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, dest, outside) = (
+        temp.path().join("repo"),
+        temp.path().join("worktree"),
+        temp.path().join("outside"),
+    );
+    for dir in [
+        &root.join("config"),
+        &root.join("local").join("sub"),
+        &dest,
+        &outside,
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(root.join("config").join(".env"), "s").unwrap();
+    std::fs::write(root.join("local").join("sub").join(".env"), "s").unwrap();
+    std::fs::create_dir(dest.join("local")).unwrap();
+    // The entry's parent, the destination itself, and a folder inside a copied one.
+    link_dir(&outside, &dest.join("config"));
+    link_dir(&outside, &dest.join("local").join("sub"));
+    for entry in ["config/.env", "config", "local"] {
+        let error = include(&root, &dest, entry).unwrap_err();
+        assert!(error.to_string().contains("link"), "{entry}: {error}");
+    }
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
 }

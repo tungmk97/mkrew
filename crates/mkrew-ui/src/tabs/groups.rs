@@ -1,4 +1,4 @@
-//! Tab groups and every move along the strip (SPEC §10, ADR 0139). Pure: each move returns the
+//! Tab groups and every move along the strip (SPEC §10, ADR 0140). Pure: each move returns the
 //! `tab.arrange` to send. A group's tabs sit side by side; the group's value is on each of them.
 
 use mkrew_protocol::{TabArrangeParams, TabGroup, TabPlace, WORKSPACE_COLORS};

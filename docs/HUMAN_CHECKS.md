@@ -21,6 +21,20 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-27 Pull requests engine (ADR 0139, SPEC §20R)
+
+Restart the daemon and the UI together after installing (protocol 75).
+The UI for pull requests is not built yet, so most of these need it first.
+
+- [ ] **GitLab against the real server:** not run yet. Check the version Mkrew reads, the reviewer states, a comment on several lines, and the pipeline of an MR from a fork.
+- [ ] **Certificate over the VPN:** connect the real GitLab, whose certificate comes from the company CA. It connects, with no certificate error.
+- [ ] **`remote.<name>.followRemoteHEAD` (git 2.48 or newer):** with it set on a remote, load the files of a PR. `refs/remotes/<name>/HEAD` is neither created nor changed.
+- [ ] **A full review on a test MR** of the real GitLab over the VPN, on an MR you choose: read, comment on lines, submit with a verdict.
+- [ ] **A full review on a GitHub PR:** the same steps.
+- [ ] **GitHub reply with a pending review on the web:** start a review on the web and leave it pending, then reply from Mkrew. The reply is published at once and does not join that review.
+- [ ] **Click a PR notice** (after the UI part): it opens that PR and its thread. A combined notice opens the page of all pull requests.
+- [ ] **Leftover test daemons:** look for `mkrew-daemon.exe` processes of `target/debug` in Task Manager and end them. They lock the file and block a later link.
+
 ### To verify - 2026-12-27 E2E pane (ADR 0136, SPEC §20P)
 
 - [ ] **Real web project (Windows):** Run smoke, watch the results appear, open a screenshot, zoom, ← / →, Esc. Then Run this case and Rerun failed: the new run is selected when it ends.
@@ -51,10 +65,10 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **Live meeting:** Quit Mkrew asks "End the meeting?"; Cancel keeps both going, End meeting saves it and then quits.
 - [ ] **macOS:** the app menu's three items; after Restart Mkrew the new window opens by itself.
 
-### To verify - 2026-12-27 Title badge and tab groups (ADR 0139)
+### To verify - 2026-12-27 Title badge and tab groups (ADR 0140)
 
 Not compiled and not tested, at the user's request (drive C: almost full): the first build and `sh scripts/verify.sh` come with CI or the release.
-Restart the daemon and the UI together after installing (protocol 75).
+Restart the daemon and the UI together after installing (protocol 76).
 Do the checks in the dark and in the light theme.
 
 - [ ] **Badge:** a session titled `USAGE: ...` shows the badge in its tab and in the sidebar; its color follows working, needs input, finished and idle; a narrow tab cuts the title before the badge.
