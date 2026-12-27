@@ -18,6 +18,10 @@ A review is written over some time, and the connection can be cut while it is se
   No branch, tag, index or file of the user changes.
   The host API gives metadata, threads and CI only.
 - Drafts stay in SQLite until the user submits.
+- A 2xx answer to a write counts only with the field the host documents, so a proxy page never drops drafts.
+- A GitHub account is for github.com only: GitHub Enterprise is not supported, and the token goes nowhere else.
+- A stop of the daemon waits 3 s for host requests, `gh` and `ssh`; a send that is cut becomes `unknown` at the next start.
+  `gh` and `ssh` calls end after 15 s.
 - Certificates are checked against the operating system's store.
   There is no option to skip the check.
 - A token is stored in the OS keyring, or not stored at all and asked from `gh` when needed.

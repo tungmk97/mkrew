@@ -70,7 +70,7 @@ deleted with `-d` only, never `-D`.
 
 ## Update 2026-12-27 (ADR 0139): the git writes for pull requests
 
-- `git fetch --quiet --no-tags --no-write-fetch-head` with further options that stop pruning and `gc`, of the pull request's head (`refs/pull/<n>/head` or `refs/merge-requests/<n>/head`) into `refs/mkrew/pr/<account id>-<path hash>/<n>/head`.
+- `git fetch --quiet --no-tags --no-write-fetch-head` with `--no-auto-gc`, `--no-recurse-submodules` and an empty `--refmap=` (no `gc`, no remote-tracking ref moves), of the pull request's head (`refs/pull/<n>/head` or `refs/merge-requests/<n>/head`) into `refs/mkrew/pr/<account id>-<path hash>/<n>/head`.
   The target branch goes into `base` beside it while the base commit is missing.
   HEAD, branches, remote-tracking refs, tags, the index, files and `FETCH_HEAD` stay (real-git test in `crates/mkrew-daemon/src/git.rs`).
   These refs are deleted when the pull request leaves the cache or its account is removed.

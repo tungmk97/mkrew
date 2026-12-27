@@ -73,6 +73,7 @@ Connecting asks for the URL and a token, then the daemon:
 3. Stores the account, and the token in the keyring under `forge/<account id>`.
 
 Nothing is stored when step 1 fails, and the form keeps what was typed.
+A GitHub account is for `https://github.com` only (and loopback, for tests): GitHub Enterprise is not supported, and the token goes nowhere else.
 When `gh` is installed and signed in, the form offers "Use gh sign-in".
 That account stores no token: the daemon asks `gh auth token` for that host and login when it needs one, and keeps it in memory only.
 
@@ -82,6 +83,7 @@ Where the keyring is not available (Linux), only "Use gh sign-in" is offered, wi
 
 For each repository of a workspace, the daemon reads its remotes and takes host and path from HTTPS, `ssh://` and `user@host:path` URLs.
 SSH aliases are resolved with `ssh -G <alias>`, once per alias until the daemon restarts.
+A `gh` or `ssh` call that does not end within 15 s is ended.
 An SSH port is ignored; the API always uses the account's HTTPS URL.
 Host names compare without case.
 
@@ -97,7 +99,7 @@ The UI draws from this list only and never checks which host it is.
 | Capability | GitHub | GitLab |
 |---|---|---|
 | Comment, reply, resolve | yes | yes |
-| Approve | not on your own PR | when the host says so |
+| Approve | not on your own PR | when the host says so; where it does not say, not on your own MR |
 | Request changes | not on your own PR | not on your own MR; from version 16.9, through GraphQL |
 | Summary required | for Comment and Request changes | only for a Comment with no drafts |
 | Merge methods | those the repository allows | those the project allows |
@@ -152,6 +154,7 @@ Five tables, in one migration:
 - **`forge_repo`**: project, repository folder, chosen remote, chosen account.
 - **`pr_cache`**: account, repository path, number (0 is the list of the repository), JSON of the last load, load time, head at the user's last review sent from Mkrew, the task of a checkout.
   Rows of closed PRs go 7 days after their last load, unless they have an unsent review or their checkout task still exists.
+  So do rows still cached as open that a later list of their repository no longer has; a list of 200 PRs (the page cap) may be cut and removes nothing.
 - **`pr_review`**: one unsent review per account and PR: summary, verdict, state (`draft`, `sending`, `unknown`, `partial`), why the last submit stopped, the head, base and start commits it is sent against, start time, the send phase, the server id of the summary, when an answer was lost.
 - **`pr_draft`**: comments of a review, each with its server id once the host has it: author (`user` or an agent profile id), body, finished or not, old and new path, first and last line, quoted lines, its head, the hash of the file's diff text, outdated or not.
 
@@ -226,10 +229,11 @@ A row opens the workspace and the PR pane; with several workspaces, the most rec
   A dialog confirms, with the allowed methods and "Delete source branch" (preset from the host).
   It warns when an unsent or unknown review of this PR exists.
   The request names the head commit on screen. The daemon loads the PR again and refuses when the head moved or a merge is no longer allowed.
-  On GitHub Mkrew deletes the branch itself: only in the same repository, never the target or default branch, and never after a lost answer.
+  On GitHub Mkrew deletes the branch itself: only in the same repository, never the target or default branch, only while it is still at the merged commit, and never after a lost answer.
 - **Checkout** creates a task "Review !12: <title>" with a worktree whose new branch starts at the PR's head.
   It works for the repository of the workspace folder only, not for child repositories.
   Terminals, agents, the Git tab and removal then work as for any task worktree.
+  A `.worktreeinclude` entry is skipped where the PR's files have a symlink or junction at or above its destination, so no copy leaves the worktree.
   A second Checkout of the same PR returns the same task while it has its worktree.
   The worktree is never moved, also when the PR has new commits, so it can be behind the PR.
   When the PR closes, the PR pane offers to remove the worktree; Mkrew never removes it by itself.
@@ -283,6 +287,8 @@ A state change shows inside the views; it never raises a toast by itself.
 | GitLab answers 401 to an approve or a merge | A refusal of that action, not a lost sign-in: GitLab also answers so when the user may not, or has already approved. |
 | Not allowed (403, 404 on a write) | The action's own place shows the host's text. |
 | A 5xx answer | On a read: offline. On a write: the answer counts as lost, because part of it may be done. |
+| A 2xx answer to a write without the field the host documents (such as `id` or `data`) | Lost, as above: it may be a proxy's page. Drafts stay. |
+| Reply or Resolve on a thread that is not in the cached PR | Refused without a request. |
 | The answer to Send now, Reply, Resolve or Merge is lost | It is not sent again. The PR is loaded again and the user is told to check on the page. |
 | Certificate not trusted | A message of its own that names the certificate problem, not "offline". |
 | `git fetch` fails | Files says what could not be fetched and what to check, with Retry. Git's own text is not shown: it can hold credentials. The rest of the pane works. |
@@ -290,6 +296,7 @@ A state change shows inside the views; it never raises a toast by itself.
 
 Requests time out after 10 s to connect and 30 s in total.
 Only reads are repeated automatically; a write is never repeated without the checks below.
+A stop of the daemon waits 3 s for a request that is running; a cut send becomes `unknown` at the next start.
 
 ### 9.1 New commits during a review
 
@@ -357,6 +364,8 @@ this computer's clock is corrected by more than a minute between a lost answer a
 - Links open only for `http` and `https`.
 - `mk` has no command that submits, approves or merges, and the relay of `mk web` refuses `forge.*` requests.
   This prevents accidents and is not a security boundary: an agent runs as the user and could call `gh` itself.
+- A machine window can use `forge.*`: `mk proxy` passes every request on.
+  A token typed there is stored on that machine, not on this computer.
 - SPEC §1 gets the new outbound requests: only to hosts the user connected.
 
 ## 11. Testing

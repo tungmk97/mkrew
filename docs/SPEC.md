@@ -685,7 +685,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
 | `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
 | `forge.setup` / `forge.accounts` | – | `{keyring, gh_logins[]}` / `ForgeAccount[]`, each with `state` (§20R) |
-| `forge.connect` | `kind`, `base_url`, exactly one of `token` and `gh_login` | the `ForgeAccount`; `invalid_request` for another address than https (or http on this computer) or a `gh_login` for another host than github.com |
+| `forge.connect` | `kind`, `base_url`, exactly one of `token` and `gh_login` | the `ForgeAccount`; `invalid_request` for another address than https (or http on this computer), a GitHub account for another address than github.com (or this computer), or a `gh_login` for another host than github.com |
 | `forge.remove` | `account_id`, `confirm?` | ok; `invalid_state` naming the unsent comments without `confirm` |
 | `forge.repos` / `forge.link` | `project_id` / `at` (`RepoRef`: `project_id`, `repo`), `remote?`, `account_id?` | `ForgeRepo[]` / the `ForgeRepo` |
 | `forge.list` | `project_id?` (none = every workspace), `refresh?` | `PrList[]` |
@@ -697,7 +697,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `forge.submit` | `at`, `pr`, `head`, `other_drafts` | the `PrReview` left over, empty when all arrived (§20R) |
 | `forge.unlock` | `pr` | the `PrReview`, editable again |
 | `forge.comment` | `at`, `pr`, `head`, `body`, `anchor?` | ok |
-| `forge.reply` / `forge.resolve` | `pr`, `thread`, `body` / `pr`, `thread`, `resolved` | ok |
+| `forge.reply` / `forge.resolve` | `pr`, `thread`, `body` / `pr`, `thread`, `resolved` | ok; `invalid_state` for a thread that is not in the cached pull request |
 | `forge.merge` | `pr`, `head`, `method` (`merge`/`squash`/`rebase`), `delete_branch` | ok |
 | `forge.checkout` | `at`, `pr` | the `Task` |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
@@ -907,7 +907,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
   the same 30 s limit (ADR 0067; §20.0).
 - **Session logs:** `<data>/mkrew/sessions/<session_id>.log`, rotated at 5 MB; deleted 7 days after the session ended unless a tab still shows it (ADR 0060).
 - **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `hook`, `edited` older than 7 days. Session rows, turns and `usage` events stay.
-  Cached pull requests that are closed or merged go 7 days after their last load, unless they have an unsent review or their checkout task still exists (§20R).
+  Cached pull requests that are closed or merged, or open but gone from a later complete list of their repository, go 7 days after their last load, unless they have an unsent review or their checkout task still exists (§20R).
 - **Pull requests (§20R):** before clients connect, a review left in `sending` becomes `unknown`.
   A background task then refreshes the lists of the connected accounts.
 - **Project watcher:** skips `.git`, `node_modules`, `target` and `.worktrees/`; honours every `.gitignore` from the project root down and `.git/info/exclude`, with git's precedence (the deepest level with a match decides each path prefix; nothing inside an ignored folder is reported or read, except Markdown, which stays reported when gitignored (not under `.git`, `node_modules`, `target`, `.worktrees`) for doc review). One `files_changed` row per batch, stored on the project's newest live session.
@@ -917,6 +917,8 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
   A live meeting holds the sleep inhibitor, whatever `[awake]` says (§20A.5).
 - **Shutdown:** `daemon.stop` asks every PTY to terminate, waits ≤ 5 s, then kills.
   A live meeting gets 2 s to save its text; the next start marks it `interrupted`.
+  A change to the user's files that is running (file save, undo, turn restore, a Git view change other than fetch and push, task merge, worktree removal) is finished, without a limit.
+  Any other blocking work (host requests, `gh`, `ssh`, `git fetch` or `push`, clone) gets 3 s, then the daemon ends without it.
 - **Logging:** daily rotating files; level via `MKREW_LOG`. Panics are logged with backtrace.
   The UI writes `<data>/logs/ui.log` the same way (moved to `ui.log.1` at a start that finds it above 1 MiB).
 - On Windows, start detached with no console window (`CREATE_NO_WINDOW | DETACHED_PROCESS`).
@@ -3041,7 +3043,8 @@ and milestone numbers are not reused.
    (slug = task title, ASCII lowercase, `-` separated, ≤ 30 chars). The user's checkout, branch,
    index and files stay untouched. Then every path in `<repo>/.worktreeinclude` (one literal
    relative path per line, `#` comments; must exist and be git-ignored, else skipped with a warning
-   in the session's first output line) is copied into the worktree. The session runs with `cwd` =
+   in the session's first output line) is copied into the worktree. An entry is also skipped when its
+   destination, or a folder above or inside it in the worktree, is a symlink or junction. The session runs with `cwd` =
    the worktree (the project's subfolder of it when the project is a repo subfolder);
    `task.checkpoint` = HEAD as before. Resume uses the same folder. Outside a git repo the task
    runs in the project folder, saying so in the first output line (ADR 0010). Child repositories
@@ -3721,6 +3724,8 @@ The daemon side is implemented; the UI of the design (section 6) is a later plan
 
 1. **Accounts.** A host, a login and a token; one host can have several.
    `forge.connect` takes a token, or a login of `gh` (github.com only), and asks the host who it is before anything is saved.
+   A GitHub account is for `https://github.com` only (and loopback, for tests): GitHub Enterprise is not supported.
+   A `gh` or `ssh` call that does not end within 15 s is ended.
    It refuses a token that shows its scopes without `repo` (GitHub) or `api` (GitLab).
    The token is in the OS keyring under `forge/<account id>`; a `gh` account stores none and asks `gh auth token` when needed.
    The same login of the same host keeps its account.
@@ -3740,6 +3745,7 @@ The daemon side is implemented; the UI of the design (section 6) is a later plan
    It then loads the changed PRs that concern the user: a review is asked, the PR is theirs, or they wrote in a thread of the cached copy.
    `forge.list` and `forge.pr` answer from the cache; with `refresh` they ask the host unless the data is younger than 10 s.
    A load that fails answers with the cached data.
+   A round in which no account is due (none, or all waiting after a failure or a rate limit) runs no git.
    After a failure the background task waits 30 s, 1 min, 2 min, then 5 min for that account.
    A rate limit holds every request until the time the host names; a signed-out account waits for a new sign-in.
 6. **Diffs.** `forge.files` and `forge.diff` fetch the PR's head into `refs/mkrew/pr/` with the user's git credentials, when a commit is missing (ADR 0010).
@@ -3765,8 +3771,12 @@ The daemon side is implemented; the UI of the design (section 6) is a later plan
     A comment on lines is refused when the head moved or the lines are not in the diff.
     A reply to a GitHub conversation comment is posted as a new comment.
     A merge loads the PR again and is refused when the head moved or the host does not allow it now.
+    A GitHub branch is deleted after a merge only while it is still at the merged commit.
+    A reply or resolve is refused, without a request, for a thread that is not in the cached PR.
+    A 2xx answer to a write counts only with the field the host documents (such as `id`); else the answer is lost.
 11. **What the user may do** comes from `PrLimits`, with a reason for each refusal; a client does not check the kind of host.
     Own PRs cannot be approved on GitHub or get "request changes" on either host; GitLab needs 16.9 for "request changes".
+    On GitLab the host says whether the user may approve, also their own; where it does not say, their own cannot be approved.
 12. **Checkout.** For the repository of the workspace folder only: a task "Review #12: <title>" (`!12` on GitLab) with a worktree on a new `mkrew/…` branch at the PR's head.
     A second checkout returns the same task while it has its worktree, and never moves it.
 13. **News.** A review is asked, someone answers a thread the user wrote in, the user's PR gets "changes requested", or its checks start to fail.
