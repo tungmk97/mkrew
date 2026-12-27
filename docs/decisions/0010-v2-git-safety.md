@@ -67,3 +67,14 @@ deleted with `-d` only, never `-D`.
   the project folder like any task (first output line says so). Undo of a worktree task and turn
   restore only ever write inside the worktree (turn restore is refused for worktree tasks until
   T13.4), never the user's checkout.
+
+## Update 2026-12-27 (ADR 0139): the git writes for pull requests
+
+- `git fetch --quiet --no-tags --no-write-fetch-head` with further options that stop pruning and `gc`, of the pull request's head (`refs/pull/<n>/head` or `refs/merge-requests/<n>/head`) into `refs/mkrew/pr/<account id>-<path hash>/<n>/head`.
+  The target branch goes into `base` beside it while the base commit is missing.
+  HEAD, branches, remote-tracking refs, tags, the index, files and `FETCH_HEAD` stay (real-git test in `crates/mkrew-daemon/src/git.rs`).
+  These refs are deleted when the pull request leaves the cache or its account is removed.
+- Checkout runs `git worktree add -b mkrew/<…>` with the pull request's head as the start point, only when the user asks.
+  It runs the repository's hooks and filters like any task worktree, on the files of the pull request.
+- A checkout that fails takes back what it made: its folder, and its new branch with `git update-ref -d` at the commit it was made at.
+  This is the one deletion of a branch that does not use `-d`, and it cannot drop a commit of the user.

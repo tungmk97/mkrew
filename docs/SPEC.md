@@ -66,12 +66,15 @@ mid-range machine. Windows native is first-class; Linux and macOS are supported.
 
 - Not an IDE: no LSP, completion or multi-cursor. A file pane has a plain editor (ADR 0028); diffs are read-only; bigger edits happen in Zed.
 - No native mobile app, cloud sync or user accounts. A browser on the user's own tailnet can watch and answer sessions through `mk web` (ADR 0052). Optional phone notifications (§20.0 `[web] push`, ADR 0067) are the other exception to "no cloud" and are described below.
-- No GitHub/Linear integration in v1.
+- No issue tracker integration with GitHub or Linear.
+  Pull requests and merge requests are in scope (§20R, ADR 0139): Mkrew lists, reviews, merges and checks them out on the GitHub and GitLab hosts the user connected.
 - Mkrew never calls LLM APIs itself; it only runs CLI agents the user installed. Two exceptions:
   voice input (§20G) sends a recording the user started to the speech-to-text API they configured
   (ADR 0045), and a meeting (§20O) sends the audio of a call to a hosted speech provider while it is live
   (ADR 0132).
-- Mkrew runs no cloud service of its own. Its only outbound requests are voice input and meetings (above) and,
+- Mkrew runs no cloud service of its own. Its only outbound requests are voice input and meetings (above),
+  requests to the GitHub and GitLab hosts the user connected (§20R: API calls of the daemon, and `git fetch` of a
+  pull request with the user's own git credentials) and,
   only while the user has turned `[web] push` on and a phone has opted in, end-to-end encrypted
   Web Push messages to that phone's push service (Apple, Google, Mozilla or Microsoft; ADR 0067).
 
@@ -107,6 +110,8 @@ When the spec is silent, decide by these principles, in priority order.
    Read-only snapshots (`git write-tree` with a temporary index, §20C) and task worktrees on their
    own `mkrew/…` branch (§20E) are allowed: neither changes the user's branch, HEAD, index or files
    (ADR 0010).
+   So are a fetch of a pull request into `refs/mkrew/pr/` and a task worktree whose new branch starts at the
+   pull request's head (§20R, ADR 0010).
 6. **Few dependencies.** Every new crate needs a reason; prefer popular, maintained crates.
 
 ---
@@ -351,6 +356,8 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 `0027_meeting_summary_recording.sql` adds `meeting.summary` (Markdown, null = none) and `meeting.recording` (full path of the audio file, null = not recorded) (§20O, ADR 0133).
 
 `0028_security.sql` adds tables `security_finding` (one row per workspace and fingerprint: detail as JSON, severity, impact as JSON, handling, confidence, a hash of the matched lines, place), `security_scan` (the last 20 of the workspace folder and of each task), `security_occurrence` (what a scan of a task's worktree saw) and `security_base` (fingerprints of the last 20 base commits) (§20Q, ADR 0137). No column holds source text or a secret.
+
+`0029_forge.sql` adds tables `forge_account(id, kind, base_url, login, version, source, created_at)` (`UNIQUE (base_url, login)`, never a token), `forge_repo(project_id, repo, remote, account_id)` (the chosen remote and account of a repository), `pr_cache(account_id, path, number, json, loaded_at, reviewed_head, checkout_task)` (`number` 0 = the list of a repository), `pr_review(account_id, path, number, summary, verdict, state, message, head, base_sha, start_sha, started_at, phase, summary_server_id, lost_at)` (one unsent review per account and pull request) and `pr_draft(id, account_id, path, number, json, server_id, created_at)` (its comments) (§20R, ADR 0139).
 
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
@@ -677,6 +684,22 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `e2e.release` | `project_id`, `worktree_task_id?` | `null` - the client closed its last pane on this target; its watches end (the Files and Git views' claim on the folder stays) |
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
 | `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
+| `forge.setup` / `forge.accounts` | – | `{keyring, gh_logins[]}` / `ForgeAccount[]`, each with `state` (§20R) |
+| `forge.connect` | `kind`, `base_url`, exactly one of `token` and `gh_login` | the `ForgeAccount`; `invalid_request` for another address than https (or http on this computer) or a `gh_login` for another host than github.com |
+| `forge.remove` | `account_id`, `confirm?` | ok; `invalid_state` naming the unsent comments without `confirm` |
+| `forge.repos` / `forge.link` | `project_id` / `at` (`RepoRef`: `project_id`, `repo`), `remote?`, `account_id?` | `ForgeRepo[]` / the `ForgeRepo` |
+| `forge.list` | `project_id?` (none = every workspace), `refresh?` | `PrList[]` |
+| `forge.pr` | `pr` (`PrRef`: `account_id`, `path`, `number`), `refresh?` | `PrDetail` |
+| `forge.files` / `forge.diff` | `at`, `pr`, `since?`, `commit?` / the same as `target`, and `path` | `{head, files[], viewed[]}` / the file's diff as `git.diff` answers |
+| `forge.set_viewed` | `at`, `pr`, `path`, `viewed` | ok |
+| `forge.review` / `forge.review_set` | `pr` / `pr`, `summary`, `verdict` | `PrReview` / ok |
+| `forge.draft_save` / `forge.draft_remove` | `pr`, `draft` / `pr`, `id` | the `PrDraft` / ok |
+| `forge.submit` | `at`, `pr`, `head`, `other_drafts` | the `PrReview` left over, empty when all arrived (§20R) |
+| `forge.unlock` | `pr` | the `PrReview`, editable again |
+| `forge.comment` | `at`, `pr`, `head`, `body`, `anchor?` | ok |
+| `forge.reply` / `forge.resolve` | `pr`, `thread`, `body` / `pr`, `thread`, `resolved` | ok |
+| `forge.merge` | `pr`, `head`, `method` (`merge`/`squash`/`rebase`), `delete_branch` | ok |
+| `forge.checkout` | `at`, `pr` | the `Task` |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
 | `git.diff` | `project_id`, `path`, `mode`, `staged?` (working mode: index side), `commit?`, `since?` (base mode, as in `git.status`) | `binary`, `too_large`, `added`/`removed`, `hunks[]` (`old/new_start/lines`, `header`, `lines[]` with `kind`, `text`, `old_line?`/`new_line?`, `no_newline`, `crlf`) |
 | `git.viewed` | the params of `git.status` | `ViewedFile[]` (`path`, `staged`): the files of that list (`working` / `base` / the `since` checkpoint) whose viewed mark still stands (ADR 0065). Re-hashes the marked files through the diff cache and deletes marks whose diff text changed |
@@ -726,6 +749,8 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
 | `meeting.summary {id, state}` | an agent began (`writing`) or ended (`{done: markdown}`, saved already, or `{failed: why}`) the summary of a finished meeting |
 | `e2e.changed {project_id, worktree_task_id?}` | the reports or the run of an E2E target changed; ask `e2e.runs` again; sent to every watched target that reads the same reports folder |
+| `forge.changed {account_id, pr?}` | an account, a list or a pull request changed; a client asks again for what it shows (§20R) |
+| `forge.clicked {project_id, pr?, thread?}` | the user clicked the OS notification of a pull request on Linux; no `pr` = the page of all pull requests (Windows uses a `mkrew://pr` link) |
 
 **Framing.** Every frame = `u32` big-endian length + `u8` kind + payload. Kind `0x01` = JSON
 (requests, responses, events). Kind `0x02` = terminal output: 16-byte binary ULID of the session
@@ -877,11 +902,14 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
   session per 30 s. Clicking it shows that session's pane: on Windows the toast opens
   `mkrew://session/<id>?project=<id>`, which the user's daemon registers under HKCU for the
   `mkrew.exe` beside it (the running UI shows the pane, or a new UI starts on it, ADR 0079); on
-  Linux it emits `notification.clicked`. While `[web] push` is on, `mk web` also
+  Linux it emits `notification.clicked`. Pull requests notify too (§20R). While `[web] push` is on, `mk web` also
   sends a Web Push notification to each phone that opted in, under the same `[notify]` switches and
   the same 30 s limit (ADR 0067; §20.0).
 - **Session logs:** `<data>/mkrew/sessions/<session_id>.log`, rotated at 5 MB; deleted 7 days after the session ended unless a tab still shows it (ADR 0060).
 - **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `hook`, `edited` older than 7 days. Session rows, turns and `usage` events stay.
+  Cached pull requests that are closed or merged go 7 days after their last load, unless they have an unsent review or their checkout task still exists (§20R).
+- **Pull requests (§20R):** before clients connect, a review left in `sending` becomes `unknown`.
+  A background task then refreshes the lists of the connected accounts.
 - **Project watcher:** skips `.git`, `node_modules`, `target` and `.worktrees/`; honours every `.gitignore` from the project root down and `.git/info/exclude`, with git's precedence (the deepest level with a match decides each path prefix; nothing inside an ignored folder is reported or read, except Markdown, which stays reported when gitignored (not under `.git`, `node_modules`, `target`, `.worktrees`) for doc review). One `files_changed` row per batch, stored on the project's newest live session.
   A batch of files only under an `e2e/reports/` folder, without a git state change, sends no `git.changed`: an e2e-kit run writes ignored `.md` reports there (§20P).
 - **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7.
@@ -2648,7 +2676,7 @@ After M3 Mkrew is usable day to day (it can replace a plain terminal multiplexer
 - [ ] License if the repo goes public.
 
 **Backlog after v2:** compact density; `gix` git backend; pull/rebase/branch switching and
-conflict resolution in-app; GitHub (PR/issue → task); money
+conflict resolution in-app; issue → task (GitHub, GitLab); money
 estimates from token usage.
 
 ---
@@ -2683,6 +2711,7 @@ are errors (same rule as profiles). Full shape with defaults:
 needs_input = true          # OS notification on needs_input
 done = true                 # OS notification on done
 schedules = true            # §8, ADR 0127; OS notification when a schedule starts or fails
+pull_requests = true        # §20R; OS notification for a pull request that needs you
 sound = true                # notification plays the OS default sound
 flash_taskbar = true        # §20J; Windows: the taskbar button flashes, macOS: the Dock icon bounces, while a session needs input and the window is not focused
 
@@ -3683,3 +3712,69 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
 10. **Finding pane.** One per workspace (`{ "finding": id }` in the layout); another finding replaces it.
    It shows severity, impact, confidence and place, then Problem with the data path, Code, Fix, Impact on functionality and History; Open file, Rescan, and Ignore with a reason or Reopen.
    The code is read from the file when it is shown; the daemon does not send it. If a finding says that the file holds a secret or a hard-coded credential, no line of it is shown: after an edit the secret is in another line than the scan found.
+
+### §20R Pull requests (outside the milestones, ADR 0139)
+
+Reviews GitHub pull requests and GitLab merge requests inside Mkrew; design: `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`.
+"PR" means both.
+The daemon side is implemented; the UI of the design (section 6) is a later plan.
+
+1. **Accounts.** A host, a login and a token; one host can have several.
+   `forge.connect` takes a token, or a login of `gh` (github.com only), and asks the host who it is before anything is saved.
+   It refuses a token that shows its scopes without `repo` (GitHub) or `api` (GitLab).
+   The token is in the OS keyring under `forge/<account id>`; a `gh` account stores none and asks `gh auth token` when needed.
+   The same login of the same host keeps its account.
+   Removing an account with unsent comments needs `confirm`; it deletes the token and, as far as git allows, the account's refs.
+2. **Requests.** Only https to the account's own host (http on loopback, for tests).
+   Certificates are checked against the operating system's store, and there is no option to skip the check.
+   10 s to connect and 30 s in total; redirects are followed for reads on the same origin only.
+   At most 4 requests of one account run at a time.
+   A token is never part of an error, a log line or a message to a client.
+3. **Repositories.** The daemon reads the remotes of each repository of a workspace and resolves SSH aliases with `ssh -G`.
+   The saved remote is used, else `upstream`, `origin`, then name order, among remotes on a connected host.
+   The saved account is used, else one that could read the repository.
+   `forge.link` saves both choices.
+4. **Account states.** `ok`, `offline`, `signed_out`, `limited`, `untrusted`.
+   A change sends `forge.changed`.
+5. **Refresh.** Every 30 s a background task looks at the unarchived workspaces and loads each list that is 5 min old.
+   It then loads the changed PRs that concern the user: a review is asked, the PR is theirs, or they wrote in a thread of the cached copy.
+   `forge.list` and `forge.pr` answer from the cache; with `refresh` they ask the host unless the data is younger than 10 s.
+   A load that fails answers with the cached data.
+   After a failure the background task waits 30 s, 1 min, 2 min, then 5 min for that account.
+   A rate limit holds every request until the time the host names; a signed-out account waits for a new sign-in.
+6. **Diffs.** `forge.files` and `forge.diff` fetch the PR's head into `refs/mkrew/pr/` with the user's git credentials, when a commit is missing (ADR 0010).
+   The diff goes from the merge base to the head; `since` compares from a commit, `commit` shows one commit of the PR.
+   A viewed mark falls when the diff text of its file changes.
+7. **Unsent review.** One per account and PR, in SQLite until the user submits: summary, verdict and comments.
+   The daemon fills the line counters of a comment from its own diff and never takes them from a client.
+   A comment body has at most 60,000 characters.
+   Loading the files re-anchors the comments on new commits: a comment whose quoted lines are not found exactly once becomes outdated.
+   The states are `draft`, `sending`, `unknown` and `partial`; comments cannot be edited while `sending` or `unknown`.
+8. **Submit rule.** `forge.submit` sends nothing when a comment is unfinished or outdated, when the head on the host is not the head on screen, or when the host does not allow the verdict.
+   A summary is required for a Comment without comments, and on GitHub for every Comment and Request changes.
+   On GitLab it also sends nothing when more web drafts are pending than `other_drafts`, or when they cannot be counted.
+   GitHub gets one request. GitLab gets draft notes one by one, then one publish, then the verdict.
+   Every step is saved before the next request.
+9. **Lost answers.** A lost answer, also a 5xx answer to a write, makes the review `unknown`; so does a daemon start that finds it `sending`.
+   The next submit first asks the host what arrived and sends only what is missing, on the commits the review was written for.
+   Nothing is concluded absent or sent again until 60 s after the loss.
+   `forge.unlock` (also after 60 s) makes an `unknown` review a draft again; this can post a comment twice.
+   `partial` = the comments are public and the verdict is not.
+   The design, section 9.2, has the exact rules and the accepted cases of a double post.
+10. **Single writes.** Send now (`forge.comment`), `forge.reply`, `forge.resolve` and `forge.merge` are sent once, never again by themselves.
+    A comment on lines is refused when the head moved or the lines are not in the diff.
+    A reply to a GitHub conversation comment is posted as a new comment.
+    A merge loads the PR again and is refused when the head moved or the host does not allow it now.
+11. **What the user may do** comes from `PrLimits`, with a reason for each refusal; a client does not check the kind of host.
+    Own PRs cannot be approved on GitHub or get "request changes" on either host; GitLab needs 16.9 for "request changes".
+12. **Checkout.** For the repository of the workspace folder only: a task "Review #12: <title>" (`!12` on GitLab) with a worktree on a new `mkrew/…` branch at the PR's head.
+    A second checkout returns the same task while it has its worktree, and never moves it.
+13. **News.** A review is asked, someone answers a thread the user wrote in, the user's PR gets "changes requested", or its checks start to fail.
+    The first load of a list or PR and the user's own actions are not news.
+    What one refresh of an account finds is one OS notification, under `[notify] pull_requests` (default on) and `sound`.
+    It belongs to the first unarchived workspace with that repository.
+    A click carries the PR and thread (`mkrew://pr` link or `forge.clicked`, §7); opening them is part of the UI plan.
+14. **Cache.** Lists and PRs are kept in SQLite, so loaded data and drafts stay usable offline.
+15. **Limits.** `mk` has no command for PRs and `mk web` refuses every `forge.*` request.
+    This prevents accidents and is not a security boundary: an agent runs as the user.
+    The GitLab client was written from the documentation and has not run against a real server (HUMAN_CHECKS).
