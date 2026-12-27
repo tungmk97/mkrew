@@ -480,6 +480,7 @@ impl Daemon {
         match switched {
             Ok(Ok(())) => {
                 let _ = self.hub.events.send(Event::GitChanged(GitChangedEvent {
+                    files: false,
                     project_id,
                     worktree_task_id,
                 }));
@@ -560,6 +561,7 @@ impl Daemon {
         .await;
         if let Ok(Ok(_)) = &result {
             let _ = self.hub.events.send(Event::GitChanged(GitChangedEvent {
+                files: false,
                 project_id,
                 worktree_task_id,
             }));

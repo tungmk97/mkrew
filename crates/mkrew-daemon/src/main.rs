@@ -9,6 +9,9 @@ use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
+    // Before any child starts and before tokio installs its Ctrl+C handler.
+    #[cfg(windows)]
+    let ctrl_c = enable_ctrl_c();
     let paths = match Paths::from_env() {
         Ok(paths) => paths,
         Err(e) => {
@@ -23,6 +26,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(windows)]
+    if let Err(e) = ctrl_c {
+        tracing::warn!("Ctrl+C stays off in sessions: {e}");
+    }
     // macOS: the login shell's PATH (agents and shells get it), asked for while the daemon starts.
     mkrew_core::login_path::warm();
     match mkrew_daemon::run(&paths) {
@@ -51,6 +58,21 @@ fn quiet_websocket(mut filter: EnvFilter) -> EnvFilter {
         }
     }
     filter
+}
+
+/// Clears the "ignore Ctrl+C" flag the daemon got from `CREATE_NEW_PROCESS_GROUP`
+/// (`spawn::detach`). Every child inherits it, so Ctrl+C would reach no program in a session.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn enable_ctrl_c() -> std::io::Result<()> {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+
+    // SAFETY: a null handler with `FALSE` registers no callback; it only clears this
+    // process's "ignore Ctrl+C" flag.
+    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Daily rotating files in `<data>/logs` (7 kept), level from `MKREW_LOG` (default `info`).

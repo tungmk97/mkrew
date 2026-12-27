@@ -200,6 +200,21 @@ impl Composers {
         }
     }
 
+    /// Puts `text` after `session`'s draft, a blank line between, and shows its composer.
+    pub fn append(&mut self, session: Ulid, text: &str) {
+        let draft = self.drafts.entry(session).or_default();
+        draft.shown = true;
+        draft.error = None;
+        // One click at the end: the caret goes there and a selection ends, so nothing is replaced.
+        let end = draft.prompt.text.text().len();
+        draft.prompt.text.click(end, false, 1);
+        if draft.prompt.text.is_blank() {
+            draft.prompt.insert(text);
+        } else {
+            draft.prompt.insert(&format!("\n\n{text}"));
+        }
+    }
+
     /// Empties `session`'s draft and returns its `session.send` (text + Enter);
     /// `None` while one is in flight or when nothing but blanks was typed.
     pub fn begin_send(&mut self, session: Ulid) -> Option<SessionSendParams> {
@@ -290,6 +305,17 @@ impl Composers {
             draft.error = Some(format!("Cannot send: {error}"));
         }
     }
+}
+
+/// Text that comes from outside (a test report) as a draft may hold it: `\n` line breaks, tabs
+/// and no other control character. Sent as one paste, so nothing in it may end the paste early.
+pub fn plain(text: String) -> String {
+    let odd = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+    if !text.contains(odd) {
+        return text;
+    }
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    text.chars().filter(|&c| !odd(c)).collect()
 }
 
 /// What a typed char opens in a prompt box (§20B.1, §20B.7): `@` the file picker, `/` the
@@ -493,6 +519,40 @@ mod tests {
         composers.insert(session, "go");
         assert!(composers.begin_send(session).is_some());
         assert_eq!(composers.begin_send(session), None, "while sending");
+    }
+
+    #[test]
+    fn appended_text_goes_after_the_draft_and_shows_the_composer() {
+        let session = Ulid::new();
+        let mut composers = Composers::default();
+        composers.append(session, "fix this\nplease");
+        assert_eq!(
+            composers.shown(session).unwrap().prompt.text.text(),
+            "fix this\nplease"
+        );
+
+        composers.click(session, 0, false, 1);
+        composers.append(session, "and that");
+        let draft = composers.shown(session).unwrap();
+        assert_eq!(draft.prompt.text.text(), "fix this\nplease\n\nand that");
+        // Never sent by itself.
+        assert!(!draft.busy);
+        // A hidden draft with a selection keeps its text.
+        composers.hide(session);
+        composers.click(session, 0, false, 3);
+        composers.append(session, "x");
+        assert_eq!(
+            composers.shown(session).unwrap().prompt.text.text(),
+            "fix this\nplease\n\nand that\n\nx"
+        );
+    }
+
+    #[test]
+    fn report_text_keeps_no_control_characters() {
+        // Removing the inner end-of-paste marker must not leave another one behind.
+        let text = plain("a\x1b[20\x1b[201~1~\r\nb\rc\td\u{9b}\0".to_owned());
+        assert_eq!(text, "a[20[201~1~\nb\nc\td");
+        assert_eq!(plain("x\ny".to_owned()), "x\ny");
     }
 
     fn type_text(composers: &mut Composers, session: Ulid, text: &str) {

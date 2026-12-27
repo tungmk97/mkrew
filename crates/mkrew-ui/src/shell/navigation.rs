@@ -184,11 +184,7 @@ impl Shell {
         let session = self.sidebar.sessions().iter().find(|s| s.id == session)?;
         let project = (self.sidebar.projects().iter()).find(|p| p.id == session.project_id)?;
         let project_dir = PathBuf::from(&project.path);
-        let worktree = session
-            .task_id
-            .and_then(|id| self.board.task(id))
-            .and_then(|task| Some((task.id, task.worktree_path.as_deref()?)));
-        Some(match worktree {
+        Some(match self.session_worktree(session) {
             Some((task, root)) => (
                 project.id,
                 Some(task),
@@ -196,6 +192,12 @@ impl Shell {
             ),
             None => (project.id, None, project_dir),
         })
+    }
+
+    /// The task worktree `session` runs in (the task and its path); `None` = the project folder.
+    pub(crate) fn session_worktree(&self, session: &Session) -> Option<(Ulid, &str)> {
+        let task = self.board.task(session.task_id?)?;
+        Some((task.id, task.worktree_path.as_deref()?))
     }
 
     /// Ctrl+Click on a terminal link: a URL opens in a browser pane (ADR 0111), a file as a file tab.
@@ -369,6 +371,7 @@ impl Shell {
                 self.meeting_notes_typable(id) && self.shows_live_meeting(&PaneKey::Meeting(id))
             }),
             meeting_live: self.live.live().is_some(),
+            e2e: workspace.is_some_and(|id| self.has_harness(id)),
             terminal: terminal.is_some(),
             discard,
             git: self.git_shown(self.space_host(window)),

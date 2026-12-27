@@ -46,6 +46,7 @@ pub mod doc_dialog;
 pub mod docs;
 pub mod documents;
 pub mod drop_zone;
+pub mod e2e_view;
 pub mod editor;
 pub mod exit;
 pub mod fanout;

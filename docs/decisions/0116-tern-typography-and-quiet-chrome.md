@@ -33,6 +33,14 @@ Measured on the same screen at 200 %:
 - **Chat list.** A thinking head is META italic `text_subtle` with the chevron after the label; a run of adjacent collapsed thinking rows (hidden rows between them skipped) shows as one row with the summed time, opened by a click.
   Inline code is `text` on a faint fill; table headers are `text_muted`.
 
+### Amendment 2026-12-26: a tab that needs the user is marked
+
+With many tabs open, a recolored 12 px icon did not show which tab a notification was about, and a finished agent left no mark on its tab.
+A tab with a pane that needs input now shows a bell on a `warning_bg` chip; one with a pane that finished and was not viewed (`inbox::needs_you`, the rule of the sidebar and the taskbar badge) shows `circle-check` on a `success_bg` chip.
+The mark replaces the pane icon, so a chip still has one icon; the active tab keeps its fill.
+Working stays a recolored icon.
+Nothing blinks (ADR 0130).
+
 ## Consequences
 
 - The binary grows by about 3.1 MB of fonts.

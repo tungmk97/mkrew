@@ -1,0 +1,14 @@
+{"type": "session", "cwd": "C:\\repo", "timestamp": "2026-01-01T00:00:00.000Z"}
+{"type": "message", "timestamp": "2026-01-01T00:00:01.000Z", "message": {"role": "user", "attribution": "user", "content": [{"type": "text", "text": "review the MARKER parser"}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:02.000Z", "message": {"role": "assistant", "usage": {"output": 5}, "content": [{"type": "toolCall", "id": "t0", "name": "read", "arguments": {"path": "docs/PROGRESS.md"}}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:03.000Z", "message": {"role": "toolResult", "toolCallId": "t0", "isError": false, "content": [{"type": "text", "text": "hello"}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:04.000Z", "message": {"role": "assistant", "usage": {"output": 5}, "content": [{"type": "toolCall", "id": "t1", "name": "bash", "arguments": {"command": "cargo test 2>&1 | tail -20"}}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:05.000Z", "message": {"role": "toolResult", "toolCallId": "t1", "isError": false, "content": [{"type": "text", "text": "MARKER\ntest result: FAILED"}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:06.000Z", "message": {"role": "assistant", "usage": {"output": 5}, "content": [{"type": "toolCall", "id": "t2", "name": "edit", "arguments": {"input": "@@:open src/a.rs\nMARKER"}}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:07.000Z", "message": {"role": "toolResult", "toolCallId": "t2", "isError": false, "content": [{"type": "text", "text": "ok"}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:08.000Z", "message": {"role": "assistant", "usage": {"output": 5}, "content": [{"type": "toolCall", "id": "t3", "name": "bash", "arguments": {"command": "sh scripts/verify.sh"}}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:09.000Z", "message": {"role": "toolResult", "toolCallId": "t3", "isError": false, "content": [{"type": "text", "text": "all green"}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:10.000Z", "message": {"role": "assistant", "usage": {"output": 5}, "content": [{"type": "toolCall", "id": "t4", "name": "bash", "arguments": {"command": "git commit -m MARKER"}}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:11.000Z", "message": {"role": "toolResult", "toolCallId": "t4", "isError": false, "content": [{"type": "text", "text": "done"}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:12.000Z", "message": {"role": "user", "attribution": "user", "content": [{"type": "text", "text": "tôi chưa hiểu MARKER"}]}}
+{"type": "message", "timestamp": "2026-01-01T00:00:13.000Z", "message": {"role": "assistant", "usage": {"output": 5}, "content": [{"type": "text", "text": "MARKER"}]}}

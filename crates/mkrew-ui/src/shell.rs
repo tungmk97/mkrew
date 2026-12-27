@@ -30,6 +30,8 @@ mod diagram_dialog;
 pub(crate) mod diff_pane;
 pub(crate) mod doc_view;
 pub(crate) mod docs;
+pub(crate) mod e2e;
+mod e2e_pane;
 mod file_pane;
 mod files;
 mod files_preview;

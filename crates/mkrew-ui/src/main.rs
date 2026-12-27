@@ -119,8 +119,8 @@ use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
     FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label, diff_label,
-    double_click_renames, file_label, meeting_label, newest_unplaced, on_screen, rename_params,
-    session_label, tab_icons, web_label, web_place,
+    double_click_renames, e2e_label, file_label, meeting_label, newest_unplaced, on_screen,
+    rename_params, session_label, tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -547,6 +547,9 @@ struct Shell {
     /// The kind of pane `session.spawn` is starting (large agent exes can take seconds on a
     /// cold start): its buttons show a loading mark and further starts are ignored meanwhile.
     starting_pane: Option<SessionKind>,
+    /// The session whose composer got a draft from outside its pane. While it has the keyboard
+    /// it keeps it: the pane attaches and the layout echoes after the draft was written.
+    handed_off: Cell<Option<Ulid>>,
     /// Which session frames go to a pane, and buffering while attaches are in flight.
     router: Router,
     /// Attached panes of the sessions on screen.
@@ -792,6 +795,8 @@ struct Shell {
     /// Voice input (§20G).
     voice: voice::State,
     composer_scroll: ScrollHandle,
+    /// The composer's caret moved or its text changed: the next frame scrolls it into view.
+    composer_reveal: Rc<Cell<bool>>,
     /// The view shown per workspace (Terminals when not set).
     views: HashMap<Ulid, View>,
     /// The panel's side of the panes, from `[ui] panel_side` (ADR 0115).
@@ -858,6 +863,12 @@ struct Shell {
     held_notes: std::cell::RefCell<mkrew_ui::meeting_view::HeldNotes<HostId>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
+    /// E2E panes' state, by leaf id; follows the layouts (`sync_e2es`).
+    e2es: HashMap<Ulid, shell::e2e::E2eUi>,
+    /// Whether a workspace has an E2E harness, once asked; `None` while the answer is out.
+    e2e_harness: HashMap<Ulid, Option<bool>>,
+    /// The popover of an E2E pane, open.
+    e2e_menu: Option<shell::e2e::E2eMenu>,
     /// A new Meeting pane that opens on the New meeting form.
     meeting_setup: Option<Ulid>,
     /// The device menu of a Meeting pane (the form's, or of a lost device), open.

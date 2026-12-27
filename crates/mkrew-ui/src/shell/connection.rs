@@ -180,6 +180,12 @@ impl Shell {
                     let db_busy = (shell.dbs.values()).any(|ui| {
                         matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
                     });
+                    // A running E2E run's elapsed time and mark.
+                    let e2e_busy = !shell.e2es.is_empty()
+                        && (shell.keys_on_screen().iter()).any(|key| {
+                            matches!(key, PaneKey::E2e(id)
+                                if shell.e2es.get(id).is_some_and(|ui| ui.model.running().is_some()))
+                        });
                     // The Schedules tab's "in 5m" and "started 2h" move once a minute.
                     let minute_due = now / 60_000 != last / 60_000
                         && (shell.spaces_shown())
@@ -192,7 +198,8 @@ impl Shell {
                         || shell.starting_pane.is_some()
                         || transcribing
                         || jira_busy
-                        || db_busy;
+                        || db_busy
+                        || e2e_busy;
                     if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
                         cx.notify();
                     } else {
@@ -318,6 +325,7 @@ impl Shell {
             reveal: None,
             running_warned: HashSet::new(),
             starting_pane: None,
+            handed_off: Cell::new(None),
             router: Router::default(),
             panes: HashMap::new(),
             attach_errors: HashMap::new(),
@@ -447,6 +455,7 @@ impl Shell {
             typing_target: Rc::default(),
             voice: voice::State::default(),
             composer_scroll: ScrollHandle::new(),
+            composer_reveal: Rc::default(),
             views: HashMap::new(),
             docs: HashMap::new(),
             comment_focus: cx.focus_handle(),
@@ -461,6 +470,9 @@ impl Shell {
             notes_closing: false,
             held_notes: Default::default(),
             meetings: HashMap::new(),
+            e2es: HashMap::new(),
+            e2e_harness: HashMap::new(),
+            e2e_menu: None,
             meeting_setup: None,
             keywords: None,
             keyword_counts: HashMap::new(),
@@ -921,6 +933,7 @@ impl Shell {
         self.renaming = None;
         self.run_setup = None;
         self.restart_db_panes();
+        self.restart_e2es();
         self.reset_keywords();
         self.restart_meetings();
         self.meeting_reveal = None;
@@ -1083,6 +1096,7 @@ impl Shell {
                             // The last words typed there go out before the panes do.
                             shell.resend_meeting_notes(cx);
                             shell.meetings.retain(|_, ui| known(&ui.project));
+                            shell.e2es.retain(|_, ui| known(&ui.project));
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);
@@ -1549,6 +1563,9 @@ impl Shell {
                     {
                         self.load_git_summary(changed.project_id, cx);
                     }
+                }
+                if event.is_e2e() || matches!(event, Event::GitChanged(_)) {
+                    self.e2e_event(event, window, cx);
                 }
                 if event.is_meeting() {
                     self.meeting_event(event, window, cx);

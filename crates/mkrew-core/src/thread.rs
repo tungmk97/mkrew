@@ -131,14 +131,26 @@ pub struct Subagent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     Claude,
     Codex,
     Omp,
 }
 
-/// One thing a transcript line adds.
-enum Line {
+impl Format {
+    /// `None` for a format this build does not know.
+    pub(crate) fn of(format: &UsageFormat) -> Option<Self> {
+        match format {
+            UsageFormat::ClaudeJsonl => Some(Self::Claude),
+            UsageFormat::CodexJsonl => Some(Self::Codex),
+            UsageFormat::OmpJsonl => Some(Self::Omp),
+            UsageFormat::Unknown(_) => None,
+        }
+    }
+}
+
+/// One thing a transcript line adds. Its texts are whole; [`Line::clipped`] cuts them.
+pub(crate) enum Line {
     Prompt(String),
     Text(String),
     Thinking(String),
@@ -170,6 +182,52 @@ enum Line {
     },
 }
 
+impl Line {
+    /// The line as the thread keeps it: thinking, arguments and results cut.
+    fn clipped(self) -> Self {
+        match self {
+            Line::Thinking(text) => Line::Thinking(clip(text, THINKING_MAX)),
+            Line::Tool(call) => Line::Tool(ToolCall {
+                input: clip(call.input, INPUT_MAX),
+                ..call
+            }),
+            Line::Result {
+                id,
+                result,
+                structured,
+            } => Line::Result {
+                id,
+                result: ToolResult {
+                    text: clip(result.text, RESULT_MAX),
+                    ..result
+                },
+                structured,
+            },
+            line => line,
+        }
+    }
+}
+
+/// What the line `value` adds. A Claude sidechain line (a subagent's) adds nothing unless
+/// `sidechain`.
+pub(crate) fn decode(format: Format, value: &Value, sidechain: bool) -> Vec<Line> {
+    match format {
+        Format::Claude if !sidechain && value["isSidechain"] == true => Vec::new(),
+        Format::Claude => claude_line(value),
+        Format::Codex => codex_line(value),
+        Format::Omp => omp_line(value),
+    }
+}
+
+/// The tokens of the line `value`; `codex_total` carries the last Codex total between lines.
+pub(crate) fn facts(format: Format, value: &Value, codex_total: &mut Option<u64>) -> Facts {
+    match format {
+        Format::Claude => claude_facts(value),
+        Format::Codex => codex_facts(value, codex_total),
+        Format::Omp => omp_facts(value),
+    }
+}
+
 /// A step of the checklist Claude's task tools build.
 #[derive(Debug, Clone)]
 struct Task {
@@ -180,7 +238,7 @@ struct Task {
 
 /// The parts of a Claude entry's `toolUseResult` the reader uses.
 #[derive(Debug, Default)]
-struct Structured {
+pub(crate) struct Structured {
     /// `task.id` of a `TaskCreate` result.
     task_id: Option<String>,
     /// `tasks` of a `TaskList` result.
@@ -203,11 +261,11 @@ struct Clock {
 
 /// What a line says about the turn's time and tokens (not about its items).
 #[derive(Debug, Default)]
-struct Facts {
+pub(crate) struct Facts {
     /// An assistant line: the model was writing since the line before.
     assistant: bool,
     /// Output tokens, with the id that de-duplicates them (a Claude `message.id`).
-    output: Option<(Option<String>, u64)>,
+    pub(crate) output: Option<(Option<String>, u64)>,
 }
 
 /// What a transcript says about the session, the newest value seen of each (ADR 0105). A
@@ -260,15 +318,11 @@ impl ThreadReader {
     /// A reader for `format` keeping the newest `max_turns` turns (at least one); an unknown
     /// format is an error (like usage).
     pub fn new(format: &UsageFormat, max_turns: usize) -> Result<Self, String> {
-        let format = match format {
-            UsageFormat::ClaudeJsonl => Format::Claude,
-            UsageFormat::CodexJsonl => Format::Codex,
-            UsageFormat::OmpJsonl => Format::Omp,
-            UsageFormat::Unknown(name) => {
-                return Err(format!(
-                    "unknown transcript format `{name}`: no thread shown"
-                ));
-            }
+        let Some(format) = Format::of(format) else {
+            return Err(format!(
+                "unknown transcript format `{}`: no thread shown",
+                format.name()
+            ));
         };
         Ok(Self {
             format,
@@ -348,23 +402,15 @@ impl ThreadReader {
             let ts = (value["isSidechain"] != true)
                 .then(|| value["timestamp"].as_str().and_then(stamp_ms))
                 .flatten();
-            let facts = match self.format {
-                Format::Claude => claude_facts(&value),
-                Format::Codex => codex_facts(&value, &mut self.codex_total),
-                Format::Omp => omp_facts(&value),
-            };
+            let facts = facts(self.format, &value, &mut self.codex_total);
             update_meta(&mut self.meta, self.format, &value);
-            let lines = match self.format {
-                Format::Claude => claude_line(&value),
-                Format::Codex => codex_line(&value),
-                Format::Omp => omp_line(&value),
-            };
+            let lines = decode(self.format, &value, false);
             self.clock = Clock {
                 now: ts,
                 prev: self.last,
             };
             for line in lines {
-                changed |= self.push(line);
+                changed |= self.push(line.clipped());
             }
             changed |= self.account(ts, facts);
             if ts.is_some() {
@@ -610,7 +656,7 @@ impl Turn {
                 continue;
             }
             let call = &mut calls[old];
-            call.input.clear();
+            call.input = String::new();
             if let Some(result) = &mut call.result {
                 result.text = CUT.to_owned();
             }
@@ -761,15 +807,18 @@ fn structured_of(value: &Value) -> Option<Structured> {
 }
 
 /// `text` cut to at most `max` bytes on a char boundary, with [`CUT`] after a cut.
-fn clip(text: &str, max: usize) -> String {
+fn clip(mut text: String, max: usize) -> String {
     if text.len() <= max {
-        return text.to_owned();
+        return text;
     }
     let end = (0..=max)
         .rev()
         .find(|&at| text.is_char_boundary(at))
         .unwrap_or(0);
-    format!("{}{CUT}", &text[..end])
+    text.truncate(end);
+    text.push_str(CUT);
+    text.shrink_to_fit();
+    text
 }
 
 /// The `text` of every block of type `kind` in `content` (or `content` itself when it is a
@@ -846,15 +895,12 @@ fn tool(id: &Value, name: &Value, target: String, input: &Value) -> Line {
     })
 }
 
-/// The arguments as shown: pretty JSON, or the raw text of a patch; cut.
+/// The arguments as shown: pretty JSON, or the raw text of a patch.
 fn input_text(input: &Value) -> String {
     match input {
         Value::Null => String::new(),
-        Value::String(text) => clip(text, INPUT_MAX),
-        other => clip(
-            &serde_json::to_string_pretty(other).unwrap_or_default(),
-            INPUT_MAX,
-        ),
+        Value::String(text) => text.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
     }
 }
 
@@ -866,14 +912,14 @@ fn thinking(block: &Value, keep_redacted: bool) -> Option<Line> {
         let redacted = keep_redacted && block["signature"].as_str().is_some_and(|s| !s.is_empty());
         return redacted.then(|| Line::Thinking(String::new()));
     }
-    Some(Line::Thinking(clip(text, THINKING_MAX)))
+    Some(Line::Thinking(text.to_owned()))
 }
 
 fn result(id: &Value, text: &str, is_error: bool) -> Line {
     Line::Result {
         id: id.as_str().unwrap_or_default().to_owned(),
         result: ToolResult {
-            text: clip(text.trim_end(), RESULT_MAX),
+            text: text.trim_end().to_owned(),
             is_error,
         },
         structured: None,
@@ -881,7 +927,7 @@ fn result(id: &Value, text: &str, is_error: bool) -> Line {
 }
 
 /// A result's `content`: a string, or the `text` of its blocks joined by newlines.
-fn result_text(content: &Value) -> String {
+pub(crate) fn result_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
@@ -1032,9 +1078,6 @@ fn notification(text: &str) -> Vec<Line> {
 }
 
 fn claude_line(value: &Value) -> Vec<Line> {
-    if value["isSidechain"] == true {
-        return Vec::new();
-    }
     let content = &value["message"]["content"];
     match value["type"].as_str() {
         Some("user") => {
@@ -1601,6 +1644,42 @@ mod tests {
         );
     }
 
+    /// Agent Review looks for failure text at the end of an output, so the decoder must not cut.
+    #[test]
+    fn the_decoder_keeps_a_whole_result_and_the_reader_cuts_it() {
+        let long = "x".repeat(RESULT_MAX + 10);
+        let line = serde_json::json!({"type": "message", "message": {"role": "toolResult",
+            "toolCallId": "a", "content": [{"type": "text", "text": long.clone()}]}});
+        let lines = decode(Format::Omp, &line, false);
+        let [Line::Result { result, .. }] = lines.as_slice() else {
+            panic!("one result expected");
+        };
+        assert_eq!(result.text, long);
+
+        let mut bytes = prompts(1);
+        let call = serde_json::json!({"type": "message", "message": {"role": "assistant",
+            "content": [{"type": "toolCall", "id": "a", "name": "bash", "arguments": {}}]}});
+        bytes.extend_from_slice(format!("{call}\n{line}\n").as_bytes());
+        let reader = read(UsageFormat::OmpJsonl, &bytes);
+        let kept = &calls(&reader.turns()[0])[0].result.as_ref().unwrap().text;
+        assert_eq!(kept.len(), RESULT_MAX + CUT.len());
+    }
+
+    /// A cut text must not keep the memory of the whole one while the chat is open.
+    #[test]
+    fn a_cut_text_gives_its_memory_back() {
+        let cut = clip("x".repeat(1_000_000), INPUT_MAX);
+        assert!(cut.capacity() < 2 * INPUT_MAX, "{}", cut.capacity());
+    }
+
+    #[test]
+    fn a_sidechain_line_is_decoded_only_on_request() {
+        let line = serde_json::json!({"type": "user", "isSidechain": true,
+            "message": {"content": "Do the task"}});
+        assert!(decode(Format::Claude, &line, false).is_empty());
+        assert_eq!(decode(Format::Claude, &line, true).len(), 1);
+    }
+
     #[test]
     fn claude_results_fill_their_calls_and_thinking_is_kept() {
         let reader = read(UsageFormat::ClaudeJsonl, CLAUDE_CHAT);
@@ -1754,9 +1833,9 @@ mod tests {
 
     #[test]
     fn clip_keeps_short_text_and_marks_a_cut() {
-        assert_eq!(clip("short", 5), "short");
-        assert_eq!(clip("é", 1), CUT, "the first char does not fit");
-        assert_eq!(clip("ééé", 3), format!("é{CUT}"));
+        assert_eq!(clip("short".into(), 5), "short");
+        assert_eq!(clip("é".into(), 1), CUT, "the first char does not fit");
+        assert_eq!(clip("ééé".into(), 3), format!("é{CUT}"));
     }
 
     #[test]

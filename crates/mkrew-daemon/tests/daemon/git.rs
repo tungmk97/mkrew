@@ -259,6 +259,7 @@ fn git_stage_unstage_discard_and_commit_with_git_changed_events() {
         client.call(request).into_result().unwrap()
     };
     let changed_event = Event::GitChanged(GitChangedEvent {
+        files: false,
         project_id: id,
         worktree_task_id: None,
     });
@@ -639,6 +640,7 @@ fn git_log_show_push_and_fetch_with_a_local_remote() {
         })
     };
     let changed_event = Event::GitChanged(GitChangedEvent {
+        files: false,
         project_id: id,
         worktree_task_id: None,
     });
@@ -901,6 +903,7 @@ fn git_requests_reach_child_repositories_with_project_relative_paths() {
         &["commit", "-q", "--allow-empty", "-m", "outside"],
     );
     client.wait_event(&Event::GitChanged(GitChangedEvent {
+        files: false,
         project_id: id,
         worktree_task_id: None,
     }));
@@ -1215,6 +1218,7 @@ fn git_branches_and_checkout_run_in_the_project_repo() {
     let _: () = client.call(checkout("topic")).into_result().unwrap();
     assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "topic");
     client.wait_event(&Event::GitChanged(GitChangedEvent {
+        files: false,
         project_id: project.id,
         worktree_task_id: None,
     }));

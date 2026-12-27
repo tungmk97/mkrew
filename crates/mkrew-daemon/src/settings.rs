@@ -106,12 +106,26 @@ pub fn watch(holder: Arc<SettingsHolder>) -> ::notify::Result<Watch> {
 pub fn watch_file(path: &Path, on_change: impl Fn() + Send + 'static) -> ::notify::Result<Watch> {
     let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let name: Option<OsString> = path.file_name().map(Into::into);
+    // Editors often save via a temp file + rename: any event naming the file counts.
+    watch_paths(&dir, move |p| p.file_name() == name.as_deref(), on_change)
+}
+
+/// Calls `on_change` [`QUIET`] after an entry of `dir` last changed; what happens deeper is not
+/// watched. Must run inside the tokio runtime; dropping the [`Watch`] stops it.
+pub fn watch_dir(dir: &Path, on_change: impl Fn() + Send + 'static) -> ::notify::Result<Watch> {
+    watch_paths(dir, |_| true, on_change)
+}
+
+fn watch_paths(
+    dir: &Path,
+    wanted: impl Fn(&Path) -> bool + Send + 'static,
+    on_change: impl Fn() + Send + 'static,
+) -> ::notify::Result<Watch> {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut watcher = ::notify::recommended_watcher(
         move |event: ::notify::Result<::notify::Event>| match event {
             Ok(event) if !event.kind.is_access() => {
-                // Editors often save via a temp file + rename: any event naming the file counts.
-                if event.paths.iter().any(|p| p.file_name() == name.as_deref()) {
+                if event.paths.iter().any(|p| wanted(p)) {
                     let _ = tx.send(());
                 }
             }
@@ -119,7 +133,7 @@ pub fn watch_file(path: &Path, on_change: impl Fn() + Send + 'static) -> ::notif
             Err(e) => tracing::warn!("file watcher error: {e}"),
         },
     )?;
-    watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
     tokio::spawn(debounce(rx, on_change));
     Ok(Watch { _watcher: watcher })
 }
