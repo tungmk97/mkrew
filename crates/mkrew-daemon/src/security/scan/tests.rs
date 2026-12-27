@@ -67,6 +67,39 @@ fn opengrep_exit_0_with_an_unread_file_is_partial() {
 }
 
 #[test]
+fn source_files_opengrep_left_out_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        "api/ok.py",
+        "api/big.py",
+        "web/app.tsx",
+        "web/lib.min.js",
+        "node_modules/x/i.js",
+        "pkg/a_test.go",
+        "README.md",
+        "script",
+    ];
+    for file in files {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    }
+    let mut files: Vec<String> = files.map(str::to_owned).into();
+    files.push("api/deleted.py".into());
+    let ok = dir.path().join("api/ok.py");
+    let json = serde_json::json!({"results": [], "paths": {"scanned": [ok]}, "errors": []});
+    let mut part = read_opengrep(exited(0, &json.to_string(), ""), dir.path());
+    add_not_scanned(&mut part, dir.path(), &files);
+    assert_eq!(part.state, ScannerState::Partial);
+    assert_eq!(part.unread, ["api/big.py", "web/app.tsx"]);
+
+    let mut failed = read_opengrep(exited(2, "", ""), dir.path());
+    add_not_scanned(&mut failed, dir.path(), &files);
+    assert_eq!(failed.state, ScannerState::Failed);
+    assert!(failed.unread.is_empty());
+}
+
+#[test]
 fn osv_scanner_without_network_failed_even_with_an_empty_report() {
     let dir = tempfile::tempdir().unwrap();
     let report = dir.path().join("packages.json");

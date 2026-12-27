@@ -363,6 +363,37 @@ fn a_file_the_base_scan_could_not_read_brings_nothing_new() {
     }
 }
 
+/// A file that grew over the limit is not read any more: its problem is not gone.
+#[test]
+fn a_source_file_that_is_too_large_is_named_and_closes_nothing() {
+    let bench = Bench::new();
+    let (_daemon, mut client, target) = bench.start();
+    scan(&mut client, target);
+    bench.write("api/old.py", &"run(good)\n".repeat(40_000));
+    let list = scan(&mut client, target);
+    let source = &list.last.as_ref().unwrap().scanners[0];
+    assert_eq!(source.state, ScannerState::Partial);
+    assert_eq!(source.unread, ["api/old.py"]);
+    assert_eq!(at(&list, "api/old.py").handling, Handling::Open);
+}
+
+/// No rule reads this language: the scan must not pass for one that found the code clean.
+#[test]
+fn code_without_a_rule_is_nothing_to_check() {
+    let bench = Bench::new();
+    for path in ["api", "ignored"] {
+        std::fs::remove_dir_all(bench.repo.join(path)).unwrap();
+    }
+    bench.write("src/main.rs", "fn main() {}\n");
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan(&mut client, target);
+    let states: Vec<_> = (list.last.unwrap().scanners.iter())
+        .map(|s| s.state)
+        .collect();
+    assert_eq!(states[0], ScannerState::NothingToCheck);
+    assert_eq!(states[2], ScannerState::Done);
+}
+
 #[test]
 fn a_scan_after_a_stop_is_a_new_one() {
     let bench = Bench::new();

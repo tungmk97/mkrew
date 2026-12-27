@@ -190,9 +190,10 @@ fn scanner_line(s: &ScannerInfo) -> String {
     let what = match (&s.custom, &s.download) {
         (Some(path), _) => path.clone(),
         (None, Some(d)) => format!(
-            "{}  {} MB  {}  {}",
+            "{}  {:.1} MB  {}  {}",
             d.version,
-            d.size / 1_000_000,
+            // As the app counts them.
+            d.size as f64 / (1024.0 * 1024.0),
             d.license,
             d.url
         ),
@@ -222,10 +223,12 @@ fn report(list: &SecurityList, all: bool) -> String {
             ScannerState::Partial => "did not read everything",
             ScannerState::Failed => "failed",
             ScannerState::Canceled => "was stopped",
-            ScannerState::Queued
-            | ScannerState::Running
-            | ScannerState::Done
-            | ScannerState::NothingToCheck => continue,
+            ScannerState::Queued | ScannerState::Running | ScannerState::Done => continue,
+            ScannerState::NothingToCheck => {
+                let name = scanner_name(s.scanner);
+                out.push_str(&format!("- {name} had nothing to check\n"));
+                continue;
+            }
         };
         complete = false;
         let name = scanner_name(s.scanner);
@@ -342,6 +345,10 @@ mod tests {
     #[test]
     fn only_a_complete_scan_says_no_findings() {
         assert_eq!(report(&list(ScannerState::Done), false), "no findings\n");
+        assert_eq!(
+            report(&list(ScannerState::NothingToCheck), false),
+            "- Opengrep had nothing to check\nno findings\n"
+        );
         let partial = report(&list(ScannerState::Partial), false);
         assert!(partial.contains("not read: api/a.py"), "{partial}");
         assert!(!partial.contains("no findings"), "{partial}");
