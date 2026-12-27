@@ -204,7 +204,7 @@ fn init_logging(paths: &Paths) {
     tracing_subscriber::fmt()
         .with_writer(writer)
         .with_ansi(false)
-        .with_env_filter(filter)
+        .with_env_filter(mkrew_ui::ui_log::quiet_libraries(filter))
         .init();
     if let Some(error) = failed {
         tracing::warn!("no ui.log: {error}");

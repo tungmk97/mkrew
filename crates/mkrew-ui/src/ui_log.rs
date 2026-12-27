@@ -4,6 +4,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
 
+use mkrew_core::QUIET_LOGS;
+use tracing_subscriber::EnvFilter;
+
 /// A file above this size moves to `ui.log.1` at the next start.
 const CAP: u64 = 1024 * 1024;
 
@@ -17,6 +20,19 @@ pub fn open(logs: &Path) -> io::Result<File> {
         let _ = fs::rename(&path, logs.join("ui.log.1"));
     }
     OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Caps [`QUIET_LOGS`], after the user's own directives: a Jira request and an upload to a speech
+/// service hold tokens.
+// ponytail: a user who names a deeper module of the library still gets it.
+pub fn quiet_libraries(mut filter: EnvFilter) -> EnvFilter {
+    for directive in QUIET_LOGS {
+        // A constant that the test below parses.
+        if let Ok(directive) = directive.parse() {
+            filter = filter.add_directive(directive);
+        }
+    }
+    filter
 }
 
 #[cfg(test)]
@@ -39,5 +55,22 @@ mod tests {
         open(&logs).unwrap().write_all(b"new\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
         assert_eq!(fs::read(logs.join("ui.log.1")).unwrap(), full);
+    }
+
+    #[test]
+    fn trace_does_not_turn_on_libraries_that_write_secrets() {
+        for wanted in ["trace", "ureq=trace,ureq_proto=trace"] {
+            let filter = quiet_libraries(EnvFilter::new(wanted)).to_string();
+            for library in ["ureq", "ureq_proto"] {
+                let directives: Vec<&str> = (filter.split(','))
+                    .filter(|d| d.split('=').next() == Some(library))
+                    .collect();
+                assert_eq!(
+                    directives,
+                    [format!("{library}=info")],
+                    "{wanted}: {filter}"
+                );
+            }
+        }
     }
 }

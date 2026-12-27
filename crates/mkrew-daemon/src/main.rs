@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use anyhow::Context;
-use mkrew_core::Paths;
+use mkrew_core::{Paths, QUIET_LOGS};
 use mkrew_daemon::{EXIT_ALREADY_RUNNING, LockError, RunError};
 use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::EnvFilter;
@@ -47,18 +47,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Caps libraries that write secrets, after the user's own directives. At `trace` the WebSocket
-/// library writes whole messages, which hold meeting text, and the handshake with the API key
-/// (ADR 0132); `ureq_proto` writes the raw bytes of a request, its token included, and of the
-/// answer, and `ureq` writes paths with their query and `Location` headers (ADR 0139).
+/// Caps [`QUIET_LOGS`], after the user's own directives.
 // ponytail: a user who names a deeper module of the library still gets it.
 fn quiet_libraries(mut filter: EnvFilter) -> EnvFilter {
-    for directive in [
-        "tungstenite=info",
-        "tokio_tungstenite=info",
-        "ureq=info",
-        "ureq_proto=info",
-    ] {
+    for directive in QUIET_LOGS {
         // A constant that the test below parses.
         if let Ok(directive) = directive.parse() {
             filter = filter.add_directive(directive);
