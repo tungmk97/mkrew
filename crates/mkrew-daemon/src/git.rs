@@ -991,10 +991,13 @@ pub fn base_checkout(dir: &Path, path: &Path, commit: &str, no_hooks: &Path) -> 
     let mut command = git(dir);
     // The empty tree: no `.gitattributes`, so no filter. Git before 2.41 does not know this and
     // gets at least Git LFS switched off.
-    command.env(
-        "GIT_ATTR_SOURCE",
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-    );
+    let empty_tree = if commit.len() == 64 {
+        // A repo with SHA-256 ids.
+        "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    } else {
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    };
+    command.env("GIT_ATTR_SOURCE", empty_tree);
     for lfs in ["smudge=", "process=", "required=false"] {
         command.arg("-c").arg(format!("filter.lfs.{lfs}"));
     }

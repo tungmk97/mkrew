@@ -125,7 +125,7 @@ fn an_ignored_finding_stays_ignored_until_it_gets_a_new_advisory() {
     let db = db();
     db.scan(None, 1, &[dependency(&["G-1"], "4.17.21")], &[]);
     let id = db.only().id;
-    let ignored = db.store.ignore_finding(id, "dev only").unwrap();
+    let ignored = db.store.ignore_finding(id, None, "dev only").unwrap();
     assert_eq!(ignored.ignore_reason.as_deref(), Some("dev only"));
     db.scan(None, 2, &[dependency(&["G-1"], "4.17.21")], &[id]);
     assert_eq!(db.only().handling, Handling::Ignored);
@@ -214,7 +214,9 @@ fn a_task_shows_what_its_own_scan_saw() {
     );
     let [code, package] = of(None);
     db.scan(None, 2, &[], &[code.id]);
-    db.store.ignore_finding(package.id, "dev only").unwrap();
+    db.store
+        .ignore_finding(package.id, None, "dev only")
+        .unwrap();
 
     db.scan(
         task,
@@ -236,9 +238,19 @@ fn a_task_shows_what_its_own_scan_saw() {
     assert_eq!(package.handling, Handling::Open);
     assert_eq!(package.impact, ImpactReport::estimated(Impact::High));
     assert_eq!(target(&package.detail), Some("5.0.0"));
+    assert_eq!(db.store.listed_finding(code.id, task).unwrap(), code);
     let [code, package] = of(None);
     assert_eq!(code.handling, Handling::Fixed);
     assert_eq!(package.handling, Handling::Ignored);
+
+    // Ignored where the user sees both advisories.
+    let ignored = db.store.ignore_finding(package.id, task, "both").unwrap();
+    assert_eq!(ignored.handling, Handling::Ignored);
+    assert_eq!(of(task)[1].handling, Handling::Ignored);
+    assert!(matches!(
+        db.store.listed_finding(package.id, Some(Ulid::new())),
+        Err(StoreError::FindingNotFound(_))
+    ));
 }
 
 #[test]

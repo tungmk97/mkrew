@@ -433,8 +433,9 @@ fn read_gitleaks(end: io::Result<End>, report: &Path, dir: &Path) -> Part<Vec<Se
     };
     found.retain_mut(|m| replace(dir, &mut m.place.path));
     // It ends with 0 also after files it could not open; only its log tells.
-    // Colors may stand around the level, so not " WRN ".
-    let trouble = |l: &str| (l.contains("WRN") || l.contains("ERR")) && !l.contains(LEAKS);
+    // Colors may stand around the level, so not " WRN ". One warning is a result, not trouble.
+    let result = |l: &str| l.contains("leaks found: ") && !l.contains("path=");
+    let trouble = |l: &str| (l.contains("WRN") || l.contains("ERR")) && !result(l);
     let note = if hides_secrets(dir) {
         "The .gitleaksignore of this repository hides secrets."
     } else if exited.stderr_cut || exited.stderr.lines().any(trouble) {
@@ -453,9 +454,6 @@ fn read_gitleaks(end: io::Result<End>, report: &Path, dir: &Path) -> Part<Vec<Se
         found,
     }
 }
-
-/// The one warning of Gitleaks that is a result.
-const LEAKS: &str = "leaks found";
 
 /// Whether the `.gitleaksignore` in `dir` names a file by its full path. Gitleaks obeys such a
 /// line and has no switch against it; lines with relative paths have no effect here.

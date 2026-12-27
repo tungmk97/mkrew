@@ -116,6 +116,7 @@ fn secrets_that_gitleaks_skipped_or_hid_make_it_partial() {
     for skipped in [
         "11:25AM WRN skipping file: permission denied path=x\n",
         "\u{1b}[33mWRN\u{1b}[0m \u{1b}[1mskipping file: permission denied\u{1b}[0m\n",
+        "11:25AM WRN skipping file: permission denied path=\"/r/leaks found: 1/x\"\n",
     ] {
         assert_eq!(state(skipped), ScannerState::Partial, "{skipped}");
     }

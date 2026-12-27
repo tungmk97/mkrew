@@ -46,6 +46,27 @@ Not run: `scripts/verify.sh`, the changed package scripts (only the syntax of `p
 - Verify, fix, verdicts and the impact an agent reports: the next plan.
 - Flask and Django sources, NestJS, C and C++: no rules (spec 8.6 and 8.7).
 
+## What changed while building
+
+The code blocks below are the first version; the final review found defects, so the branch is the truth where they differ.
+The numbers became protocol 73, ADR 0137 and SPEC §20Q; the migration stayed 0028.
+
+- A task lists what the scan of its own worktree saw, and `show`, `ignore` and `reopen` take `--task`.
+- `mk security scan` fails when its scan was stopped or not saved, instead of printing the result before it.
+- A submodule is scanned as a repo of its own.
+- Files a scanner could not read, a log that was cut and a `.gitleaksignore` with full paths make the scan Partial, and close nothing.
+- The base checkout runs no content filter, and Stop ends it. A file the base scan could not read makes nothing "new".
+- Removing a task's worktree stops its scan first.
+- The message of a rule from `rules_dir` is not kept, because it can quote source.
+
+Left for the pane plan:
+
+- Say which source files were not scanned: compare the listed files with `paths.scanned`, not only their size, because an unreadable file is silent too.
+- After an update of a submodule its problems show as old when its new commit is already on its own main branch.
+- An unreadable file in an ignored folder keeps the secrets Partial.
+- A file edited between the scan and the naming can bring an ignored finding back as Open for one scan.
+- A removal of a worktree that is then refused for uncommitted files has already stopped its scan.
+
 ## Global Constraints
 
 - No test uses the network, a real scanner or a real agent. `security_rules` runs only with `MKREW_TEST_OPENGREP`.

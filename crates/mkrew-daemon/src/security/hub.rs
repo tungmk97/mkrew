@@ -418,8 +418,9 @@ impl Security {
 
     /// Ends the scan of `target` and waits until it has let go of the folder.
     pub async fn stop(&self, target: SecurityTarget) {
-        self.cancel(target);
         while self.active(target).is_some() {
+            // Again each time: another client may start one meanwhile.
+            self.cancel(target);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }

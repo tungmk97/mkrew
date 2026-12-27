@@ -12,6 +12,7 @@ fn requests_have_their_names_and_stay_off_the_phone_page() {
     };
     let ignore = FindingIgnoreParams {
         id,
+        task_id: Some(id),
         reason: "dev only".into(),
     };
     for (request, method) in [
@@ -20,10 +21,13 @@ fn requests_have_their_names_and_stay_off_the_phone_page() {
         (Request::SecurityScan(target), "security.scan"),
         (Request::SecurityCancel(target), "security.cancel"),
         (Request::SecurityList(target), "security.list"),
-        (Request::SecurityGet(FindingRef { id }), "security.get"),
+        (
+            Request::SecurityGet(FindingRef { id, task_id: None }),
+            "security.get",
+        ),
         (Request::SecurityIgnore(ignore), "security.ignore"),
         (
-            Request::SecurityReopen(FindingRef { id }),
+            Request::SecurityReopen(FindingRef { id, task_id: None }),
             "security.reopen",
         ),
     ] {

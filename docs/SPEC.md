@@ -933,9 +933,9 @@ mk security install                    # downloads the missing ones
 mk security scan [project] [--task ID] [--no-wait]
 mk security cancel [project] [--task ID]
 mk security list [project] [--task ID] [--all] [--json]
-mk security show <id>
-mk security ignore <id> --reason "..."
-mk security reopen <id>
+mk security show <id> [--task ID]      # --task: as the list of that task shows it
+mk security ignore <id> --reason "..." [--task ID]
+mk security reopen <id> [--task ID]
 mk proxy                               # stdin/stdout ↔ daemon socket, for machine windows over ssh (ADR 0089)
 ```
 

@@ -38,7 +38,7 @@ impl Daemon {
     }
 
     pub(super) fn security_get(&self, p: FindingRef) -> Outcome {
-        store_outcome(self.store().security_finding(p.id))
+        store_outcome(self.store().listed_finding(p.id, p.task_id))
     }
 
     pub(super) fn security_ignore(&self, p: FindingIgnoreParams) -> Outcome {
@@ -46,12 +46,12 @@ impl Daemon {
         if reason.is_empty() {
             return Outcome::error(ErrorCode::InvalidRequest, "Give a reason to ignore it.");
         }
-        let changed = self.store().ignore_finding(p.id, reason);
+        let changed = self.store().ignore_finding(p.id, p.task_id, reason);
         self.finding_changed(changed)
     }
 
     pub(super) fn security_reopen(&self, p: FindingRef) -> Outcome {
-        let changed = self.store().reopen_finding(p.id);
+        let changed = self.store().reopen_finding(p.id, p.task_id);
         self.finding_changed(changed)
     }
 

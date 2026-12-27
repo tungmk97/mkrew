@@ -152,6 +152,7 @@ fn a_scan_tells_new_from_old_and_fixed_is_a_fact() {
     let ignore = |id, reason: &str| {
         Request::SecurityIgnore(FindingIgnoreParams {
             id,
+            task_id: None,
             reason: reason.into(),
         })
     };
@@ -174,7 +175,10 @@ fn a_scan_tells_new_from_old_and_fixed_is_a_fact() {
     bench.write("api/new.py", "run(BAD)\n");
     let third = scan(&mut client, target);
     assert_eq!(at(&third, "api/new.py").handling, Handling::Open);
-    let ghost = Request::SecurityGet(FindingRef { id: Ulid::new() });
+    let ghost = Request::SecurityGet(FindingRef {
+        id: Ulid::new(),
+        task_id: None,
+    });
     assert_eq!(error_code(client.call(ghost)), ErrorCode::NotFound);
 
     let shown = serde_json::to_string(&third).unwrap() + &format!("{:?}", client.events);
@@ -320,6 +324,25 @@ fn a_submodule_is_scanned_as_a_repo_of_its_own() {
     bench.write("libs/deep/pkg/in.py", "run(good)\n");
     let list = scan(&mut client, target);
     assert_eq!(at(&list, "libs/deep/pkg/in.py").handling, Handling::Fixed);
+}
+
+/// The entry of a submodule that is not checked out, with files somebody left in its folder.
+#[test]
+fn a_submodule_folder_without_its_repo_does_not_stop_the_scan() {
+    let bench = Bench::new();
+    let head = git(&bench.repo, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},libs/gone", head.trim());
+    git(
+        &bench.repo,
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+    git(&bench.repo, &["commit", "-qm", "with a submodule"]);
+    bench.write("libs/gone/in.py", "run(BAD)\n");
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan(&mut client, target);
+    assert_eq!(states(&list), [ScannerState::Done; 3], "{list:?}");
+    assert_eq!(at(&list, "libs/gone/in.py").handling, Handling::Open);
+    assert_eq!(list.findings.len(), 4);
 }
 
 /// What the base scan could not read is neither old nor new, also from the cache.

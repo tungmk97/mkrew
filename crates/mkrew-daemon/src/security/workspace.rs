@@ -88,14 +88,14 @@ struct Checkout {
 
 impl Drop for Checkout {
     fn drop(&mut self) {
-        // Git did not get as far as the folder.
-        if !self.path.exists() {
+        if (self.git.base_worktree_remove(&self.repo, &self.path)).is_ok() {
             return;
         }
+        // Without the folder Git forgets the entry. No `worktree prune`: that would also drop the
+        // user's own worktrees on a drive that is not there now.
+        let _ = std::fs::remove_dir_all(&self.path);
         if let Err(e) = self.git.base_worktree_remove(&self.repo, &self.path) {
-            tracing::warn!("base checkout not removed: {e}");
-            let _ = std::fs::remove_dir_all(&self.path);
-            let _ = self.git.worktree_prune(&self.repo);
+            tracing::debug!("base checkout not known to Git: {e}");
         }
     }
 }
@@ -114,20 +114,21 @@ pub async fn run(
     cache: Arc<dyn BaseCache>,
     cancel: watch::Receiver<bool>,
 ) -> io::Result<Outcome> {
-    let (git, dir) = (Arc::clone(&job.git), job.dir.clone());
+    let this = Arc::clone(&job);
     let repos = blocking(move || {
+        let dir = &this.dir;
         // Gitleaks calls a missing folder clean.
         if !dir.is_dir() {
             let message = format!("{} is missing", dir.display());
             return Err(io::Error::new(io::ErrorKind::NotFound, message));
         }
-        let mut repos = files::child_repos(&dir);
-        if repos.is_empty() || matches!(git.repo(&dir), Ok(Some(_))) {
+        let mut repos = files::child_repos(dir);
+        if repos.is_empty() || matches!(this.git.repo(dir), Ok(Some(_))) {
             repos.insert(0, String::new());
         }
         let mut next = 0;
         while let Some(repo) = repos.get(next).cloned() {
-            for name in submodules(&*git, &folder(&dir, &repo))? {
+            for name in submodules(&this, &folder(dir, &repo))? {
                 let path = format!("{}{name}", prefix(&repo));
                 if !repos.contains(&path) {
                     repos.push(path);
@@ -182,17 +183,23 @@ fn prefix(repo: &str) -> String {
     }
 }
 
-/// The submodules of the repo at `dir` that are checked out. Git lists them like files, and
-/// answers no question about paths below them.
-fn submodules(git: &dyn GitBackend, dir: &Path) -> io::Result<Vec<String>> {
-    if git.repo(dir)?.is_none() {
+/// Whether Git can be asked about `dir`, the workspace or a repo in it. The folder of a submodule
+/// that is not checked out has no `.git`, and Git would answer for the repo around it.
+fn has_git(job: &Job, dir: &Path) -> io::Result<bool> {
+    if dir != job.dir && dir.starts_with(&job.dir) && !dir.join(".git").exists() {
+        return Ok(false);
+    }
+    Ok(job.git.repo(dir)?.is_some())
+}
+
+/// The submodules of the repo at `dir`. Git lists them like files, and answers no question about
+/// paths below them, checked out or not.
+fn submodules(job: &Job, dir: &Path) -> io::Result<Vec<String>> {
+    if !has_git(job, dir)? {
         return Ok(Vec::new());
     }
-    let mut names = git.tracked_files(dir)?;
-    names.retain(|name| {
-        let path = dir.join(name);
-        std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) && path.join(".git").exists()
-    });
+    let mut names = job.git.tracked_files(dir)?;
+    names.retain(|name| std::fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_dir()));
     Ok(names)
 }
 
@@ -216,7 +223,8 @@ pub fn fixed(dir: &Path, open: &[(String, Finding)], outcome: &Outcome) -> Vec<U
             Detail::Dependency { .. } => (&[][..], &covered.dependencies),
         };
         !seen.contains(fingerprint.as_str())
-            && is_fixed(rules, path, dir.join(path).exists(), coverage)
+            // No access is not gone.
+            && is_fixed(rules, path, dir.join(path).try_exists().unwrap_or(true), coverage)
     });
     gone.map(|(_, f)| f.id).collect()
 }
@@ -296,11 +304,11 @@ async fn listed(
     job: &Arc<Job>,
     dir: &Path,
 ) -> io::Result<HashMap<String, Option<(SystemTime, u64)>>> {
-    let (git, dir) = (Arc::clone(&job.git), dir.to_owned());
+    let (job, dir) = (Arc::clone(job), dir.to_owned());
     blocking(move || {
-        let names = if git.repo(&dir)?.is_some() {
-            let mut names = git.tracked_files(&dir)?;
-            names.extend(git.untracked_files(&dir)?);
+        let names = if has_git(&job, &dir)? {
+            let mut names = job.git.tracked_files(&dir)?;
+            names.extend(job.git.untracked_files(&dir)?);
             names
         } else {
             let walk = ignore::WalkBuilder::new(&dir)
@@ -351,11 +359,12 @@ async fn drop_foreign(
     paths.retain(|p| !foreign(p));
     paths.sort();
     paths.dedup();
-    let (git, dir) = (Arc::clone(&job.git), dir.to_owned());
+    let (job, dir) = (Arc::clone(job), dir.to_owned());
     let ignored: HashSet<String> = blocking(move || {
-        Ok(match git.repo(&dir)? {
-            Some(_) => git.ignored(&dir, &paths)?.into_iter().collect(),
-            None => HashSet::new(),
+        Ok(if has_git(&job, &dir)? {
+            job.git.ignored(&dir, &paths)?.into_iter().collect()
+        } else {
+            HashSet::new()
         })
     })
     .await?;
@@ -552,9 +561,12 @@ fn mark_new(seen: &mut [SeenFinding], base: &Base) {
             }
             (Base::Known { fingerprints, .. }, _) => !fingerprints.contains(&s.fingerprint),
         };
-        let unknown =
-            |b: &Base| matches!(b, Base::Known { unread, .. } if unread.contains(&s.place.path));
-        s.new_in_branch = (!new || !unknown(base)).then_some(new);
+        // Gitleaks names no unread file, so these are not its.
+        let unread_file = match (base, &s.detail) {
+            (Base::Same, _) | (_, Detail::Secret { .. }) => false,
+            (Base::Known { unread, .. }, _) => unread.contains(&s.place.path),
+        };
+        s.new_in_branch = (!new || !unread_file).then_some(new);
     }
 }
 
@@ -577,15 +589,17 @@ async fn base(
         tracing::warn!("base scan failed: {e}");
         format!("{name}The base could not be scanned.")
     };
-    let (git, at, configured) = (Arc::clone(&job.git), dir.to_owned(), job.base_ref.clone());
+    let (this, at) = (Arc::clone(job), dir.to_owned());
     let found = blocking(move || {
-        let Some(head) = (match git.repo(&at)? {
-            Some(_) => git.head(&at)?,
-            None => return Ok(Err("This folder is not in a Git repository.")),
-        }) else {
+        let git = &this.git;
+        if !has_git(&this, &at)? {
+            return Ok(Err("This folder is not in a Git repository."));
+        }
+        let Some(head) = git.head(&at)? else {
             return Ok(Err("There is no commit yet."));
         };
-        let Some((_, base)) = git_view::resolve_base(&*git, &at, configured.as_deref())? else {
+        let configured = this.base_ref.as_deref();
+        let Some((_, base)) = git_view::resolve_base(&**git, &at, configured)? else {
             return Ok(Err("There is no base branch to compare with."));
         };
         let Some(base) = git.merge_base(&at, &head, &base)? else {

@@ -302,23 +302,35 @@ impl Store {
         Ok(found.ok_or(StoreError::FindingNotFound(id))?.finding)
     }
 
-    /// `reason` is the user's; the advisories known now are what the user accepts.
-    pub fn ignore_finding(&self, id: Ulid, reason: &str) -> Result<Finding> {
-        let f = self.security_finding(id)?;
+    /// The finding as the list of `task` shows it; `None` = the list of the workspace.
+    pub fn listed_finding(&self, id: Ulid, task: Option<Ulid>) -> Result<Finding> {
+        let known = self.security_finding(id)?;
+        if task.is_none() {
+            return Ok(known);
+        }
+        let listed = self.security_findings(known.project_id, task)?;
+        let found = listed.into_iter().find(|f| f.id == id);
+        found.ok_or(StoreError::FindingNotFound(id))
+    }
+
+    /// `reason` is the user's; the advisories in the list of `task` are what the user accepts.
+    pub fn ignore_finding(&self, id: Ulid, task: Option<Ulid>, reason: &str) -> Result<Finding> {
+        let f = self.listed_finding(id, task)?;
         self.conn.execute(
             "UPDATE security_finding SET handling = 'ignored', ignore_reason = ?2,
                 ignored_advisories = ?3 WHERE id = ?1",
             params![id.to_string(), reason, json(&advisories(&f.detail))],
         )?;
-        self.security_finding(id)
+        self.listed_finding(id, task)
     }
 
-    pub fn reopen_finding(&self, id: Ulid) -> Result<Finding> {
+    pub fn reopen_finding(&self, id: Ulid, task: Option<Ulid>) -> Result<Finding> {
+        self.listed_finding(id, task)?;
         self.conn.execute(
             "UPDATE security_finding SET handling = 'open', ignore_reason = NULL WHERE id = ?1",
             [id.to_string()],
         )?;
-        self.security_finding(id)
+        self.listed_finding(id, task)
     }
 
     /// The fingerprints of a base commit; `key` names repo, commit, scanner and rules.

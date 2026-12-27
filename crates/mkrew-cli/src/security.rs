@@ -56,15 +56,28 @@ pub enum SecurityCommand {
         json: bool,
     },
     /// Show one finding as JSON.
-    Show { id: Ulid },
+    Show {
+        id: Ulid,
+        /// As the list of this task shows it.
+        #[arg(long)]
+        task: Option<Ulid>,
+    },
     /// Ignore a finding.
     Ignore {
         id: Ulid,
+        /// As the list of this task shows it.
+        #[arg(long)]
+        task: Option<Ulid>,
         #[arg(long)]
         reason: String,
     },
     /// Open an ignored or fixed finding again.
-    Reopen { id: Ulid },
+    Reopen {
+        id: Ulid,
+        /// As the list of this task shows it.
+        #[arg(long)]
+        task: Option<Ulid>,
+    },
 }
 
 pub fn run(client: &mut Client, command: SecurityCommand) -> anyhow::Result<()> {
@@ -111,18 +124,26 @@ pub fn run(client: &mut Client, command: SecurityCommand) -> anyhow::Result<()> 
             }
             Ok(())
         }
-        SecurityCommand::Show { id } => {
-            let f: Finding = client.call(Request::SecurityGet(FindingRef { id }))?;
+        SecurityCommand::Show { id, task: task_id } => {
+            let f: Finding = client.call(Request::SecurityGet(FindingRef { id, task_id }))?;
             println!("{}", serde_json::to_string_pretty(&f)?);
             Ok(())
         }
-        SecurityCommand::Ignore { id, reason } => {
-            let params = FindingIgnoreParams { id, reason };
+        SecurityCommand::Ignore {
+            id,
+            task: task_id,
+            reason,
+        } => {
+            let params = FindingIgnoreParams {
+                id,
+                task_id,
+                reason,
+            };
             let _: Finding = client.call(Request::SecurityIgnore(params))?;
             Ok(())
         }
-        SecurityCommand::Reopen { id } => {
-            let _: Finding = client.call(Request::SecurityReopen(FindingRef { id }))?;
+        SecurityCommand::Reopen { id, task: task_id } => {
+            let _: Finding = client.call(Request::SecurityReopen(FindingRef { id, task_id }))?;
             Ok(())
         }
     }

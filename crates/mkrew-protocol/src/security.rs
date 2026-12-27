@@ -212,11 +212,17 @@ pub struct SecurityTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingRef {
     pub id: Ulid,
+    /// The task whose list it stands in: severity and advisories are then those of its worktree.
+    #[serde(default)]
+    pub task_id: Option<Ulid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingIgnoreParams {
     pub id: Ulid,
+    /// As in [`FindingRef`].
+    #[serde(default)]
+    pub task_id: Option<Ulid>,
     /// Must not be blank.
     pub reason: String,
 }
