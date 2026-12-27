@@ -209,7 +209,7 @@ pub enum Extra {
 }
 
 impl Extra {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 57] = [
         Self::ViewTaskChanges,
         Self::MergeBack,
         Self::RemoveWorktree,

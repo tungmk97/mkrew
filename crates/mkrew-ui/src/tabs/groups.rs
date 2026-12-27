@@ -362,7 +362,8 @@ impl Tabs {
     }
 
     /// Moves `tab_id` to the `to`-th place of its row. It joins a group only between two of its
-    /// tabs. `None` if there is no other tab.
+    /// tabs; after one that is folded nobody sees the group's inside, so it goes before the
+    /// group. `None` if there is no other tab.
     pub fn move_tab(&self, tab_id: Ulid, to: usize) -> Option<TabArrangeParams> {
         let pinned = self.tab(tab_id)?.pinned;
         let others: Vec<&Tab> = (self.row(pinned)).filter(|tab| tab.id != tab_id).collect();
@@ -370,9 +371,16 @@ impl Tabs {
             return None;
         }
         let to = to.min(others.len());
-        let before = to.checked_sub(1).and_then(|i| others[i].group());
+        let before = to.checked_sub(1).map(|i| others[i]);
         let after = others.get(to).and_then(|tab| tab.group());
-        let group = before.filter(|group| after.is_some_and(|after| after.id == group.id));
+        let group = (before.and_then(Tab::group))
+            .filter(|group| after.is_some_and(|after| after.id == group.id));
+        if let Some(group) = group
+            && before.is_some_and(|before| self.folded(before))
+        {
+            let first = others.iter().position(|tab| tab.in_group(group.id))?;
+            return self.place(&[tab_id], None, first);
+        }
         self.place(&[tab_id], group, to)
     }
 }
@@ -594,6 +602,32 @@ mod tests {
         let sent = tabs.move_tab_before(a, Some(d));
         send(&mut tabs, sent);
         assert_eq!(shown(&tabs), "b[0] c[0] a d");
+    }
+
+    #[test]
+    fn a_drop_from_another_window_stays_out_of_a_collapsed_group() {
+        let (mut tabs, [_, b, c, d]) = four("-00-");
+        let group = tabs.tab(b).unwrap().group().unwrap().id;
+        tabs.activate(c);
+        collapse(&mut tabs, group);
+        // Only c of the group is on the strip: before it is before the group.
+        let sent = tabs.move_tab_before(d, Some(c));
+        send(&mut tabs, sent);
+        assert_eq!(shown(&tabs), "a d b[0] c[0]");
+    }
+
+    #[test]
+    fn a_tab_torn_off_shows_one_on_the_strip_next() {
+        let (mut tabs, [a, b, c, d]) = four("--00");
+        let group = tabs.tab(c).unwrap().group().unwrap().id;
+        tabs.activate(b);
+        collapse(&mut tabs, group);
+        tabs.activate_skipping(|id| id == b);
+        assert_eq!(tabs.active().unwrap().id, a);
+        // Nothing else is left: a folded one is better than none.
+        tabs.activate_skipping(|id| id == a || id == b);
+        assert_eq!(tabs.active().unwrap().id, c);
+        assert!(!tabs.folded(tabs.tab(c).unwrap()) && tabs.folded(tabs.tab(d).unwrap()));
     }
 
     #[test]

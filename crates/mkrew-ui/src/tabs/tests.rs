@@ -244,6 +244,7 @@ fn resize_writes_the_moved_divider() {
         position: 1.0,
         layout: write.layout.clone(),
         pinned: false,
+        group: None,
     };
     tabs.apply(&Event::TabUpdated(echo));
     let layout = tabs.active().and_then(Tab::layout);

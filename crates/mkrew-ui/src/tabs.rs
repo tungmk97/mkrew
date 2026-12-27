@@ -458,7 +458,8 @@ impl Tabs {
     }
 
     /// While the active tab is `hidden` (shown in a detached window), the next tab that is not
-    /// becomes active (right of it, else left), or none.
+    /// becomes active (right of it, else left), or none. One in a collapsed group only when
+    /// there is no other.
     pub fn activate_skipping(&mut self, hidden: impl Fn(Ulid) -> bool) {
         let Some(active) = self.active.filter(|id| hidden(*id)) else {
             return;
@@ -468,9 +469,11 @@ impl Tabs {
             .iter()
             .position(|tab| tab.id == active)
             .unwrap_or(0);
-        let right = self.tabs[at..].iter().find(|tab| !hidden(tab.id));
-        let left = self.tabs[..at].iter().rev().find(|tab| !hidden(tab.id));
-        self.active = right.or(left).map(|tab| tab.id);
+        let near = || self.tabs[at..].iter().chain(self.tabs[..at].iter().rev());
+        let next = near()
+            .find(|tab| !hidden(tab.id) && !self.folded(tab))
+            .or_else(|| near().find(|tab| !hidden(tab.id)));
+        self.active = next.map(|tab| tab.id);
     }
 
     /// Moves the focus in the active tab (ending a zoom); false if there is no pane that way.
