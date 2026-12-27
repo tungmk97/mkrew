@@ -347,6 +347,7 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 `0024_db.sql` adds tables `db_connection(id, project_id, position, name, kind, path, host, port, database, user, ssl, read_only, secret, env_file, env_key)`, one row per database connection of a workspace (`kind` = `sqlite` or `postgres`, `secret` = `none`, `keyring`, `env_password` or `env_url`, `UNIQUE (project_id, name)`, never a password), and `db_pane(id, connection_id, tabs, active_tab, browse)`, the saved state of a database pane: the SQL tabs as JSON, the index of the tab in front, and the Browse table, filters and sort as JSON (§20N, ADR 0123).
 `0025_schedule.sql` adds tables `schedule(id, project_id, name, enabled, action, agent_profile, prompt, command, target, worktree, run_at, cron, grace_min, next_run_at, created_at, updated_at)`, one row per schedule of a workspace (`action` = `agent` or `command`, `target` = `session` or `task`, exactly one of `run_at` (unix ms) and `cron` (5 fields, local time) set, `next_run_at` NULL = no further run, index on `project_id`), and `schedule_run(id, schedule_id, due_at, at, status, manual, session_id, task_id, error)`, one row per handled occurrence (`status` = `started`, `missed`, `skipped_busy` or `failed`; `session_id` and `task_id` carry no foreign key; the newest 50 per schedule are kept; §8, ADR 0127).
 `0026_meeting.sql` adds tables `meeting(id, project_id, title, started_at, ended_at, state, notes)` (`state` = `live`, `ended` or `interrupted`), `meeting_segment(meeting_id, seq, kind, source, speaker, start_ms, end_ms, text, translation)` (`kind` = `speech`, `gap` or `speakers_reset`, `source` = `client` or `me`, times in ms from the start of the meeting, deleted with its meeting), and `glossary(project_id, description)` with `glossary_term(project_id, position, source, target)`, the keywords of a workspace (§20O, ADR 0132).
+`0029_tab_group.sql` adds `terminal_tab.tab_group TEXT` (JSON `{id, name, color, collapsed}`, the same on every tab of the group; NULL = no group; §10, ADR 0139).
 
 `0027_meeting_summary_recording.sql` adds `meeting.summary` (Markdown, null = none) and `meeting.recording` (full path of the audio file, null = not recorded) (§20O, ADR 0133).
 
@@ -625,7 +626,8 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.plan` | `project_id` | `[{session_id, name, done, total, items[], error?}]` of the project's live sessions with a plan (the last announced checklist, for a client that connects later) |
 | `tsp.snapshot` | `session_id` | `{state, surfaces, blobs, reason?}` (ADR 0107): `state` is the session's `tsp`; `surfaces` = `[{id, mode, role?, title?, read_only, seq, root}]` (`mode` `inline` or `screen`, `seq` the last applied frame of omp, `root` the node tree `{id, k, p?, c?}`; at most 3 surfaces); `blobs` = `[{id, mime, data}]` (`data` base64) of the images an `image` node still names, at most 4 MiB; `reason?` is why the session fell back, for the toast. A session that is not TSP, or has no open surface, answers its `state` with empty lists; a session that is not live is answered as `session.attach` answers it. A reply that would pass the 16 MiB frame limit is sent without its blobs (an image then draws its alt text); if it is still too large the call fails with `internal` ("snapshot too large") and the connection stays open |
 | `tsp.event` | `session_id`, `surface`, `event` | `null`: `event` is an object whose `ev` is one of `action`, `toggle`, `select`, `activate`, `focus`, `theme`; the daemon adds `sf` (the surface) and writes it to the agent's input as a TSP message. Another `ev` is `invalid_request`. A `theme` event (`{ev:"theme", dark}`) also becomes the `dark` of the next hello |
-| `tab.pin` | `tab_id`, `pinned` | TerminalTab, also broadcast as `tab.updated`; `position` is left alone, so unpinning puts the tab back |
+| `tab.pin` | `tab_id`, `pinned` | TerminalTab, also broadcast as `tab.updated`; pinning takes the tab out of its group; `position` is left alone, so unpinning puts the tab back (right after a group that formed around its place) |
+| `tab.arrange` | `project_id`, `tabs` (`[{tab_id, position, group}]`, `group` = `null` or `{id, name, color, collapsed}`) | the changed TerminalTab[], each also broadcast as `tab.updated`; all or nothing (ADR 0139). A group's value goes to every tab of that group. `invalid_request` for a tab of another project, a group on a pinned tab or an unknown color |
 | `tab.set_layout` | `tab_id`, `layout` | ok (the daemon stores the JSON as given and validates nothing; leaves are sessions, files, the diff or web pages, §5; `cut` and `layout_sessions` read only session leaves) |
 | `hook.report` | `mkrew_session_id`, `agent` (`claude`/`codex`/`omp`/`copilot`/`fake`), `event`, `payload` | ok — `not_found`/`invalid_state` unless the session is live; stored as a `hook` session event |
 | `agent.profiles` | – | AgentProfile[] (each with `installed`: its program, or the OS shell for a shell without `command`, is found on PATH) + parse errors |
@@ -1118,6 +1120,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Each file and the diff exist at most once per workspace, in one pane across all tabs and windows.
   Each tab chip starts with one 12 px icon (ADR 0116): the focused pane's (`square-terminal` for a shell, `play` for a run pane, an agent's logo or glyph) in a neutral color, or in `status-working` while an agent works; a tab without panes shows none.
   While the tab needs the user, a bell or a check replaces that icon and the chip is tinted (§11).
+  A title that starts with an upper-case keyword (`USAGE: Brainstorm`) shows the keyword as a badge (§11).
   Next come a pin icon when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
   activates the tab first.
   The chip's tooltip says the status in words.
@@ -1139,10 +1142,19 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   pane and, for an agent, Follow in Zed (✓ while on) and Turns…. The tab is
   activated first, so the menu acts on the tab it was opened on. Closing a tab stops its panes'
   sessions and removes them from the sidebar (ADR 0041); a running agent among them asks first
-  (once for Close others / to the right). Drag a tab along the tab area to reorder it (`tab.move`),
+  (once for Close others / to the right). Drag a tab along the tab area to reorder it (`tab.arrange`),
   among the pinned or the unpinned tabs only; tabs and sidebar rows share one drag look: a small
   title chip follows the pointer, the item stays dim in place and an accent line marks the gap
   it lands in.
+  **Tab groups** (ADR 0139): unpinned tabs of a workspace can be in a group with a name (may be blank), one of the workspace colors or none (gray), and a collapsed flag.
+  Its tabs sit side by side behind a label with a dot in the group's color and its name; a line in that color runs under them.
+  A click on the label collapses or expands the group. Collapsed, the label adds the number of tabs and the most urgent state of the hidden ones (needs input, finished, working), and only the active tab stays on the strip.
+  Next / previous tab and "go to tab N" skip the hidden tabs.
+  In a Space window the tab menu has Add to new group (then the name is typed in place), Add to <name> for each other group, and Remove from group; the label's menu has Rename, Collapse / Expand, Change color, Ungroup and Close group (asks as Close others does). The palette has the first, the third and Collapse / Expand for the active tab.
+  A dropped tab joins the group of the tab it lands beside, or leaves its group beside a tab without one; the left half of a label is before the group, the right half first in it.
+  Dragging a label moves the group; over another group it goes to the nearer side.
+  Move tab left / right enters and leaves groups at their edges and steps over a collapsed one.
+  A tab in a detached window keeps its group; that window draws no labels.
   **Drops** (ADR 0108): a pane has four drop zones, one per edge, and no zone in the middle: the edge nearest the pointer wins (ties: right, then bottom).
   The half of the pane that the new leaf will take lights up (the accent tint), and the drop splits the pane 50 / 50 there.
   Every draggable uses them: a file row of the Files tree (opens the file), a `+` row item (starts that agent, shell or note), a tab (merges its panes, keeping its layout) and a pane by the grip on its top edge (an 8 px strip that shows a grip on hover; only in a split tab), which moves the whole leaf, of any kind.
@@ -1363,6 +1375,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
+**Title badge:** a title of the form `KEYWORD: rest` (2 to 12 of `A-Z`, `0-9`, `-`, `_`, a letter first) shows the keyword as a badge without the colon, then the rest, on tab chips and on the sidebar's agent rows.
+Its border and tint take the state's color: working, needs input, finished and not viewed; gray (`text_subtle`) for every other state.
+The stored title does not change: tooltips, renaming and search keep the full text. Files, pages and other panes that are not sessions get no badge.
+
 The tab chip marks only a state to notice, the first that holds for any of its panes:
 
 1. A pane needs input: a bell in `status-needs-input` on a `warning-bg` chip, until it no longer asks.
