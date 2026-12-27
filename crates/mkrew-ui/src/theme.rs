@@ -1022,6 +1022,8 @@ pub const PLUS_ROW_COLLAPSE_DELAY: Duration = Duration::from_millis(150);
 
 /// Max width of free-running text blocks (messages, details) so lines stay readable.
 pub const READABLE_WIDTH: f32 = 560.0;
+/// A row of the Security tab: two lines; a heading is as tall.
+pub const FINDING_ROW_HEIGHT: f32 = 44.0;
 
 /// Terminal and code font families by preference; the first one installed is used (SPEC §14).
 #[cfg(windows)]

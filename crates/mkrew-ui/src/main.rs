@@ -1066,6 +1066,14 @@ struct Shell {
     git_summaries: HashMap<Ulid, GitSummary>,
     /// The Schedules tab of each workspace it was shown for.
     schedules: HashMap<Ulid, SchedulesView>,
+    /// The Security tab of each workspace on screen: its count shows on the tab button.
+    security: HashMap<Ulid, shell::security::SecurityUi>,
+    /// The scanners, and the download that runs.
+    security_status: Option<mkrew_protocol::security::SecurityStatus>,
+    /// Focused while the Security tab's list or filter has the keyboard.
+    security_focus: FocusHandle,
+    /// "Download and scan": the workspace to scan when the download ends.
+    scan_after_install: Option<Ulid>,
     /// The rows that just came into a list: they fade in.
     arrivals: Arrivals,
     /// The edits shown before the daemon answered them.

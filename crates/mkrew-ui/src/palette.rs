@@ -719,6 +719,9 @@ pub fn title(command: Command) -> String {
         Command::ShowFileTree => "View: File tree".into(),
         Command::ShowGitPanel => "View: Git panel".into(),
         Command::ShowSchedules => "Workspace: Schedules".into(),
+        Command::ShowSecurity => "Workspace: Security".into(),
+        Command::SecurityScan => "Security: Scan".into(),
+        Command::SecurityStop => "Security: Stop the scan".into(),
         Command::ShowDiff => "View: Diff".into(),
         Command::ToggleDocSource => "Docs: Toggle preview / source".into(),
         Command::AddComment => "Comments: Comment on selected lines".into(),
@@ -824,6 +827,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::ShowFileTree
         | Command::ShowGitPanel
         | Command::ShowSchedules
+        | Command::ShowSecurity
+        | Command::SecurityScan
+        | Command::SecurityStop
         | Command::SearchInFiles
         | Command::QuickOpen
         | Command::ToggleInspector

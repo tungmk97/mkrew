@@ -219,6 +219,11 @@ impl Shell {
         self.panel_shown(host) && self.panel(host).tab == PanelTab::Git
     }
 
+    /// The right panel of `host` shows the Security tab.
+    pub(crate) fn security_shown(&self, host: HostId) -> bool {
+        self.panel_shown(host) && self.panel(host).tab == PanelTab::Security
+    }
+
     /// The right panel of `host` shows the Schedules tab.
     pub(crate) fn schedules_shown(&self, host: HostId) -> bool {
         self.panel_shown(host) && self.panel(host).tab == PanelTab::Schedules
@@ -409,6 +414,7 @@ impl Shell {
         self.sync_dbs(window, cx);
         self.sync_meetings(window, cx);
         self.sync_e2es(window, cx);
+        self.sync_security(window, cx);
         self.start_db_loads(window, cx);
         let hosted = self.hosted_sessions();
         let here = self.host_of(window);

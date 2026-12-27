@@ -89,6 +89,7 @@ mod prompts_render;
 mod run;
 mod schedule_dialog;
 mod schedules;
+pub(crate) mod security;
 mod sessions;
 mod settings;
 mod slash;

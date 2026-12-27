@@ -124,7 +124,7 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         | Event::MeetingSummary(_)
         // The E2E pane notifies itself.
         | Event::E2eChanged(_)
-        // Nothing shows findings yet.
+        // The Security tab notifies itself.
         | Event::SecurityChanged(_) => false,
     }
 }
