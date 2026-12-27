@@ -64,6 +64,8 @@ pub struct Context {
     pub meeting_live: bool,
     /// The focused pane is Agent Review: what works on its selected finding.
     pub review: Option<crate::review_view::Can>,
+    /// The shown workspace has an E2E harness.
+    pub e2e: bool,
     /// A terminal pane had the keyboard (copy, paste, find… act on it).
     pub terminal: bool,
     /// The Git list's selected file can be discarded (unstaged or untracked).
@@ -93,6 +95,10 @@ pub struct Context {
     pub tab_others: bool,
     /// The active terminal tab has unpinned tabs to its right.
     pub tab_right: bool,
+    /// The active tab can join a group: a Space window, and the tab is not pinned.
+    pub tab_groupable: bool,
+    /// The active tab of a Space window is in a group.
+    pub tab_grouped: bool,
     /// A terminal pane is focused.
     pub pane: bool,
     /// The focused pane's session can be stopped (`inspector::stop_action`).
@@ -162,6 +168,9 @@ pub enum Extra {
     WorkspaceRemove,
     WorkspaceMenu,
     TabPin,
+    TabGroupNew,
+    TabGroupLeave,
+    TabGroupToggle,
     TabCloseOthers,
     TabCloseRight,
     TabMoveBack,
@@ -202,7 +211,7 @@ pub enum Extra {
 }
 
 impl Extra {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 57] = [
         Self::ViewTaskChanges,
         Self::MergeBack,
         Self::RemoveWorktree,
@@ -224,6 +233,9 @@ impl Extra {
         Self::WorkspaceRemove,
         Self::WorkspaceMenu,
         Self::TabPin,
+        Self::TabGroupNew,
+        Self::TabGroupLeave,
+        Self::TabGroupToggle,
         Self::TabCloseOthers,
         Self::TabCloseRight,
         Self::TabMoveBack,
@@ -285,6 +297,9 @@ impl Extra {
             Self::WorkspaceRemove => "Workspace: Remove…",
             Self::WorkspaceMenu => "Workspace: Open workspace menu",
             Self::TabPin => "Tab: Pin / Unpin",
+            Self::TabGroupNew => "Tab: Add to new group",
+            Self::TabGroupLeave => "Tab: Remove from group",
+            Self::TabGroupToggle => "Tab: Collapse / Expand group",
             Self::TabCloseOthers => "Tab: Close others",
             Self::TabCloseRight => "Tab: Close tabs to the right",
             Self::TabMoveBack => "Tab: Move back to its workspace window",
@@ -362,6 +377,10 @@ impl Extra {
             | Self::WorkspaceMenu => context.workspace,
             Self::MarkUnread => context.markable,
             Self::TabPin => in_view(View::Terminals) && context.tabs > 0,
+            Self::TabGroupNew => in_view(View::Terminals) && context.tab_groupable,
+            Self::TabGroupLeave | Self::TabGroupToggle => {
+                in_view(View::Terminals) && context.tab_grouped
+            }
             Self::TabCloseOthers => in_view(View::Terminals) && context.tab_others,
             Self::TabCloseRight => in_view(View::Terminals) && context.tab_right,
             Self::TabMoveBack | Self::WindowMoveAllBack | Self::WindowClose => {
@@ -698,6 +717,10 @@ pub fn title(command: Command) -> String {
         Command::ReviewDeleteAnswer => "Agent Review: Delete the suggestion".into(),
         Command::ReviewProjects => "Agent Review: Projects and settings".into(),
         Command::ReviewClear => "Agent Review: Clear all data…".into(),
+        Command::E2eOpen => "E2E: Open".into(),
+        Command::E2eSmoke => "E2E: Run smoke".into(),
+        Command::E2eRerunFailed => "E2E: Rerun failed".into(),
+        Command::E2eStop => "E2E: Stop".into(),
         Command::Layout(preset) => format!("Panes: Layout {}", preset.label()),
         Command::EqualizePanes => "Panes: Equalize pane sizes".into(),
         Command::Focus(d) => format!("Panes: Move focus {}", direction(d)),
@@ -725,6 +748,9 @@ pub fn title(command: Command) -> String {
         Command::ShowFileTree => "View: File tree".into(),
         Command::ShowGitPanel => "View: Git panel".into(),
         Command::ShowSchedules => "Workspace: Schedules".into(),
+        Command::ShowSecurity => "Workspace: Security".into(),
+        Command::SecurityScan => "Security: Scan".into(),
+        Command::SecurityStop => "Security: Stop the scan".into(),
         Command::ShowDiff => "View: Diff".into(),
         Command::ToggleDocSource => "Docs: Toggle preview / source".into(),
         Command::AddComment => "Comments: Comment on selected lines".into(),
@@ -830,6 +856,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::ShowFileTree
         | Command::ShowGitPanel
         | Command::ShowSchedules
+        | Command::ShowSecurity
+        | Command::SecurityScan
+        | Command::SecurityStop
         | Command::SearchInFiles
         | Command::QuickOpen
         | Command::ToggleInspector
@@ -865,6 +894,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::DbRefresh
         | Command::DbShowBrowse
         | Command::DbShowExecute => context.db_pane,
+        Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
+            context.workspace && context.e2e
+        }
         Command::MeetingOpen | Command::MeetingToggle | Command::MeetingKeywords => {
             context.meetings
         }

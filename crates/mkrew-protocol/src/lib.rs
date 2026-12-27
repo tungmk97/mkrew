@@ -5,22 +5,27 @@
 
 pub mod agent_review;
 pub mod db;
+pub mod e2e;
 pub mod files;
+pub mod forge;
 pub mod frame;
 pub mod meeting;
 pub mod message;
 pub mod paint;
 pub mod schedule;
+pub mod security;
 
 pub use db::*;
+pub use e2e::*;
 pub use files::*;
+pub use forge::*;
 pub use frame::{Frame, FrameDecoder, KIND_JSON, KIND_OUTPUT, MAX_FRAME_LEN, encode};
 pub use meeting::*;
 pub use message::*;
 pub use schedule::*;
 
 /// Bumped on any incompatible change; `hello` with another value gets `version_mismatch`.
-pub const PROTOCOL_VERSION: u32 = 71;
+pub const PROTOCOL_VERSION: u32 = 77;
 
 /// Errors from encoding or decoding frames.
 #[derive(Debug, thiserror::Error)]

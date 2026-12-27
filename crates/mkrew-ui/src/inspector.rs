@@ -37,6 +37,7 @@ pub enum PanelTab {
     Session,
     Git,
     Schedules,
+    Security,
 }
 
 /// The right panel next to Terminals: open or not, and its tab (kept while hidden).
@@ -67,6 +68,10 @@ impl RightPanel {
                 open: true,
                 tab: PanelTab::Schedules,
             },
+            RightPanelMode::Security => Self {
+                open: true,
+                tab: PanelTab::Security,
+            },
         }
     }
 
@@ -78,6 +83,7 @@ impl RightPanel {
             (true, PanelTab::Session) => RightPanelMode::Session,
             (true, PanelTab::Git) => RightPanelMode::Git,
             (true, PanelTab::Schedules) => RightPanelMode::Schedules,
+            (true, PanelTab::Security) => RightPanelMode::Security,
         }
     }
 
@@ -223,6 +229,7 @@ mod tests {
             RightPanelMode::Session,
             RightPanelMode::Git,
             RightPanelMode::Schedules,
+            RightPanelMode::Security,
             RightPanelMode::Hidden,
         ] {
             assert_eq!(RightPanel::from_mode(mode).mode(), mode);

@@ -71,6 +71,7 @@ impl MachineNotices {
                 body: alert.body.to_owned(),
                 sound: alert.sound,
                 machine: Some(self.machine.clone()),
+                pr: None,
             },
             self.clicked.clone(),
         );
@@ -202,6 +203,7 @@ mod tests {
                 body: "Needs input".into(),
                 sound: settings.sound,
                 machine: Some("Home PC".into()),
+                pr: None,
             }]
         );
 

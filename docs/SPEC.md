@@ -66,12 +66,15 @@ mid-range machine. Windows native is first-class; Linux and macOS are supported.
 
 - Not an IDE: no LSP, completion or multi-cursor. A file pane has a plain editor (ADR 0028); diffs are read-only; bigger edits happen in Zed.
 - No native mobile app, cloud sync or user accounts. A browser on the user's own tailnet can watch and answer sessions through `mk web` (ADR 0052). Optional phone notifications (§20.0 `[web] push`, ADR 0067) are the other exception to "no cloud" and are described below.
-- No GitHub/Linear integration in v1.
+- No issue tracker integration with GitHub or Linear.
+  Pull requests and merge requests are in scope (§20R, ADR 0139): Mkrew lists, reviews, merges and checks them out on the GitHub and GitLab hosts the user connected.
 - Mkrew never calls LLM APIs itself; it only runs CLI agents the user installed. Two exceptions:
   voice input (§20G) sends a recording the user started to the speech-to-text API they configured
   (ADR 0045), and a meeting (§20O) sends the audio of a call to a hosted speech provider while it is live
   (ADR 0132).
-- Mkrew runs no cloud service of its own. Its only outbound requests are voice input and meetings (above) and,
+- Mkrew runs no cloud service of its own. Its only outbound requests are voice input and meetings (above),
+  requests to the GitHub and GitLab hosts the user connected (§20R: API calls of the daemon, and `git fetch` of a
+  pull request with the user's own git credentials) and,
   only while the user has turned `[web] push` on and a phone has opted in, end-to-end encrypted
   Web Push messages to that phone's push service (Apple, Google, Mozilla or Microsoft; ADR 0067).
 
@@ -107,6 +110,8 @@ When the spec is silent, decide by these principles, in priority order.
    Read-only snapshots (`git write-tree` with a temporary index, §20C) and task worktrees on their
    own `mkrew/…` branch (§20E) are allowed: neither changes the user's branch, HEAD, index or files
    (ADR 0010).
+   So are a fetch of a pull request into `refs/mkrew/pr/` and a task worktree whose new branch starts at the
+   pull request's head (§20R, ADR 0010).
 6. **Few dependencies.** Every new crate needs a reason; prefer popular, maintained crates.
 
 ---
@@ -350,12 +355,21 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 
 `0027_meeting_summary_recording.sql` adds `meeting.summary` (Markdown, null = none) and `meeting.recording` (full path of the audio file, null = not recorded) (§20O, ADR 0133).
 
-`0028_agent_review.sql` adds tables `agent_review_file(path, bytes, modified, rules, format, session, agent, end_at, facts)`, one row per read transcript (`facts` = JSON of counts, times, turn numbers and file names, never text), `agent_review_scan(id, info)`, the last finished scan, `agent_review_finding(kind, scope, state, applied_at, file, answer)`, what the user or an agent did about a finding, and `agent_review_project(folder, excerpts, verify)`, the settings of a project folder (§20P, ADR 0135).
+`0028_security.sql` adds tables `security_finding` (one row per workspace and fingerprint: detail as JSON, severity, impact as JSON, handling, confidence, a hash of the matched lines, place), `security_scan` (the last 20 of the workspace folder and of each task), `security_occurrence` (what a scan of a task's worktree saw) and `security_base` (fingerprints of the last 20 base commits) (§20Q, ADR 0137). No column holds source text or a secret.
+
+`0029_forge.sql` adds tables `forge_account(id, kind, base_url, login, version, source, created_at)` (`UNIQUE (base_url, login)`, never a token), `forge_repo(project_id, repo, remote, account_id)` (the chosen remote and account of a repository), `pr_cache(account_id, path, number, json, loaded_at, reviewed_head, checkout_task)` (`number` 0 = the list of a repository), `pr_review(account_id, path, number, summary, verdict, state, message, head, base_sha, start_sha, started_at, phase, summary_server_id, lost_at)` (one unsent review per account and pull request) and `pr_draft(id, account_id, path, number, json, server_id, created_at)` (its comments) (§20R, ADR 0139).
+
+`0030_tab_group.sql` adds `terminal_tab.tab_group TEXT` (JSON `{id, name, color, collapsed}`, the same on every tab of the group; NULL = no group; §10, ADR 0140).
+
+`0031_agent_review.sql` adds tables `agent_review_file(path, bytes, modified, rules, format, session, agent, end_at, facts)`, one row per read transcript (`facts` = JSON of counts, times, turn numbers and file names, never text), `agent_review_scan(id, info)`, the last finished scan, `agent_review_finding(kind, scope, state, applied_at, file, answer)`, what the user or an agent did about a finding, and `agent_review_project(folder, excerpts, verify)`, the settings of a project folder (§20S, ADR 0135).
 
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff, web pages, databases, meetings or Agent Review (`{"review": true}`) (ADR 0108, 0111, 0123, 0132, 0135): `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
+Leaves are sessions, files, the diff, web pages, databases, meetings, E2E panes or Agent Review (ADR 0108, 0111, 0123, 0132, 0135, 0136).
+An Agent Review pane (§20S) is `{"review": true}`.
+An E2E pane (§20P) is `{"e2e": "<task id or empty>", "id": "<pane id>"}`; both keys are always written, and `""` = the project folder.
+The other leaves are: `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
 A key (a session, a file's path with its `task`, the diff, a web page's `id`) appears at most once in a tab, and a file or the diff at most once per workspace; the same path in the project folder and in a worktree are two files.
 The daemon reads only the leaves with a `session` key (`cut`, `layout_sessions`) and keeps the others as they are; a leaf the UI cannot parse is dropped with a warning and the rest of the tab loads.
 
@@ -592,7 +606,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.ports` | `project_id` | `[{session_id, ports}]` of the project's live sessions with ports (kept in daemon memory only) |
 | `port.list` | – | `PortRow[]`: every listening TCP port of the daemon's machine (`port`, `addr`, `pid`, `process`, `project_id?`, `worktree_task_id?`, `branch?` without `mkrew/`, `session_id?`, `session_title?`, `run_command?`); a pid under a live session takes that session's workspace, worktree and run command; else a cwd inside a workspace or task worktree folder (the longest wins) takes it; the daemon and its own children (`mk web`) are left out (spec 2026-11-01, ADR 0091) |
 | `port.stop` | `port`, `pid` | ok - lists again first; `not_found` when `pid` no longer holds `port`; a run command's session is killed like `project.run_stop`; any other process is killed with its descendants, never its parents, so a shell pane or an agent stays; `invalid_state` when the OS refuses, when the daemon is among the descendants (it never kills itself), or when `pid` is a session's own root process |
-| `watch.release` | `project_id`, `worktree_task_id?` | ok (`null`) - the UI no longer shows that workspace (or task worktree): it gives back the file watcher that `doc.*`, `fs.*` and `git.status` keep running. The watcher stops unless a session of the project is live; a later request of those kinds keeps it again (ADR 0087) |
+| `watch.release` | `project_id`, `worktree_task_id?` | ok (`null`) - the UI no longer shows that workspace (or task worktree): it gives back the file watcher that `doc.*`, `fs.*` and `git.status` keep running. The watcher stops unless a session of the project is live or an E2E pane shows the folder (§20P); a later request of those kinds keeps it again (ADR 0087) |
 | `limits.get` | - | `AgentLimits[]`: the newest 5-hour and weekly limits each agent reported (`agent` = claude or codex, `five_hour?` / `weekly?` = `{used_percent, resets_at?}`, `observed_at` Unix seconds); kept in daemon memory only (ADR 0102) |
 | `limits.report` | `AgentLimits` | ok (`null`) - from `mk statusline`; the daemon keeps the newest `observed_at` per agent (a tie: the later report) and announces `agent.limits`; `invalid_request` for an agent other than claude and codex or a percentage that is not a number; percentages are clamped to 0-100 |
 | `task.list/create/update/move/delete` | `project_id`, `status`, `position` | Task (`list`: Task[], filters `project_id?`/`status?`; `create` = Todo card, `title`, `prompt`, `agent_profile?` (none = project `default_agent` at run time, stored as `''`), `position?` (after the last Todo card); `update`: `title`/`prompt`/`agent_profile`, absent = unchanged, `null` agent = default; `move`: `status` + `position`; `delete` returns ok, `invalid_state` while a session of the task is not exited, its exited sessions stay as history with `task_id` = NULL — ADR 0004) |
@@ -623,7 +637,8 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.plan` | `project_id` | `[{session_id, name, done, total, items[], error?}]` of the project's live sessions with a plan (the last announced checklist, for a client that connects later) |
 | `tsp.snapshot` | `session_id` | `{state, surfaces, blobs, reason?}` (ADR 0107): `state` is the session's `tsp`; `surfaces` = `[{id, mode, role?, title?, read_only, seq, root}]` (`mode` `inline` or `screen`, `seq` the last applied frame of omp, `root` the node tree `{id, k, p?, c?}`; at most 3 surfaces); `blobs` = `[{id, mime, data}]` (`data` base64) of the images an `image` node still names, at most 4 MiB; `reason?` is why the session fell back, for the toast. A session that is not TSP, or has no open surface, answers its `state` with empty lists; a session that is not live is answered as `session.attach` answers it. A reply that would pass the 16 MiB frame limit is sent without its blobs (an image then draws its alt text); if it is still too large the call fails with `internal` ("snapshot too large") and the connection stays open |
 | `tsp.event` | `session_id`, `surface`, `event` | `null`: `event` is an object whose `ev` is one of `action`, `toggle`, `select`, `activate`, `focus`, `theme`; the daemon adds `sf` (the surface) and writes it to the agent's input as a TSP message. Another `ev` is `invalid_request`. A `theme` event (`{ev:"theme", dark}`) also becomes the `dark` of the next hello |
-| `tab.pin` | `tab_id`, `pinned` | TerminalTab, also broadcast as `tab.updated`; `position` is left alone, so unpinning puts the tab back |
+| `tab.pin` | `tab_id`, `pinned` | TerminalTab, also broadcast as `tab.updated`; pinning takes the tab out of its group; `position` is left alone, so unpinning puts the tab back (right after a group that formed around its place) |
+| `tab.arrange` | `project_id`, `tabs` (`[{tab_id, position, group}]`, `group` = `null` or `{id, name, color, collapsed}`) | the changed TerminalTab[], each also broadcast as `tab.updated`; all or nothing (ADR 0140). A group's value goes to every tab of that group. `invalid_request` for a tab of another project, a group on a pinned tab or an unknown color |
 | `tab.set_layout` | `tab_id`, `layout` | ok (the daemon stores the JSON as given and validates nothing; leaves are sessions, files, the diff or web pages, §5; `cut` and `layout_sessions` read only session leaves) |
 | `hook.report` | `mkrew_session_id`, `agent` (`claude`/`codex`/`omp`/`copilot`/`fake`), `event`, `payload` | ok — `not_found`/`invalid_state` unless the session is live; stored as a `hook` session event |
 | `agent.profiles` | – | AgentProfile[] (each with `installed`: its program, or the OS shell for a shell without `command`, is found on PATH) + parse errors |
@@ -666,8 +681,31 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.update_info` | `id`, `title?`, `notes?` | `null` |
 | `meeting.remove` | `id` | `null`, its audio file goes too; `invalid_state` for the live meeting or while that file cannot be deleted |
 | `meeting.summarize` | `id` | `null` once the agent runs (also when it already did), then `meeting.summary {id, state}` events: `writing`, `{done: markdown}` or `{failed: why}`; `invalid_state` for the live meeting, an empty one, or without an agent that has `ask` or `oneshot` (ADR 0133) |
+| `e2e.runs` | `project_id`, `worktree_task_id?`, `brief?` | `{harness, installed, branch?, head?, features[], runs[], active?}` of the target's `e2e/` (§20P, ADR 0136); `brief` answers `harness` and `installed` only, reads no report and starts no watch |
+| `e2e.run` | `project_id`, `worktree_task_id?`, `run` | the parsed report of one run; `not_found` for an unreadable or missing one, with the reason |
+| `e2e.file` | `project_id`, `worktree_task_id?`, `run`, `path`, `offset`, `len` | as `fs.read_bytes`, for a `.png` under the run's `shots/` only; anything else is `not_found` |
+| `e2e.start` | `project_id`, `worktree_task_id?`, `scope[]`, `keep_data?`, `all_viewports?`, `cols`, `rows` | `{session_id}`; `keep_data` adds the kit's `--no-reset` and `all_viewports` its `--all-viewports`; `invalid_request` for a scope that is not plain names or is too long, `invalid_state` without `e2e/node_modules` or while a run Mkrew started goes on for the same reports folder |
+| `e2e.env` | `project_id`, `worktree_task_id?` | `{base_url, repos[], services[], reset, browser, viewports[]}`: what a run from this target would use, each repo with its path, branch and commit. Runs the workspace's `e2e/e2e.config.ts` with Node (20 s at most), so the UI sends it only on a click; commands, service variables, personas and passwords are left out, and URLs lose user, password and query. `invalid_state` with the config's own error |
+| `e2e.stop` | `project_id`, `worktree_task_id?` | `null`, also when nothing runs; on a run that ended without a report it forgets it |
+| `e2e.release` | `project_id`, `worktree_task_id?` | `null` - the client closed its last pane on this target; its watches end (the Files and Git views' claim on the folder stays) |
 | `glossary.get` | `project_id` | `Glossary {description, terms}` |
 | `glossary.save` | `project_id`, `glossary` | the `Glossary` as saved (trimmed); `invalid_request` for a term listed twice or more than 8,000 characters |
+| `forge.setup` / `forge.accounts` | – | `{keyring, gh_logins[]}` / `ForgeAccount[]`, each with `state` (§20R) |
+| `forge.connect` | `kind`, `base_url`, exactly one of `token` and `gh_login` | the `ForgeAccount`; `invalid_request` for another address than https (or http on this computer), a GitHub account for another address than github.com (or this computer), or a `gh_login` for another host than github.com |
+| `forge.remove` | `account_id`, `confirm?` | ok; `invalid_state` naming the unsent comments without `confirm` |
+| `forge.repos` / `forge.link` | `project_id` / `at` (`RepoRef`: `project_id`, `repo`), `remote?`, `account_id?` | `ForgeRepo[]` / the `ForgeRepo` |
+| `forge.list` | `project_id?` (none = every workspace), `refresh?` | `PrList[]` |
+| `forge.pr` | `pr` (`PrRef`: `account_id`, `path`, `number`), `refresh?` | `PrDetail` |
+| `forge.files` / `forge.diff` | `at`, `pr`, `since?`, `commit?` / the same as `target`, and `path` | `{head, files[], viewed[]}` / the file's diff as `git.diff` answers |
+| `forge.set_viewed` | `at`, `pr`, `path`, `viewed` | ok |
+| `forge.review` / `forge.review_set` | `pr` / `pr`, `summary`, `verdict` | `PrReview` / ok |
+| `forge.draft_save` / `forge.draft_remove` | `pr`, `draft` / `pr`, `id` | the `PrDraft` / ok |
+| `forge.submit` | `at`, `pr`, `head`, `other_drafts` | the `PrReview` left over, empty when all arrived (§20R) |
+| `forge.unlock` | `pr` | the `PrReview`, editable again |
+| `forge.comment` | `at`, `pr`, `head`, `body`, `anchor?` | ok |
+| `forge.reply` / `forge.resolve` | `pr`, `thread`, `body` / `pr`, `thread`, `resolved` | ok; `invalid_state` for a thread that is not in the cached pull request |
+| `forge.merge` | `pr`, `head`, `method` (`merge`/`squash`/`rebase`), `delete_branch` | ok |
+| `forge.checkout` | `at`, `pr` | the `Task` |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
 | `git.diff` | `project_id`, `path`, `mode`, `staged?` (working mode: index side), `commit?`, `since?` (base mode, as in `git.status`) | `binary`, `too_large`, `added`/`removed`, `hunks[]` (`old/new_start/lines`, `header`, `lines[]` with `kind`, `text`, `old_line?`/`new_line?`, `no_newline`, `crlf`) |
 | `git.viewed` | the params of `git.status` | `ViewedFile[]` (`path`, `staged`): the files of that list (`working` / `base` / the `since` checkpoint) whose viewed mark still stands (ADR 0065). Re-hashes the marked files through the diff cache and deletes marks whose diff text changed |
@@ -718,7 +756,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `comment.updated` | comment created/replied/state changed (incl. agent replies via CLI) |
 | `session.forked` | a `session.fork` placed its session (`session_id`, `project_id`); the UI focuses that pane |
 | `notification.clicked` | user clicked an OS notification on Linux (UI focuses that pane; Windows uses a `mkrew://` link, §8) |
-| `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing) |
+| `git.changed` | workspace git state changed (debounced: 300 ms quiet, at most 2 s after the first change, 5 s while an agent session of the project is `working`; a batch with nothing to report after filtering sends nothing). `files` is true when working files changed, false when only the git state did; the daemon's own announcements after a git request send false and the watcher reports the files |
 | `ai.generated` | answer to an `ai.generate` (`generation_id`, `project_id?` = the request's, `text?` trimmed and, except for `ask`, unfenced, `error?`) |
 | `project.cloned` | end of a `project.clone` (`clone_id`, `project?` the added workspace, `error?` git's message) |
 | `meeting.update {id, rev, segments, pending}` | rows of the live meeting are new or changed, or its unfinished text changed; `rev` grows by one; each unfinished text has `start_ms` and `row`, the `seq` of the segment it continues, if any |
@@ -726,6 +764,9 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `meeting.level {client, me}` | loudness of both sources, 5 times a second, while a meeting is live or a probe runs |
 | `meeting.summary {id, state}` | an agent began (`writing`) or ended (`{done: markdown}`, saved already, or `{failed: why}`) the summary of a finished meeting |
 | `agent_review.changed {running?, error?}` | a scan moved on (at most 4 times a second), ended, or an item changed; `running` is `{done, total}`; holds no transcript text |
+| `e2e.changed {project_id, worktree_task_id?}` | the reports or the run of an E2E target changed; ask `e2e.runs` again; sent to every watched target that reads the same reports folder |
+| `forge.changed {account_id, pr?}` | an account, a list or a pull request changed; a client asks again for what it shows (§20R) |
+| `forge.clicked {project_id, pr?, thread?}` | the user clicked the OS notification of a pull request on Linux; no `pr` = the page of all pull requests (Windows uses a `mkrew://pr` link) |
 
 **Framing.** Every frame = `u32` big-endian length + `u8` kind + payload. Kind `0x01` = JSON
 (requests, responses, events). Kind `0x02` = terminal output: 16-byte binary ULID of the session
@@ -798,7 +839,18 @@ Protocol 69 (ADR 0132): requests `meeting.*` and `glossary.*`, events `meeting.u
 
 Protocol 70 (ADR 0133): request `meeting.summarize`, event `meeting.summary`, `meeting.start` takes `record`, and `MeetingDetail` and `LiveMeeting` have new fields.
 
-Protocol 71 (ADR 0135): requests `agent_review.*`, event `agent_review.changed`.
+Protocol 72 (ADR 0136): requests `e2e.*`, event `e2e.changed`, and a layout leaf can be an E2E pane.
+`mk web` refuses these requests and does not forward the event.
+71 is not used.
+
+Protocol 73 (ADR 0137): requests `security.status`, `security.install`, `security.scan`, `security.cancel`, `security.list`, `security.get`, `security.ignore` and `security.reopen`, event `security.changed { project_id }` (`null` = the install). `mk web` refuses the requests and does not forward the event.
+
+Protocol 76 (ADR 0140): request `tab.arrange` and `TerminalTab.group`; `tab.move` is gone.
+
+Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.clicked`.
+`mk web` refuses these requests and does not forward these events.
+
+Protocol 77 (ADR 0135): requests `agent_review.*`, event `agent_review.changed`.
 `mk web` refuses these requests and does not forward this event.
 
 Protocol 41: `session.move` and `Session.position`.
@@ -818,6 +870,8 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Spawn:** create the PTY with `portable-pty`, `cwd` = project path, env `MKREW_SESSION_ID`,
   `MKREW_SOCKET`, `MKREW_MK`, `TERM=xterm-256color`. The daemon removes `OMPCODE` from the PTY environment,
   so a daemon started from an omp shell does not make the omp extension turn itself off.
+  On Windows the daemon is started in a new process group, which makes it ignore Ctrl+C, and every session process would inherit that.
+  The daemon clears the flag at startup, so Ctrl+C reaches the programs in a session (`ping -t` in cmd, a node program in PowerShell).
 - **PTY reader threads:** `portable-pty` reads are blocking, so each session gets ONE dedicated OS
   thread that reads into a buffer and forwards chunks over a bounded channel to tokio. Never call
   blocking PTY reads inside async tasks.
@@ -869,17 +923,23 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
   session per 30 s. Clicking it shows that session's pane: on Windows the toast opens
   `mkrew://session/<id>?project=<id>`, which the user's daemon registers under HKCU for the
   `mkrew.exe` beside it (the running UI shows the pane, or a new UI starts on it, ADR 0079); on
-  Linux it emits `notification.clicked`. While `[web] push` is on, `mk web` also
+  Linux it emits `notification.clicked`. Pull requests notify too (§20R). While `[web] push` is on, `mk web` also
   sends a Web Push notification to each phone that opted in, under the same `[notify]` switches and
   the same 30 s limit (ADR 0067; §20.0).
 - **Session logs:** `<data>/mkrew/sessions/<session_id>.log`, rotated at 5 MB; deleted 7 days after the session ended unless a tab still shows it (ADR 0060).
 - **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `hook`, `edited` older than 7 days. Session rows, turns and `usage` events stay.
+  Cached pull requests that are closed or merged, or open but gone from a later complete list of their repository, go 7 days after their last load, unless they have an unsent review or their checkout task still exists (§20R).
+- **Pull requests (§20R):** before clients connect, a review left in `sending` becomes `unknown`.
+  A background task then refreshes the lists of the connected accounts.
 - **Project watcher:** skips `.git`, `node_modules`, `target` and `.worktrees/`; honours every `.gitignore` from the project root down and `.git/info/exclude`, with git's precedence (the deepest level with a match decides each path prefix; nothing inside an ignored folder is reported or read, except Markdown, which stays reported when gitignored (not under `.git`, `node_modules`, `target`, `.worktrees`) for doc review). One `files_changed` row per batch, stored on the project's newest live session.
+  A batch of files only under an `e2e/reports/` folder, without a git state change, sends no `git.changed`: an e2e-kit run writes ignored `.md` reports there (§20P).
 - **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7.
 - **Live meeting (§20O, ADR 0132):** at most one, owned by the daemon, so it goes on without a UI.
   A live meeting holds the sleep inhibitor, whatever `[awake]` says (§20A.5).
 - **Shutdown:** `daemon.stop` asks every PTY to terminate, waits ≤ 5 s, then kills.
   A live meeting gets 2 s to save its text; the next start marks it `interrupted`.
+  A change to the user's files that is running (file save, undo, turn restore, a Git view change other than fetch and push, task merge, worktree removal) is finished, without a limit.
+  Any other blocking work (host requests, `gh`, `ssh`, `git fetch` or `push`, clone) gets 3 s, then the daemon ends without it.
 - **Logging:** daily rotating files; level via `MKREW_LOG`. Panics are logged with backtrace.
   The UI writes `<data>/logs/ui.log` the same way (moved to `ui.log.1` at a start that finds it above 1 MiB).
 - On Windows, start detached with no console window (`CREATE_NO_WINDOW | DETACHED_PROCESS`).
@@ -923,6 +983,14 @@ mk schedule edit <id> [the add flags] [--enable | --disable]   # --agent default
 mk schedule rm <id>
 mk schedule run <id>                   # runs it now; prints the session or task id
 mk schedule runs <id> [--limit 20] [--json]
+mk security status [--json]            # the scanners, and what would be downloaded
+mk security install                    # downloads the missing ones
+mk security scan [project] [--task ID] [--no-wait]
+mk security cancel [project] [--task ID]
+mk security list [project] [--task ID] [--all] [--json]
+mk security show <id> [--task ID]      # --task: as the list of that task shows it
+mk security ignore <id> --reason "..." [--task ID]
+mk security reopen <id> [--task ID]
 mk proxy                               # stdin/stdout ↔ daemon socket, for machine windows over ssh (ADR 0089)
 ```
 
@@ -1039,9 +1107,9 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     A tab shows one icon (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill, or tinted with full text while they need the user (§11); a click activates the tab and shows Terminals.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
-    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O).
+    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O; the E2E item only in a workspace with `e2e/e2e.config.ts`, §20P).
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
-    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
+    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a list-checks icon (tooltip "New E2E pane", §20P; the `▾` menu has no row for it), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
     A click on an agent, shell or note item opens a new tab right after the active one; a drag starts the same thing as a leaf at the drop edge of a pane (see Drops below) or a new tab on the tab area.
     `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Meeting, Empty tab; each row opens a new tab; it is not draggable.
     Keyboard: Tab reaches `+`, ← / → move between the items, Enter picks, Esc collapses.
@@ -1104,6 +1172,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Each file and the diff exist at most once per workspace, in one pane across all tabs and windows.
   Each tab chip starts with one 12 px icon (ADR 0116): the focused pane's (`square-terminal` for a shell, `play` for a run pane, an agent's logo or glyph) in a neutral color, or in `status-working` while an agent works; a tab without panes shows none.
   While the tab needs the user, a bell or a check replaces that icon and the chip is tinted (§11).
+  A title that starts with an upper-case keyword (`USAGE: Brainstorm`) shows the keyword as a badge (§11).
   Next come a pin icon when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
   activates the tab first.
   The chip's tooltip says the status in words.
@@ -1125,10 +1194,19 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   pane and, for an agent, Follow in Zed (✓ while on) and Turns…. The tab is
   activated first, so the menu acts on the tab it was opened on. Closing a tab stops its panes'
   sessions and removes them from the sidebar (ADR 0041); a running agent among them asks first
-  (once for Close others / to the right). Drag a tab along the tab area to reorder it (`tab.move`),
+  (once for Close others / to the right). Drag a tab along the tab area to reorder it (`tab.arrange`),
   among the pinned or the unpinned tabs only; tabs and sidebar rows share one drag look: a small
   title chip follows the pointer, the item stays dim in place and an accent line marks the gap
   it lands in.
+  **Tab groups** (ADR 0140): unpinned tabs of a workspace can be in a group with a name (may be blank), one of the workspace colors or none (gray), and a collapsed flag.
+  Its tabs sit side by side behind a label with a dot in the group's color and its name; a line in that color runs under them.
+  A click on the label collapses or expands the group. Collapsed, the label adds the number of tabs and the most urgent state of the hidden ones (needs input, finished, working), and only the active tab stays on the strip.
+  Next / previous tab and "go to tab N" skip the hidden tabs.
+  In a Space window the tab menu has Add to new group (then the name is typed in place), Add to <name> for each other group, and Remove from group; the label's menu has Rename, Collapse / Expand, Change color, Ungroup and Close group (asks as Close others does). The palette has the first, the third and Collapse / Expand for the active tab.
+  A dropped tab joins the group of the tab it lands beside, or leaves its group beside a tab without one; the left half of a label is before the group, the right half first in it.
+  Dragging a label moves the group; over another group it goes to the nearer side.
+  Move tab left / right enters and leaves groups at their edges and steps over a collapsed one.
+  A tab in a detached window keeps its group; that window draws no labels.
   **Drops** (ADR 0108): a pane has four drop zones, one per edge, and no zone in the middle: the edge nearest the pointer wins (ties: right, then bottom).
   The half of the pane that the new leaf will take lights up (the accent tint), and the drop splits the pane 50 / 50 there.
   Every draggable uses them: a file row of the Files tree (opens the file), a `+` row item (starts that agent, shell or note), a tab (merges its panes, keeping its layout) and a pane by the grip on its top edge (an 8 px strip that shows a grip on hover; only in a split tab), which moves the whole leaf, of any kind.
@@ -1152,10 +1230,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   `[ui] reading_width` (default `true`); the toggle holds per pane until restart. Shell and run
   panes are always full width.
 - **Right panel** (ADR 0038, ADR 0081, ADR 0084): a column right of the Terminals view (the tab's panes) with
-  tabs `Files │ Session │ Git │ Schedules` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count). The title bar's `◨` and `Ctrl+Shift+Y` hide
+  tabs `Files │ Session │ Git │ Schedules │ Security` (icon tabs on the left of its tab row with the title in the tooltip, Tern style, ADR 0110; a click switches the tab; the `Git` tab shows the changed count, the `Security` tab the open findings that are new in the branch). The title bar's `◨` and `Ctrl+Shift+Y` hide
   and show it and keep the tab; from the Board or Docs view the key shows Terminals with the
-  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"`, `"schedules"` or `"hidden"`, default hidden) remembers
-  it across restarts. Drag its left edge to resize (240–560 px, one width for all four tabs, saved as
+  panel open. `[ui] right_panel` (`"files"`, `"session"`, `"git"`, `"schedules"`, `"security"` or `"hidden"`, default hidden) remembers
+  it across restarts. Drag its left edge to resize (240–560 px, one width for all tabs, saved as
   `[ui] inspector_width` when the button is released); the terminals lose that width, so an agent
   redraws once. **Files tab:** the file tree of §12A. **Session tab:** the session of the active
   tab's focused pane (nothing for a file or diff pane); shown only while `[features] session` is
@@ -1169,6 +1247,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   The list refreshes on `schedule.changed`; relative times tick once a minute.
   The create and edit dialog has Name, Do (`Agent | Command`), the agent's profile, Prompt, Run as (`Session | Task`) and Worktree (Task only, git workspaces only), or a one-line Command, and When (`Once`: date and time; `Repeat`: Hourly, Daily, Weekdays, Weekly or Custom cron, stored as cron).
   It shows the next 3 runs and, folded, the grace minutes; Create and Save stay disabled while a field is invalid.
+  **Security tab** (icon ShieldCheck, ADR 0138): the findings of the shown workspace, §20Q item 9.
   **Session card:** agent, title, state + time, the usage of §20E.3 (context
   share, tokens, cache, model; rows without data are left out), **Open transcript** (the agent's
   `.jsonl` in Zed; disabled until the daemon located it) and **Stop** (`session.kill`; a running
@@ -1348,6 +1427,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
+**Title badge:** a title of the form `KEYWORD: rest` (2 to 12 of `A-Z`, `0-9`, `-`, `_`, a letter first) shows the keyword as a badge without the colon, then the rest, on tab chips and on the sidebar's agent rows.
+Its border and tint take the state's color: working, needs input, finished and not viewed; gray (`text_subtle`) for every other state.
+The stored title does not change: tooltips, renaming and search keep the full text. Files, pages and other panes that are not sessions get no badge.
+
 The tab chip marks only a state to notice, the first that holds for any of its panes:
 
 1. A pane needs input: a bell in `status-needs-input` on a `warning-bg` chip, until it no longer asks.
@@ -1788,6 +1871,7 @@ word before / after the caret: blanks, then a run of letters / digits / `_` or o
 like the Editor), Ctrl+C / Ctrl+X / Ctrl+V, and Ctrl+Z / Ctrl+Y (a typed word is one undo
 step). A click puts the caret under the pointer, Shift+click or a drag selects, a double / triple
 click selects the word / line. Where a field sits over a list, ↑/↓ move in the list.
+In a pane's composer ↑/↓ go by the rows drawn (a wrapped line is walked row by row), and the composer, omp's too, scrolls to keep the caret in view.
 Shift+Enter sends `ESC CR` (the Alt+Enter form), which agents read as a new line; Mkrew has no
 kitty / win32-input keyboard mode, so this is the one form every agent gets through ConPTY.
 On macOS (ADR 0098) fields and the Editor follow the Mac text keys instead: Option+←/→ by word, Cmd+←/→ to the line's start / end, Cmd+↑/↓ to the text's start / end, Option+Backspace / Option+Delete the word before / after the caret, Cmd+Backspace / Cmd+Delete to the line's start / end, Cmd+A / C / X / V / Z, Cmd+Shift+Z (and Cmd+Y) redo, Cmd+Enter or Ctrl+Enter save or send, and the Emacs keys Ctrl+A / E (line start / end), Ctrl+B / F / P / N (← → ↑ ↓), Ctrl+D (Delete), Ctrl+H (Backspace) and Ctrl+K (delete to the line's end); Ctrl+←/→ are left to macOS (Spaces).
@@ -1820,6 +1904,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | View | Show the diff: opens the Diff tab after the active tab, or focuses the Diff pane where it is open (ADR 0108) | Ctrl+Shift+7 |
 | View | Show file tree (right panel, the tree gets the keyboard; ADR 0081) | Ctrl+Shift+3 |
 | Workspace | Schedules (palette "Workspace: Schedules"; right panel, the Schedules tab; ADR 0127) | Ctrl+Shift+6 |
+| Workspace | Security (palette "Workspace: Security"; right panel, the Security tab; ADR 0138); "Security: Scan" and "Security: Stop the scan" have no key | Ctrl+Shift+8 |
 | Inbox | Jump to next / previous item needing attention (sessions asking for input first, then newest first) | Ctrl+Shift+I / Ctrl+Alt+I |
 | Task | New task / run selected task | Ctrl+Shift+N / Ctrl+Enter |
 | Board | Select a card (↑/↓ in the column, ←/→ the same row of the next column with cards) / move it one column (the same `task.move`s as a drag) | ↑↓←→ / Shift+← Shift+→ |
@@ -1851,10 +1936,12 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Browser pane | Back, Forward, Reload, Open in system browser | command palette only |
 | Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
 | Meeting | Open / Start or end / Keywords (§20O) | command palette only ("Meeting: …") |
-| Agent Review | Open, scan and the actions on the selected finding (§20P) | command palette only ("Global: Agent Review", "Agent Review: …") |
+| Agent Review | Open, scan and the actions on the selected finding (§20S) | command palette only ("Global: Agent Review", "Agent Review: …") |
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
+| E2E | Open / Run smoke / Rerun failed / Stop (§20P; only in a workspace with `e2e/`) | command palette only ("E2E: …"), no default shortcut |
+| E2E pane | Move in the case list / show the case / filter / back or leave the filter | ↑ ↓ / Enter / `/` / Esc |
 | Terminal | Copy / paste | Ctrl+Shift+C (or Ctrl+C while text is selected) / Ctrl+V or Ctrl+Shift+V |
 | Terminal / Editor / Docs | Find in scrollback / in the opened file / filter the Docs list | Ctrl+Shift+F |
 | Terminal | Page up / down | Shift+PgUp / Shift+PgDn |
@@ -2131,6 +2218,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   its bottom-right on hover: a dialog of 90% of the window shows it as wide as fits, up to 2x
   its natural size (a tall one scrolls); Esc or Close closes it.
 - Meeting pane (ADR 0132): the tokens above. The notes are a third column from `MEETING_WIDE_MIN` (900) pane width, `MEETING_NOTES_MIN_WIDTH` to `MEETING_NOTES_MAX_WIDTH` (300 to 440) wide, else a `Transcript | Notes` tab; a two-column transcript is at most `MEETING_TRANSCRIPT_WIDTH` (1120) wide and centered; the live header is one row from `MEETING_ONE_ROW_MIN` (860); below `MEETING_COMPACT_WIDTH` (480) Keywords and the list's New meeting are icons, and below `MEETING_SWITCH_WORD_MIN` (400) the translate switch has no word; search matches are marked with `terminal_match_bg`. The Keywords dialog is `KEYWORDS_DIALOG_WIDTH` by `KEYWORDS_DIALOG_HEIGHT` (640 by 600), the device menu `MEETING_MENU_WIDTH` (480). Waits: notes are saved `MEETING_NOTES_DELAY` (500 ms) after typing stops, a close waits `MEETING_CLOSE_WAIT` (2 s) for unsaved notes or keywords, a form renews its probe every `MEETING_PROBE_RENEW` (5 s), and an end without an answer is stuck after `MEETING_END_WAIT` (14 s). `MEETING_LIST_OVERDRAW` (2400 px) of rows is laid out beyond the view.
+- E2E pane (ADR 0136): colors, spacing and radius from the tokens above; the case list is `E2E_LIST_WIDTH` wide, a pane under `E2E_NARROW_WIDTH` (640 px) shows the list or the case, a screenshot thumbnail is `E2E_SHOT_WIDTH` × `E2E_SHOT_HEIGHT`, program output scrolls at `E2E_MONO_MAX_HEIGHT`; status is always an icon, a color and the kit's word.
 - Database pane (ADR 0123): colors, spacing and radius from the tokens above; a grid row is `DB_ROW_HEIGHT` (26 px), the row-number gutter `DB_GUTTER_WIDTH`, a cell pads `DB_CELL_PAD`, a column is `DB_COLUMN_MIN_CHARS` to `DB_COLUMN_MAX_CHARS` characters wide; the table picker is `DB_PICKER_WIDTH`, "Filter in any column" `DB_SEARCH_WIDTH`, "Go to row" `DB_GOTO_WIDTH`, the pane's password field `DB_PASSWORD_WIDTH`, the dialog's port field `DB_PORT_WIDTH`, the SQL editor at least `DB_EDITOR_MIN_HEIGHT` and the log strip at most `DB_LOG_MAX_HEIGHT` tall; a filter waits `DB_FILTER_DELAY` (200 ms) and the pane state saves after `DB_SAVE_DELAY` (1 s).
   Every grid cell, text and number, is drawn in the mono font at body size; cells are a selection surface with no hover color (mkrew-ui-design rule 11).
   The dark `syntax_keyword` is `0xB69CF8` (SQL keywords, and the Files editor).
@@ -2375,7 +2463,7 @@ The omp dock (§11) draws by node `role`, from the Chat composer's tokens:
 | Idle CPU | UI + daemon < 1% of the machine with no output (GPUI's Windows vsync floor alone is 1–2% of one core) |
 | Memory | UI < 150 MB, daemon < 50 MB with 6 sessions (agents excluded) |
 | Security | IPC endpoint accessible by the current user only; the daemon has no network listener (`mk web` — started by the user, or by the daemon as a child while the user turned phone access on, ADR 0053 — listens on 127.0.0.1 by default and requires its token on every WebSocket, ADR 0052); with `[web] push = true` `mk web` also POSTs encrypted Web Push messages to the push service host (Apple, Google, Mozilla, Microsoft only) of each subscribed phone, ADR 0067; `hook.report` rejected unless the session id belongs to a live session; other computers reach it only through SSH and `mk proxy` (ADR 0089) |
-| Privacy | Agent Review stores counts, times, turn numbers and file names of transcripts, never their text; an excerpt leaves the machine only when its project allows it and the user has seen the prompt (§20P) |
+| Privacy | Agent Review stores counts, times, turn numbers and file names of transcripts, never their text; an excerpt leaves the machine only when its project allows it and the user has seen the prompt (§20S) |
 | Data | SQLite WAL; daily DB backup, keep 7 |
 | Errors | panics logged with backtrace; UI shows an error instead of dying silently |
 | History | per-session output log, rotated at 5 MB; the History dialog replays its newest 1 MiB, built off the UI thread (ADR 0088) |
@@ -2627,7 +2715,7 @@ After M3 Mkrew is usable day to day (it can replace a plain terminal multiplexer
 - [ ] License if the repo goes public.
 
 **Backlog after v2:** compact density; `gix` git backend; pull/rebase/branch switching and
-conflict resolution in-app; GitHub (PR/issue → task); money
+conflict resolution in-app; issue → task (GitHub, GitLab); money
 estimates from token usage.
 
 ---
@@ -2662,6 +2750,7 @@ are errors (same rule as profiles). Full shape with defaults:
 needs_input = true          # OS notification on needs_input
 done = true                 # OS notification on done
 schedules = true            # §8, ADR 0127; OS notification when a schedule starts or fails
+pull_requests = true        # §20R; OS notification for a pull request that needs you
 sound = true                # notification plays the OS default sound
 flash_taskbar = true        # §20J; Windows: the taskbar button flashes, macOS: the Dock icon bounces, while a session needs input and the window is not focused
 
@@ -2685,7 +2774,7 @@ light_theme = "Mkrew Light" # §14; a built-in theme name or the name of a file 
 dark_theme = "Mkrew Dark"   # §14; the same for Dark mode / a dark OS
 diff_mode = "unified"       # §12B; "unified" | "split"; the Git diff header toggle writes it
 inspector_width = 300       # §10; px, the right panel's width (dragging its edge writes it; kept 240–560)
-right_panel = "hidden"      # §10; "files" | "session" | "git" | "schedules" | "hidden"; the right panel's toggle and tabs write it
+right_panel = "hidden"      # §10; "files" | "session" | "git" | "schedules" | "security" | "hidden"; the right panel's toggle and tabs write it
 sidebar_width = 280         # §10; px, the workspace sidebar's width (dragging its edge writes it; kept 200–480)
 close_to_tray = true        # §20J, §20L; Windows: ✕ of the last Space window hides every window to the tray icon; macOS: ✕ hides the app (false: ✕ quits the UI)
 window_mode = "single"      # §10 Window modes; "single" (one window, sidebar) | "per_workspace" (a window per workspace, no sidebar)
@@ -2715,6 +2804,13 @@ input_device = ""           # "" = the Windows default
 translate = true
 record = false              # ADR 0133; save the audio
 recording_folder = ""       # a full path; "" = <data>/recordings (set in Settings, not by the form)
+
+[security]                  # §20Q, ADR 0137
+osv_offline = false         # true: look packages up in OSV-Scanner's local database, not at osv.dev
+rules_dir = ""              # a folder with more Opengrep rules
+opengrep = ""               # your own programs, full paths; empty = the ones Mkrew downloads
+osv_scanner = ""
+gitleaks = ""
 [features]                  # ADR 0046; optional modules, off by default
 docs = false                # §12 Docs view, "Review in Docs"; applies live
 turns = false               # §20C.1–2 turn snapshots + "Turns…"; read when a session starts
@@ -2984,7 +3080,8 @@ and milestone numbers are not reused.
    (slug = task title, ASCII lowercase, `-` separated, ≤ 30 chars). The user's checkout, branch,
    index and files stay untouched. Then every path in `<repo>/.worktreeinclude` (one literal
    relative path per line, `#` comments; must exist and be git-ignored, else skipped with a warning
-   in the session's first output line) is copied into the worktree. The session runs with `cwd` =
+   in the session's first output line) is copied into the worktree. An entry is also skipped when its
+   destination, or a folder above or inside it in the worktree, is a symlink or junction. The session runs with `cwd` =
    the worktree (the project's subfolder of it when the project is a repo subfolder);
    `task.checkpoint` = HEAD as before. Resume uses the same folder. Outside a git repo the task
    runs in the project folder, saying so in the first output line (ADR 0010). Child repositories
@@ -3544,7 +3641,192 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
 13. **Not done.**
     Free questions about a meeting, names for speakers, a floating window, macOS and Linux, echo cancellation.
 
-### §20P Agent Review (outside the milestones, ADR 0135)
+### §20P E2E pane (outside the milestones, ADR 0136)
+
+A pane that shows the runs of a workspace's Playwright harness from the `e2e-kit` skill, hands a failure to an agent and starts runs.
+The kit owns the runner, the case format and the pass rules; Mkrew reads its reports and stores nothing of its own.
+Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lists what changed while building).
+
+1. **Target and harness.**
+   A pane works on the project folder or on the worktree of a task.
+   The harness exists when `<target>/e2e/e2e.config.ts` exists.
+   Reports are in `e2e/reports/` of the main git worktree (the kit's `sharedDir()` rule), else of the target's own `e2e/`.
+2. **Runs.**
+   A run is a folder named `yyyy-mm-dd-HHMMSS-<label>` with a `results.json`; the newest 50 are listed.
+   Neither the run folder nor `results.json` may be a link or a junction.
+   A report over 8 MiB, one that cannot be read, or one with a `schema` above 1 stays in the list with the reason; no `schema` means 1.
+   A report is refused as a whole when a case ID, or a feature that is not empty, is not `^[A-Za-z0-9][A-Za-z0-9-]*$`.
+   A screenshot path that is not a plain `shots/**.png` path is dropped, and so is a trace path with characters a shell reads inside double quotes.
+   Error text over 20,000 characters is cut, with a note.
+   The pane shows the runs of the target's branch, and unreadable ones; "All branches" shows all.
+3. **Watch.**
+   The daemon watches the reports folder without its subfolders, or `e2e/` while there is no `reports/`, and renews the watch at each `e2e.runs`.
+   A full (not `brief`) `e2e.runs` also keeps the target's folder watched for `git.changed`, also without a live session.
+   `e2e.release` ends both.
+   The Files and Git views share the folder watch: it stays while either they or an E2E pane hold it, and a task worktree's removal ends it.
+   On `git.changed` for its target a pane on screen asks `e2e.runs` again, and a hidden one when it is shown; one request is out at a time, with one more after it when an event came meanwhile.
+   A commit, or a branch switch that changes no file, in a task worktree or in a project below the repository root raises no event.
+4. **Screenshots.**
+   `e2e.file` serves only a `.png` that, with links followed, is under the run's `shots/`.
+   Traces, videos and logs can hold typed passwords and are never sent.
+   The UI keeps screenshots in the media cache (§12A) under `e2e-run://` keys.
+5. **Running.**
+   `e2e.start` opens a `shell` session in `<target>/e2e/`, titled `e2e:<scope>`, and types `node lib/cli.ts run <scope…> --name mkrew-<id>` with an exit after it.
+   "Keep data" adds `--no-reset` and "All viewports" adds `--all-viewports`; both hold for every run started from that pane until it closes, and the header says so while one is on.
+   A scope is at most 200 plain names and 4,000 typed characters; `e2e/node_modules` must exist.
+   The session is not a run command: it is not in the Run tab, does not start with the daemon and is not resumed.
+   Mkrew starts one run at a time per reports folder; the kit's own lock refuses a run that overlaps one started elsewhere.
+   A run that ends without a report is shown as "The run ended without a report" with the last 20 lines of its terminal, "Run again here" (it starts in the pane's own folder) and "Dismiss".
+   Stop sends one Ctrl+C, so the kit can write its report; a second Stop does nothing.
+   A session that has not exited 2 s after the report is there, or 10 s after Stop, is killed (its pseudoconsole is closed, then its shell terminated; the process tree is not walked).
+6. **Pane.**
+   The `+` row item, and the palette's "E2E: Open", "Run smoke", "Rerun failed" and "Stop" (no default shortcuts).
+   "Open" shows the pane that already has this target.
+   The header has the target (only with task worktrees), the run, "Rerun failed (n)", "Run smoke" (the view's one primary button) and "More": "Fix all failed" when two or more cases failed, "Run all", "Keep data", "All viewports", "Show environment" and one row per feature.
+   A run button that cannot start is disabled with the reason.
+   Under it are the kit's counts, the duration, the branch, commit and "dirty" of every repository in the report (those in the same state together), and "Code changed since this run" when the target has another commit, or files changed after the run ended (seen while the pane is open; a change of the git state alone does not count).
+   The newest run is selected when it arrives; after the user picked another one, "New results" shows instead.
+   A run started from the pane is selected when its report arrives, unless the user picked a run after starting it.
+   Features come from `e2e/cases/*.yaml` and `*.yml`.
+   **Environment:** "Show environment" lists the app's URL, each repository with branch, commit and path, the services, the browser and whether a run resets the test data (`e2e.env`), with Refresh and Close; it is read only and never loads by itself.
+   **Case list:** failures first, then the report's order; "Failed only" and a filter over ID, title and feature.
+   **Case:** its status, "Fix with agent" (failing cases), "Run this case", "Copy trace command", the viewports when there are several, the expected lines with their mark and screenshot, other screenshots, the note, the failed step and error with Copy, and folded diagnostics.
+   The report keeps line marks for one viewport, so other viewports show their shots without marks.
+   When no viewport failed and their statuses differ, no viewport shows marks.
+   A screenshot opens in the floating preview (§12A), where Left and Right go to the other shots of the case.
+   Under 640 px the pane shows the list or the case, with Back.
+   A status that is not one of the kit's words is shown as text and counts as failed, like FAIL, INCOMPLETE and NOT RUN.
+   "Rerun failed" names the failed cases, or their features when there are more than 200.
+   "Copy trace command" copies `node "<workspace>/e2e/node_modules/@playwright/test/cli.js" show-trace "<trace>"`; it is disabled for a workspace path a shell would not take literally.
+7. **Fix with agent.**
+   The draft holds the case file, the spec when it exists, the run, the viewport, the expected lines with their marks, the error (at most 4,000 characters, marked as data), the failure screenshot, the trace and the rules (fix the application, do not weaken the case).
+   Title, note, each expected line and the trace path are cut at 500 characters, and at most 50 expected lines are shown, then how many more.
+   "Fix all failed" writes one draft for at most 10 cases.
+   Control characters of the report are removed.
+   The agents offered are the live agent sessions that work in the target folder, the last active first, then "New agent session" (project folder only); with exactly one, the button uses it.
+   The text goes into omp's own field while Mkrew edits it (§11), at the caret after a blank line; else it is added after the composer's draft.
+   An omp session that was not shown since the app started has no field copy yet, so its draft goes to the composer.
+   It is never typed into a terminal and never sent; the user sends it.
+8. **Phone access.**
+   `mk web` refuses every `e2e.*` request and drops `e2e.changed`.
+9. **Not done.**
+   Live progress per case, comparing runs, flaky cases, a Board badge, traces or videos inside Mkrew, an `e2e/` folder below the workspace folder.
+
+### §20Q Security scan (outside the milestones, ADR 0137, ADR 0138)
+
+Finds problems in the source, packages and secrets of a workspace; design: `docs/superpowers/specs/2026-12-26-security-scan-design.md`.
+
+1. **Scanners.** Opengrep, OSV-Scanner and Gitleaks, downloaded into `<data>/scanners` after `security.install`.
+   A download with a wrong SHA-256 is deleted, with no way around it.
+   `[security]` can name the user's own programs.
+2. **Scan.** One at a time per daemon; others wait.
+   Each repo of the workspace is scanned, a submodule as a repo of its own; files that Git ignores are left out, and each scanner has 10 minutes and 64 MB of output.
+   Removing a task's worktree stops its scan first.
+   Stop, a timeout and the end of the daemon end the whole process tree.
+   Source files over 300 KB are not scanned; they and files that cannot be opened are named, and the scan is Partial.
+   Minified files and the folders of other people's code are left out without a word.
+3. **States.** Done, Partial (something was not read, even with exit code 0, or the repo's `.gitleaksignore` hides secrets), Nothing to check, Failed.
+   A scan needs one installed scanner; one that is missing is Failed.
+   An empty result says which frameworks and languages the rules cover, in the tab and in `mk`.
+   "No findings" is said only when no scanner is Partial or Failed, and what was not there to check is named: code in a language without a rule is not clean code.
+4. **Findings.** Source: one place and CWE. Package: one per lockfile with all its advisories. Secret: one match.
+   Each has a severity and the impact of its fix; the impact of a package update is estimated from the version numbers and is never "None".
+5. **New in this branch.** Compared with the merge base, scanned in a temporary checkout under `<data>/security`.
+   The checkout runs no hook and no content filter of the repo.
+   Without a base the list says why; a problem in a file the base scan could not read counts as neither old nor new.
+6. **Fixed** is set by a scan only: the scanner finished, ran the rules of the finding, read its file (or the file is gone), and no file changed meanwhile.
+   A finding that comes back opens again; an ignored package opens again with a new advisory.
+   The list of a task shows what the scan of its worktree saw; "fixed" in the workspace does not count there.
+7. **Privacy.** Source code stays on the machine. Package names and versions go to osv.dev unless `osv_offline` is on.
+   No source text or secret reaches the database, logs or events, and `mk web` refuses every `security.*` request.
+   A rule from `rules_dir` is shown by its name, because its message can quote source.
+8. **Rules** are files in `security-rules/mkrew` and `security-rules/third-party` beside the programs.
+   Tests score Mkrew's own against sample sets when `MKREW_TEST_OPENGREP` names an Opengrep program.
+   `MKREW_SECURITY_RULES` names another folder, and `MKREW_FAKE_SCANNER` turns `mkrew-fakeagent` into the scanners.
+9. **Security tab.** It covers the workspace folder; a task's worktree is scanned with `mk security scan --task`.
+   Before the first scan it lists the scanners with version and size, says that package names go to osv.dev, and **Download and scan** starts a scan when the download ends; **Cancel** stops the download.
+   Then: Scan or Stop, the age of the results, "Code changed" when Git reported a change after the scan while the app ran, a filter, and the open findings, new in this branch first, then the worst.
+   A row has the severity (icon, color and word), the impact of the fix and the place; the footer opens the fixed and the ignored ones.
+   Old results stay during a scan. A scan that is not complete says what was not read and offers Retry, or the download when a scanner is missing.
+   Keys: ↑ ↓ move, Enter opens, `/` filters.
+10. **Finding pane.** One per workspace (`{ "finding": id }` in the layout); another finding replaces it.
+   It shows severity, impact, confidence and place, then Problem with the data path, Code, Fix, Impact on functionality and History; Open file, Rescan, and Ignore with a reason or Reopen.
+   The code is read from the file when it is shown; the daemon does not send it. If a finding says that the file holds a secret or a hard-coded credential, no line of it is shown: after an edit the secret is in another line than the scan found.
+
+### §20R Pull requests (outside the milestones, ADR 0139)
+
+Reviews GitHub pull requests and GitLab merge requests inside Mkrew; design: `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`.
+"PR" means both.
+The daemon side is implemented; the UI of the design (section 6) is a later plan.
+
+1. **Accounts.** A host, a login and a token; one host can have several.
+   `forge.connect` takes a token, or a login of `gh` (github.com only), and asks the host who it is before anything is saved.
+   A GitHub account is for `https://github.com` only (and loopback, for tests): GitHub Enterprise is not supported.
+   A `gh` or `ssh` call that does not end within 15 s is ended.
+   It refuses a token that shows its scopes without `repo` (GitHub) or `api` (GitLab).
+   The token is in the OS keyring under `forge/<account id>`; a `gh` account stores none and asks `gh auth token` when needed.
+   The same login of the same host keeps its account.
+   Removing an account with unsent comments needs `confirm`; it deletes the token and, as far as git allows, the account's refs.
+2. **Requests.** Only https to the account's own host (http on loopback, for tests).
+   Certificates are checked against the operating system's store, and there is no option to skip the check.
+   10 s to connect and 30 s in total; redirects are followed for reads on the same origin only.
+   At most 4 requests of one account run at a time.
+   A token is never part of an error, a log line or a message to a client.
+3. **Repositories.** The daemon reads the remotes of each repository of a workspace and resolves SSH aliases with `ssh -G`.
+   The saved remote is used, else `upstream`, `origin`, then name order, among remotes on a connected host.
+   The saved account is used, else one that could read the repository.
+   `forge.link` saves both choices.
+4. **Account states.** `ok`, `offline`, `signed_out`, `limited`, `untrusted`.
+   A change sends `forge.changed`.
+5. **Refresh.** Every 30 s a background task looks at the unarchived workspaces and loads each list that is 5 min old.
+   It then loads the changed PRs that concern the user: a review is asked, the PR is theirs, or they wrote in a thread of the cached copy.
+   `forge.list` and `forge.pr` answer from the cache; with `refresh` they ask the host unless the data is younger than 10 s.
+   A load that fails answers with the cached data.
+   A round in which no account is due (none, or all waiting after a failure or a rate limit) runs no git.
+   After a failure the background task waits 30 s, 1 min, 2 min, then 5 min for that account.
+   A rate limit holds every request until the time the host names; a signed-out account waits for a new sign-in.
+6. **Diffs.** `forge.files` and `forge.diff` fetch the PR's head into `refs/mkrew/pr/` with the user's git credentials, when a commit is missing (ADR 0010).
+   The diff goes from the merge base to the head; `since` compares from a commit, `commit` shows one commit of the PR.
+   A viewed mark falls when the diff text of its file changes.
+7. **Unsent review.** One per account and PR, in SQLite until the user submits: summary, verdict and comments.
+   The daemon fills the line counters of a comment from its own diff and never takes them from a client.
+   A comment body has at most 60,000 characters.
+   Loading the files re-anchors the comments on new commits: a comment whose quoted lines are not found exactly once becomes outdated.
+   The states are `draft`, `sending`, `unknown` and `partial`; comments cannot be edited while `sending` or `unknown`.
+8. **Submit rule.** `forge.submit` sends nothing when a comment is unfinished or outdated, when the head on the host is not the head on screen, or when the host does not allow the verdict.
+   A summary is required for a Comment without comments, and on GitHub for every Comment and Request changes.
+   On GitLab it also sends nothing when more web drafts are pending than `other_drafts`, or when they cannot be counted.
+   GitHub gets one request. GitLab gets draft notes one by one, then one publish, then the verdict.
+   Every step is saved before the next request.
+9. **Lost answers.** A lost answer, also a 5xx answer to a write, makes the review `unknown`; so does a daemon start that finds it `sending`.
+   The next submit first asks the host what arrived and sends only what is missing, on the commits the review was written for.
+   Nothing is concluded absent or sent again until 60 s after the loss.
+   `forge.unlock` (also after 60 s) makes an `unknown` review a draft again; this can post a comment twice.
+   `partial` = the comments are public and the verdict is not.
+   The design, section 9.2, has the exact rules and the accepted cases of a double post.
+10. **Single writes.** Send now (`forge.comment`), `forge.reply`, `forge.resolve` and `forge.merge` are sent once, never again by themselves.
+    A comment on lines is refused when the head moved or the lines are not in the diff.
+    A reply to a GitHub conversation comment is posted as a new comment.
+    A merge loads the PR again and is refused when the head moved or the host does not allow it now.
+    A GitHub branch is deleted after a merge only while it is still at the merged commit.
+    A reply or resolve is refused, without a request, for a thread that is not in the cached PR.
+    A 2xx answer to a write counts only with the field the host documents (such as `id`); else the answer is lost.
+11. **What the user may do** comes from `PrLimits`, with a reason for each refusal; a client does not check the kind of host.
+    Own PRs cannot be approved on GitHub or get "request changes" on either host; GitLab needs 16.9 for "request changes".
+    On GitLab the host says whether the user may approve, also their own; where it does not say, their own cannot be approved.
+12. **Checkout.** For the repository of the workspace folder only: a task "Review #12: <title>" (`!12` on GitLab) with a worktree on a new `mkrew/…` branch at the PR's head.
+    A second checkout returns the same task while it has its worktree, and never moves it.
+13. **News.** A review is asked, someone answers a thread the user wrote in, the user's PR gets "changes requested", or its checks start to fail.
+    The first load of a list or PR and the user's own actions are not news.
+    What one refresh of an account finds is one OS notification, under `[notify] pull_requests` (default on) and `sound`.
+    It belongs to the first unarchived workspace with that repository.
+    A click carries the PR and thread (`mkrew://pr` link or `forge.clicked`, §7); opening them is part of the UI plan.
+14. **Cache.** Lists and PRs are kept in SQLite, so loaded data and drafts stay usable offline.
+15. **Limits.** `mk` has no command for PRs and `mk web` refuses every `forge.*` request.
+    This prevents accidents and is not a security boundary: an agent runs as the user.
+    The GitLab client was written from the documentation and has not run against a real server (HUMAN_CHECKS).
+
+### §20S Agent Review (outside the milestones, ADR 0135)
 
 Reads the recent transcripts of omp, Claude Code and Codex, and shows what goes wrong repeatedly.
 One Agent Review pane per workspace (leaf `{"review": true}`) shows it; all of them share one state.

@@ -171,6 +171,18 @@ impl LocalEditor {
         Some(event)
     }
 
+    /// Ends a selection, so what is typed next does not replace it, and says what keeps a block
+    /// typed at the caret apart from the text before it.
+    pub fn start_block(&mut self) -> &'static str {
+        let cursor = self.input.cursor();
+        self.input.click(cursor, false, 1);
+        if self.input.as_str()[..cursor].trim().is_empty() {
+            ""
+        } else {
+            "\n\n"
+        }
+    }
+
     /// Types `text` at the caret (over the selection): the `edit` event omp gets for it.
     pub fn type_text(&mut self, text: &str) -> Option<Value> {
         self.input.insert(text);
@@ -266,6 +278,21 @@ pub fn compose_key_in(doc: &Document, keystroke: &Keystroke, input: &Input) -> C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_keeps_its_distance_from_the_text_before_the_caret() {
+        let mut field = LocalEditor::default();
+        field.sync("e", "", None);
+        assert_eq!(field.start_block(), "");
+        field.type_text("fix");
+        assert_eq!(field.start_block(), "\n\n");
+        // A selection ends, so the block does not replace it.
+        field.input.click(0, false, 3);
+        field.start_block();
+        assert_eq!(field.input.selected_text(), None);
+        field.input.click(0, false, 1);
+        assert_eq!(field.start_block(), "", "nothing before the caret");
+    }
 
     fn decor(hide: bool) -> Decor {
         Decor {

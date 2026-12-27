@@ -301,6 +301,11 @@ impl Shell {
                     self.rename_session(session_id, &draft, window, cx);
                 }
                 RenameTarget::NewEntry(entry) => self.create_entry(entry, &draft, window, cx),
+                RenameTarget::Group(project_id, group) => {
+                    let name = draft.as_str().trim().to_owned();
+                    let rename = |group: &mut TabGroup| group.name.clone_from(&name);
+                    self.edit_tab_group(project_id, group, rename, window, cx);
+                }
             }
         }
         if self.rename_focus.is_focused(window) {
@@ -533,7 +538,7 @@ impl Shell {
     /// Writes `edit` into the model that holds its field; returns the value it replaced.
     fn swap_edit(&mut self, edit: Edit) -> Option<Edit> {
         match edit {
-            Edit::TabTitle(..) | Edit::TabPinned(..) | Edit::TabPosition(..) => {
+            Edit::TabTitle(..) | Edit::TabPinned(..) | Edit::TabPlace(..) => {
                 (self.tabs.values_mut()).find_map(|tabs| tabs.swap(edit.clone()))
             }
             Edit::TaskPlace(..) => self.board.swap(edit),
@@ -953,6 +958,12 @@ impl Shell {
             Some(PaneKey::Review) => {
                 if let Some((project_id, _)) = self.tab_scope(window) {
                     self.remove_leaf(project_id, PaneKey::Review, window, cx);
+                }
+            }
+            Some(key @ PaneKey::E2e(_)) => self.close_e2e_pane(&key, window, cx),
+            Some(PaneKey::Finding) => {
+                if let Some((project_id, _)) = self.tab_scope(window) {
+                    self.remove_leaf(project_id, PaneKey::Finding, window, cx);
                 }
             }
             None => {}

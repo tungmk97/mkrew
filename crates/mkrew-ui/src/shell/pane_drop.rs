@@ -153,6 +153,8 @@ impl Shell {
             PaneKey::Db(id) => self.db_title(*id).to_owned().into(),
             PaneKey::Meeting(id) => self.meeting_title(*id).to_owned().into(),
             PaneKey::Review => "Agent Review".into(),
+            PaneKey::E2e(_) => "E2E".into(),
+            PaneKey::Finding => "Finding".into(),
         }
     }
 
@@ -281,14 +283,12 @@ impl Shell {
         )
     }
 
-    /// The workspace and tab a tab-strip drag carries.
+    /// The workspace and tab a tab-strip drag carries; `None` for a group's label.
     fn dragged_tab(&self, item: &DraggedItem) -> Option<(Ulid, &Tab)> {
         let ReorderList::Tabs(project_id, pinned) = item.list else {
             return None;
         };
-        let tab = (self.tabs.get(&project_id)?.tabs().iter())
-            .filter(|tab| tab.pinned == pinned)
-            .nth(item.index)?;
+        let tab = self.tabs.get(&project_id)?.strip_tab(pinned, item.index)?;
         Some((project_id, tab))
     }
 
@@ -509,6 +509,9 @@ impl Shell {
             Leaf::Meeting { meeting, id } => {
                 let leaf = Leaf::Meeting { meeting, id };
                 self.place_leaf(project_id, leaf, place, window, cx);
+            }
+            leaf @ (Leaf::E2e { .. } | Leaf::Finding { .. }) => {
+                self.place_leaf(project_id, leaf, place, window, cx)
             }
             Leaf::Db { db, id } => {
                 self.place_leaf(project_id, Leaf::Db { db, id }, place, window, cx);

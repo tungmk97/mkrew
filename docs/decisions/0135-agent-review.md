@@ -1,7 +1,7 @@
 # 0135 - Agent Review
 
 - Date: 2026-12-26
-- Status: accepted (SPEC §5, §7, §11, §13, §15, §20P)
+- Status: accepted (SPEC §5, §7, §11, §13, §15, §20S)
 - Protocol: 70 to 71. Migration: 0028.
 
 ## Context

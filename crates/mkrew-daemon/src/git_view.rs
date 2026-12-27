@@ -489,7 +489,7 @@ pub fn push(git: &dyn GitBackend, dir: &Path) -> Result<(), ViewError> {
 
 /// The diff of one file from git's output; over [`MAX_DIFF_BYTES`] only its counts, taken
 /// without building hunks.
-fn file_diff(text: &str, path: &str) -> FileDiff {
+pub(crate) fn file_diff(text: &str, path: &str) -> FileDiff {
     if text.len() > MAX_DIFF_BYTES {
         let mut diff = FileDiff {
             path: path.to_owned(),
@@ -533,7 +533,7 @@ fn since_target(git: &dyn GitBackend, dir: &Path, name: &str) -> Result<Target, 
 }
 
 /// The configured base (if it names a commit) or the auto-detected one: name and commit.
-fn resolve_base(
+pub(crate) fn resolve_base(
     git: &dyn GitBackend,
     dir: &Path,
     configured: Option<&str>,

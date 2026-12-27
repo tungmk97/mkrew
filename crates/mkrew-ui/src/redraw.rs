@@ -124,7 +124,14 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         Event::MeetingUpdate(_)
         | Event::MeetingStatus(_)
         | Event::MeetingLevel(_)
-        | Event::MeetingSummary(_) => false,
+        | Event::MeetingSummary(_)
+        // No pull request view yet; none redraws on its own.
+        | Event::ForgeChanged(_)
+        | Event::ForgeClicked(_)
+        // The E2E pane notifies itself.
+        | Event::E2eChanged(_)
+        // The Security tab and the Finding pane notify themselves.
+        | Event::SecurityChanged(_) => false,
     }
 }
 

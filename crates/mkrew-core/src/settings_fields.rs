@@ -332,6 +332,14 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Bool,
         ..hidden("meeting", "record")
     },
+    Setting {
+        kind: Kind::Bool,
+        ..hidden("security", "osv_offline")
+    },
+    hidden("security", "rules_dir"),
+    hidden("security", "opengrep"),
+    hidden("security", "osv_scanner"),
+    hidden("security", "gitleaks"),
     row(
         Notifications,
         "Alerts",
@@ -358,6 +366,15 @@ pub const SETTINGS: &[Setting] = &[
         Bool,
         "When a schedule runs",
         "An OS notification when it starts or fails.",
+    ),
+    row(
+        Notifications,
+        "Alerts",
+        "notify",
+        "pull_requests",
+        Bool,
+        "When a pull request needs you",
+        "A review asked for, an answer in your thread, requested changes or failed checks.",
     ),
     row(
         Notifications,

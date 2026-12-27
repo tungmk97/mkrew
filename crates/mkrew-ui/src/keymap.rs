@@ -126,6 +126,16 @@ pub enum Command {
     ReviewProjects,
     /// Agent Review only: delete everything it stored.
     ReviewClear,
+    /// Show the E2E pane (spec 2026-12-26).
+    E2eOpen,
+    /// Run the smoke cases.
+    E2eSmoke,
+    /// Run the failed cases of the shown run again.
+    E2eRerunFailed,
+    E2eStop,
+    /// Look for security problems in the shown workspace.
+    SecurityScan,
+    SecurityStop,
     /// Lay the active tab out as a preset (SPEC §10), starting the panes it lacks.
     Layout(Preset),
     /// Give every pane of the active tab an equal share.
@@ -212,6 +222,8 @@ pub enum Command {
     ShowGitPanel,
     /// Open the right panel on the Schedules tab.
     ShowSchedules,
+    /// Open the right panel on the Security tab.
+    ShowSecurity,
     /// Open the diff in a new tab, or focus its pane while it is open.
     ShowDiff,
     /// Git only: switch between Working changes and Against base.
@@ -449,6 +461,7 @@ impl Command {
             Command::MediaOpenAsPane,
             Command::ShowGitPanel,
             Command::ShowSchedules,
+            Command::ShowSecurity,
             Command::ShowDiff,
             Command::GitToggleMode,
             Command::GitToggleHistory,
@@ -520,6 +533,12 @@ impl Command {
             Command::ReviewDeleteAnswer,
             Command::ReviewProjects,
             Command::ReviewClear,
+            Command::E2eOpen,
+            Command::E2eSmoke,
+            Command::E2eRerunFailed,
+            Command::E2eStop,
+            Command::SecurityScan,
+            Command::SecurityStop,
         ]);
         all.extend(CardKey::ALL.map(Command::Card));
         all
@@ -574,6 +593,12 @@ impl Command {
             Command::ReviewDeleteAnswer => "review_delete_answer".into(),
             Command::ReviewProjects => "review_projects".into(),
             Command::ReviewClear => "review_clear".into(),
+            Command::E2eOpen => "e2e_open".into(),
+            Command::E2eSmoke => "e2e_smoke".into(),
+            Command::E2eRerunFailed => "e2e_rerun_failed".into(),
+            Command::E2eStop => "e2e_stop".into(),
+            Command::SecurityScan => "security_scan".into(),
+            Command::SecurityStop => "security_stop".into(),
             Command::Layout(preset) => format!("layout_{}", preset.name()),
             Command::EqualizePanes => "equalize_panes".into(),
             Command::Focus(Direction::Left) => "focus_left".into(),
@@ -624,6 +649,7 @@ impl Command {
             Command::MediaOpenAsPane => "media_open_as_pane".into(),
             Command::ShowGitPanel => "show_git_panel".into(),
             Command::ShowSchedules => "show_schedules".into(),
+            Command::ShowSecurity => "show_security".into(),
             Command::ShowDiff => "show_diff".into(),
             Command::GitToggleMode => "git_toggle_mode".into(),
             Command::GitToggleHistory => "git_toggle_history".into(),
@@ -755,6 +781,7 @@ impl Command {
             Command::ShowFileTree => "ctrl-cmd-3",
             Command::ShowGitPanel => "ctrl-cmd-4",
             Command::ShowSchedules => "ctrl-cmd-6",
+            Command::ShowSecurity => "ctrl-cmd-8",
             Command::ShowDocs => "ctrl-cmd-5",
             Command::ShowDiff => "ctrl-cmd-7",
             Command::ToggleDocSource => "cmd-shift-e",
@@ -847,6 +874,12 @@ impl Command {
             | Command::ReviewDeleteAnswer
             | Command::ReviewProjects
             | Command::ReviewClear
+            | Command::E2eOpen
+            | Command::E2eSmoke
+            | Command::E2eRerunFailed
+            | Command::E2eStop
+            | Command::SecurityScan
+            | Command::SecurityStop
             | Command::TogglePanelSide
             | Command::SplitWindows
             | Command::CombineWindows => String::new(),
@@ -908,6 +941,7 @@ impl Command {
             Command::ToggleFileSplit => "ctrl-alt-v".into(),
             Command::ShowGitPanel => "ctrl-shift-4".into(),
             Command::ShowSchedules => "ctrl-shift-6".into(),
+            Command::ShowSecurity => "ctrl-shift-8".into(),
             Command::ShowDiff => "ctrl-shift-7".into(),
             Command::GitToggleMode => "b".into(),
             Command::GitToggleHistory => "h".into(),
@@ -1922,6 +1956,7 @@ mod tests {
         }
         assert_eq!(bound("ctrl-shift-4"), Some(Command::ShowGitPanel));
         assert_eq!(bound("ctrl-shift-6"), Some(Command::ShowSchedules));
+        assert_eq!(bound("ctrl-shift-8"), Some(Command::ShowSecurity));
         assert_eq!(bound("ctrl-shift-7"), Some(Command::ShowDiff));
         assert_eq!(bound("ctrl-shift-o"), Some(Command::QuickOpen));
         assert_eq!(bound("ctrl-alt-shift-f"), Some(Command::SearchInFiles));

@@ -1,0 +1,5 @@
+const express = require("express");
+const app = express();
+app.get("/user", (req, res) => {
+  res.redirect(`/users/${encodeURIComponent(req.query.id)}`);
+});

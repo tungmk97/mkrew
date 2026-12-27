@@ -65,6 +65,10 @@ pub enum PaneKey {
     Meeting(Ulid),
     /// The Agent Review pane (ADR 0135).
     Review,
+    /// An E2E pane, by its leaf's own id.
+    E2e(Ulid),
+    /// The security finding of the workspace that is open; one per workspace, like `Diff`.
+    Finding,
 }
 
 impl PaneKey {
@@ -77,7 +81,9 @@ impl PaneKey {
             | PaneKey::Web(_)
             | PaneKey::Db(_)
             | PaneKey::Meeting(_)
-            | PaneKey::Review => None,
+            | PaneKey::Review
+            | PaneKey::E2e(_)
+            | PaneKey::Finding => None,
         }
     }
 }
@@ -120,10 +126,19 @@ pub enum Leaf {
     /// A database pane (ADR 0123): `db` is the connection it shows, `id` names the pane
     /// (its saved state is keyed by it).
     Db { db: Ulid, id: Ulid },
+    /// An E2E pane (spec 2026-12-26): `e2e` is the task worktree it works on, empty for the
+    /// project folder. The key is always written, like `meeting`.
+    E2e {
+        #[serde(with = "id_or_empty")]
+        e2e: Option<Ulid>,
+        id: Ulid,
+    },
+    /// A security finding (ADR 0138), by its id. Another one replaces it in place.
+    Finding { finding: Ulid },
     /// A Meeting pane (ADR 0132): the meeting it shows, empty for the list. The key is always
     /// written: without it a broken leaf of another kind would read as this one.
     Meeting {
-        #[serde(with = "shown_meeting")]
+        #[serde(with = "id_or_empty")]
         meeting: Option<Ulid>,
         id: Ulid,
     },
@@ -132,7 +147,7 @@ pub enum Leaf {
 }
 
 /// `""` for none.
-mod shown_meeting {
+mod id_or_empty {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
     use ulid::Ulid;
 
@@ -195,6 +210,14 @@ impl Leaf {
         }
     }
 
+    /// A new E2E pane on the worktree of `task` (`None`: the project folder).
+    pub fn e2e(task: Option<Ulid>) -> Leaf {
+        Leaf::E2e {
+            e2e: task,
+            id: Ulid::new(),
+        }
+    }
+
     /// A new Meeting pane on `meeting` (`None`: the list).
     pub fn meeting(meeting: Option<Ulid>) -> Leaf {
         Leaf::Meeting {
@@ -214,6 +237,8 @@ impl Leaf {
             Leaf::Diff { .. } => PaneKey::Diff,
             Leaf::Web { id, .. } => PaneKey::Web(*id),
             Leaf::Db { id, .. } => PaneKey::Db(*id),
+            Leaf::E2e { id, .. } => PaneKey::E2e(*id),
+            Leaf::Finding { .. } => PaneKey::Finding,
             Leaf::Meeting { id, .. } => PaneKey::Meeting(*id),
             Leaf::Review { .. } => PaneKey::Review,
         }
@@ -230,6 +255,8 @@ impl Leaf {
             (Leaf::Web { id, .. }, PaneKey::Web(key)) => id == key,
             (Leaf::Db { id, .. }, PaneKey::Db(key)) => id == key,
             (Leaf::Meeting { id, .. }, PaneKey::Meeting(key)) => id == key,
+            (Leaf::E2e { id, .. }, PaneKey::E2e(key)) => id == key,
+            (Leaf::Finding { .. }, PaneKey::Finding) => true,
             _ => false,
         }
     }
@@ -588,7 +615,9 @@ impl Node {
             | Leaf::Web { .. }
             | Leaf::Db { .. }
             | Leaf::Meeting { .. }
-            | Leaf::Review { .. } => None,
+            | Leaf::Review { .. }
+            | Leaf::E2e { .. }
+            | Leaf::Finding { .. } => None,
         }
     }
 
@@ -601,7 +630,9 @@ impl Node {
             | Leaf::Web { .. }
             | Leaf::Db { .. }
             | Leaf::Meeting { .. }
-            | Leaf::Review { .. } => None,
+            | Leaf::Review { .. }
+            | Leaf::E2e { .. }
+            | Leaf::Finding { .. } => None,
         }
     }
 
@@ -1600,6 +1631,39 @@ mod tests {
         let node = Node::from_json(&layout).unwrap().expect("a layout");
         assert_eq!(node.keys(), [k(session), PaneKey::Db(id)]);
         assert_eq!(Node::to_json(Some(&node)), layout);
+    }
+
+    #[test]
+    fn an_e2e_leaf_keeps_its_target_and_is_no_other_leaf() {
+        for task in [None, Some(Ulid::new())] {
+            let leaf = Leaf::e2e(task);
+            let json = serde_json::to_value(&leaf).unwrap();
+            // Written also when empty, so the untagged JSON says what it is.
+            assert_eq!(json["e2e"], task.map(|t| t.to_string()).unwrap_or_default());
+            let back: Leaf = serde_json::from_value(json).unwrap();
+            assert_eq!(back, leaf);
+            assert!(matches!(back.key(), PaneKey::E2e(_)));
+            assert!(back.has_key(&leaf.key()));
+        }
+        let meeting = serde_json::to_value(Leaf::meeting(None)).unwrap();
+        assert!(matches!(
+            serde_json::from_value(meeting).unwrap(),
+            Leaf::Meeting { .. }
+        ));
+    }
+
+    #[test]
+    fn a_finding_leaf_keeps_its_finding_and_changes_in_place() {
+        let (a, b) = (Ulid::new(), Ulid::new());
+        let json = serde_json::to_value(Leaf::Finding { finding: a }).unwrap();
+        assert_eq!(json, serde_json::json!({"finding": a.to_string()}));
+        let mut node = Node::Leaf(serde_json::from_value(json).unwrap());
+        *node.leaf_mut(&PaneKey::Finding).unwrap() = Leaf::Finding { finding: b };
+        assert_eq!(node.keys(), [PaneKey::Finding]);
+        assert_eq!(
+            node.leaf_of(&PaneKey::Finding),
+            Some(&Leaf::Finding { finding: b })
+        );
     }
 
     #[test]

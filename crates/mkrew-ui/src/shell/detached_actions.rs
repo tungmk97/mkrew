@@ -199,7 +199,9 @@ impl Shell {
                     let tabs = self.tabs.get(&project)?;
                     let anchor = (tabs.tabs().iter())
                         .filter(|other| {
-                            other.id != tab_id && !self.is_detached_tab(project, other.id)
+                            other.id != tab_id
+                                && !tabs.folded(other)
+                                && !self.is_detached_tab(project, other.id)
                         })
                         .nth(at)
                         .map(|other| other.id);
@@ -210,7 +212,7 @@ impl Shell {
             }
             self.views.insert(project, View::Terminals);
             if let Some(params) = params {
-                self.send_tab_move(params, window, cx);
+                self.arrange_tabs(params, "Cannot move the tab", window, cx);
             }
         }
         self.windows_dirty = true;
@@ -463,6 +465,9 @@ impl Shell {
             | Command::MeetingToggle
             | Command::MeetingStamp
             | Command::MeetingKeywords => self.meeting_command(command, window, cx),
+            Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
+                self.e2e_command(command, window, cx);
+            }
             Command::Layout(preset) => self.apply_layout(preset, window, cx),
             Command::EqualizePanes | Command::Resize(_) => {
                 let write = match command {

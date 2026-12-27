@@ -34,6 +34,22 @@ pub struct Settings {
     pub notes: NotesSettings,
     /// `[meeting]`: the New meeting form's last choices (ADR 0132).
     pub meeting: MeetingSettings,
+    /// `[security]`: the security scan (SPEC §20Q, ADR 0137).
+    pub security: SecuritySettings,
+}
+
+/// `[security]` (ADR 0137). Paths are full paths; empty = what Mkrew brings or downloads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecuritySettings {
+    /// Look packages up in OSV-Scanner's local database instead of osv.dev.
+    pub osv_offline: bool,
+    /// More Opengrep rules, next to Mkrew's.
+    pub rules_dir: String,
+    /// The user's own programs.
+    pub opengrep: String,
+    pub osv_scanner: String,
+    pub gitleaks: String,
 }
 
 /// `[meeting]` (ADR 0132): the last choices of the New meeting form. The API key is in the OS
@@ -100,6 +116,8 @@ pub struct NotifySettings {
     pub done: bool,
     /// OS notification when a schedule starts or fails (SPEC §8, ADR 0127).
     pub schedules: bool,
+    /// OS notification when a pull request needs the user.
+    pub pull_requests: bool,
     /// The notification plays the OS default sound.
     pub sound: bool,
     /// Windows: the taskbar button flashes while a session needs input and the window is not
@@ -113,6 +131,7 @@ impl Default for NotifySettings {
             needs_input: true,
             done: true,
             schedules: true,
+            pull_requests: true,
             sound: true,
             flash_taskbar: true,
         }
@@ -407,6 +426,8 @@ pub enum RightPanelMode {
     Git,
     /// Open on the workspace's schedules.
     Schedules,
+    /// Open on the workspace's security findings.
+    Security,
     #[default]
     Hidden,
 }
@@ -418,6 +439,7 @@ impl RightPanelMode {
             RightPanelMode::Session => "session",
             RightPanelMode::Git => "git",
             RightPanelMode::Schedules => "schedules",
+            RightPanelMode::Security => "security",
             RightPanelMode::Hidden => "hidden",
         }
     }
@@ -772,6 +794,7 @@ pub fn template() -> &'static str {
      # needs_input = true\n\
      # done = true\n\
      # schedules = true\n\
+     # pull_requests = true\n\
      # sound = true\n\
      # flash_taskbar = true\n\
      \n\
@@ -887,7 +910,17 @@ pub fn template() -> &'static str {
      # input_device = \"\"\n\
      # translate = true\n\
      # record = false\n\
-     # recording_folder = \"\"\n"
+     # recording_folder = \"\"\n\
+     \n\
+     # The security scan. Package names and versions go to osv.dev unless osv_offline is true.\n\
+     # rules_dir: a folder with more Opengrep rules. opengrep, osv_scanner, gitleaks: your own\n\
+     # programs, as full paths; empty uses the ones Mkrew downloads.\n\
+     [security]\n\
+     # osv_offline = false\n\
+     # rules_dir = \"\"\n\
+     # opengrep = \"\"\n\
+     # osv_scanner = \"\"\n\
+     # gitleaks = \"\"\n"
 }
 
 /// A settings file that could not be loaded. Displays as `file[:line:column]: message`.
@@ -1063,6 +1096,7 @@ mod tests {
 needs_input = false
 done = false
 schedules = false
+pull_requests = false
 sound = false
 flash_taskbar = false
 
@@ -1100,6 +1134,7 @@ push = true
                     needs_input: false,
                     done: false,
                     schedules: false,
+                    pull_requests: false,
                     sound: false,
                     flash_taskbar: false,
                 },
@@ -1149,6 +1184,7 @@ push = true
                 jira: JiraSettings::default(),
                 notes: NotesSettings::default(),
                 meeting: MeetingSettings::default(),
+                security: SecuritySettings::default(),
             }
         );
     }
@@ -1413,6 +1449,17 @@ push = true
     }
 
     #[test]
+    fn pull_request_notices_default_on_and_parse() {
+        let settings = |src: &str| parse(Path::new("s.toml"), src).unwrap();
+        assert!(settings("").notify.pull_requests);
+        assert!(
+            !settings("[notify]\npull_requests = false\n")
+                .notify
+                .pull_requests
+        );
+    }
+
+    #[test]
     fn writing_diff_mode_keeps_theme_and_comments() {
         let src = "[ui]\n# diff_mode = \"unified\"\ntheme = \"dark\"\n";
         let out = set_ui_value(src, "diff_mode", "\"split\"");
@@ -1554,6 +1601,10 @@ push = true
             ui("[ui]\nright_panel = \"schedules\"").right_panel,
             RightPanelMode::Schedules
         );
+        assert_eq!(
+            ui("[ui]\nright_panel = \"security\"").right_panel,
+            RightPanelMode::Security
+        );
         assert!(parse_err("[ui]\nright_panel = \"left\"").contains("unknown variant `left`"));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1563,6 +1614,7 @@ push = true
             RightPanelMode::Session,
             RightPanelMode::Git,
             RightPanelMode::Schedules,
+            RightPanelMode::Security,
             RightPanelMode::Hidden,
         ] {
             write_ui_value(&path, "right_panel", &format!("\"{}\"", mode.name())).unwrap();

@@ -1,3 +1,4 @@
+use mkrew_protocol::TabPlace;
 use serde_json::json;
 
 use super::*;
@@ -11,6 +12,7 @@ fn wire(project_id: Ulid, title: &str, position: f64, layout: serde_json::Value)
         position,
         layout,
         pinned: false,
+        group: None,
     }
 }
 
@@ -242,6 +244,7 @@ fn resize_writes_the_moved_divider() {
         position: 1.0,
         layout: write.layout.clone(),
         pinned: false,
+        group: None,
     };
     tabs.apply(&Event::TabUpdated(echo));
     let layout = tabs.active().and_then(Tab::layout);
@@ -525,10 +528,14 @@ fn removing_an_inactive_tab_keeps_the_active_one() {
 }
 
 /// Writes a move into the strip, as the shell does when it sends it.
-fn moved(tabs: &mut Tabs, sent: Option<TabMoveParams>) -> Option<TabMoveParams> {
-    let sent = sent?;
-    tabs.swap(Edit::TabPosition(sent.tab_id, sent.position))?;
-    Some(sent)
+fn moved(tabs: &mut Tabs, sent: Option<TabArrangeParams>) -> Option<TabPlace> {
+    let place = sent?.tabs.pop()?;
+    tabs.swap(Edit::TabPlace(
+        place.tab_id,
+        place.position,
+        place.group.clone(),
+    ))?;
+    Some(place)
 }
 
 /// A dragged tab lands between its new neighbors (or past the ends) of its own pin group, and
@@ -1421,6 +1428,33 @@ fn a_tab_whose_focused_pane_is_a_meeting_is_named_by_it() {
     named.load(vec![wire(project, "Review", 1.0, tree)]);
     assert!(named.focus(&PaneKey::Meeting(pane)));
     assert_eq!(meeting_label(named.active().unwrap()), None);
+}
+
+#[test]
+fn a_tab_whose_focused_pane_is_e2e_is_named_by_it() {
+    let project = Ulid::new();
+    let (a, pane) = (Ulid::new(), Ulid::new());
+    let tree = json!({"split": "vertical", "ratio": 0.5, "children": [
+        {"session": a.to_string()},
+        {"e2e": "", "id": pane.to_string()},
+    ]});
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![wire(project, "Terminal", 1.0, tree.clone())]);
+    // A session has the focus.
+    assert_eq!(e2e_label(tabs.active().unwrap()), None);
+    assert!(tabs.focus(&PaneKey::E2e(pane)));
+    let tab = tabs.active().unwrap();
+    assert_eq!(e2e_label(tab), Some(pane));
+    assert_eq!(
+        tab_icons(tab, &[], &Viewed::default()).pane,
+        Some(PaneIcon::E2e)
+    );
+    assert_eq!(meeting_label(tab), None, "an E2E pane is not a meeting");
+    // A name the user gave wins.
+    let mut named = Tabs::new(project);
+    named.load(vec![wire(project, "Review", 1.0, tree)]);
+    assert!(named.focus(&PaneKey::E2e(pane)));
+    assert_eq!(e2e_label(named.active().unwrap()), None);
 }
 
 #[test]

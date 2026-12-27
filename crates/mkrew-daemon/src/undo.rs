@@ -272,6 +272,19 @@ mod tests {
         fn file_diff(&self, _: &Path, _: &str, _: Side<'_>) -> io::Result<String> {
             unreachable!()
         }
+        fn pr_diff(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> io::Result<String> {
+            unreachable!()
+        }
+        fn refs(&self, _: &Path, _: &str) -> io::Result<Vec<String>> {
+            unreachable!()
+        }
         fn untracked_diff(&self, _: &Path, _: &str) -> io::Result<String> {
             unreachable!()
         }
@@ -332,7 +345,16 @@ mod tests {
         fn toplevel(&self, _: &Path) -> io::Result<PathBuf> {
             unreachable!()
         }
-        fn worktree_add(&self, _: &Path, _: &Path, _: &str) -> io::Result<()> {
+        fn remotes(&self, _: &Path) -> io::Result<Vec<(String, String)>> {
+            unreachable!()
+        }
+        fn fetch_refs(&self, _: &Path, _: &str, _: &[String]) -> io::Result<()> {
+            unreachable!()
+        }
+        fn is_ancestor(&self, _: &Path, _: &str, _: &str) -> io::Result<bool> {
+            unreachable!()
+        }
+        fn worktree_add(&self, _: &Path, _: &Path, _: &str, _: &str) -> io::Result<()> {
             unreachable!()
         }
         fn branches(&self, _: &Path) -> io::Result<Vec<mkrew_protocol::Branch>> {
@@ -356,7 +378,13 @@ mod tests {
         fn worktree_prune(&self, _: &Path) -> io::Result<()> {
             unreachable!()
         }
+        fn base_worktree_remove(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
         fn delete_branch(&self, _: &Path, _: &str) -> io::Result<bool> {
+            unreachable!()
+        }
+        fn drop_branch(&self, _: &Path, _: &str, _: &str) -> io::Result<()> {
             unreachable!()
         }
     }

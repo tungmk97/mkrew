@@ -201,13 +201,22 @@ fn every_m1_request_round_trips() {
             title: "Shells".into(),
         }),
         Request::TabClose(TabRef { tab_id: sid() }),
-        Request::TabMove(TabMoveParams {
-            tab_id: sid(),
-            position: 0.5,
-        }),
         Request::TabPin(TabPinParams {
             tab_id: sid(),
             pinned: true,
+        }),
+        Request::TabArrange(TabArrangeParams {
+            project_id: sid(),
+            tabs: vec![TabPlace {
+                tab_id: sid(),
+                position: 1.5,
+                group: Some(TabGroup {
+                    id: sid(),
+                    name: "Backend".into(),
+                    color: Some("teal".into()),
+                    collapsed: true,
+                }),
+            }],
         }),
         Request::TabSetLayout(TabSetLayoutParams {
             tab_id: sid(),
@@ -810,6 +819,7 @@ fn event_wire_shape_matches_spec() {
         position: 1.0,
         layout: serde_json::Value::Null,
         pinned: true,
+        group: None,
     })));
     assert_eq!(tab["event"], "tab.updated");
     assert_eq!(tab["data"]["layout"], serde_json::Value::Null);
@@ -1702,4 +1712,13 @@ fn tsp_state_names_are_snake_case_and_off_is_the_default() {
         );
     }
     assert_eq!(TspState::default(), TspState::Off);
+}
+
+#[test]
+fn a_tab_without_a_group_field_still_loads() {
+    let tab: TerminalTab = serde_json::from_value(json!({
+        "id": sid(), "project_id": sid(), "title": "T", "position": 1.0, "layout": null
+    }))
+    .unwrap();
+    assert_eq!(tab.group, None);
 }

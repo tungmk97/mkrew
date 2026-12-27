@@ -1018,6 +1018,24 @@ pub(crate) fn tinted_chip(text: impl Into<SharedString>, fg: u32, theme: &Theme)
         .child(text.into())
 }
 
+/// The keyword of a title (`history::title_badge`), in the color of the agent's status. The
+/// label is `text`: a status color is too light on its own tint. Gives way after the title.
+pub(crate) fn keyword_badge(keyword: &str, color: u32, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_shrink_1()
+        .min_w_0()
+        .px(px(space::XS))
+        .rounded(px(radius::SMALL))
+        .bg(theme.tint(color))
+        .border(px(theme::BORDER_WIDTH))
+        .border_color(rgb(color))
+        .text_size(font_size::META)
+        .font_weight(FontWeight(weight::MEDIUM))
+        .text_color(rgb(theme.text))
+        .truncate()
+        .child(keyword.to_owned())
+}
+
 /// A section overline: 11/600 upper case in `text_subtle` (STAGED, CHANGES).
 pub(crate) fn overline(text: &str, theme: &Theme) -> gpui::Div {
     div()
@@ -1133,6 +1151,7 @@ pub(crate) fn typing_input_for(
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
+            let bounds = mkrew_ui::field::input_anchor(bounds, window.content_mask().bounds);
             // Voice input types into the field that has the keyboard (§20G), ringed while it
             // listens.
             if focus.is_focused(window) {
@@ -1158,7 +1177,11 @@ pub(crate) fn typing_input_for(
             window.handle_input(&focus, typing, cx);
         },
     )
+    // Pinned: with no inset it would sit below the field's text and add its height to a
+    // scrolling field's content, which scrolls the typed text out of view.
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 
@@ -1256,7 +1279,11 @@ pub(crate) fn caret_field_bare(
 /// A field's frame: `layer[0]` fill, 1 px `layer[1]` ring, `INPUT_HEIGHT` at least; while `focused`
 /// the accent border and the focus halo. An I-beam pointer. A multi-line field adds its own
 /// vertical padding and height.
-fn field_frame(id: &'static str, focused: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn field_frame(
+    id: &'static str,
+    focused: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .relative()

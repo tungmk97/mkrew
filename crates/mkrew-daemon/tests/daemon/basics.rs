@@ -294,3 +294,31 @@ fn wait_times_out_and_rejects_bad_requests() {
     );
     client.stop();
 }
+
+#[test]
+fn a_stop_does_not_wait_for_a_clone_that_hangs() {
+    let env = Env::new();
+    // Takes the connection of git and never answers.
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/acme/shop.git", host.local_addr().unwrap());
+    let parent = env.dir.path().join("clones");
+    std::fs::create_dir(&parent).unwrap();
+    let (mut daemon, mut client) = env.start();
+    let request = Request::ProjectClone(mkrew_protocol::ProjectCloneParams {
+        clone_id: Ulid::new(),
+        url,
+        parent: parent.to_string_lossy().into_owned(),
+    });
+    let _: () = client.call(request).into_result().unwrap();
+    let connection = host.accept().unwrap();
+    let stopped = Instant::now();
+    client.stop();
+    daemon.wait_exit();
+    assert!(
+        stopped.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        stopped.elapsed()
+    );
+    // Ends the git that is still waiting.
+    drop((connection, host));
+}

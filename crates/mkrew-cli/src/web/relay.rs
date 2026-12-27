@@ -296,6 +296,15 @@ pub fn daemon_request(text: &str) -> FromBrowser {
         Ok(Message::Request { request, .. }) if request.is_agent_review() => {
             refuse("the web client has no agent review".into())
         }
+        Ok(Message::Request { request, .. }) if request.is_forge() => {
+            refuse("the web client has no pull requests".into())
+        }
+        Ok(Message::Request { request, .. }) if request.is_e2e() => {
+            refuse("the web client has no E2E pane".into())
+        }
+        Ok(Message::Request { request, .. }) if request.is_security() => {
+            refuse("the web client has no security findings".into())
+        }
         Ok(message @ Message::Request { .. }) => {
             let tail = match &message {
                 Message::Request {
@@ -328,7 +337,10 @@ pub fn browser_message(frame: Frame) -> serde_json::Result<WsMessage> {
 /// False for what the page cannot use: `tsp.update` (omp's surface, ADR 0107) is a frame per redraw and the page never draws it.
 fn for_browser(frame: &Frame) -> bool {
     !matches!(frame, Frame::Message(Message::Event(e))
-        if e.is_meeting() || matches!(e, Event::TspUpdate(_) | Event::AgentReviewChanged(_)))
+        if e.is_meeting()
+            || e.is_forge()
+            || e.is_e2e()
+            || matches!(e, Event::TspUpdate(_) | Event::SecurityChanged(_) | Event::AgentReviewChanged(_)))
 }
 
 /// The (id, session, log files) of a reply to a browser `session.history` request. Any reply
@@ -604,6 +616,28 @@ mod tests {
     }
 
     #[test]
+    fn pull_requests_stay_off_the_phone_page() {
+        let text = r#"{"type":"request","id":4,"method":"forge.accounts"}"#;
+        assert!(
+            matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no pull requests"))
+        );
+        let changed = Event::ForgeChanged(mkrew_protocol::ForgeChangedEvent {
+            account_id: Ulid::new(),
+            pr: None,
+        });
+        assert!(!for_browser(&Frame::Message(Message::Event(changed))));
+    }
+
+    #[test]
+    fn security_findings_stay_off_the_phone_page() {
+        let text = r#"{"type":"request","id":4,"method":"security.status"}"#;
+        assert!(matches!(daemon_request(text), FromBrowser::Reply(r) if r.contains("no security")));
+        let changed = mkrew_protocol::security::SecurityChangedEvent { project_id: None };
+        let event = Event::SecurityChanged(changed);
+        assert!(!for_browser(&Frame::Message(Message::Event(event))));
+    }
+
+    #[test]
     fn tsp_updates_stay_off_the_phone_and_other_events_go_through() {
         let tsp = Frame::Message(Message::Event(Event::TspUpdate(Box::new(
             mkrew_protocol::TspUpdate {
@@ -625,6 +659,22 @@ mod tests {
             data: vec![b'x'],
         };
         assert!(for_browser(&output));
+    }
+
+    #[test]
+    fn e2e_reports_stay_off_the_phone_page() {
+        let project = Ulid::new();
+        let text = format!(
+            r#"{{"type":"request","id":5,"method":"e2e.runs","params":{{"project_id":"{project}"}}}}"#
+        );
+        assert!(
+            matches!(daemon_request(&text), FromBrowser::Reply(r) if r.contains("no E2E pane"))
+        );
+        let changed = Event::E2eChanged(mkrew_protocol::E2eTarget {
+            project_id: project,
+            worktree_task_id: None,
+        });
+        assert!(!for_browser(&Frame::Message(Message::Event(changed))));
     }
 
     #[test]

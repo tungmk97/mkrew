@@ -5,12 +5,16 @@
 //! newest [`KEEP_RUNS`] runs of each schedule (ADR 0127).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 
 use mkrew_core::schedule::KEEP_RUNS;
+use mkrew_protocol::Project;
 use mkrew_store::{Store, StoreError};
 use ulid::Ulid;
 
+use crate::forge::{diff, sync};
+use crate::git::GitBackend;
 use crate::{attachment, server::replace_session, session_log, tabs::layout_db_panes};
 
 /// Event kinds pruned by age. `usage` is not: usage totals read every row (`since` = 0).
@@ -24,6 +28,8 @@ pub struct Purged {
     /// `db_pane` rows that no saved layout shows (the pane was closed or its tab deleted).
     pub db_panes: usize,
     pub schedule_runs: usize,
+    /// Closed pull requests without an unsent review.
+    pub prs: usize,
 }
 
 /// One retention pass at `now_ms`. A file that cannot be deleted is logged and retried next
@@ -46,7 +52,110 @@ pub fn run(store: &Store, sessions_dir: &Path, now_ms: i64) -> Result<Purged, St
     purged.events = store.prune_session_events(before, &PRUNED_EVENT_KINDS)?;
     purged.db_panes = prune_db_panes(store)?;
     purged.schedule_runs = store.prune_schedule_runs(KEEP_RUNS)?;
+    purged.prs = store.prune_prs(before)?;
     Ok(purged)
+}
+
+const PR_REFS: &str = "refs/mkrew/pr/";
+
+/// In each repository of `projects`, the prefixes under [`PR_REFS`] of one pull request each.
+fn pr_prefixes<'a>(
+    git: &'a dyn GitBackend,
+    projects: &'a [Project],
+) -> impl Iterator<Item = (Ulid, PathBuf, HashSet<String>)> + 'a {
+    projects.iter().flat_map(move |project| {
+        let root = Path::new(&project.path);
+        sync::repos_of(git, root)
+            .into_iter()
+            .filter_map(move |repo| {
+                let dir = root.join(repo);
+                let Ok(refs) = git.refs(&dir, PR_REFS) else {
+                    tracing::warn!(project_id = %project.id, "pull request refs not listed");
+                    return None;
+                };
+                // `<account>-<path>/<number>/<name>`: nothing of another shape is touched.
+                let prefixes = refs
+                    .iter()
+                    .filter(|name| {
+                        (name.strip_prefix(PR_REFS))
+                            .is_some_and(|rest| rest.split('/').count() == 3)
+                    })
+                    .filter_map(|name| Some(name[..=name.rfind('/')?].to_owned()))
+                    .collect();
+                Some((project.id, dir, prefixes))
+            })
+    })
+}
+
+/// The start of the prefixes of `account`.
+fn account_refs(account: Ulid) -> String {
+    format!("{PR_REFS}{account}-")
+}
+
+fn delete_prefix(git: &dyn GitBackend, project: Ulid, dir: &Path, prefix: &str) {
+    if git.delete_refs(dir, prefix).is_err() {
+        tracing::warn!(project_id = %project, "pull request refs not deleted");
+    }
+}
+
+/// Those of `prefixes` that belong to an account of this store and to no cached PR. Other data
+/// folders use the same clones: the refs of their accounts are not ours to delete.
+fn unused<'a>(store: &Store, prefixes: &[&'a str]) -> Result<Vec<&'a str>, StoreError> {
+    let accounts: Vec<String> = (store.forge_accounts()?.iter())
+        .map(|account| account_refs(account.id))
+        .collect();
+    let cached: HashSet<String> = store.cached_prs()?.iter().map(diff::ref_prefix).collect();
+    Ok((prefixes.iter().copied())
+        .filter(|p| accounts.iter().any(|a| p.starts_with(a)) && !cached.contains(*p))
+        .collect())
+}
+
+/// Deletes, in the repositories of all projects, the refs of this store's accounts whose pull
+/// request is not cached any more. It runs git and takes the store only between the calls; what
+/// fails is tried again by the next run.
+pub fn drop_pr_refs<G: Deref<Target = Store>>(git: &dyn GitBackend, store: impl Fn() -> G) {
+    // No ref is ours without an account: no git in any repository.
+    if (store().forge_accounts()).is_ok_and(|accounts| accounts.is_empty()) {
+        return;
+    }
+    let projects = store().list_projects();
+    let Ok(projects) = projects else {
+        tracing::warn!("pull request refs not checked: the projects cannot be read");
+        return;
+    };
+    let unread = || tracing::warn!("pull request refs not checked: the store cannot be read");
+    for (project, dir, prefixes) in pr_prefixes(git, &projects) {
+        if prefixes.is_empty() {
+            continue;
+        }
+        let prefixes: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+        // Read after the listing: a PR is cached before its refs are written.
+        let found = unused(&store(), &prefixes);
+        let Ok(found) = found else {
+            return unread();
+        };
+        for prefix in found {
+            // Read again: the PR may have been loaded while git deleted another.
+            let still = unused(&store(), &[prefix]);
+            let Ok(still) = still else {
+                return unread();
+            };
+            if !still.is_empty() {
+                delete_prefix(git, project, &dir, prefix);
+            }
+        }
+    }
+}
+
+/// Deletes the refs of the removed `account` in the repositories of `projects`, as far as git
+/// lets it.
+pub fn drop_account_refs(git: &dyn GitBackend, projects: &[Project], account: Ulid) {
+    let ours = account_refs(account);
+    for (project, dir, prefixes) in pr_prefixes(git, projects) {
+        for prefix in prefixes.iter().filter(|p| p.starts_with(&ours)) {
+            delete_prefix(git, project, &dir, prefix);
+        }
+    }
 }
 
 /// Those of `ids` that a tab of any project (archived ones too) still shows.
@@ -80,9 +189,195 @@ fn prune_db_panes(store: &Store) -> Result<usize, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mkrew_protocol::{Session, SessionKind, SessionState, StateSource};
+    use mkrew_protocol::{
+        CiState, ForgeAccount, ForgeKind, PrDetail, PrLimits, PrRef, PrState, PrSummary, Session,
+        SessionKind, SessionState, StateSource, TokenSource, Verdict,
+    };
 
     const DAY: i64 = 24 * 60 * 60 * 1000;
+    #[test]
+    fn refs_of_prs_that_are_no_longer_cached_are_deleted_and_no_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("app")).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=no-hooks",
+                ])
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q", "--template="]);
+        git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        // The same repository through two projects.
+        store.add_project(&repo, None).unwrap();
+        store.add_project(&repo.join("app"), None).unwrap();
+        let account = ForgeAccount {
+            id: Ulid::new(),
+            kind: ForgeKind::Gitlab,
+            base_url: "https://git.example.invalid".into(),
+            login: "lan".into(),
+            version: None,
+            source: TokenSource::Keyring,
+            created_at: 1,
+            state: Default::default(),
+            message: None,
+            synced_at: None,
+        };
+        store.add_forge_account(&account).unwrap();
+        let [open, unsent, gone] = [1, 2, 3].map(|number| PrRef {
+            account_id: account.id,
+            path: "acme/shop".into(),
+            number,
+        });
+        for (pr, state) in [(&open, PrState::Open), (&unsent, PrState::Merged)] {
+            store.save_pr_detail(&detail(pr, state)).unwrap();
+        }
+        store
+            .set_pr_review(&unsent, "not sent", Verdict::Comment)
+            .unwrap();
+        store
+            .save_pr_detail(&detail(&gone, PrState::Merged))
+            .unwrap();
+        let head = |pr| format!("{}head", diff::ref_prefix(pr));
+        // Another data folder that uses this clone has accounts this store never saw.
+        let theirs = format!("refs/mkrew/pr/{}-0123456789abcdef/1/head", Ulid::new());
+        let others = [
+            "refs/mkrew/pr/stray",
+            "refs/mkrew/turns/a/b",
+            theirs.as_str(),
+        ];
+        for name in [head(&open), head(&unsent), head(&gone)]
+            .iter()
+            .map(String::as_str)
+            .chain(others)
+        {
+            git(&["update-ref", name, "HEAD"]);
+        }
+        run(&store, &dir.path().join("sessions"), 100 * DAY).unwrap();
+
+        let store = std::sync::Mutex::new(store);
+        drop_pr_refs(&crate::git::GitCli, || store.lock().unwrap());
+
+        let listed = git(&["for-each-ref", "--format=%(refname)", "refs/mkrew/"]);
+        let mut left: Vec<&str> = listed.lines().collect();
+        let mut expected = vec![head(&open), head(&unsent)];
+        expected.extend(others.map(str::to_owned));
+        left.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(left, expected);
+    }
+
+    #[test]
+    fn a_pr_loaded_while_the_refs_are_cleaned_keeps_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=no-hooks",
+                ])
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q", "--template="]);
+        git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+        let store = Store::open(&dir.path().join("mkrew.db")).unwrap();
+        store.add_project(&repo, None).unwrap();
+        let account = ForgeAccount {
+            id: Ulid::new(),
+            kind: ForgeKind::Gitlab,
+            base_url: "https://git.example.invalid".into(),
+            login: "lan".into(),
+            version: None,
+            source: TokenSource::Keyring,
+            created_at: 1,
+            state: Default::default(),
+            message: None,
+            synced_at: None,
+        };
+        store.add_forge_account(&account).unwrap();
+        let pr = PrRef {
+            account_id: account.id,
+            path: "acme/shop".into(),
+            number: 1,
+        };
+        let head = format!("{}head", diff::ref_prefix(&pr));
+        git(&["update-ref", &head, "HEAD"]);
+
+        let store = std::sync::Mutex::new(store);
+        let taken = std::cell::Cell::new(0);
+        drop_pr_refs(&crate::git::GitCli, || {
+            let store = store.lock().unwrap();
+            // The accounts, the projects, then the first look at the cache: the PR is loaded
+            // after it.
+            taken.set(taken.get() + 1);
+            if taken.get() == 4 {
+                store.save_pr_detail(&detail(&pr, PrState::Open)).unwrap();
+            }
+            store
+        });
+
+        let left = git(&["for-each-ref", "--format=%(refname)", "refs/mkrew/"]);
+        assert_eq!(left.trim(), head);
+    }
+
+    fn detail(pr: &PrRef, state: PrState) -> PrDetail {
+        PrDetail {
+            summary: PrSummary {
+                pr: pr.clone(),
+                title: "T".into(),
+                author: None,
+                url: String::new(),
+                state,
+                draft: false,
+                source_branch: "a".into(),
+                target_branch: "main".into(),
+                head: "h".into(),
+                updated_at: 0,
+                ci: CiState::None,
+                open_threads: None,
+                needs_me: false,
+                mine: false,
+            },
+            description: String::new(),
+            base_sha: "b".into(),
+            start_sha: "s".into(),
+            reviewers: vec![],
+            jobs: vec![],
+            commits: vec![],
+            threads: vec![],
+            limits: PrLimits::default(),
+            loaded_at: 0,
+            reviewed_head: None,
+            checkout_task: None,
+        }
+    }
 
     #[test]
     fn run_purges_old_logs_but_keeps_live_and_tab_shown_sessions() {

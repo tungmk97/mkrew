@@ -38,11 +38,11 @@ use mkrew_protocol::{
     SessionSendParams, SessionSendResult, SessionSetColorParams, SessionSpawnParams,
     SessionSpawnResult, SessionState, SessionTranscript, SessionTranscriptParams,
     SessionUnqueueParams, SessionUsageEvent, SessionWaitParams, SessionWaitResult, StateSource,
-    TabCreateParams, TabListParams, TabMoveParams, TabPinParams, TabRef, TabRenameParams,
-    TabSetLayoutParams, Task, TaskConfirmParams, TaskCreateParams, TaskDeletedEvent,
-    TaskFanoutParams, TaskListParams, TaskMergeResult, TaskMoveParams, TaskRef, TaskRunParams,
-    TaskStatus, TaskUndoParams, TaskUpdateParams, TerminalTab, Turn, TurnRef, TurnRestoreParams,
-    UndoPreview, ViewedFile, WORKSPACE_COLORS, When, encode,
+    TabArrangeParams, TabCreateParams, TabListParams, TabPinParams, TabPlace, TabRef,
+    TabRenameParams, TabSetLayoutParams, Task, TaskConfirmParams, TaskCreateParams,
+    TaskDeletedEvent, TaskFanoutParams, TaskListParams, TaskMergeResult, TaskMoveParams, TaskRef,
+    TaskRunParams, TaskStatus, TaskUndoParams, TaskUpdateParams, TerminalTab, Turn, TurnRef,
+    TurnRestoreParams, UndoPreview, ViewedFile, WORKSPACE_COLORS, When, encode,
 };
 use mkrew_store::Store;
 use serde_json::{Value, json};
@@ -51,8 +51,12 @@ use ulid::Ulid;
 mod agent_review;
 mod basics;
 mod comments;
+#[cfg(windows)]
+mod ctrl_c;
 mod db;
 mod docs;
+mod e2e;
+mod forge;
 mod fs_ai;
 mod fs_bytes;
 mod git;
@@ -64,6 +68,7 @@ mod ports;
 mod remote_reads;
 mod runs;
 mod schedules;
+mod security;
 mod slash;
 mod states;
 mod tabs_tasks;
@@ -200,7 +205,13 @@ impl Env {
 
     /// Like [`Env::spawn`], with extra environment variables for the daemon.
     fn spawn_with(&self, vars: &[(&str, &Path)]) -> Daemon {
-        let child = Command::new(env!("CARGO_BIN_EXE_mkrew-daemon"))
+        Daemon(self.command(vars).spawn().unwrap())
+    }
+
+    /// The daemon's command line in this environment, not started yet.
+    fn command(&self, vars: &[(&str, &Path)]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mkrew-daemon"));
+        command
             .env("MKREW_DATA_DIR", self.data_dir())
             .env("MKREW_CONFIG_DIR", self.dir.path().join("config"))
             .env("MKREW_SOCKET", &self.socket)
@@ -218,10 +229,8 @@ impl Env {
             .envs(vars.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        Daemon(child)
+            .stderr(Stdio::null());
+        command
     }
 
     /// Spawns a daemon and waits until it answers `hello`.
@@ -231,7 +240,11 @@ impl Env {
 
     /// Like [`Env::start`], with extra environment variables for the daemon.
     fn start_with(&self, vars: &[(&str, &Path)]) -> (Daemon, Client) {
-        let mut daemon = self.spawn_with(vars);
+        self.connect(self.spawn_with(vars))
+    }
+
+    /// Waits until `daemon` answers `hello`.
+    fn connect(&self, mut daemon: Daemon) -> (Daemon, Client) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Ok(mut client) = Client::connect(&self.socket) {

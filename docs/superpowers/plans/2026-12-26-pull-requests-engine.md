@@ -34,6 +34,7 @@ Found while planning from the code. Task 13 copies them into the spec.
 - Check free space on C: first (`df -h /c`); under 15 GB, stop and tell the user. Never clean up without approval.
 - Build with `CARGO_TARGET_DIR=C:/Users/NguyenTung/Workspace/PersonalProject/mkrew-build-kit/mkrew/target` and `-j 4`; daemon e2e with `-j 2`. Run `cargo` from the omp shell, not through Git Bash. `touch` changed sources before a build you test (worktrees share `target/`).
 - After a protocol change run `cargo build -p mkrew-cli -p mkrew-fakeagent --bins -j 4` before `cargo test -p mkrew-daemon --test daemon -j 2`.
+- Final numbers, taken at the merge of `master`: protocol 75, migration `0029_forge.sql`, ADR `0139-pull-requests.md`. The numbers below in this plan are the old ones.
 - Numbers: `PROTOCOL_VERSION` 70 -> 71, migration `0028_forge.sql`, ADR `0135-pull-requests.md`. Re-check all three at the start of Tasks 2, 4 and 13 and at merge time.
 - No test uses the network, a real token or the real keyring. Fake hosts listen on `127.0.0.1`. Fixtures are synthetic: hosts `git.example.com`, users `lan` and `minh`, repository `acme/shop`.
 - Tokens go only over HTTPS and only to the account's own origin. Plain `http://` is accepted for `127.0.0.1` and `localhost` only.

@@ -7,6 +7,7 @@ use gpui::{
     RenderImage, ScrollDelta, ScrollWheelEvent, img,
 };
 use mkrew_core::settings::MdMode;
+use mkrew_ui::e2e_view::shot_of;
 use mkrew_ui::media::{self, Failure, State};
 
 /// Which media view: a tab's pane of `file`, or the floating preview.
@@ -278,7 +279,19 @@ impl Shell {
             .gap_y(px(space::XS))
             .px(px(space::L))
             .py(px(space::S))
-            .child(self.file_title(slot.project_id, &slot.file, theme))
+            .child(match shot_of(&slot.file) {
+                // A screenshot is named by its file; its run's folder says nothing here.
+                Some((_, path)) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(font_size::BODY)
+                    .text_color(rgb(theme.text))
+                    .child(path.rsplit('/').next().unwrap_or(path).to_owned()),
+                None => self.file_title(slot.project_id, &slot.file, theme),
+            })
             .children(facts.map(|facts| {
                 div()
                     .flex_none()
@@ -389,7 +402,7 @@ impl Shell {
                             })
                         }),
                     )
-                    .children(slot.floating.then(|| {
+                    .children((slot.floating && shot_of(&slot.file).is_none()).then(|| {
                         icon_button("media-open-pane", Icon::AppWindow, theme)
                             .tooltip(tooltip(
                                 theme,
@@ -420,6 +433,8 @@ impl Shell {
         };
         let shown = message(theme, None, failure_sentence(failure).into(), detail).flex_1();
         let (project_id, file) = (slot.project_id, slot.file.clone());
+        // Zed opens files of the workspace; a screenshot is none.
+        let shot = shot_of(&slot.file).is_some();
         let action = match failure {
             Failure::Removed => button("media-removed-close", "Close", theme, true).on_click({
                 let slot = slot.clone();
@@ -428,6 +443,14 @@ impl Shell {
             Failure::Read(_) => button("media-retry", "Retry", theme, true).on_click(cx.listener(
                 move |shell, _, window, cx| shell.retry_media(project_id, &file, window, cx),
             )),
+            Failure::TooLarge(_)
+            | Failure::TooManyPixels { .. }
+            | Failure::TooManyFrames { .. }
+            | Failure::Decode(_)
+                if shot =>
+            {
+                return shown.into_any_element();
+            }
             Failure::TooLarge(_)
             | Failure::TooManyPixels { .. }
             | Failure::TooManyFrames { .. }

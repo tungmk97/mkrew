@@ -128,6 +128,18 @@ pub fn title(session: &Session) -> Option<&str> {
         .or(session.terminal_title.as_deref())
 }
 
+/// The keyword that leads a title and the rest, for `KEYWORD: rest`: 2 to 12 of `A-Z`, `0-9`,
+/// `-` and `_`, a letter first. `None`: the title is drawn as it is.
+pub fn title_badge(title: &str) -> Option<(&str, &str)> {
+    let (keyword, rest) = title.split_once(": ")?;
+    let rest = rest.trim();
+    let fits = (2..=12).contains(&keyword.len())
+        && keyword.starts_with(|c: char| c.is_ascii_uppercase())
+        && (keyword.bytes())
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'));
+    (fits && !rest.is_empty()).then_some((keyword, rest))
+}
+
 /// The row's title: [`title`], else its agent profile.
 pub fn label(session: &Session) -> String {
     title(session).unwrap_or(&session.agent_profile).to_owned()
@@ -349,5 +361,30 @@ mod tests {
         let mut emulator = crate::terminal::emulator::Emulator::new(20, 3);
         emulator.advance(&tail.bytes);
         assert_eq!(emulator.grid().to_text(), "Task: hi\nDone\n\n");
+    }
+
+    #[test]
+    fn only_an_upper_case_keyword_becomes_a_badge() {
+        assert_eq!(
+            title_badge("USAGE: Brainstorm the pane"),
+            Some(("USAGE", "Brainstorm the pane"))
+        );
+        assert_eq!(title_badge("FIX-2:  a: b"), Some(("FIX-2", "a: b")));
+        assert_eq!(title_badge("ABCDEFGHIJKL: x"), Some(("ABCDEFGHIJKL", "x")));
+        for plain in [
+            "Fix: login",
+            "http://localhost",
+            "USAGE:",
+            "USAGE:  ",
+            "USAGE:now",
+            "A: b",
+            "2X: b",
+            "ABCDEFGHIJKLM: x",
+            "TWO WORDS: x",
+            "SỬA: lỗi",
+            "",
+        ] {
+            assert_eq!(title_badge(plain), None, "{plain}");
+        }
     }
 }

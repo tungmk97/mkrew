@@ -174,12 +174,14 @@ fn git_changed_relists_open_folders() {
     view.click("src/a");
     let changed = |project_id| {
         Event::GitChanged(GitChangedEvent {
+            files: true,
             project_id,
             worktree_task_id: None,
         })
     };
     assert_eq!(view.apply(&changed(Ulid::new())), Requests::default());
     let in_worktree = Event::GitChanged(GitChangedEvent {
+        files: true,
         project_id: view.project_id,
         worktree_task_id: Some(Ulid::new()),
     });
@@ -259,6 +261,7 @@ fn keys_are_unmodified_arrows_and_enter() {
 fn git_changed_before_the_view_was_shown_does_nothing() {
     let mut view = FilesView::new(Ulid::new(), None);
     let changed = Event::GitChanged(GitChangedEvent {
+        files: true,
         project_id: view.project_id,
         worktree_task_id: None,
     });

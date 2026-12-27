@@ -267,6 +267,7 @@ fn fs_and_git_requests_target_a_task_worktree() {
     client.events.clear();
     std::fs::write(root.join("app/later.txt"), "x").unwrap();
     client.wait_event(&Event::GitChanged(GitChangedEvent {
+        files: true,
         project_id: project.id,
         worktree_task_id: wt,
     }));

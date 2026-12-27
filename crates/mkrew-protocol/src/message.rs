@@ -21,12 +21,20 @@ use crate::db::{
     DbCancelParams, DbCloseParams, DbListParams, DbPageParams, DbPaneParams, DbPaneSaveParams,
     DbQueryParams, DbRemoveParams, DbSaveParams, DbTablesParams, DbTestParams, DbWriteParams,
 };
+use crate::e2e::{E2eFileParams, E2eRunParams, E2eRunsParams, E2eStartParams, E2eTarget};
 use crate::files::{
     AiGenerateParams, AiGeneratedEvent, FsCreateParams, FsFindParams, FsIgnoreParams, FsListParams,
     FsNewNoteParams, FsReadBytesParams, FsReadParams, FsSearchParams, FsWriteParams,
     GitBranchesParams, GitChangedEvent, GitCheckoutParams, GitCommitParams, GitDiffParams,
     GitDiscardParams, GitLogParams, GitRemoteParams, GitSetBaseParams, GitSetViewedParams,
     GitShowParams, GitStageParams, GitStatusParams, ProjectRef, WatchReleaseParams,
+};
+use crate::forge::{
+    ForgeChangedEvent, ForgeCheckoutParams, ForgeClickedEvent, ForgeCommentParams,
+    ForgeConnectParams, ForgeDiffTarget, ForgeDraftRemoveParams, ForgeDraftSaveParams,
+    ForgeFileParams, ForgeLinkParams, ForgeListParams, ForgeMergeParams, ForgePrParams,
+    ForgeRemoveParams, ForgeReplyParams, ForgeResolveParams, ForgeReviewSetParams,
+    ForgeSetViewedParams, ForgeSubmitParams, PrRef,
 };
 use crate::meeting::{
     GlossaryRef, GlossarySaveParams, MeetingInfoParams, MeetingLevel, MeetingListParams,
@@ -37,6 +45,7 @@ use crate::schedule::{
     ScheduleChangedEvent, ScheduleCreateParams, ScheduleListParams, ScheduleRef,
     ScheduleRunsParams, ScheduleUpdateParams,
 };
+use crate::security::{FindingIgnoreParams, FindingRef, SecurityChangedEvent, SecurityTarget};
 
 /// One JSON frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,11 +106,13 @@ pub enum Request {
     TabRename(TabRenameParams),
     #[serde(rename = "tab.close")]
     TabClose(TabRef),
-    #[serde(rename = "tab.move")]
-    TabMove(TabMoveParams),
     /// Returns the [`TerminalTab`]; also broadcast as `tab.updated`.
     #[serde(rename = "tab.pin")]
     TabPin(TabPinParams),
+    /// Moves tabs and sets their groups, all or nothing (ADR 0140). Returns the changed
+    /// [`TerminalTab`]s, each also broadcast as `tab.updated`.
+    #[serde(rename = "tab.arrange")]
+    TabArrange(TabArrangeParams),
     #[serde(rename = "tab.set_layout")]
     TabSetLayout(TabSetLayoutParams),
     #[serde(rename = "task.list")]
@@ -352,6 +363,28 @@ pub enum Request {
     /// Deletes everything Agent Review stored; the transcripts stay.
     #[serde(rename = "agent_review.clear")]
     AgentReviewClear,
+    /// Returns [`E2eRuns`] (spec 2026-12-26 §7).
+    #[serde(rename = "e2e.runs")]
+    E2eRuns(E2eRunsParams),
+    /// Returns [`E2eRun`].
+    #[serde(rename = "e2e.run")]
+    E2eRun(E2eRunParams),
+    /// Returns `FsBytes` of a screenshot.
+    #[serde(rename = "e2e.file")]
+    E2eFile(E2eFileParams),
+    /// Returns [`E2eStarted`].
+    #[serde(rename = "e2e.start")]
+    E2eStart(E2eStartParams),
+    /// Returns [`E2eEnvironment`]. Runs the workspace's `e2e/e2e.config.ts` with Node, so
+    /// clients send it only when the user asks.
+    #[serde(rename = "e2e.env")]
+    E2eEnv(E2eTarget),
+    /// Stops the run Mkrew started; returns `null`, also when nothing runs.
+    #[serde(rename = "e2e.stop")]
+    E2eStop(E2eTarget),
+    /// The client closed its last pane on this target; returns `null`.
+    #[serde(rename = "e2e.release")]
+    E2eRelease(E2eTarget),
     /// Returns `Schedule[]` (SPEC §7, ADR 0127).
     #[serde(rename = "schedule.list")]
     ScheduleList(ScheduleListParams),
@@ -491,10 +524,101 @@ pub enum Request {
     /// (`null`) once the agent runs, also when it already did; `meeting.summary` events follow.
     #[serde(rename = "meeting.summarize")]
     MeetingSummarize(MeetingRef),
+    /// Returns [`crate::security::SecurityStatus`] (ADR 0137).
+    #[serde(rename = "security.status")]
+    SecurityStatus,
+    /// Downloads the missing scanners. Answers at once; `security.changed` events follow.
+    #[serde(rename = "security.install")]
+    SecurityInstall,
+    /// Stops the download; scanners that are complete stay.
+    #[serde(rename = "security.cancel_install")]
+    SecurityCancelInstall,
+    /// Queues a scan and returns it; one that waits or runs already is returned instead.
+    #[serde(rename = "security.scan")]
+    SecurityScan(SecurityTarget),
+    #[serde(rename = "security.cancel")]
+    SecurityCancel(SecurityTarget),
+    /// Returns [`crate::security::SecurityList`].
+    #[serde(rename = "security.list")]
+    SecurityList(SecurityTarget),
+    /// Returns [`crate::security::Finding`], like the two after it.
+    #[serde(rename = "security.get")]
+    SecurityGet(FindingRef),
+    #[serde(rename = "security.ignore")]
+    SecurityIgnore(FindingIgnoreParams),
+    #[serde(rename = "security.reopen")]
+    SecurityReopen(FindingRef),
     #[serde(rename = "glossary.get")]
     GlossaryGet(GlossaryRef),
     #[serde(rename = "glossary.save")]
     GlossarySave(GlossarySaveParams),
+    /// What this computer offers for a new account: [`ForgeSetup`].
+    #[serde(rename = "forge.setup")]
+    ForgeSetup,
+    /// The connected accounts: [`ForgeAccount`]s.
+    #[serde(rename = "forge.accounts")]
+    ForgeAccounts,
+    /// Checks the sign-in and saves it; returns the [`ForgeAccount`].
+    #[serde(rename = "forge.connect")]
+    ForgeConnect(ForgeConnectParams),
+    /// Forgets an account and its stored token.
+    #[serde(rename = "forge.remove")]
+    ForgeRemove(ForgeRemoveParams),
+    /// A workspace's git repositories and their hosts: [`ForgeRepo`]s.
+    #[serde(rename = "forge.repos")]
+    ForgeRepos(ProjectRef),
+    /// Chooses a repository's remote or account; returns the [`ForgeRepo`].
+    #[serde(rename = "forge.link")]
+    ForgeLink(ForgeLinkParams),
+    /// The PRs of one or every workspace: [`PrList`]s.
+    #[serde(rename = "forge.list")]
+    ForgeList(ForgeListParams),
+    /// One PR: [`PrDetail`].
+    #[serde(rename = "forge.pr")]
+    ForgePr(ForgePrParams),
+    /// The changed files of a PR diff: [`PrFiles`].
+    #[serde(rename = "forge.files")]
+    ForgeFiles(ForgeDiffTarget),
+    /// One file's [`FileDiff`] of a PR diff.
+    #[serde(rename = "forge.diff")]
+    ForgeDiff(ForgeFileParams),
+    /// Marks a file of a PR as viewed or not.
+    #[serde(rename = "forge.set_viewed")]
+    ForgeSetViewed(ForgeSetViewedParams),
+    /// The unsent review of a PR: [`PrReview`].
+    #[serde(rename = "forge.review")]
+    ForgeReview(PrRef),
+    /// Keeps the summary and verdict of the unsent review.
+    #[serde(rename = "forge.review_set")]
+    ForgeReviewSet(ForgeReviewSetParams),
+    /// Keeps one comment of the unsent review; returns the [`PrDraft`].
+    #[serde(rename = "forge.draft_save")]
+    ForgeDraftSave(ForgeDraftSaveParams),
+    /// Deletes one comment of the unsent review.
+    #[serde(rename = "forge.draft_remove")]
+    ForgeDraftRemove(ForgeDraftRemoveParams),
+    /// Sends the review of a PR; returns the [`PrReview`] left over (empty when all arrived).
+    #[serde(rename = "forge.submit")]
+    ForgeSubmit(ForgeSubmitParams),
+    /// The user checked the host: a review of unknown state can be edited again. Returns the
+    /// [`PrReview`].
+    #[serde(rename = "forge.unlock")]
+    ForgeUnlock(PrRef),
+    /// Sends one comment now, outside the review.
+    #[serde(rename = "forge.comment")]
+    ForgeComment(ForgeCommentParams),
+    /// Replies to a thread.
+    #[serde(rename = "forge.reply")]
+    ForgeReply(ForgeReplyParams),
+    /// Resolves or reopens a thread.
+    #[serde(rename = "forge.resolve")]
+    ForgeResolve(ForgeResolveParams),
+    /// Merges a PR on the host.
+    #[serde(rename = "forge.merge")]
+    ForgeMerge(ForgeMergeParams),
+    /// Puts the PR's branch in a worktree; returns its [`Task`].
+    #[serde(rename = "forge.checkout")]
+    ForgeCheckout(ForgeCheckoutParams),
 }
 
 impl Request {
@@ -515,6 +639,37 @@ impl Request {
                 | Request::DbPane(_)
                 | Request::DbPaneSave(_)
                 | Request::DbClose(_)
+        )
+    }
+
+    /// An `e2e.*` request. `mk web` refuses them: screenshots stay on the machine.
+    pub fn is_e2e(&self) -> bool {
+        matches!(
+            self,
+            Request::E2eRuns(_)
+                | Request::E2eRun(_)
+                | Request::E2eFile(_)
+                | Request::E2eStart(_)
+                | Request::E2eEnv(_)
+                | Request::E2eStop(_)
+                | Request::E2eRelease(_)
+        )
+    }
+
+    /// A `security.*` request. `mk web` refuses them: a list of weak places is not for a phone
+    /// page.
+    pub fn is_security(&self) -> bool {
+        matches!(
+            self,
+            Request::SecurityStatus
+                | Request::SecurityInstall
+                | Request::SecurityCancelInstall
+                | Request::SecurityScan(_)
+                | Request::SecurityCancel(_)
+                | Request::SecurityList(_)
+                | Request::SecurityGet(_)
+                | Request::SecurityIgnore(_)
+                | Request::SecurityReopen(_)
         )
     }
 
@@ -553,6 +708,35 @@ impl Request {
                 | Request::AgentReviewSetState(_)
                 | Request::AgentReviewSetProject(_)
                 | Request::AgentReviewClear
+        )
+    }
+
+    /// A `forge.*` request (pull requests, ADR 0139). `mk web` refuses them.
+    pub fn is_forge(&self) -> bool {
+        matches!(
+            self,
+            Request::ForgeSetup
+                | Request::ForgeAccounts
+                | Request::ForgeConnect(_)
+                | Request::ForgeRemove(_)
+                | Request::ForgeRepos(_)
+                | Request::ForgeLink(_)
+                | Request::ForgeList(_)
+                | Request::ForgePr(_)
+                | Request::ForgeFiles(_)
+                | Request::ForgeDiff(_)
+                | Request::ForgeSetViewed(_)
+                | Request::ForgeReview(_)
+                | Request::ForgeReviewSet(_)
+                | Request::ForgeDraftSave(_)
+                | Request::ForgeDraftRemove(_)
+                | Request::ForgeSubmit(_)
+                | Request::ForgeUnlock(_)
+                | Request::ForgeComment(_)
+                | Request::ForgeReply(_)
+                | Request::ForgeResolve(_)
+                | Request::ForgeMerge(_)
+                | Request::ForgeCheckout(_)
         )
     }
 }
@@ -665,6 +849,9 @@ pub enum Event {
     GitChanged(GitChangedEvent),
     #[serde(rename = "agent_review.changed")]
     AgentReviewChanged(agent_review::ChangedEvent),
+    /// The reports or the running state of an E2E harness changed: ask `e2e.runs` again.
+    #[serde(rename = "e2e.changed")]
+    E2eChanged(E2eTarget),
     /// A workspace's schedules or runs changed (ADR 0127).
     #[serde(rename = "schedule.changed")]
     ScheduleChanged(ScheduleChangedEvent),
@@ -716,9 +903,22 @@ pub enum Event {
     MeetingLevel(MeetingLevel),
     #[serde(rename = "meeting.summary")]
     MeetingSummary(MeetingSummaryEvent),
+    /// Accounts or pull requests changed; a client asks again for what it shows.
+    #[serde(rename = "forge.changed")]
+    ForgeChanged(ForgeChangedEvent),
+    /// The user clicked the OS notification of a pull request.
+    #[serde(rename = "forge.clicked")]
+    ForgeClicked(ForgeClickedEvent),
+    #[serde(rename = "security.changed")]
+    SecurityChanged(SecurityChangedEvent),
 }
 
 impl Event {
+    /// `mk web` never forwards it.
+    pub fn is_e2e(&self) -> bool {
+        matches!(self, Event::E2eChanged(_))
+    }
+
     /// Meeting text and state, which `mk web` never forwards.
     pub fn is_meeting(&self) -> bool {
         matches!(
@@ -728,6 +928,11 @@ impl Event {
                 | Event::MeetingLevel(_)
                 | Event::MeetingSummary(_)
         )
+    }
+
+    /// Pull request news, which `mk web` never forwards.
+    pub fn is_forge(&self) -> bool {
+        matches!(self, Event::ForgeChanged(_) | Event::ForgeClicked(_))
     }
 }
 
@@ -898,9 +1103,13 @@ pub struct TerminalTab {
     /// `null` until the first pane is placed.
     pub layout: serde_json::Value,
     /// Pinned tabs sit left of the others, each group in `position` order (SPEC §10). Set with
-    /// `tab.pin`, which leaves `position` alone, so unpinning puts the tab back.
+    /// `tab.pin`, which leaves `position` alone, so unpinning puts the tab back (right after a
+    /// group that formed around its place).
     #[serde(default)]
     pub pinned: bool,
+    /// The group the tab is in; never set on a pinned tab.
+    #[serde(default)]
+    pub group: Option<TabGroup>,
 }
 
 /// Board column of a task (SPEC §5 `task.status`).
@@ -1222,17 +1431,41 @@ pub struct TabRenameParams {
     pub title: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TabMoveParams {
-    pub tab_id: Ulid,
-    pub position: f64,
-}
-
 /// `tab.pin`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabPinParams {
     pub tab_id: Ulid,
     pub pinned: bool,
+}
+
+/// `tab.arrange`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabArrangeParams {
+    pub project_id: Ulid,
+    pub tabs: Vec<TabPlace>,
+}
+
+/// Where a tab goes and the group it is in there (`None`: no group).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabPlace {
+    pub tab_id: Ulid,
+    pub position: f64,
+    #[serde(default)]
+    pub group: Option<TabGroup>,
+}
+
+/// A group of tabs (SPEC §10). Every tab of the group carries the same value; a group without
+/// tabs does not exist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabGroup {
+    pub id: Ulid,
+    /// May be blank.
+    pub name: String,
+    /// One of [`WORKSPACE_COLORS`]; `None` = gray.
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

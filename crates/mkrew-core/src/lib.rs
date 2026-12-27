@@ -10,6 +10,8 @@
 pub mod agent_review;
 pub mod conflict;
 pub mod db;
+pub mod e2e;
+pub mod forge;
 pub mod git;
 pub mod hook;
 pub mod jira;
@@ -26,6 +28,7 @@ pub mod prompt;
 pub mod review;
 pub mod run;
 pub mod schedule;
+pub mod security;
 pub mod settings;
 pub mod settings_fields;
 pub mod slash;
@@ -46,3 +49,15 @@ pub use profile::{
 };
 pub use settings::{Settings, SettingsError};
 pub use state::{HookEvent, SendQueue, StateMachine, can_deliver};
+
+/// Log directives that every process of Mkrew adds after the user's own `MKREW_LOG`, for
+/// libraries that write secrets. At `trace` the WebSocket library writes whole messages, which
+/// hold meeting text, and the handshake with the API key (ADR 0132); `ureq_proto` writes the raw
+/// bytes of a request, its token included, and of the answer, and `ureq` writes paths with their
+/// query and `Location` headers (ADR 0139).
+pub const QUIET_LOGS: [&str; 4] = [
+    "tungstenite=info",
+    "tokio_tungstenite=info",
+    "ureq=info",
+    "ureq_proto=info",
+];

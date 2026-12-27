@@ -34,6 +34,7 @@ use crate::notify::{self, Notifier};
 use crate::session::{Command, Hub, INPUT_CHUNK_BYTES, SpawnError, SpawnSpec};
 use crate::settings::{self, SettingsHolder};
 use crate::{awake, backup, plan, session_log, undo, web, worktree};
+pub(crate) use git::check_ref;
 
 mod agent_review;
 mod ai;
@@ -42,7 +43,9 @@ mod clone;
 mod comment;
 mod db;
 mod doc;
+mod e2e;
 mod fanout;
+mod forge;
 mod fork;
 mod fs;
 mod git;
@@ -52,6 +55,7 @@ mod resume;
 pub(crate) use resume::replace_session;
 mod run;
 mod schedule;
+mod security;
 mod session_read;
 mod slash;
 mod target;
@@ -72,16 +76,27 @@ pub struct Daemon {
     git_cache: Arc<GitCache>,
     started_at: i64,
     shutdown: watch::Sender<bool>,
+    /// Read-held while a change to the user's files runs; [`Daemon::serve`] ends only once it
+    /// can write-lock it, so a stop never cuts one.
+    writes: tokio::sync::RwLock<()>,
     /// Serializes run starts and restarts, so a command never runs twice.
     run_starting: tokio::sync::Mutex<()>,
+    /// One pull request checkout at a time, so two never make two tasks of one.
+    checking_out: Arc<tokio::sync::Mutex<()>>,
     /// Database panes' engines and the keyring (ADR 0123).
     db: Arc<crate::db::DbHub>,
+    /// Parsed E2E reports, their folder watches and the runs started here.
+    e2e: Arc<crate::e2e::E2eHub>,
     /// The live meeting and its key (ADR 0132).
     meetings: Arc<crate::meeting::hub::Meetings>,
+    /// Security scans (ADR 0137).
+    security: Arc<crate::security::hub::Security>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
     /// Agent Review's scan and assessments (spec 2026-12-26).
     reviews: Arc<agent_review::Reviews>,
+    /// GitHub and GitLab accounts (ADR 0139).
+    forge: Arc<crate::forge::Accounts>,
 }
 
 /// Where and to what `task.undo` resets (ADR 0005).
@@ -110,17 +125,26 @@ impl Daemon {
         let secrets = crate::db::secret::open();
         let reviews = agent_review::Reviews::new(Arc::clone(&hub), paths.clone());
         let meetings = crate::meeting::hub::Meetings::new(Arc::clone(&hub), Arc::clone(&secrets));
+        let settings = Arc::new(SettingsHolder::load(paths.settings_file()));
+        let security =
+            crate::security::hub::Security::new(Arc::clone(&hub), Arc::clone(&settings), &paths);
+        let forge = crate::forge::Accounts::new(Arc::clone(&hub), Arc::clone(&secrets));
         Arc::new(Self {
+            forge,
             git: Arc::clone(&hub.git),
             hub,
-            settings: Arc::new(SettingsHolder::load(paths.settings_file())),
+            settings,
+            security,
             web: Arc::default(),
             paths,
             git_cache: Arc::default(),
             started_at: now_ms(),
             shutdown: watch::channel(false).0,
+            writes: Default::default(),
             run_starting: tokio::sync::Mutex::new(()),
+            checking_out: Arc::default(),
             db: Arc::new(crate::db::DbHub::new(secrets)),
+            e2e: Arc::default(),
             meetings: Arc::new(meetings),
             schedule_wake: tokio::sync::Notify::new(),
             reviews: Arc::new(reviews),
@@ -137,8 +161,10 @@ impl Daemon {
             .inspect_err(|e| tracing::warn!("settings.toml is not watched: {e}"))
             .ok();
         let schedule_notifier = notifier.clone();
-        let notifications =
-            notifier.map(|n| notify::start(Arc::clone(&self.hub), Arc::clone(&self.settings), n));
+        let notifications = notifier.map(|n| {
+            let news = self.forge.listen();
+            notify::start(Arc::clone(&self.hub), Arc::clone(&self.settings), news, n)
+        });
         let keep_awake = awake::start(
             Arc::clone(&self.hub),
             Arc::clone(&self.settings),
@@ -153,12 +179,19 @@ impl Daemon {
         );
         let hub = Arc::clone(&self.hub);
         tokio::task::spawn_blocking(move || crate::turns::delete_expired_refs(&hub, now_ms()));
+        let security = Arc::clone(&self.security);
+        // Awaited: a scan must not start in a folder that is being deleted.
+        let _ = tokio::task::spawn_blocking(move || security.clean()).await;
         self.resume_sessions().await;
         self.autostart_runs().await;
         let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
+        let pull_requests = tokio::spawn(crate::forge::sync::run(Arc::clone(&self.forge)));
         Arc::clone(&self).accept(listener).await;
         // The runtime waits for its blocking threads; a scan can take minutes.
         self.reviews.cancel_scan();
+        // The flag also ends a round that is already on a blocking thread.
+        self.forge.stop();
+        pull_requests.abort();
         // Awaited, so no schedule starts a session after the hub shut down.
         schedules.abort();
         let _ = schedules.await;
@@ -171,8 +204,12 @@ impl Daemon {
         if let Some(task) = notifications {
             task.abort();
         }
+        self.security.shutdown().await;
         self.meetings.shutdown().await;
         self.hub.shutdown().await;
+        // Without a limit: half of an undo or of a merge is worse than a slow stop.
+        // Never released, so that no change starts now.
+        std::mem::forget(self.writes.write().await);
     }
 
     async fn accept(self: Arc<Self>, listener: Listener) {
@@ -264,15 +301,22 @@ impl Daemon {
                     });
                     continue;
                 }
-                // The long `db.*` requests and the `meeting.*` requests that wait for a device,
-                // the network or the keyring also run beside the read loop: a slow one must not
-                // block the client's other requests, and `db.cancel` has to be read while a
-                // query runs. The inner spawn turns a panic into an `internal` reply instead of
-                // a request that never answers.
+                // The long `db.*` requests, the `e2e.*` reads and the `meeting.*` requests that
+                // wait for a device, the network or the keyring also run beside the read loop:
+                // a slow one must not block the client's other requests, and `db.cancel` has to
+                // be read while a query runs. The inner spawn turns a panic into an `internal`
+                // reply instead of a request that never answers.
                 let request = if conn.greeted {
                     // Not `or_else`: clippy objects to a closure whose `Err` is a whole request.
                     let job = match self.db_job(request) {
-                        Err(request) => self.meeting_job(request),
+                        Err(request) => match self.meeting_job(request) {
+                            Err(request) => self.e2e_job(request).await,
+                            job => job,
+                        },
+                        job => job,
+                    };
+                    let job = match job {
+                        Err(request) => self.forge_job(request),
                         job => job,
                     };
                     let job = match job {
@@ -389,13 +433,16 @@ impl Daemon {
                 let tab = self.store().rename_tab(params.tab_id, &params.title);
                 (self.tab_updated(tab), After::Continue)
             }
-            Request::TabMove(params) => {
-                let tab = self.store().move_tab(params.tab_id, params.position);
-                (self.tab_updated(tab), After::Continue)
-            }
             Request::TabPin(params) => {
                 let tab = self.store().set_tab_pinned(params.tab_id, params.pinned);
                 (self.tab_updated(tab), After::Continue)
+            }
+            Request::TabArrange(params) => {
+                let tabs = self.store().arrange_tabs(params.project_id, &params.tabs);
+                for tab in tabs.iter().flatten() {
+                    let _ = self.hub.events.send(Event::TabUpdated(tab.clone()));
+                }
+                (store_outcome(tabs), After::Continue)
             }
             Request::TabSetLayout(params) => {
                 let tab = self.store().set_tab_layout(params.tab_id, &params.layout);
@@ -411,6 +458,24 @@ impl Daemon {
                 let tasks = self.store().list_tasks(params.project_id, params.status);
                 (store_outcome(tasks), After::Continue)
             }
+            Request::SecurityStatus => (ok(&self.security.status()), After::Continue),
+            Request::SecurityInstall => {
+                self.security.install();
+                (ok(&()), After::Continue)
+            }
+            Request::SecurityCancelInstall => {
+                self.security.cancel_install();
+                (ok(&()), After::Continue)
+            }
+            Request::SecurityScan(t) => (self.security_scan(t).await, After::Continue),
+            Request::SecurityCancel(t) => {
+                self.security.cancel(t);
+                (ok(&()), After::Continue)
+            }
+            Request::SecurityList(t) => (self.security_list(t), After::Continue),
+            Request::SecurityGet(p) => (self.security_get(p), After::Continue),
+            Request::SecurityIgnore(p) => (self.security_ignore(p), After::Continue),
+            Request::SecurityReopen(p) => (self.security_reopen(p), After::Continue),
             Request::TaskCreate(params) => (self.task_create(params), After::Continue),
             Request::TaskUpdate(params) => (self.task_update(params), After::Continue),
             Request::TaskMove(params) => {
@@ -613,6 +678,7 @@ impl Daemon {
             },
             Request::TspSnapshot(params) => (self.tsp_snapshot(params).await, After::Continue),
             Request::TspEvent(params) => (self.tsp_event(params).await, After::Continue),
+            request if request.is_forge() => (self.forge_now(request), After::Continue),
             other => {
                 let message = format!("{} is not implemented yet", method_name(&other));
                 (
@@ -839,7 +905,7 @@ impl Daemon {
             let Some(dir) = worktree::project_dir(&*git, &project_dir, &dest)? else {
                 return Ok(None);
             };
-            let warnings = worktree::create(&*git, &project_dir, &dest, &new_branch)?;
+            let warnings = worktree::create(&*git, &project_dir, &dest, &new_branch, "HEAD")?;
             Ok(Some((dir, warnings, true)))
         })
         .await;
@@ -915,6 +981,7 @@ impl Daemon {
             return Outcome::error(ErrorCode::InvalidState, message);
         }
         let git = Arc::clone(&self.git);
+        let _write = self.writes.read().await;
         let undone = tokio::task::spawn_blocking(move || {
             let dir = task_dir(&*git, &target.project_dir, target.worktree.as_deref())?;
             let (previewed, created) = (&params.fingerprint, &params.created);
@@ -1966,7 +2033,9 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 StoreError::DuplicateProject(_) | StoreError::DuplicateDbName(_) => {
                     ErrorCode::AlreadyExists
                 }
-                StoreError::Path { .. } | StoreError::NotADirectory(_) => ErrorCode::InvalidRequest,
+                StoreError::Path { .. }
+                | StoreError::NotADirectory(_)
+                | StoreError::TabPlace(_) => ErrorCode::InvalidRequest,
                 StoreError::SessionNotFound(_)
                 | StoreError::ProjectNotFound(_)
                 | StoreError::TabNotFound(_)
@@ -1975,10 +2044,13 @@ fn store_outcome<T: Serialize>(result: Result<T, StoreError>) -> Outcome {
                 | StoreError::DbConnectionNotFound(_)
                 | StoreError::ScheduleNotFound(_)
                 | StoreError::MeetingNotFound(_)
+                | StoreError::ForgeAccountNotFound(_)
+                | StoreError::PrDraftNotFound(_)
+                | StoreError::FindingNotFound(_)
                 | StoreError::TurnNotFound { .. } => ErrorCode::NotFound,
-                StoreError::TaskHasLiveSession(_) | StoreError::MeetingLive(_) => {
-                    ErrorCode::InvalidState
-                }
+                StoreError::TaskHasLiveSession(_)
+                | StoreError::MeetingLive(_)
+                | StoreError::PrReviewLocked => ErrorCode::InvalidState,
                 _ => {
                     tracing::error!("store error: {e}");
                     ErrorCode::Internal

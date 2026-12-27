@@ -40,10 +40,10 @@ use mkrew_protocol::{
     SessionMoveParams, SessionPinParams, SessionPlanEvent, SessionPortsEvent, SessionReadResult,
     SessionRef, SessionRelaunchParams, SessionResumeParams, SessionSendParams, SessionSendResult,
     SessionSpawnResult, SessionState, SessionTranscript, SessionTranscriptParams,
-    SessionUnqueueParams, SessionUsageEvent, SlashListResult, StateSource, TabCreateParams,
-    TabListParams, TabPinParams, TabRef, TabSetLayoutParams, Task, TaskFanoutParams,
-    TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn, UndoPreview,
-    ViewedFile,
+    SessionUnqueueParams, SessionUsageEvent, SlashListResult, StateSource, TabArrangeParams,
+    TabCreateParams, TabGroup, TabListParams, TabPinParams, TabRef, TabSetLayoutParams, Task,
+    TaskFanoutParams, TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn,
+    UndoPreview, ViewedFile,
 };
 use mkrew_ui::arrivals::Arrivals;
 use mkrew_ui::ask::{self, Ask};
@@ -56,7 +56,7 @@ use mkrew_ui::clone_dialog::{CloneDialog, Field as CloneField};
 use mkrew_ui::comments::{self, Comments, Selection, Thread};
 use mkrew_ui::composer::{self, Composers, Draft};
 use mkrew_ui::conflicts::{self, Conflicts};
-use mkrew_ui::context_menu::{LayoutMenu, PaneMenu, TabMenu};
+use mkrew_ui::context_menu::{GroupMenu, LayoutMenu, PaneMenu, TabMenu};
 use mkrew_ui::desktop::{Desktop, TrayEvent};
 use mkrew_ui::detached::{self, Detached, DockTab, HostId, SpaceKey, WindowKey};
 use mkrew_ui::diagram::Diagram;
@@ -118,9 +118,10 @@ use mkrew_ui::split::{Axis, Direction, Divider, Edge, FileKey, Leaf, PaneKey, Pr
 use mkrew_ui::status;
 use mkrew_ui::stt;
 use mkrew_ui::tabs::{
-    FIRST_TAB_TITLE, PaneIcon, Tab, TabStatus, Tabs, WebPlace, db_ids, db_label,
-    double_click_renames, file_label, fixed_label, meeting_label, newest_unplaced, on_screen,
-    rename_params, session_label, tab_icons, web_label, web_place,
+    FIRST_TAB_TITLE, FileLabel, PaneIcon, StripItem, Tab, TabStatus, Tabs, WebPlace, db_ids,
+    db_label, double_click_renames, e2e_label, file_label, finding_label, fixed_label,
+    meeting_label, most_urgent, newest_unplaced, on_screen, rename_params, session_label,
+    tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -203,7 +204,7 @@ fn init_logging(paths: &Paths) {
     tracing_subscriber::fmt()
         .with_writer(writer)
         .with_ansi(false)
-        .with_env_filter(filter)
+        .with_env_filter(mkrew_ui::ui_log::quiet_libraries(filter))
         .init();
     if let Some(error) = failed {
         tracing::warn!("no ui.log: {error}");
@@ -457,6 +458,8 @@ enum RenameTarget {
     Session(Ulid),
     /// The name of a new file or folder in the Files tree (SPEC §12A).
     NewEntry(NewEntry),
+    /// A tab group's name: its workspace and the group.
+    Group(Ulid, Ulid),
 }
 
 /// Where the Files tree's "New file…" / "New folder…" creates its entry.
@@ -547,6 +550,9 @@ struct Shell {
     /// The kind of pane `session.spawn` is starting (large agent exes can take seconds on a
     /// cold start): its buttons show a loading mark and further starts are ignored meanwhile.
     starting_pane: Option<SessionKind>,
+    /// The session whose composer got a draft from outside its pane. While it has the keyboard
+    /// it keeps it: the pane attaches and the layout echoes after the draft was written.
+    handed_off: Cell<Option<Ulid>>,
     /// Which session frames go to a pane, and buffering while attaches are in flight.
     router: Router,
     /// Attached panes of the sessions on screen.
@@ -639,6 +645,8 @@ struct Shell {
     file_menu: Option<FileMenu>,
     /// The open tab menu (Pin, Split right / down, Rename, Close).
     tab_menu: Option<TabMenu>,
+    /// The open menu of a tab group's label (Rename, Collapse, color, Ungroup, Close group).
+    group_menu: Option<GroupMenu>,
     /// The open menu of a Board card (Shift+F10 on the selected card).
     card_menu: Option<CardMenu>,
     /// Focused while a popover menu is open (any menu, opened by mouse or keyboard): its key
@@ -792,6 +800,8 @@ struct Shell {
     /// Voice input (§20G).
     voice: voice::State,
     composer_scroll: ScrollHandle,
+    /// The composer's caret moved or its text changed: the next frame scrolls it into view.
+    composer_reveal: Rc<Cell<bool>>,
     /// The view shown per workspace (Terminals when not set).
     views: HashMap<Ulid, View>,
     /// The panel's side of the panes, from `[ui] panel_side` (ADR 0115).
@@ -858,6 +868,12 @@ struct Shell {
     held_notes: std::cell::RefCell<mkrew_ui::meeting_view::HeldNotes<HostId>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
+    /// E2E panes' state, by leaf id; follows the layouts (`sync_e2es`).
+    e2es: HashMap<Ulid, shell::e2e::E2eUi>,
+    /// Whether a workspace has an E2E harness, once asked; `None` while the answer is out.
+    e2e_harness: HashMap<Ulid, Option<bool>>,
+    /// The popover of an E2E pane, open.
+    e2e_menu: Option<shell::e2e::E2eMenu>,
     /// A new Meeting pane that opens on the New meeting form.
     meeting_setup: Option<Ulid>,
     /// The device menu of a Meeting pane (the form's, or of a lost device), open.
@@ -1057,6 +1073,16 @@ struct Shell {
     git_summaries: HashMap<Ulid, GitSummary>,
     /// The Schedules tab of each workspace it was shown for.
     schedules: HashMap<Ulid, SchedulesView>,
+    /// The Security tab of each workspace on screen: its count shows on the tab button.
+    security: HashMap<Ulid, shell::security::SecurityUi>,
+    /// The scanners, and the download that runs.
+    security_status: Option<mkrew_protocol::security::SecurityStatus>,
+    /// Focused while the Security tab's list or filter has the keyboard.
+    security_focus: FocusHandle,
+    /// "Download and scan": the workspace to scan when the download ends.
+    scan_after_install: Option<Ulid>,
+    /// The Finding pane of each workspace that has one.
+    findings: HashMap<Ulid, shell::finding_pane::FindingUi>,
     /// The rows that just came into a list: they fade in.
     arrivals: Arrivals,
     /// The edits shown before the daemon answered them.

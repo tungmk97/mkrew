@@ -30,12 +30,82 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **Before and after:** a week after "Mark as applied", the comparison has 5 sessions on each side and its words fit what you saw.
 - [ ] **Telex:** type a verify command in the Projects page with Unikey on.
 
+### To verify - 2026-12-27 Pull requests engine (ADR 0139, SPEC §20R)
+
+Restart the daemon and the UI together after installing (protocol 75).
+The UI for pull requests is not built yet, so most of these need it first.
+
+- [ ] **GitLab against the real server:** not run yet. Check the version Mkrew reads, the reviewer states, a comment on several lines, and the pipeline of an MR from a fork.
+- [ ] **Certificate over the VPN:** connect the real GitLab, whose certificate comes from the company CA. It connects, with no certificate error.
+- [ ] **`remote.<name>.followRemoteHEAD` (git 2.48 or newer):** with it set on a remote, load the files of a PR. `refs/remotes/<name>/HEAD` is neither created nor changed.
+- [ ] **A full review on a test MR** of the real GitLab over the VPN, on an MR you choose: read, comment on lines, submit with a verdict.
+- [ ] **A full review on a GitHub PR:** the same steps.
+- [ ] **GitHub reply with a pending review on the web:** start a review on the web and leave it pending, then reply from Mkrew. The reply is published at once and does not join that review.
+- [ ] **Click a PR notice** (after the UI part): it opens that PR and its thread. A combined notice opens the page of all pull requests.
+- [ ] **Leftover test daemons:** look for `mkrew-daemon.exe` processes of `target/debug` in Task Manager and end them. They lock the file and block a later link.
+
+### To verify - 2026-12-27 E2E pane (ADR 0136, SPEC §20P)
+
+- [ ] **Real web project (Windows):** Run smoke, watch the results appear, open a screenshot, zoom, ← / →, Esc. Then Run this case and Rerun failed: the new run is selected when it ends.
+- [ ] **Run from a terminal:** with the pane open, `node lib/cli.ts run smoke` in `e2e/`: the run appears without a click.
+- [ ] **Stop during a run:** the kit writes its report or the pane clears within 10 s; no service or browser of the run is left (Task Manager), and the next run starts.
+- [ ] **Fix with agent on a real failure,** with Claude Code and with omp: the draft shows, nothing is sent. With text already in omp's field, the draft comes after a blank line.
+- [ ] **omp with a modal open** (an approval or a picker) during a hand-off: the draft goes to Mkrew's composer and the modal gets no keys.
+- [ ] **New agent session, then the filter:** click the filter or press `/` while the agent starts: typing stays in the filter. Switch workspace after a hand-off and back: the keyboard is where you expect it.
+- [ ] **Task worktree:** the target chooser lists it, its run tests that worktree's code and shows only that branch.
+- [ ] **Switch the branch with the pane open** (in the project folder and in a task worktree): the run list follows. A `git switch -c` or a commit in a worktree is known to show only with the next change or run.
+- [ ] **An agent's fix in a task worktree,** with no Files or Git view open and the agent's session ended or idle: "Code changed since this run" shows.
+- [ ] **`reports/latest` after Stop:** it points at the stopped run, `summary.md` is there, and `reports/.run.lock` is gone.
+- [ ] **Remote machine:** results and screenshots load.
+- [ ] **Phone access:** no E2E data is reachable.
+- [ ] **Several repositories (`BE_DIR`, `FE_DIR`):** "Show environment" in the project folder and in a task worktree names the folders and branches you expect; Mkrew does not point these variables at a task's worktrees.
+- [ ] **"Keep data" and "All viewports" with the real kit:** the terminal shows no reset, and the case has every viewport.
+- [ ] **Trace command:** "Copy trace command" on a real failure, pasted into PowerShell and cmd, opens the trace viewer.
+- [ ] **Copy buttons:** the error's Copy, "Copy trace command" and "Copy command" (not installed) put the expected text on the clipboard.
+- [ ] **IME in a long scrolled draft:** type Vietnamese or another IME at the end of a composer draft longer than its field: the candidate window is at the field.
+- [ ] **Looks:** "not installed", "no runs on this branch", a report with run errors, an unreadable report and "Code changed since this run", in dark and light.
+- [ ] **Ctrl+C in ordinary terminals of an installed build** (all sessions, not only E2E): `ping -t localhost` in cmd stops; a node program in pwsh gets the signal.
+- [ ] **macOS or Linux:** `cargo test -p mkrew-daemon e2e` runs the symlink tests, which do not run on Windows.
+
 ### To verify - 2026-12-26 Quit Mkrew and Restart Mkrew (ADR 0134)
 
 - [ ] **Tray menu (Windows):** right-click the tray icon: Quit UI, Restart Mkrew and Quit Mkrew are there; each does what it says with the window shown and with it hidden.
 - [ ] **Real agents:** Restart Mkrew with a real agent in a tab: the pane comes back in the same conversation.
 - [ ] **Live meeting:** Quit Mkrew asks "End the meeting?"; Cancel keeps both going, End meeting saves it and then quits.
 - [ ] **macOS:** the app menu's three items; after Restart Mkrew the new window opens by itself.
+
+### To verify - 2026-12-27 Title badge and tab groups (ADR 0140)
+
+Not compiled and not tested, at the user's request (drive C: almost full): the first build and `sh scripts/verify.sh` come with CI or the release.
+Restart the daemon and the UI together after installing (protocol 76).
+Do the checks in the dark and in the light theme.
+
+- [ ] **Badge:** a session titled `USAGE: ...` shows the badge in its tab and in the sidebar; its color follows working, needs input, finished and idle; a narrow tab cuts the title before the badge.
+- [ ] **Group:** right-click a tab, Add to new group, type a name; then recolor, collapse, expand, Ungroup and Close group from the label's menu.
+- [ ] **Drag:** a tab into a group, out of it, onto both halves of a label; a label past another group. The line shows where it lands.
+- [ ] **Collapsed:** the active tab stays; the label shows the count and a bell when a hidden agent asks.
+- [ ] **Restart Mkrew:** names, colors and collapsed groups are back.
+- [ ] **Two windows:** a grouped tab torn off and moved back is in its group again.
+
+### To verify - 2026-12-27 Security tab (ADR 0138)
+
+Restart the daemon and the UI together after installing (protocol 74).
+
+- [ ] **Your projects:** Ctrl+Shift+8, Download and scan in a FastAPI and in a Next.js project; the titles, problems and fixes read well, and the colors tell Critical, High, Medium and Low apart in your theme.
+- [ ] **Work through a few:** open findings with ↓ and Enter, Open file goes to the line, Ignore with a reason, and the ignored one is under "ignored" in the footer.
+- [ ] **After a real fix:** the tab says "Code changed"; after Scan the finding is under "fixed".
+- [ ] **Two windows:** a Finding tab torn off to its own window still opens files in the workspace's window.
+- [ ] **macOS:** Ctrl+Cmd+8 opens the tab.
+
+### To verify - 2026-12-27 Security scan engine (ADR 0137)
+
+`mk security` in a terminal, or the Security tab.
+Restart the daemon and the UI together after installing (protocol 73).
+
+- [ ] **Your projects:** `mk security install`, then `mk security scan` in a FastAPI and in a Next.js project; the findings are real, or tell which are not.
+- [ ] **Installed app:** the scan works from the installed Mkrew, not only from the source tree (it needs `security-rules` beside `bin`).
+- [ ] **After an update** of Mkrew, an ignored finding is still ignored.
+- [ ] **macOS and Linux:** install and one scan. Only Windows was tried.
 
 ### To verify - 2026-12-26 Meeting summary, audio file and copy (ADR 0133)
 

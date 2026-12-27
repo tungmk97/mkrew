@@ -184,11 +184,7 @@ impl Shell {
         let session = self.sidebar.sessions().iter().find(|s| s.id == session)?;
         let project = (self.sidebar.projects().iter()).find(|p| p.id == session.project_id)?;
         let project_dir = PathBuf::from(&project.path);
-        let worktree = session
-            .task_id
-            .and_then(|id| self.board.task(id))
-            .and_then(|task| Some((task.id, task.worktree_path.as_deref()?)));
-        Some(match worktree {
+        Some(match self.session_worktree(session) {
             Some((task, root)) => (
                 project.id,
                 Some(task),
@@ -196,6 +192,12 @@ impl Shell {
             ),
             None => (project.id, None, project_dir),
         })
+    }
+
+    /// The task worktree `session` runs in (the task and its path); `None` = the project folder.
+    pub(crate) fn session_worktree(&self, session: &Session) -> Option<(Ulid, &str)> {
+        let task = self.board.task(session.task_id?)?;
+        Some((task.id, task.worktree_path.as_deref()?))
     }
 
     /// Ctrl+Click on a terminal link: a URL opens in a browser pane (ADR 0111), a file as a file tab.
@@ -341,6 +343,10 @@ impl Shell {
                 },
             )
         };
+        let grouping = (self.tab_scope(window).filter(|_| window_key.is_none()))
+            .and_then(|(project, tab_id)| self.tabs.get(&project)?.tab(tab_id));
+        let tab_groupable = grouping.is_some_and(|tab| !tab.pinned);
+        let tab_grouped = grouping.is_some_and(|tab| tab.group().is_some());
         let run_state = workspace.map(|id| self.run_summary(id)).unwrap_or_default();
         let context = palette::Context {
             workspace: workspace.is_some(),
@@ -370,6 +376,7 @@ impl Shell {
             }),
             meeting_live: self.live.live().is_some(),
             review: self.review_focused(window).then(|| self.review.state.can()),
+            e2e: workspace.is_some_and(|id| self.has_harness(id)),
             terminal: terminal.is_some(),
             discard,
             git: self.git_shown(self.space_host(window)),
@@ -387,6 +394,8 @@ impl Shell {
             run_live: run_state.any_live(),
             tab_others: tab_closable(false),
             tab_right: tab_closable(true),
+            tab_groupable,
+            tab_grouped,
             pane: focused.is_some(),
             live_session: focused_info.as_ref().is_some_and(|session| {
                 inspector::stop_action(Some(session)) != inspector::StopAction::Nothing
@@ -965,6 +974,23 @@ impl Shell {
                             .map(|tab| (tab.id, tab.pinned));
                         if let Some((tab_id, pinned)) = active {
                             self.pin_tab(tab_id, !pinned, window, cx);
+                        }
+                    }
+                    Extra::TabGroupNew | Extra::TabGroupLeave | Extra::TabGroupToggle => {
+                        let active = (self.tabs.get(&project_id))
+                            .and_then(Tabs::active)
+                            .map(|tab| (tab.id, tab.group().map(|group| group.id)));
+                        match (extra, active) {
+                            (Extra::TabGroupNew, Some((tab_id, _))) => {
+                                self.new_tab_group(project_id, tab_id, window, cx);
+                            }
+                            (Extra::TabGroupLeave, Some((tab_id, _))) => {
+                                self.leave_tab_group(project_id, tab_id, window, cx);
+                            }
+                            (_, Some((_, Some(group)))) => {
+                                self.toggle_tab_group(project_id, group, window, cx);
+                            }
+                            _ => {}
                         }
                     }
                     Extra::TabCloseOthers | Extra::TabCloseRight => {

@@ -19,6 +19,7 @@ fn context(view: View) -> Context {
         meeting_notes: false,
         meeting_live: false,
         review: None,
+        e2e: false,
         browser: true,
         file_pane: false,
         media_pane: false,
@@ -39,6 +40,8 @@ fn context(view: View) -> Context {
         run_live: false,
         tab_others: false,
         tab_right: false,
+        tab_groupable: false,
+        tab_grouped: false,
         pane: false,
         live_session: false,
         transcript: false,
@@ -187,6 +190,27 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     assert_eq!(title(Command::MeetingKeywords), "Meeting: Keywords");
     assert_eq!(title(Command::MeetingOpen), "Meeting: Open");
     assert_eq!(title(Command::MeetingToggle), "Meeting: Start / end");
+}
+
+#[test]
+fn e2e_commands_need_a_harness() {
+    let mut context = context(View::Terminals);
+    let all = [
+        Command::E2eOpen,
+        Command::E2eSmoke,
+        Command::E2eRerunFailed,
+        Command::E2eStop,
+    ];
+    assert!(
+        all.iter()
+            .all(|command| !commands(&context).contains(command))
+    );
+    context.e2e = true;
+    assert!(
+        all.iter()
+            .all(|command| commands(&context).contains(command))
+    );
+    assert_eq!(title(Command::E2eOpen), "E2E: Open");
 }
 
 #[test]
@@ -912,6 +936,27 @@ fn tab_pane_workspace_and_agent_extras_follow_their_state() {
             Extra::TabCloseRight,
             Context {
                 tab_right: true,
+                ..terminals
+            },
+        ),
+        (
+            Extra::TabGroupNew,
+            Context {
+                tab_groupable: true,
+                ..terminals
+            },
+        ),
+        (
+            Extra::TabGroupLeave,
+            Context {
+                tab_grouped: true,
+                ..terminals
+            },
+        ),
+        (
+            Extra::TabGroupToggle,
+            Context {
+                tab_grouped: true,
                 ..terminals
             },
         ),

@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 use std::mem::replace;
 
 use mkrew_protocol::{
-    Event, Session, SessionKind, SessionState, TabMoveParams, TabRenameParams, TabSetLayoutParams,
-    TerminalTab,
+    Event, Session, SessionKind, SessionState, TabArrangeParams, TabGroup, TabRenameParams,
+    TabSetLayoutParams, TerminalTab,
 };
 use ulid::Ulid;
 
@@ -17,6 +17,10 @@ use crate::optimistic::Edit;
 use crate::split::{
     Axis, Direction, Divider, Edge, Leaf, Node, PaneKey, Preset, RESIZE_STEP, Rect,
 };
+
+mod groups;
+
+pub use groups::{StripItem, most_urgent};
 
 /// Title of a workspace's first tab; later ones are numbered.
 pub const FIRST_TAB_TITLE: &str = "Terminal";
@@ -28,6 +32,8 @@ pub struct Tab {
     pub position: f64,
     /// Pinned tabs lead the strip (SPEC §10).
     pub pinned: bool,
+    /// Read it with [`Tab::group`]: a pinned tab is in none.
+    group: Option<TabGroup>,
     /// `None` = a tab without panes. Private so every change goes through `write()`.
     layout: Option<Node>,
     /// Local only (not persisted): the pane keyboard input goes to.
@@ -51,6 +57,7 @@ impl Tab {
             title: tab.title,
             position: tab.position,
             pinned: tab.pinned,
+            group: tab.group,
             layout,
             focused: None,
             zoomed: None,
@@ -200,6 +207,7 @@ impl Tabs {
                 tab.title = incoming.title;
                 tab.position = incoming.position;
                 tab.pinned = incoming.pinned;
+                tab.group = incoming.group;
                 if let Some(echo) = tab.pending.iter().position(|sent| *sent == wire.layout) {
                     // Writes are applied in order, so earlier ones were superseded.
                     tab.pending.drain(..=echo);
@@ -240,8 +248,10 @@ impl Tabs {
             Edit::TabPinned(id, pinned) => {
                 Edit::TabPinned(id, replace(&mut self.tab_mut(id)?.pinned, pinned))
             }
-            Edit::TabPosition(id, position) => {
-                Edit::TabPosition(id, replace(&mut self.tab_mut(id)?.position, position))
+            Edit::TabPlace(id, position, group) => {
+                let tab = self.tab_mut(id)?;
+                let position = replace(&mut tab.position, position);
+                Edit::TabPlace(id, position, replace(&mut tab.group, group))
             }
             _ => return None,
         };
@@ -250,14 +260,18 @@ impl Tabs {
     }
 
     /// Drops a closed tab (the daemon sends no event for `tab.close`). The tab after it, else
-    /// the one before, becomes active if it was.
+    /// the one before, becomes active if it was; one hidden by its collapsed group only when
+    /// there is no other.
     pub fn remove(&mut self, tab_id: Ulid) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
         self.tabs.remove(index);
         if self.active == Some(tab_id) {
-            let next = self.tabs.get(index).or_else(|| self.tabs.last());
+            let next = (self.tabs[index..].iter())
+                .chain(self.tabs[..index].iter().rev())
+                .find(|tab| !self.folded(tab))
+                .or_else(|| self.tabs.get(index).or(self.tabs.last()));
             self.active = next.map(|tab| tab.id);
         }
     }
@@ -328,11 +342,11 @@ impl Tabs {
     }
 
     /// Activates the tab `offset` places after the active one, wrapping around, among the tabs
-    /// that are not `hidden` (shown in a detached window).
+    /// that are not `hidden` (shown in a detached window) or folded.
     pub fn activate_offset(&mut self, offset: isize, hidden: impl Fn(Ulid) -> bool) {
         let shown: Vec<Ulid> = (self.tabs.iter())
+            .filter(|tab| !hidden(tab.id) && !self.folded(tab))
             .map(|tab| tab.id)
-            .filter(|id| !hidden(*id))
             .collect();
         let Some(index) = self
             .active
@@ -344,11 +358,12 @@ impl Tabs {
         self.active = Some(shown[next]);
     }
 
-    /// Activates the `index`-th (0-based) tab that is not `hidden`; false if there is none.
+    /// Activates the `index`-th (0-based) tab on the strip (not `hidden`, not folded); false if
+    /// there is none.
     pub fn activate_nth(&mut self, index: usize, hidden: impl Fn(Ulid) -> bool) -> bool {
         let Some(tab_id) = (self.tabs.iter())
+            .filter(|tab| !hidden(tab.id) && !self.folded(tab))
             .map(|tab| tab.id)
-            .filter(|id| !hidden(*id))
             .nth(index)
         else {
             return false;
@@ -357,30 +372,9 @@ impl Tabs {
         true
     }
 
-    /// Moves `tab_id` to the `to`-th place among the tabs of its pin group (pinned tabs only move
-    /// among pinned ones): a position between its new neighbors. Returns the `tab.move` to send
-    /// (`Shell::send_edit` shows it); `None` if nothing moves.
-    // ponytail: midpoints halve the gap per move; ~50 moves into one gap exhaust f64. Renumber
-    // the group if that ever shows.
-    pub fn move_tab(&self, tab_id: Ulid, to: usize) -> Option<TabMoveParams> {
-        let pinned = self.tab(tab_id)?.pinned;
-        let others: Vec<f64> = (self.tabs.iter())
-            .filter(|tab| tab.pinned == pinned && tab.id != tab_id)
-            .map(|tab| tab.position)
-            .collect();
-        let to = to.min(others.len());
-        let position = match (to.checked_sub(1).map(|i| others[i]), others.get(to)) {
-            (Some(before), Some(after)) => (before + after) / 2.0,
-            (Some(before), None) => before + 1.0,
-            (None, Some(after)) => after - 1.0,
-            (None, None) => return None,
-        };
-        Some(TabMoveParams { tab_id, position })
-    }
-
     /// Moves `tab_id` before `anchor` (the end of its pin group when `None`); an anchor of the
     /// other pin group means the start (anchor pinned) or the end of the tab's own group.
-    pub fn move_tab_before(&self, tab_id: Ulid, anchor: Option<Ulid>) -> Option<TabMoveParams> {
+    pub fn move_tab_before(&self, tab_id: Ulid, anchor: Option<Ulid>) -> Option<TabArrangeParams> {
         let pinned = self.tab(tab_id)?.pinned;
         let mut group = (self.tabs.iter()).filter(|tab| tab.pinned == pinned && tab.id != tab_id);
         let to = match anchor.and_then(|id| self.tab(id)) {
@@ -390,34 +384,6 @@ impl Tabs {
         };
         let to = to.unwrap_or(usize::MAX);
         self.move_tab(tab_id, to)
-    }
-
-    /// Moves the active tab one place (`by` -1 / 1) along the tabs of its pin group that are
-    /// not `hidden` (shown in a detached window): Move tab left / right never steps over a tab
-    /// the strip does not show. Returns the `tab.move` to send, `None` at either end.
-    pub fn move_active(&self, by: isize, hidden: impl Fn(Ulid) -> bool) -> Option<TabMoveParams> {
-        let active = self.active()?;
-        let (id, pinned) = (active.id, active.pinned);
-        let group: Vec<Ulid> = (self.tabs.iter())
-            .filter(|tab| tab.pinned == pinned)
-            .map(|tab| tab.id)
-            .collect();
-        let shown: Vec<Ulid> = (group.iter().copied())
-            .filter(|tab| !hidden(*tab))
-            .collect();
-        let from = shown.iter().position(|tab| *tab == id)?;
-        let neighbour = shown[crate::sidebar::step_index(shown.len(), from, by)?];
-        // Left: before the neighbour. Right: before whatever follows it, or at the end.
-        let anchor = if by < 0 {
-            Some(neighbour)
-        } else {
-            group
-                .iter()
-                .skip_while(|tab| **tab != neighbour)
-                .nth(1)
-                .copied()
-        };
-        self.move_tab_before(id, anchor)
     }
 
     /// The tabs "Close others" (`right_only` false) or "Close tabs to the right" closes from
@@ -492,7 +458,8 @@ impl Tabs {
     }
 
     /// While the active tab is `hidden` (shown in a detached window), the next tab that is not
-    /// becomes active (right of it, else left), or none.
+    /// becomes active (right of it, else left), or none. One in a collapsed group only when
+    /// there is no other.
     pub fn activate_skipping(&mut self, hidden: impl Fn(Ulid) -> bool) {
         let Some(active) = self.active.filter(|id| hidden(*id)) else {
             return;
@@ -502,9 +469,11 @@ impl Tabs {
             .iter()
             .position(|tab| tab.id == active)
             .unwrap_or(0);
-        let right = self.tabs[at..].iter().find(|tab| !hidden(tab.id));
-        let left = self.tabs[..at].iter().rev().find(|tab| !hidden(tab.id));
-        self.active = right.or(left).map(|tab| tab.id);
+        let near = || self.tabs[at..].iter().chain(self.tabs[..at].iter().rev());
+        let next = near()
+            .find(|tab| !hidden(tab.id) && !self.folded(tab))
+            .or_else(|| near().find(|tab| !hidden(tab.id)));
+        self.active = next.map(|tab| tab.id);
     }
 
     /// Moves the focus in the active tab (ending a zoom); false if there is no pane that way.
@@ -898,12 +867,28 @@ impl Tabs {
         writes
     }
 
-    /// Pinned tabs first, then by position (pinning leaves `position` alone, so unpinning
-    /// puts a tab back).
+    /// Pinned tabs first, then by position (pinning leaves `position` alone, so unpinning puts
+    /// a tab back). A group sits at the position of its first tab.
     fn sort(&mut self) {
+        let mut starts: Vec<(Ulid, f64)> = Vec::new();
+        for tab in &self.tabs {
+            if let Some(group) = tab.group() {
+                match starts.iter_mut().find(|(id, _)| *id == group.id) {
+                    Some((_, start)) => *start = start.min(tab.position),
+                    None => starts.push((group.id, tab.position)),
+                }
+            }
+        }
+        let place = |tab: &Tab| {
+            let group = tab.group().map(|group| group.id);
+            let start = starts.iter().find(|(id, _)| Some(*id) == group);
+            (start.map_or(tab.position, |(_, start)| *start), group)
+        };
         self.tabs.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
+            let ((a_start, a_group), (b_start, b_group)) = (place(a), place(b));
+            (b.pinned.cmp(&a.pinned))
+                .then_with(|| a_start.total_cmp(&b_start))
+                .then_with(|| a_group.cmp(&b_group))
                 .then_with(|| a.position.total_cmp(&b.position))
                 .then_with(|| a.id.cmp(&b.id))
         });
@@ -980,6 +965,10 @@ pub enum PaneIcon {
     Meeting,
     /// The Agent Review pane.
     Review,
+    /// An E2E pane.
+    E2e,
+    /// A security finding.
+    Finding,
 }
 
 /// What a tab chip shows in front of its title.
@@ -1020,6 +1009,8 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
         PaneKey::Db(_) => Some(PaneIcon::Db),
         PaneKey::Meeting(_) => Some(PaneIcon::Meeting),
         PaneKey::Review => Some(PaneIcon::Review),
+        PaneKey::E2e(_) => Some(PaneIcon::E2e),
+        PaneKey::Finding => Some(PaneIcon::Finding),
     });
     TabIcons { status, pane }
 }
@@ -1086,6 +1077,19 @@ pub fn meeting_label(tab: &Tab) -> Option<Ulid> {
         PaneKey::Meeting(id) if has_default_title(tab) => Some(*id),
         _ => None,
     }
+}
+
+/// The E2E pane that names the tab, like [`db_label`].
+pub fn e2e_label(tab: &Tab) -> Option<Ulid> {
+    match tab.focused()? {
+        PaneKey::E2e(id) if has_default_title(tab) => Some(*id),
+        _ => None,
+    }
+}
+
+/// `Finding` when the finding pane names the tab, like [`fixed_label`].
+pub fn finding_label(tab: &Tab) -> Option<&'static str> {
+    (tab.focused() == Some(&PaneKey::Finding) && has_default_title(tab)).then_some("Finding")
 }
 
 /// The ids of the database panes among `keys` (the keys of tabs about to close).

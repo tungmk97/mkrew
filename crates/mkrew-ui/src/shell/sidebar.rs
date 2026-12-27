@@ -1324,6 +1324,21 @@ pub(crate) fn session_row(
         Some(title) => title.clone(),
         None => row.agent.clone(),
     };
+    // A terminal row starts with its shell's name: no keyword there.
+    let split = (!row.shell)
+        .then(|| history::title_badge(&name))
+        .flatten()
+        .map(|(keyword, rest)| (keyword.to_owned(), rest.to_owned()));
+    let badge_color = match mark {
+        Some(SessionState::Working) => theme.status_working,
+        Some(SessionState::NeedsInput) => theme.status_needs_input,
+        _ if unseen => theme.status_done,
+        _ => theme.text_subtle,
+    };
+    let (keyword, name) = match split {
+        Some((keyword, rest)) => (Some(keyword), rest),
+        None => (None, name),
+    };
     let row_id = SharedString::from(format!("session-{session_id}"));
     let frame = div()
         .id(row_id.clone())
@@ -1400,16 +1415,27 @@ pub(crate) fn session_row(
                 .flex_col()
                 .child(
                     div()
-                        .truncate()
-                        .text_size(font_size::BODY)
-                        .when(selected || unseen, |el| {
-                            el.font_weight(FontWeight(if unseen {
-                                weight::SEMIBOLD
-                            } else {
-                                weight::MEDIUM
-                            }))
-                        })
-                        .child(name),
+                        .flex()
+                        .items_center()
+                        .gap(px(space::XS))
+                        .children(
+                            keyword.map(|keyword| keyword_badge(&keyword, badge_color, theme)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(font_size::BODY)
+                                .when(selected || unseen, |el| {
+                                    el.font_weight(FontWeight(if unseen {
+                                        weight::SEMIBOLD
+                                    } else {
+                                        weight::MEDIUM
+                                    }))
+                                })
+                                .child(name),
+                        ),
                 )
                 .children(
                     progress

@@ -4,29 +4,40 @@
 //! Windows the toast opens its `mkrew://` link (ADR 0079), elsewhere it becomes a
 //! `notification.clicked` event.
 //!
+//! Pull requests that need the user (`forge::sync`) give one notice per batch, unless
+//! `notify.pull_requests` is off; its click opens a `mkrew://pr` link or becomes a
+//! `forge.clicked` event.
+//!
 //! The policy is `decide`; [`start`] applies it and is tested with a fake [`Notifier`].
 //! `MKREW_NOTIFY` picks the backend: unset = the OS, `off` = none, anything else = a JSON-lines
 //! file path (tests read it instead of showing real toasts).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mkrew_core::forge::{News, NewsKind};
+use mkrew_core::link::PrLink;
 use mkrew_core::settings::NotifySettings;
-use mkrew_protocol::{Event, NotificationClickedEvent, SessionState};
+use mkrew_protocol::{
+    Event, ForgeClickedEvent, ForgeKind, NotificationClickedEvent, PrRef, SessionState,
+};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use ulid::Ulid;
 
+use crate::forge::unwanted_in_a_title;
 use crate::session::Hub;
 use crate::settings::SettingsHolder;
 
 /// Selects the notifier: unset = OS, `off` = none, else a JSON-lines file.
 pub const ENV_NOTIFY: &str = "MKREW_NOTIFY";
 pub const THROTTLE: Duration = Duration::from_secs(30);
+/// Longest pull request title in a notification.
+const TITLE_CHARS: usize = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notice {
@@ -42,6 +53,9 @@ pub struct Notice {
     /// computer (the link then names it); `None` = this computer's own daemon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// What a click opens in place of a session, for a notice about pull requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PrLink>,
 }
 
 /// Where a click on a shown notice is reported.
@@ -69,10 +83,12 @@ pub fn from_env() -> Option<Arc<dyn Notifier>> {
     }
 }
 
-/// Watches `hub` events and notifies with the current `settings`; runs until aborted.
+/// Watches `hub` events and the pull request `news` (each with its project) and notifies with
+/// the current `settings`; runs until aborted.
 pub fn start(
     hub: Arc<Hub>,
     settings: Arc<SettingsHolder>,
+    mut news: mpsc::UnboundedReceiver<Vec<(Ulid, News)>>,
     notifier: Arc<dyn Notifier>,
 ) -> JoinHandle<()> {
     let mut events = hub.events.subscribe();
@@ -81,6 +97,43 @@ pub fn start(
         let mut throttle = Throttle::default();
         loop {
             tokio::select! {
+                // In this order: the events are many, news and clicks are few. So news sent
+                // before an event is also handled before it.
+                biased;
+                Some(found) = news.recv() => {
+                    let notify = settings.current().notify;
+                    if !notify.pull_requests {
+                        continue;
+                    }
+                    let accounts = hub.store().forge_accounts().unwrap_or_else(|e| {
+                        tracing::warn!("notification lookup failed: {e}");
+                        Vec::new()
+                    });
+                    let kind = |pr: &PrRef| {
+                        let account = accounts.iter().find(|a| a.id == pr.account_id);
+                        account.map_or(ForgeKind::Github, |a| a.kind)
+                    };
+                    if let Some(notice) = news_notice(&found, kind, notify.sound) {
+                        notifier.show(notice, clicked.clone());
+                    }
+                }
+                Some(notice) = clicks.recv() => {
+                    let event = match (notice.pr, notice.session_id) {
+                        (Some(link), _) => Event::ForgeClicked(ForgeClickedEvent {
+                            project_id: link.project,
+                            pr: link.pr,
+                            thread: link.thread,
+                        }),
+                        (None, Some(session_id)) => {
+                            Event::NotificationClicked(NotificationClickedEvent {
+                                session_id,
+                                project_id: notice.project_id,
+                            })
+                        }
+                        (None, None) => continue,
+                    };
+                    let _ = hub.events.send(event);
+                }
                 event = events.recv() => match event {
                     Ok(Event::SessionState(e)) => {
                         let notify = settings.current().notify;
@@ -97,17 +150,67 @@ pub fn start(
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
-                Some(notice) = clicks.recv() => {
-                    if let Some(session_id) = notice.session_id {
-                        let _ = hub.events.send(Event::NotificationClicked(NotificationClickedEvent {
-                            session_id,
-                            project_id: notice.project_id,
-                        }));
-                    }
-                }
             }
         }
     })
+}
+
+/// The one notice for `news`, each with the project that shows it: the pull request itself
+/// when they are all about one, else how many there are. `None` for no news.
+pub fn news_notice(
+    news: &[(Ulid, News)],
+    kinds: impl Fn(&PrRef) -> ForgeKind,
+    sound: bool,
+) -> Option<Notice> {
+    let (project, first) = news.first()?;
+    let count = news
+        .iter()
+        .map(|(_, n)| &n.pr)
+        .collect::<HashSet<_>>()
+        .len();
+    let mut link = PrLink {
+        project: *project,
+        pr: None,
+        thread: None,
+    };
+    let (title, body) = if count == 1 {
+        link.pr = Some(first.pr.clone());
+        link.thread.clone_from(&first.thread);
+        let mark = match kinds(&first.pr) {
+            ForgeKind::Github => '#',
+            ForgeKind::Gitlab => '!',
+        };
+        let body = match first.kind {
+            NewsKind::ReviewAsked => "Your review is asked for",
+            NewsKind::Answered => "New answer in your thread",
+            NewsKind::ChangesRequested => "Changes were requested",
+            NewsKind::CiFailed => "Its checks failed",
+        };
+        let title = format!("{mark}{} {}", first.pr.number, clip(&first.title));
+        (title, body)
+    } else {
+        (format!("{count} pull requests need you"), "")
+    };
+    Some(Notice {
+        session_id: None,
+        project_id: *project,
+        title,
+        body: body.to_owned(),
+        sound,
+        machine: None,
+        pr: Some(link),
+    })
+}
+
+/// A title of the host, which is not to be trusted: nothing [`unwanted_in_a_title`], at most
+/// [`TITLE_CHARS`] characters, with `…` when cut.
+fn clip(title: &str) -> String {
+    let mut chars = title.chars().filter(|&c| !unwanted_in_a_title(c));
+    let mut out: String = chars.by_ref().take(TITLE_CHARS - 1).collect();
+    if let Some(last) = chars.next() {
+        out.push(if chars.next().is_some() { '…' } else { last });
+    }
+    out
 }
 
 /// What to show for one state change.
@@ -161,6 +264,7 @@ fn notice(hub: &Hub, session_id: Ulid, alert: Alert) -> Option<Notice> {
         body: alert.body.to_owned(),
         sound: alert.sound,
         machine: None,
+        pr: None,
     })
 }
 
@@ -537,7 +641,12 @@ mod tests {
         let first = add_session(&hub, project_id, None);
         let second = add_session(&hub, project_id, None);
         let fake = Arc::new(Fake::default());
-        let task = start(Arc::clone(&hub), Arc::clone(&settings), fake.clone());
+        let task = start(
+            Arc::clone(&hub),
+            Arc::clone(&settings),
+            mpsc::unbounded_channel().1,
+            fake.clone(),
+        );
 
         state(&hub, first, SessionState::Done);
         state(&hub, second, SessionState::NeedsInput);
@@ -551,6 +660,7 @@ mod tests {
                 body: "Needs input".into(),
                 sound: false,
                 machine: None,
+                pr: None,
             }]
         );
 
@@ -575,6 +685,7 @@ mod tests {
                 body: "Done".into(),
                 sound: true,
                 machine: None,
+                pr: None,
             }]
         );
         task.abort();
@@ -587,7 +698,8 @@ mod tests {
         let first = add_session(&hub, project_id, None);
         let second = add_session(&hub, project_id, Some("fix tests"));
         let fake = Arc::new(Fake::default());
-        let task = start(Arc::clone(&hub), settings(&dir), fake.clone());
+        let news = mpsc::unbounded_channel().1;
+        let task = start(Arc::clone(&hub), settings(&dir), news, fake.clone());
 
         state(&hub, first, SessionState::Working);
         state(&hub, first, SessionState::Idle);
@@ -607,6 +719,7 @@ mod tests {
                     body: "Needs input".into(),
                     sound: true,
                     machine: None,
+                    pr: None,
                 },
                 Notice {
                     session_id: Some(second),
@@ -615,6 +728,7 @@ mod tests {
                     body: "Done".into(),
                     sound: true,
                     machine: None,
+                    pr: None,
                 },
             ]
         );
@@ -627,7 +741,8 @@ mod tests {
         let (hub, project_id) = hub(&dir);
         let session_id = add_session(&hub, project_id, None);
         let fake = Arc::new(Fake::default());
-        let task = start(Arc::clone(&hub), settings(&dir), fake.clone());
+        let news = mpsc::unbounded_channel().1;
+        let task = start(Arc::clone(&hub), settings(&dir), news, fake.clone());
         let mut events = hub.events.subscribe();
 
         state(&hub, session_id, SessionState::NeedsInput);
@@ -653,6 +768,117 @@ mod tests {
         task.abort();
     }
 
+    fn item(number: u64, title: &str, kind: NewsKind) -> (Ulid, News) {
+        let pr = PrRef {
+            account_id: Ulid::from_parts(1, 2),
+            path: "acme/shop".into(),
+            number,
+        };
+        let news = News {
+            pr,
+            title: title.into(),
+            kind,
+            thread: None,
+        };
+        (Ulid::from_parts(1, 1), news)
+    }
+
+    #[test]
+    fn one_refresh_gives_one_notice() {
+        let item = |number, kind| item(number, "Add retry", kind);
+        let gitlab = |_: &PrRef| ForgeKind::Gitlab;
+        assert_eq!(news_notice(&[], gitlab, true), None);
+        let one = news_notice(&[item(12, NewsKind::ReviewAsked)], gitlab, true).unwrap();
+        assert_eq!(
+            (one.title.as_str(), one.body.as_str()),
+            ("!12 Add retry", "Your review is asked for")
+        );
+        assert_eq!(one.pr.unwrap().pr.unwrap().number, 12);
+        let many = [
+            item(12, NewsKind::ReviewAsked),
+            item(13, NewsKind::CiFailed),
+            item(12, NewsKind::Answered),
+        ];
+        let notice = news_notice(&many, gitlab, true).unwrap();
+        assert_eq!(notice.title, "2 pull requests need you");
+        assert_eq!(notice.pr.unwrap().pr, None);
+    }
+
+    #[test]
+    fn several_news_of_one_pr_are_a_notice_for_it_with_the_first() {
+        let mut answered = item(12, "Add retry", NewsKind::Answered);
+        answered.1.thread = Some("d1".into());
+        let news = [answered, item(12, "Add retry", NewsKind::ChangesRequested)];
+        let notice = news_notice(&news, |_| ForgeKind::Github, false).unwrap();
+        assert_eq!(
+            (notice.title.as_str(), notice.body.as_str(), notice.sound),
+            ("#12 Add retry", "New answer in your thread", false)
+        );
+        let link = notice.pr.unwrap();
+        assert_eq!(
+            (link.pr.unwrap().number, link.thread.as_deref()),
+            (12, Some("d1"))
+        );
+    }
+
+    #[test]
+    fn a_title_of_the_host_is_cleaned_and_clipped() {
+        let title = format!(
+            "a\u{1b}\r\n\0\u{ffff}\u{2028}\u{202e}\u{2066}b{}",
+            "é".repeat(200)
+        );
+        let news = [item(12, &title, NewsKind::CiFailed)];
+        let notice = news_notice(&news, |_| ForgeKind::Gitlab, true).unwrap();
+        assert_eq!(notice.title, format!("!12 ab{}…", "é".repeat(57)));
+    }
+
+    #[tokio::test]
+    async fn pr_news_follows_the_setting_and_its_click_names_the_pr() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, project_id) = hub(&dir);
+        let settings = settings(&dir);
+        let write = |text: &str| {
+            std::fs::write(dir.path().join("settings.toml"), text).unwrap();
+            settings.reload();
+        };
+        write("[notify]\npull_requests = false\n");
+        let fake = Arc::new(Fake::default());
+        let (found, news) = mpsc::unbounded_channel();
+        let task = start(Arc::clone(&hub), Arc::clone(&settings), news, fake.clone());
+        let mut events = hub.events.subscribe();
+        let session = add_session(&hub, project_id, None);
+
+        found
+            .send(vec![item(11, "off", NewsKind::ReviewAsked)])
+            .unwrap();
+        // News goes before events: with the session's notice the news above has been handled.
+        state(&hub, session, SessionState::Done);
+        fake.wait_for(1).await;
+        write("");
+        found
+            .send(vec![item(12, "on", NewsKind::ReviewAsked)])
+            .unwrap();
+        let notices = fake.wait_for(2).await;
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        // No account is stored, so the number is written the GitHub way.
+        assert_eq!(notices[1].title, "#12 on");
+
+        let (notice, clicked) = fake.0.lock().unwrap().remove(1);
+        clicked.send(notice).unwrap();
+        let clicked = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Event::ForgeClicked(e) = events.recv().await.unwrap() {
+                    return e;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(clicked.project_id, Ulid::from_parts(1, 1));
+        assert_eq!(clicked.pr.map(|pr| pr.number), Some(12));
+        task.abort();
+    }
+
     #[test]
     fn the_file_notifier_appends_json_lines() {
         let dir = tempfile::tempdir().unwrap();
@@ -665,6 +891,7 @@ mod tests {
             body: "Done".into(),
             sound: true,
             machine: None,
+            pr: None,
         };
         let (clicked, _) = mpsc::unbounded_channel();
         notifier.show(notice.clone(), clicked.clone());
@@ -683,6 +910,10 @@ mod tests {
         assert!(
             lines[0].get("machine").is_none(),
             "a daemon's own notice has no machine key"
+        );
+        assert!(
+            lines[0].get("pr").is_none(),
+            "a session's notice has no pr key"
         );
         let (clicked, _) = mpsc::unbounded_channel();
         let remote = Notice {

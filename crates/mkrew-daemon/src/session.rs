@@ -203,10 +203,12 @@ fn coalesce(bytes: &mut Vec<u8>, output: &mut mpsc::Receiver<PtyEvent>) -> Optio
 
 /// A project's file watcher. `kept`: a client listed or read its docs or opened its Git view,
 /// so it stays watched after its last session exits, until a client releases it
-/// (`watch.release`, ADR 0087) or the daemon stops (HUMAN_CHECKS T6.4).
+/// (`watch.release`, ADR 0087) or the daemon stops (HUMAN_CHECKS T6.4). `e2e`: an E2E pane
+/// shows its folder, until `e2e.release` (ADR 0136); neither release ends the other's claim.
 struct ProjectWatch {
     _watch: Watch,
     kept: bool,
+    e2e: bool,
 }
 
 /// The channels of one live session.
@@ -753,7 +755,37 @@ impl Hub {
     /// broadcasts `git.changed` with `worktree_task_id` and invalidates `fs.find`'s list
     /// (keyed by the task id). Changes there are not attributed to sessions or turns.
     pub fn keep_worktree_watched(self: &Arc<Self>, project_id: Ulid, task_id: Ulid, root: &Path) {
-        self.watch(task_id, project_id, Some(task_id), root, true);
+        self.watch(task_id, project_id, Some(task_id), root, true, false);
+    }
+
+    /// Keeps an E2E pane's folder (the project's, or with `worktree_task_id` the one of
+    /// [`Hub::keep_worktree_watched`]) watched until [`Hub::release_e2e_watch`], the worktree's
+    /// removal or the daemon's stop.
+    pub fn keep_e2e_watched(
+        self: &Arc<Self>,
+        project_id: Ulid,
+        worktree_task_id: Option<Ulid>,
+        root: &Path,
+    ) {
+        let key = worktree_task_id.unwrap_or(project_id);
+        self.watch(key, project_id, worktree_task_id, root, false, true);
+    }
+
+    /// The client closed its last E2E pane on this target. The watch stays for the Files and
+    /// Git views and for a live session of the project.
+    pub fn release_e2e_watch(&self, project_id: Ulid, worktree_task_id: Option<Ulid>) {
+        let key = worktree_task_id.unwrap_or(project_id);
+        let Some(kept) = lock(&self.watches).get_mut(&key).map(|watch| {
+            watch.e2e = false;
+            watch.kept
+        }) else {
+            return;
+        };
+        match worktree_task_id {
+            None => self.unwatch_idle_project(project_id),
+            Some(task_id) if !kept => self.unwatch_worktree(task_id),
+            Some(_) => {}
+        }
     }
 
     /// Stops watching the worktree of task `task_id` and forgets its `fs.find` list: an open
@@ -766,11 +798,19 @@ impl Hub {
     /// A client closed the view that kept the watcher of project `project_id` (or, with
     /// `worktree_task_id`, of that task's worktree). The worktree watch stops at once; the
     /// project's stops unless a session of the project is live, whose exit drops it then (see
-    /// [`Hub::unwatch_idle_project`]; ADR 0087).
+    /// [`Hub::unwatch_idle_project`]; ADR 0087). An E2E pane's claim keeps either.
     pub fn release_watch(&self, project_id: Ulid, worktree_task_id: Option<Ulid>) {
         tracing::debug!(%project_id, ?worktree_task_id, "watch released");
         match worktree_task_id {
-            Some(task_id) => self.unwatch_worktree(task_id),
+            Some(task_id) => {
+                let e2e = lock(&self.watches).get_mut(&task_id).is_some_and(|watch| {
+                    watch.kept = false;
+                    watch.e2e
+                });
+                if !e2e {
+                    self.unwatch_worktree(task_id);
+                }
+            }
             None => {
                 if let Some(watch) = lock(&self.watches).get_mut(&project_id) {
                     watch.kept = false;
@@ -799,7 +839,7 @@ impl Hub {
     /// keeps the watch after the project's last session exits. Every batch also broadcasts
     /// `git.changed`: a reported file or the git state changed.
     fn watch_project(self: &Arc<Self>, project_id: Ulid, root: &Path, kept: bool) {
-        self.watch(project_id, project_id, None, root, kept);
+        self.watch(project_id, project_id, None, root, kept, false);
     }
 
     /// The watch of [`Hub::watch_project`] (`worktree_task_id` = `None`, `key` = the project)
@@ -811,10 +851,12 @@ impl Hub {
         worktree_task_id: Option<Ulid>,
         root: &Path,
         kept: bool,
+        e2e: bool,
     ) {
         let mut watches = lock(&self.watches);
         if let Some(watch) = watches.get_mut(&key) {
             watch.kept |= kept;
+            watch.e2e |= e2e;
             return;
         }
         let hub = Arc::downgrade(self);
@@ -832,10 +874,13 @@ impl Hub {
                         hub.files_changed(project_id, &batch.files);
                     }
                 }
-                let _ = hub.events.send(Event::GitChanged(GitChangedEvent {
-                    project_id,
-                    worktree_task_id,
-                }));
+                if batch.changes_code() {
+                    let _ = hub.events.send(Event::GitChanged(GitChangedEvent {
+                        files: batch.code_files(),
+                        project_id,
+                        worktree_task_id,
+                    }));
+                }
             }
         });
         match started {
@@ -844,6 +889,7 @@ impl Hub {
                 let watch = ProjectWatch {
                     _watch: watch,
                     kept,
+                    e2e,
                 };
                 watches.insert(key, watch);
             }
@@ -861,7 +907,7 @@ impl Hub {
         if live {
             return;
         }
-        if watches.get(&project_id).is_some_and(|w| !w.kept) {
+        if watches.get(&project_id).is_some_and(|w| !w.kept && !w.e2e) {
             watches.remove(&project_id);
             tracing::debug!(%project_id, "stopped watching project files");
         }
@@ -2121,6 +2167,39 @@ mod tests {
             !watched(&hub, project),
             "no longer kept: its last exit drops it"
         );
+    }
+
+    /// The E2E pane and the Files and Git views share a watch: it goes with its last holder.
+    #[tokio::test]
+    async fn an_e2e_pane_and_the_views_share_a_watch() {
+        let (dir, hub, project) = hub();
+        for task in [None, Some(Ulid::new())] {
+            let key = task.unwrap_or(project);
+            let views = || match task {
+                Some(task) => hub.keep_worktree_watched(project, task, dir.path()),
+                None => hub.keep_watched(project, dir.path()),
+            };
+            views();
+            hub.keep_e2e_watched(project, task, dir.path());
+            hub.release_watch(project, task);
+            assert!(watched(&hub, key), "the pane still shows it");
+            hub.release_e2e_watch(project, task);
+            assert!(!watched(&hub, key));
+            hub.keep_e2e_watched(project, task, dir.path());
+            views();
+            hub.release_e2e_watch(project, task);
+            assert!(watched(&hub, key), "a view still shows it");
+            hub.release_watch(project, task);
+            assert!(!watched(&hub, key));
+        }
+        // A live session keeps the project watched after the pane is gone.
+        hub.keep_e2e_watched(project, None, dir.path());
+        let session = live(&hub, project);
+        hub.release_e2e_watch(project, None);
+        assert!(watched(&hub, project));
+        lock(&hub.live).remove(&session);
+        hub.unwatch_idle_project(project);
+        assert!(!watched(&hub, project));
     }
 
     /// A task worktree's watcher only exists for its Files / Git view: release drops it, and

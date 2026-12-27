@@ -94,6 +94,12 @@ Theme {
     well: 1908000,
     danger_text: 16736614,
     success_text: 4116366,
+    severity: [
+        9288181,
+        14533214,
+        15769695,
+        16091776,
+    ],
     text_disabled: 7368823,
     diff_del_word_bg: 5516593,
     diff_add_word_bg: 2378300,

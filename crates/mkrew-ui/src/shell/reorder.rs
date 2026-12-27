@@ -10,7 +10,8 @@ use crate::*;
 pub(crate) enum ReorderList {
     /// A workspace's AGENTS, TERMINAL or RUN rows.
     Rows(Ulid, RowGroup),
-    /// A workspace's pinned (`true`) or unpinned tabs.
+    /// A workspace's pinned (`true`) or unpinned tabs and group labels, by their place in
+    /// `Tabs::strip`.
     Tabs(Ulid, bool),
     /// The pinned (`true`) or unpinned workspace cards of the full sidebar.
     Workspaces(bool),
@@ -76,7 +77,7 @@ impl Shell {
             .filter(|reorder| reorder.list == list && cx.has_active_drag());
         let dragging = current.is_some_and(|reorder| reorder.from == index);
         let line = current
-            .filter(|reorder| reorder.target == index && reorder.to().is_some())
+            .filter(|reorder| reorder.target == index && self.reorder_moves(*reorder))
             .map(|reorder| reorder.after);
         let view = cx.entity().downgrade();
         let style = PopupStyle::of(theme);
@@ -120,15 +121,26 @@ impl Shell {
                     let from = dragged.index;
                     cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
                     let center = bounds.center();
+                    let after = if horizontal {
+                        position.x > center.x
+                    } else {
+                        position.y > center.y
+                    };
+                    let (target, after) = match list {
+                        ReorderList::Tabs(project, pinned) => {
+                            (shell.tabs.get(&project)).map_or((index, after), |tabs| {
+                                tabs.settle(pinned, from, index, after, |tab| {
+                                    !shell.is_detached_tab(project, tab.id)
+                                })
+                            })
+                        }
+                        _ => (index, after),
+                    };
                     let next = Reorder {
                         list,
                         from,
-                        target: index,
-                        after: if horizontal {
-                            position.x > center.x
-                        } else {
-                            position.y > center.y
-                        },
+                        target,
+                        after,
                     };
                     if shell.reorder != Some(next) {
                         shell.reorder = Some(next);
@@ -161,19 +173,26 @@ impl Shell {
         let reorder = self.reorder;
         self.end_tab_drag(cx);
         cx.notify();
-        let Some(to) = reorder
-            .filter(|reorder| reorder.list == item.list && reorder.from == item.index)
-            .and_then(Reorder::to)
+        let Some(reorder) =
+            reorder.filter(|reorder| reorder.list == item.list && reorder.from == item.index)
         else {
+            return;
+        };
+        if let ReorderList::Tabs(..) = item.list {
+            if let Some(params) = self.tab_drop(reorder) {
+                self.arrange_tabs(params, "Cannot move the tab", window, cx);
+                self.sync_panes(window, cx);
+            }
+            return;
+        }
+        let Some(to) = reorder.to() else {
             return;
         };
         match item.list {
             ReorderList::Rows(project_id, group) => {
                 self.drop_row(project_id, group, item.index, to, window, cx);
             }
-            ReorderList::Tabs(project_id, pinned) => {
-                self.drop_tab(project_id, pinned, item.index, to, window, cx);
-            }
+            ReorderList::Tabs(..) => {}
             ReorderList::Detached(key) => {
                 self.detached.move_within(key, item.index, to);
                 self.windows_dirty = true;
@@ -184,44 +203,34 @@ impl Shell {
         }
     }
 
-    /// The `from`-th tab of `project_id`'s pinned or unpinned ones goes to place `to` among
-    /// them: shown at once, saved with `tab.move`.
-    fn drop_tab(
-        &mut self,
-        project_id: Ulid,
-        pinned: bool,
-        from: usize,
-        to: usize,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(tabs) = self.tabs.get(&project_id) else {
-            return;
+    /// What the tab strip drag `reorder` changes where it is.
+    fn tab_drop(&self, reorder: Reorder) -> Option<TabArrangeParams> {
+        let ReorderList::Tabs(project_id, pinned) = reorder.list else {
+            return None;
         };
-        let tab_id = (tabs.tabs().iter())
-            .filter(|tab| tab.pinned == pinned)
-            .nth(from)
-            .map(|tab| tab.id);
-        let Some(params) = tab_id.and_then(|tab_id| tabs.move_tab(tab_id, to)) else {
-            return;
-        };
-        self.send_tab_move(params, window, cx);
+        (self.tabs.get(&project_id)?).drop_item(pinned, reorder.from, reorder.target, reorder.after)
     }
 
-    /// `tab.move`, shown at once.
-    pub(crate) fn send_tab_move(
+    /// Whether a release here moves anything (the drop line shows).
+    fn reorder_moves(&self, reorder: Reorder) -> bool {
+        match reorder.list {
+            ReorderList::Tabs(..) => self.tab_drop(reorder).is_some(),
+            _ => reorder.to().is_some(),
+        }
+    }
+
+    /// `tab.arrange`, shown at once.
+    pub(crate) fn arrange_tabs(
         &mut self,
-        params: mkrew_protocol::TabMoveParams,
+        params: TabArrangeParams,
+        failure: &'static str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.send_edit(
-            vec![Edit::TabPosition(params.tab_id, params.position)],
-            Request::TabMove(params),
-            "Cannot move the tab",
-            window,
-            cx,
-        );
+        let edits = (params.tabs.iter())
+            .map(|place| Edit::TabPlace(place.tab_id, place.position, place.group.clone()))
+            .collect();
+        self.send_edit(edits, Request::TabArrange(params), failure, window, cx);
     }
 
     /// Ctrl+Shift+PgUp / PgDn (`by` -1 / 1): the active tab one place along its pin group,
@@ -246,7 +255,7 @@ impl Shell {
             })
         });
         if let Some(params) = params {
-            self.send_tab_move(params, window, cx);
+            self.arrange_tabs(params, "Cannot move the tab", window, cx);
         }
     }
 
