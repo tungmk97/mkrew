@@ -33,10 +33,7 @@ CREATE INDEX security_scan_project ON security_scan(project_id, task_id, started
 CREATE TABLE security_occurrence (
   scan_id    TEXT NOT NULL REFERENCES security_scan(id) ON DELETE CASCADE,
   finding_id TEXT NOT NULL REFERENCES security_finding(id),
-  path       TEXT NOT NULL,
-  start_line INTEGER NOT NULL,
-  end_line   INTEGER NOT NULL,
-  is_new     INTEGER,
+  seen       TEXT NOT NULL,                  -- JSON: place, severity and detail in that worktree
   PRIMARY KEY (scan_id, finding_id)
 );
 CREATE TABLE security_base (

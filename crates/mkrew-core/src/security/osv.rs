@@ -140,6 +140,8 @@ struct AffectedPackage {
 
 #[derive(Deserialize)]
 struct Range {
+    #[serde(default, rename = "type")]
+    kind: String,
     #[serde(default)]
     events: Vec<Event>,
 }
@@ -218,7 +220,8 @@ fn fixed_in(v: &Vulnerability, package: &Package) -> Option<String> {
         (a.package.as_ref())
             .is_some_and(|p| p.name == package.name && p.ecosystem == package.ecosystem)
     });
-    for range in own.flat_map(|a| &a.ranges) {
+    // A `GIT` range holds commits, and some of them read like versions.
+    for range in own.flat_map(|a| &a.ranges).filter(|r| r.kind != "GIT") {
         let mut inside = false;
         for event in &range.events {
             if let Some(from) = event.introduced.as_deref().and_then(Version::parse) {
@@ -235,7 +238,8 @@ fn fixed_in(v: &Vulnerability, package: &Package) -> Option<String> {
     None
 }
 
-/// Another version of the same package. An advisory both have keeps the higher fix.
+/// Another version of the same package. An advisory both have keeps the higher fix, and none when
+/// one of them has none.
 fn merge(into: &mut Dependency, version: String, advisories: Vec<Advisory>) {
     if !into.versions.contains(&version) {
         into.versions.push(version);
@@ -243,12 +247,8 @@ fn merge(into: &mut Dependency, version: String, advisories: Vec<Advisory>) {
     for a in advisories {
         match into.advisories.iter_mut().find(|b| b.id == a.id) {
             Some(b) => {
-                b.fixed = highest(
-                    [&a.fixed, &b.fixed]
-                        .into_iter()
-                        .flatten()
-                        .map(String::as_str),
-                )
+                let both = a.fixed.as_deref().zip(b.fixed.as_deref());
+                b.fixed = both.and_then(|(a, b)| highest([a, b].into_iter()));
             }
             None => into.advisories.push(a),
         }
@@ -324,6 +324,39 @@ mod tests {
         assert_eq!(d.advisories[1].fixed.as_deref(), Some("4.17.19"));
         assert_eq!(d.target.as_deref(), Some("4.17.21"));
         assert_eq!(d.impact, Impact::Low);
+    }
+
+    /// PyPI advisories list the commits of a fix before its version.
+    #[test]
+    fn a_commit_is_no_version() {
+        let hash = "250a6d17978f9f6ac3ac887091f2d32886fbbb0b";
+        let known = json!([{"id": "G-1", "affected": [
+            {"package": {"name": "lodash", "ecosystem": "npm"}, "ranges": [
+                {"type": "GIT", "events": [{"introduced": "0"}, {"fixed": hash}]},
+                {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "65.5.1"}]}]}]}]);
+        let found = report(json!([package("40.0.0", json!([{"ids": ["G-1"]}]), known)]));
+        assert_eq!(found[0].target.as_deref(), Some("65.5.1"));
+    }
+
+    /// One fix is no fix when another installed version has none.
+    #[test]
+    fn a_fix_for_one_of_two_versions_is_not_shown_as_the_fix() {
+        let groups = json!([{"ids": ["G-1"]}]);
+        let of = |version, events| {
+            package(
+                version,
+                groups.clone(),
+                json!([vulnerability("G-1", "lodash", events)]),
+            )
+        };
+        let old = of("1.0.0", json!([{"introduced": "0"}]));
+        let new = of(
+            "4.0.0",
+            json!([{"introduced": "4.0.0"}, {"fixed": "4.0.1"}]),
+        );
+        for both in [json!([old, new]), json!([new, old])] {
+            assert_eq!(report(both)[0].advisories[0].fixed, None);
+        }
     }
 
     #[test]

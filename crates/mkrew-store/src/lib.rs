@@ -793,6 +793,10 @@ impl Store {
             "DELETE FROM viewed_file WHERE worktree_task_id = ?1",
             [id.to_string()],
         )?;
+        tx.execute(
+            "DELETE FROM security_scan WHERE task_id = ?1",
+            [id.to_string()],
+        )?;
         tx.execute("DELETE FROM task WHERE id = ?1", [id.to_string()])?;
         tx.commit()?;
         Ok(task)

@@ -10,15 +10,19 @@ use sha2::{Digest, Sha256};
 pub struct Rules {
     pub folders: Vec<PathBuf>,
     pub ids: HashSet<String>,
+    /// Those that come with Mkrew. Only their messages are known to quote no source.
+    pub shipped: HashSet<String>,
     /// Over every rule file: another set makes another base scan.
     pub hash: String,
 }
 
-/// Reads the rule sets in `folders`; one without a rule file is an error, so a broken install is
-/// not taken for clean code.
-pub fn load(folders: Vec<PathBuf>) -> io::Result<Rules> {
-    let (mut ids, mut sha) = (HashSet::new(), Sha256::new());
-    for folder in &folders {
+/// Reads the rule sets in `folders` and the user's `own`; one without a rule file is an error, so a
+/// broken install is not taken for clean code.
+pub fn load(mut folders: Vec<PathBuf>, own: Option<PathBuf>) -> io::Result<Rules> {
+    let (mut ids, mut shipped, mut sha) = (HashSet::new(), HashSet::new(), Sha256::new());
+    let of_mkrew = folders.len();
+    folders.extend(own);
+    for (n, folder) in folders.iter().enumerate() {
         let mut files = Vec::new();
         collect(folder, &mut files)?;
         if files.is_empty() {
@@ -28,7 +32,15 @@ pub fn load(folders: Vec<PathBuf>) -> io::Result<Rules> {
         files.sort();
         for file in files {
             let text = std::fs::read_to_string(&file)?;
-            ids.extend(text.lines().filter_map(rule_id));
+            for id in text.lines().filter_map(rule_id) {
+                if n < of_mkrew {
+                    shipped.insert(id.clone());
+                } else {
+                    // The user's rule may have the name of a shipped one.
+                    shipped.remove(&id);
+                }
+                ids.insert(id);
+            }
             sha.update((text.len() as u64).to_le_bytes());
             sha.update(text.as_bytes());
         }
@@ -36,6 +48,7 @@ pub fn load(folders: Vec<PathBuf>) -> io::Result<Rules> {
     Ok(Rules {
         folders,
         ids,
+        shipped,
         hash: sha.finalize().iter().map(|b| format!("{b:02x}")).collect(),
     })
 }
@@ -90,34 +103,48 @@ mod tests {
 
     #[test]
     fn the_shipped_sets_are_complete_and_repeat_nothing() {
-        let own = load(vec![shipped().join("mkrew")]).unwrap();
+        let own = load(vec![shipped().join("mkrew")], None).unwrap();
         assert_eq!(own.ids.len(), 14);
         assert!(own.ids.iter().all(|id| id.starts_with("mkrew-")));
-        let free = load(vec![shipped().join("third-party")]).unwrap();
+        let free = load(vec![shipped().join("third-party")], None).unwrap();
         assert_eq!(free.ids.len(), 273);
         for id in LEFT_OUT {
             assert!(!free.ids.contains(id), "{id}");
         }
         assert_ne!(own.hash, free.hash);
-        assert!(load(vec![shipped().join("mkrew").join("no-such-set")]).is_err());
+        assert!(load(vec![shipped().join("mkrew").join("no-such-set")], None).is_err());
+    }
+
+    #[test]
+    fn a_rule_of_the_user_is_not_a_shipped_one_even_with_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "rules:\n  - id: mine\n  - id: mkrew-fastapi-sql-injection\n";
+        std::fs::write(dir.path().join("own.yml"), text).unwrap();
+        let shipped = vec![shipped().join("mkrew")];
+        let rules = load(shipped, Some(dir.path().to_owned())).unwrap();
+        assert_eq!((rules.ids.len(), rules.shipped.len()), (15, 13));
+        assert!(!rules.shipped.contains("mkrew-fastapi-sql-injection"));
+        assert_eq!(rules.folders.len(), 2);
     }
 
     /// A message with a metavariable would carry source text, even a password, into the database.
-    /// GPL files are not shipped.
+    /// GPL files are not shipped. Mkrew's own rules need no license line.
     #[test]
-    fn free_rules_quote_no_source_and_have_an_allowed_license() {
+    fn rules_quote_no_source_and_have_an_allowed_license() {
         let mut files = Vec::new();
         collect(&shipped().join("third-party"), &mut files).unwrap();
+        collect(&shipped().join("mkrew"), &mut files).unwrap();
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
-            let license = text.lines().find(|l| l.contains("License:")).unwrap();
+            let free = !file.starts_with(shipped().join("mkrew"));
+            let license = text.lines().find(|l| l.contains("License:"));
             let allowed = [
                 "MIT",
                 "Apache 2.0",
                 "GNU Lesser General Public License v3.0",
             ];
             assert!(
-                allowed.iter().any(|a| license.contains(a)),
+                !free || license.is_some_and(|l| allowed.iter().any(|a| l.contains(a))),
                 "{}",
                 file.display()
             );

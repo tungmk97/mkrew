@@ -187,6 +187,69 @@ fn a_scan_tells_new_from_old_and_fixed_is_a_fact() {
     bench.assert_clean();
 }
 
+/// A task's worktree is scanned there, and what it holds says nothing about the workspace.
+#[test]
+fn a_task_scan_reads_its_worktree_and_leaves_the_workspace_alone() {
+    let bench = Bench::new();
+    let scenario = bench.env.dir.path().join("wt.toml");
+    std::fs::write(&scenario, "[[step]]\naction = \"ask\"\n").unwrap();
+    let args = format!("['--scenario', '{}']", scenario.display());
+    bench.env.write_fake_profile_as("wt", &args);
+    let (_daemon, mut client, target) = bench.start();
+    let before = scan(&mut client, target);
+
+    let created = client.call(Request::TaskCreate(TaskCreateParams {
+        project_id: target.project_id,
+        title: "Scan me".into(),
+        prompt: String::new(),
+        agent_profile: Some("wt".into()),
+        position: None,
+        worktree: true,
+    }));
+    let task: Task = created.into_result().unwrap();
+    let run: SessionSpawnResult = client.call(run_task(task.id)).into_result().unwrap();
+    let task = wait_task(&mut client, task.id, |t| t.worktree_path.is_some());
+    let root = PathBuf::from(task.worktree_path.clone().unwrap());
+    std::fs::write(root.join("api/task.py"), "run(BAD)\n").unwrap();
+    std::fs::write(root.join("api/old.py"), "run(good)\n").unwrap();
+
+    let of_task = SecurityTarget {
+        task_id: Some(task.id),
+        ..target
+    };
+    let seen = scan(&mut client, of_task);
+    assert_eq!(states(&seen), [ScannerState::Done; 3]);
+    assert_eq!(at(&seen, "api/task.py").new_in_branch, Some(true));
+    assert_eq!(at(&seen, "keys.txt").new_in_branch, Some(false));
+    assert!(seen.findings.iter().all(|f| f.place.path != "api/old.py"));
+    // Fixed in the task is not fixed in the workspace.
+    assert_eq!(list(&mut client, target), before);
+
+    // Its scan ends before the folder goes.
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "work"]);
+    let kill = Request::SessionKill(SessionKillParams {
+        session_id: run.session_id,
+        force: true,
+    });
+    client.call(kill).into_result::<()>().unwrap();
+    client.wait_state(run.session_id, SessionState::Exited);
+    bench.mode("opengrep", "hang");
+    let _: Scan = client
+        .call(Request::SecurityScan(of_task))
+        .into_result()
+        .unwrap();
+    wait_file(&bench.fake.join("hanging"));
+    let removed = client.call(Request::TaskRemoveWorktree(TaskConfirmParams {
+        task_id: task.id,
+        confirm: true,
+    }));
+    let _: RemoveWorktreeResult = removed.into_result().unwrap();
+    assert!(!root.exists());
+    assert!(list(&mut client, of_task).active.is_none());
+    client.stop();
+}
+
 /// The dangerous mistake: a scanner that did not look makes a problem "fixed".
 #[test]
 fn a_failed_or_broken_scanner_closes_nothing() {
@@ -234,6 +297,66 @@ fn cancel_and_a_daemon_stop_end_a_scan_that_hangs() {
     client.stop();
     daemon.wait_exit();
     bench.assert_clean();
+}
+
+/// Git refuses to say what it ignores below a submodule, at any depth.
+#[test]
+fn a_submodule_is_scanned_as_a_repo_of_its_own() {
+    let bench = Bench::new();
+    let lib = bench.repo.join("libs/deep");
+    bench.write("libs/deep/pkg/in.py", "run(BAD)\n");
+    bench.write("libs/deep/.gitignore", "gen/\n");
+    bench.write("libs/deep/gen/x.py", "run(BAD)\n");
+    git(&lib, &["init", "-q", "-b", "main"]);
+    git(&lib, &["add", "-A"]);
+    git(&lib, &["commit", "-qm", "lib"]);
+    git(&bench.repo, &["add", "libs/deep"]);
+    git(&bench.repo, &["commit", "-qm", "with a submodule"]);
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan(&mut client, target);
+    assert_eq!(states(&list), [ScannerState::Done; 3], "{list:?}");
+    assert_eq!(list.findings.len(), 4, "{list:?}");
+    assert_eq!(at(&list, "libs/deep/pkg/in.py").handling, Handling::Open);
+    bench.write("libs/deep/pkg/in.py", "run(good)\n");
+    let list = scan(&mut client, target);
+    assert_eq!(at(&list, "libs/deep/pkg/in.py").handling, Handling::Fixed);
+}
+
+/// What the base scan could not read is neither old nor new, also from the cache.
+#[test]
+fn a_file_the_base_scan_could_not_read_brings_nothing_new() {
+    let bench = Bench::new();
+    bench.write("api/old.py", "UNREADABLE\nrun(BAD)\n");
+    git(&bench.repo, &["commit", "-qam", "two"]);
+    git(&bench.repo, &["branch", "-f", "main"]);
+    bench.write("api/old.py", "run(BAD)\n");
+    bench.write("api/new.py", "run(BAD)\n");
+    let (_daemon, mut client, target) = bench.start();
+    for round in 1..=2 {
+        let list = scan(&mut client, target);
+        assert_eq!(at(&list, "api/old.py").new_in_branch, None, "{round}");
+        assert_eq!(at(&list, "api/new.py").new_in_branch, Some(true));
+        assert_eq!(bench.calls("opengrep"), 2 + round - 1);
+    }
+}
+
+#[test]
+fn a_scan_after_a_stop_is_a_new_one() {
+    let bench = Bench::new();
+    let (_daemon, mut client, target) = bench.start();
+    bench.mode("opengrep", "hang");
+    let start = |client: &mut Client| -> Scan {
+        let started = client.call(Request::SecurityScan(target));
+        started.into_result().unwrap()
+    };
+    let stopped = start(&mut client);
+    wait_file(&bench.fake.join("hanging"));
+    bench.mode("opengrep", "");
+    client.call(Request::SecurityCancel(target));
+    let wanted = start(&mut client);
+    assert_ne!(wanted.id, stopped.id);
+    let list = wait_idle(&mut client, target);
+    assert_eq!(list.last.map(|s| s.id), Some(wanted.id));
 }
 
 #[test]

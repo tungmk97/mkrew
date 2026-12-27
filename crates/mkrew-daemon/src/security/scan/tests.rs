@@ -5,6 +5,7 @@ fn exited(code: i32, stdout: &str, stderr: &str) -> io::Result<End> {
         code: Some(code),
         stdout: stdout.into(),
         stderr: stderr.into(),
+        stderr_cut: false,
     })
 }
 
@@ -31,8 +32,9 @@ fn folders_opengrep_skips_are_named_but_not_those_of_others() {
         "contest/e.py",
     ];
     let files: Vec<String> = files.map(str::to_owned).into();
-    let all = vec!["apps/web/build".to_owned(), "tests".to_owned()];
-    assert_eq!(skipped_folders(&files), (all, true));
+    // Named alone, `tests` would still hide the `tests` inside it.
+    let all = ["apps/web/build", "tests", "tests/unit/tests"].map(str::to_owned);
+    assert_eq!(skipped_folders(&files), (all.into(), true));
     let many: Vec<String> = (0..5_000).map(|n| format!("pkg-{n}/tests/a.py")).collect();
     let (named, complete) = skipped_folders(&many);
     assert!(!complete && !named.is_empty());
@@ -82,6 +84,43 @@ fn osv_scanner_without_network_failed_even_with_an_empty_report() {
     );
     assert_eq!(state(128, &broken), ScannerState::Partial);
     assert_eq!(state(1, &broken), ScannerState::Partial);
+    // The broken ones come last, so they may be in what was cut.
+    let cut = Ok(End::Exited {
+        code: Some(0),
+        stdout: Vec::new(),
+        stderr: String::new(),
+        stderr_cut: true,
+    });
+    assert_eq!(read_osv(cut, &report, &repo()).state, ScannerState::Partial);
+}
+
+#[test]
+fn a_report_over_the_limit_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("report");
+    let file = std::fs::File::create(&report).unwrap();
+    file.set_len(LIMITS.output + 1).unwrap();
+    assert_eq!(read_report(&report), Err(TOO_MUCH));
+}
+
+/// Gitleaks ends with 0 and an empty report in both cases.
+#[test]
+fn secrets_that_gitleaks_skipped_or_hid_make_it_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("secrets.sarif");
+    std::fs::write(&report, r#"{"runs":[{"results":[]}]}"#).unwrap();
+    let state = |stderr| read_gitleaks(exited(0, "", stderr), &report, dir.path()).state;
+    let normal = "11:25AM INF scanned ~50 bytes in 2.68ms\n11:25AM WRN leaks found: 1\n";
+    assert_eq!(state(normal), ScannerState::Done);
+    let skipped = "11:25AM WRN skipping file: permission denied path=x\n";
+    assert_eq!(state(skipped), ScannerState::Partial);
+
+    let ignore = dir.path().join(".gitleaksignore");
+    std::fs::write(&ignore, "# old\nkeys.txt:generic-api-key:1\n").unwrap();
+    assert_eq!(state(normal), ScannerState::Done, "it has no effect");
+    let full = dir.path().join("keys.txt");
+    std::fs::write(&ignore, format!("{}:generic-api-key:1\n", full.display())).unwrap();
+    assert_eq!(state(normal), ScannerState::Partial);
 }
 
 #[test]

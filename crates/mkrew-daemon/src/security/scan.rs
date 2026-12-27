@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -15,9 +15,11 @@ use ulid::Ulid;
 
 use super::process::{self, End, Limits};
 
-const LIMITS: Limits = Limits {
+pub(super) const LIMITS: Limits = Limits {
     time: Duration::from_secs(10 * 60),
     output: 64 * 1024 * 1024,
+    // OSV-Scanner writes a line per lockfile and the broken ones last.
+    errors: 8 * 1024 * 1024,
 };
 /// One bundled file made a scan take minutes (spec 8.6).
 const MAX_SOURCE_BYTES: &str = "300000";
@@ -68,13 +70,15 @@ impl<T: Default> Part<T> {
                 code,
                 stdout,
                 stderr,
+                stderr_cut,
             }) => Ok(Exited {
                 code,
                 stdout,
                 stderr,
+                stderr_cut,
             }),
             Ok(End::TimedOut) => Err(Self::failed("It took longer than 10 minutes.")),
-            Ok(End::TooMuchOutput) => Err(Self::failed("It wrote more than 64 MB.")),
+            Ok(End::TooMuchOutput) => Err(Self::failed(TOO_MUCH)),
             Ok(End::Canceled) => Err(Self {
                 state: ScannerState::Canceled,
                 ..Self::failed("")
@@ -91,6 +95,7 @@ struct Exited {
     code: Option<i32>,
     stdout: Vec<u8>,
     stderr: String,
+    stderr_cut: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,8 +133,10 @@ pub async fn scan(
         };
         let (extra, complete) = skipped_folders(files);
         let command = opengrep(program, &tools.rules, dir, &extra, work);
-        let mut part = read_opengrep(process::run(command, LIMITS, cancel.clone()).await, dir);
-        if !complete && part.state == ScannerState::Done {
+        let end = process::run(command, LIMITS, None, cancel.clone()).await;
+        let at = dir.to_owned();
+        let mut part = off_thread(move || read_opengrep(end, &at)).await;
+        if !complete && matches!(part.state, ScannerState::Done | ScannerState::Partial) {
             part.state = ScannerState::Partial;
             part.note = "Too many test and build folders to name them all.".into();
         }
@@ -147,22 +154,18 @@ pub async fn scan(
             tools.osv_offline,
             work,
         );
-        read_osv(
-            process::run(command, LIMITS, cancel.clone()).await,
-            &packages,
-            dir,
-        )
+        let end = process::run(command, LIMITS, Some(&packages), cancel.clone()).await;
+        let at = dir.to_owned();
+        off_thread(move || read_osv(end, &packages, &at)).await
     };
     let found_secrets = async {
         let Some(program) = &tools.gitleaks else {
             return Part::failed(NOT_INSTALLED);
         };
         let command = gitleaks(program, &gitleaks_config, dir, &secrets, work);
-        read_gitleaks(
-            process::run(command, LIMITS, cancel.clone()).await,
-            &secrets,
-            dir,
-        )
+        let end = process::run(command, LIMITS, Some(&secrets), cancel.clone()).await;
+        let at = dir.to_owned();
+        off_thread(move || read_gitleaks(end, &secrets, &at)).await
     };
     let (source, dependencies, secrets) = tokio::join!(source, dependencies, found_secrets);
     Ok(Report {
@@ -174,8 +177,30 @@ pub async fn scan(
 
 const NOT_INSTALLED: &str = "It is not installed.";
 const UNREADABLE: &str = "Its report could not be read.";
+const TOO_MUCH: &str = "It wrote more than 64 MB.";
+const SKIPPED_FILES: &str = "It could not read every file.";
 
-/// The outermost folders of `files` that Opengrep would skip, and whether all fit into a command.
+/// Reading and parsing 64 MB is no work for a thread that others wait for.
+async fn off_thread<T: Default + Send + 'static>(
+    read: impl FnOnce() -> Part<T> + Send + 'static,
+) -> Part<T> {
+    let done = tokio::task::spawn_blocking(read).await;
+    done.unwrap_or_else(|_| Part::failed(UNREADABLE))
+}
+
+/// A report file. `Err` is Mkrew's note.
+fn read_report(path: &Path) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).map_err(|_| UNREADABLE)?;
+    (file.take(LIMITS.output + 1).read_to_end(&mut bytes)).map_err(|_| UNREADABLE)?;
+    if bytes.len() as u64 > LIMITS.output {
+        return Err(TOO_MUCH);
+    }
+    Ok(bytes)
+}
+
+/// The folders of `files` that Opengrep would skip, and whether all fit into a command. One inside
+/// another is named too: Opengrep skips it there all the same.
 fn skipped_folders(files: &[String]) -> (Vec<String>, bool) {
     let mut folders = BTreeSet::new();
     for file in files {
@@ -189,7 +214,6 @@ fn skipped_folders(files: &[String]) -> (Vec<String>, bool) {
             // `end > file.len()`: the file itself.
             if SKIPPED.contains(&part) && end <= file.len() {
                 folders.insert(&file[..start + part.len()]);
-                break;
             }
         }
     }
@@ -360,9 +384,10 @@ fn read_osv(end: io::Result<End>, report: &Path, dir: &Path) -> Part<Dependencie
     let unread = all_inside(dir, seen.unread);
     // The exit code first: without network the report is there and empty.
     let found = match exited.code {
-        Some(0 | 1) => match std::fs::read(report).map(|json| osv::read(&json)) {
+        Some(0 | 1) => match read_report(report).map(|json| osv::read(&json)) {
             Ok(Ok(found)) => found,
-            _ => return Part::failed(UNREADABLE),
+            Ok(Err(_)) => return Part::failed(UNREADABLE),
+            Err(note) => return Part::failed(note),
         },
         // No package was read.
         Some(128) => Vec::new(),
@@ -373,7 +398,7 @@ fn read_osv(end: io::Result<End>, report: &Path, dir: &Path) -> Part<Dependencie
         lockfiles: all_inside(dir, seen.read),
     };
     found.found.retain_mut(|d| replace(dir, &mut d.lockfile));
-    let state = if !unread.is_empty() {
+    let state = if !unread.is_empty() || exited.stderr_cut {
         ScannerState::Partial
     } else if exited.code == Some(128) {
         ScannerState::NothingToCheck
@@ -382,7 +407,12 @@ fn read_osv(end: io::Result<End>, report: &Path, dir: &Path) -> Part<Dependencie
     };
     Part {
         state,
-        note: String::new(),
+        // The lines that name broken lockfiles may be in what was cut.
+        note: if exited.stderr_cut {
+            SKIPPED_FILES.into()
+        } else {
+            String::new()
+        },
         unread,
         found,
     }
@@ -396,18 +426,48 @@ fn read_gitleaks(end: io::Result<End>, report: &Path, dir: &Path) -> Part<Vec<Se
     if exited.code != Some(0) {
         return Part::failed(exit_note(exited.code));
     }
-    match std::fs::read(report).map(|json| parse::gitleaks(&json)) {
-        Ok(Ok(mut found)) => {
-            found.retain_mut(|m| replace(dir, &mut m.place.path));
-            Part {
-                state: ScannerState::Done,
-                note: String::new(),
-                unread: Vec::new(),
-                found,
-            }
-        }
-        _ => Part::failed(UNREADABLE),
+    let mut found = match read_report(report).map(|json| parse::gitleaks(&json)) {
+        Ok(Ok(found)) => found,
+        Ok(Err(_)) => return Part::failed(UNREADABLE),
+        Err(note) => return Part::failed(note),
+    };
+    found.retain_mut(|m| replace(dir, &mut m.place.path));
+    // It ends with 0 also after files it could not open; only its log tells.
+    let trouble = |l: &str| (l.contains(" WRN ") || l.contains(" ERR ")) && !l.contains(LEAKS);
+    let note = if hides_secrets(dir) {
+        "The .gitleaksignore of this repository hides secrets."
+    } else if exited.stderr_cut || exited.stderr.lines().any(trouble) {
+        SKIPPED_FILES
+    } else {
+        ""
+    };
+    Part {
+        state: if note.is_empty() {
+            ScannerState::Done
+        } else {
+            ScannerState::Partial
+        },
+        note: note.into(),
+        unread: Vec::new(),
+        found,
     }
+}
+
+/// The one warning of Gitleaks that is a result.
+const LEAKS: &str = "leaks found";
+
+/// Whether the `.gitleaksignore` in `dir` names a file by its full path. Gitleaks obeys such a
+/// line and has no switch against it; lines with relative paths have no effect here.
+fn hides_secrets(dir: &Path) -> bool {
+    const MAX: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    let Ok(file) = std::fs::File::open(dir.join(".gitleaksignore")) else {
+        return false;
+    };
+    let read = file.take(MAX).read_to_end(&mut bytes);
+    read.is_err()
+        || bytes.len() as u64 == MAX
+        || (String::from_utf8_lossy(&bytes).lines()).any(|l| inside(dir, l.trim()).is_some())
 }
 
 /// Stderr is not quoted: it can hold paths and source text.

@@ -84,14 +84,14 @@ pub fn run(client: &mut Client, command: SecurityCommand) -> anyhow::Result<()> 
         SecurityCommand::Install => install(client),
         SecurityCommand::Scan { at, no_wait } => {
             let target = target(client, at)?;
-            let _: Scan = client.call(Request::SecurityScan(target))?;
+            let started: Scan = client.call(Request::SecurityScan(target))?;
             if no_wait {
                 return Ok(());
             }
             loop {
                 let list: SecurityList = client.call(Request::SecurityList(target))?;
                 if list.active.is_none() {
-                    print!("{}", report(&list, false));
+                    print!("{}", result_of(started.id, &list)?);
                     return Ok(());
                 }
                 std::thread::sleep(POLL);
@@ -179,6 +179,14 @@ fn scanner_line(s: &ScannerInfo) -> String {
     };
     let state = if s.installed { "installed" } else { "missing" };
     format!("{:<12} {state:<10} {what}", scanner_name(s.scanner))
+}
+
+/// The report of the scan `id`, or of a newer one. An older one must not pass for its result.
+fn result_of(id: Ulid, list: &SecurityList) -> anyhow::Result<String> {
+    if list.last.as_ref().is_none_or(|last| last.id < id) {
+        bail!("the scan was stopped, or its result could not be saved");
+    }
+    Ok(report(list, false))
 }
 
 /// What the scan could not check comes first: without it an empty list looks like clean code.
@@ -294,6 +302,19 @@ mod tests {
             }),
             findings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_stopped_scan_does_not_show_the_result_before_it() {
+        let before = list(ScannerState::Done);
+        let id = before.last.as_ref().unwrap().id;
+        assert_eq!(result_of(id, &before).unwrap(), "no findings\n");
+        assert!(result_of(Ulid::from_parts(u64::MAX >> 16, 0), &before).is_err());
+        let never = SecurityList {
+            last: None,
+            ..before
+        };
+        assert!(result_of(id, &never).is_err());
     }
 
     /// "no findings" is a promise; a scan that missed something must not make it.

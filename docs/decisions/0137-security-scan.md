@@ -18,7 +18,8 @@ Every finding must show how bad it is and whether its fix can break something.
 - Mkrew ships its own rules for Python (FastAPI), JavaScript and TypeScript, and 273 free ones (MIT, Apache-2.0, LGPL-3.0) as files with their licenses.
   GPL rules and rules that repeat Mkrew's own are left out.
 - The repo cannot hide findings: Mkrew passes its own configs and switches the ignore comments off.
-- "New in this branch" compares with a scan of the merge base in a temporary checkout, made without running the repo's hooks.
+- "New in this branch" compares with a scan of the merge base in a temporary checkout, made without the repo's hooks and content filters.
+- A task keeps its own copy of what its scan saw, so "fixed" in the workspace never hides a problem of the task.
 - A finding is Fixed only when its scanner finished, read its file, ran its rules, and nothing changed meanwhile.
 - A finding is named by SHA-256 over kind, CWE, path and the text of its first line.
   A hard-coded credential is named without its text, because a hash of a short password can be guessed.

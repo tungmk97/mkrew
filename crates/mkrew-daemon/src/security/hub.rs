@@ -49,6 +49,15 @@ struct State {
     stopping: bool,
 }
 
+impl State {
+    /// The scan of `target` that nobody stopped.
+    fn running(&self, target: SecurityTarget) -> Option<Scan> {
+        let mut active = self.active.iter();
+        let found = active.find(|a| a.is(target) && !*a.cancel.borrow());
+        found.map(|a| a.scan.clone())
+    }
+}
+
 struct Active {
     scan: Scan,
     cancel: watch::Sender<bool>,
@@ -210,7 +219,8 @@ impl Security {
         }
         self.changed(None);
         let this = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
+        // No task of the runtime: a stalled download would hold up the end of the daemon.
+        std::thread::spawn(move || {
             let done = missing.iter().try_for_each(|p| this.install_one(p));
             let mut state = lock(&this.state);
             state.installing = None;
@@ -250,11 +260,10 @@ impl Security {
         }
         let settings = self.settings.current().security;
         let shipped = shipped_rules();
-        let mut folders = vec![shipped.join("mkrew"), shipped.join("third-party")];
-        if !settings.rules_dir.trim().is_empty() {
-            folders.push(settings.rules_dir.trim().into());
-        }
-        let rules = rules::load(folders).map_err(|e| format!("The rules cannot be read: {e}"))?;
+        let folders = vec![shipped.join("mkrew"), shipped.join("third-party")];
+        let own = Some(settings.rules_dir.trim()).filter(|d| !d.is_empty());
+        let rules = rules::load(folders, own.map(PathBuf::from))
+            .map_err(|e| format!("The rules cannot be read: {e}"))?;
         let [opengrep, osv_scanner, gitleaks] = programs;
         let version =
             |p: &Option<(PathBuf, String)>| p.as_ref().map_or("-".into(), |p| p.1.clone());
@@ -271,7 +280,8 @@ impl Security {
 
     pub fn active(&self, target: SecurityTarget) -> Option<Scan> {
         let state = lock(&self.state);
-        let found = state.active.iter().find(|a| a.is(target));
+        // The newest: one that was stopped may still be ending.
+        let found = state.active.iter().rev().find(|a| a.is(target));
         found.map(|a| a.scan.clone())
     }
 
@@ -286,7 +296,8 @@ impl Security {
             project_id: project.id,
             task_id,
         };
-        if let Some(scan) = self.active(target) {
+        let running = lock(&self.state).running(target);
+        if let Some(scan) = running {
             return Ok(scan);
         }
         let this = Arc::clone(self);
@@ -317,8 +328,8 @@ impl Security {
                 return Err("Mkrew is stopping.".into());
             }
             // Another client was faster while the rules were read.
-            if let Some(active) = state.active.iter().find(|a| a.is(target)) {
-                return Ok(active.scan.clone());
+            if let Some(scan) = state.running(target) {
+                return Ok(scan);
             }
             let (cancel, canceled) = watch::channel(false);
             let work = Arc::clone(self).work(scan.clone(), job, canceled);
@@ -374,24 +385,24 @@ impl Security {
 
     fn save(&self, mut scan: Scan, dir: &Path, result: io::Result<Outcome>) {
         scan.ended_at = Some(now_ms());
-        let store = lock(&self.hub.store);
+        let store = || lock(&self.hub.store);
         let saved = match result {
             Ok(outcome) => {
                 scan.scanners.clone_from(&outcome.scanners);
                 scan.base_note.clone_from(&outcome.base_note);
-                store
-                    .open_security_findings(scan.project_id)
-                    .and_then(|open| {
-                        let fixed = workspace::fixed(dir, &open, &outcome);
-                        store.save_security_scan(&scan, &outcome.seen, &fixed)
-                    })
+                // Others wait for the store, so not while the disk is asked about files.
+                let open = store().open_security_findings(scan.project_id);
+                open.and_then(|open| {
+                    let fixed = workspace::fixed(dir, &open, &outcome);
+                    store().save_security_scan(&scan, &outcome.seen, &fixed)
+                })
             }
             // Saved too: an old "No findings" must not stand for a scan that failed.
             Err(e) => {
                 tracing::warn!("security scan failed: {e}");
                 let note = format!("The scan could not run: {}.", e.kind());
                 scan.scanners = runs(ScannerState::Failed, &note);
-                store.save_security_scan(&scan, &[], &[])
+                store().save_security_scan(&scan, &[], &[])
             }
         };
         if let Err(e) = saved {
@@ -402,6 +413,14 @@ impl Security {
     pub fn cancel(&self, target: SecurityTarget) {
         for a in lock(&self.state).active.iter().filter(|a| a.is(target)) {
             let _ = a.cancel.send(true);
+        }
+    }
+
+    /// Ends the scan of `target` and waits until it has let go of the folder.
+    pub async fn stop(&self, target: SecurityTarget) {
+        self.cancel(target);
+        while self.active(target).is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 

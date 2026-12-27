@@ -1,8 +1,8 @@
 //! Stand-ins for Opengrep, OSV-Scanner and Gitleaks, for the daemon's security tests.
 //!
 //! With `MKREW_FAKE_SCANNER=<folder>` the program acts as the scanner its arguments are for. It
-//! reads the files it is told to scan: `BAD` in a `.py` file is a source problem, `TOKEN=` a
-//! secret, and a `package-lock.json` holds nothing but the version of `lodash`. Like the real
+//! reads the files it is told to scan: `BAD` in a `.py` file is a source problem, unless it
+//! holds `UNREADABLE`; `TOKEN=` is a secret, and a `package-lock.json` holds nothing but the version of `lodash`. Like the real
 //! ones it puts source text into its output.
 //!
 //! In `<folder>`: `calls` gets one line per run, `advisories` holds the advisory ids, one per
@@ -120,9 +120,14 @@ fn lines_with(file: &Path, mark: &str) -> Vec<(usize, String)> {
 }
 
 fn opengrep(dir: &Path) -> Result<Value> {
-    let (mut results, mut scanned) = (Vec::new(), Vec::new());
+    let (mut results, mut scanned, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     for file in files(dir)? {
         if file.extension().is_none_or(|e| e != "py") {
+            continue;
+        }
+        if !lines_with(&file, "UNREADABLE").is_empty() {
+            errors.push(json!({"path": file, "message": "cannot parse"}));
+            scanned.push(file);
             continue;
         }
         for (line, text) in lines_with(&file, "BAD") {
@@ -142,7 +147,7 @@ fn opengrep(dir: &Path) -> Result<Value> {
         }
         scanned.push(file);
     }
-    Ok(json!({"version": "0", "results": results, "errors": [], "paths": {"scanned": scanned}}))
+    Ok(json!({"version": "0", "results": results, "errors": errors, "paths": {"scanned": scanned}}))
 }
 
 fn gitleaks(dir: &Path) -> Result<Value> {

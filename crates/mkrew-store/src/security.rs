@@ -4,8 +4,8 @@ use mkrew_protocol::security::{
     Confidence, Detail, Finding, Handling, Impact, ImpactReport, Place, Scan, Severity,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use crate::{Result, Store, StoreError, corrupt, parse_ulid};
@@ -16,10 +16,10 @@ const KEEP_SCANS: u32 = 20;
 const KEEP_BASES: u32 = 20;
 
 const COLUMNS: &str = "f.id, f.project_id, f.detail, f.severity, f.rated, f.impact, f.handling,
-    f.ignore_reason, f.confidence, f.first_seen, f.last_seen, f.code, f.ignored_advisories, f.workspace";
+    f.ignore_reason, f.confidence, f.first_seen, f.last_seen, f.code, f.ignored_advisories";
 
 /// A finding as one scan saw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub fingerprint: String,
     pub detail: Detail,
@@ -36,7 +36,6 @@ struct Stored {
     finding: Finding,
     code: Option<String>,
     ignored_advisories: Vec<String>,
-    workspace: bool,
 }
 
 // Strings, numbers and enums always serialize.
@@ -75,15 +74,14 @@ fn stored(row: &Row<'_>) -> Result<Stored> {
             first_seen: row.get(9)?,
             last_seen: row.get(10)?,
             place: Place {
-                path: row.get(14)?,
-                start_line: row.get(15)?,
-                end_line: row.get(16)?,
+                path: row.get(13)?,
+                start_line: row.get(14)?,
+                end_line: row.get(15)?,
             },
-            new_in_branch: row.get(17)?,
+            new_in_branch: row.get(16)?,
         },
         code: row.get(11)?,
         ignored_advisories: from_json("security_finding.ignored_advisories", text(12)?)?,
-        workspace: row.get(13)?,
     })
 }
 
@@ -119,7 +117,8 @@ fn target(detail: &Detail) -> Option<&str> {
     }
 }
 
-/// What a new scan of the workspace makes of a known finding.
+/// What a scan makes of a known finding: of the workspace when it is saved, of a task when it is
+/// listed.
 fn seen_again(old: Stored, seen: &Seen, now: i64) -> Finding {
     let mut f = old.finding;
     let new_advisory = || {
@@ -131,7 +130,7 @@ fn seen_again(old: Stored, seen: &Seen, now: i64) -> Finding {
         f.handling = Handling::Open;
         f.ignore_reason = None;
     }
-    let code_changed = old.workspace && old.code != seen.code;
+    let code_changed = old.code != seen.code;
     if code_changed {
         f.confidence = Confidence::Suspected;
     }
@@ -211,16 +210,8 @@ impl Store {
             if !workspace {
                 tx.execute(
                     "INSERT OR REPLACE INTO security_occurrence
-                        (scan_id, finding_id, path, start_line, end_line, is_new)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        scan.id.to_string(),
-                        id.to_string(),
-                        s.place.path,
-                        s.place.start_line,
-                        s.place.end_line,
-                        s.new_in_branch
-                    ],
+                        (scan_id, finding_id, seen) VALUES (?1, ?2, ?3)",
+                    params![scan.id.to_string(), id.to_string(), json(s)],
                 )?;
             }
         }
@@ -259,28 +250,36 @@ impl Store {
 
     /// Every finding of the workspace in any state, or what the task's newest scan saw.
     pub fn security_findings(&self, project: Ulid, task: Option<Ulid>) -> Result<Vec<Finding>> {
-        let found = match task {
-            None => {
-                let sql = format!(
-                    "SELECT {COLUMNS}, f.path, f.start_line, f.end_line, f.is_new
-                     FROM security_finding f WHERE f.project_id = ?1 AND f.workspace
-                     ORDER BY f.path, f.start_line, f.id"
-                );
-                all(&self.conn, &sql, [project.to_string()])?
-            }
-            Some(task) => {
-                let Some(scan) = self.last_security_scan(project, Some(task))? else {
-                    return Ok(Vec::new());
-                };
-                let sql = format!(
-                    "SELECT {COLUMNS}, o.path, o.start_line, o.end_line, o.is_new
-                     FROM security_occurrence o JOIN security_finding f ON f.id = o.finding_id
-                     WHERE o.scan_id = ?1 ORDER BY o.path, o.start_line, f.id"
-                );
-                all(&self.conn, &sql, [scan.id.to_string()])?
-            }
+        let Some(task) = task else {
+            let sql = format!(
+                "SELECT {COLUMNS}, f.path, f.start_line, f.end_line, f.is_new
+                 FROM security_finding f WHERE f.project_id = ?1 AND f.workspace
+                 ORDER BY f.path, f.start_line, f.id"
+            );
+            let found = all(&self.conn, &sql, [project.to_string()])?;
+            return Ok(found.into_iter().map(|s| s.finding).collect());
         };
-        Ok(found.into_iter().map(|s| s.finding).collect())
+        let Some(scan) = self.last_security_scan(project, Some(task))? else {
+            return Ok(Vec::new());
+        };
+        let now = scan.ended_at.unwrap_or(scan.started_at);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS}, f.path, f.start_line, f.end_line, f.is_new, o.seen
+             FROM security_occurrence o JOIN security_finding f ON f.id = o.finding_id
+             WHERE o.scan_id = ?1"
+        ))?;
+        let mut rows = stmt.query([scan.id.to_string()])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let seen: Seen = from_json("security_occurrence.seen", row.get(17)?)?;
+            // Not the row alone: "fixed" there is about the code of the workspace.
+            found.push(seen_again(stored(row)?, &seen, now));
+        }
+        found.sort_by(|a, b| {
+            let key = |f: &Finding| (f.place.start_line, f.id);
+            (a.place.path.cmp(&b.place.path)).then_with(|| key(a).cmp(&key(b)))
+        });
+        Ok(found)
     }
 
     /// The open findings of the workspace with their fingerprints.

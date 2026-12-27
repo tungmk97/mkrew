@@ -3643,19 +3643,23 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    A download with a wrong SHA-256 is deleted, with no way around it.
    `[security]` can name the user's own programs.
 2. **Scan.** One at a time per daemon; others wait.
-   Each repo of the workspace is scanned, files that Git ignores are left out, and each scanner has 10 minutes and 64 MB of output.
+   Each repo of the workspace is scanned, a submodule as a repo of its own; files that Git ignores are left out, and each scanner has 10 minutes and 64 MB of output.
+   Removing a task's worktree stops its scan first.
    Stop, a timeout and the end of the daemon end the whole process tree.
    Source files over 300 KB are not scanned.
-3. **States.** Done, Partial (something was not read, even with exit code 0), Nothing to check, Failed.
+3. **States.** Done, Partial (something was not read, even with exit code 0, or the repo's `.gitleaksignore` hides secrets), Nothing to check, Failed.
    "No findings" is said only when no scanner is Partial or Failed.
 4. **Findings.** Source: one place and CWE. Package: one per lockfile with all its advisories. Secret: one match.
    Each has a severity and the impact of its fix; the impact of a package update is estimated from the version numbers and is never "None".
 5. **New in this branch.** Compared with the merge base, scanned in a temporary checkout under `<data>/security`.
-   Without a base the list says why.
+   The checkout runs no hook and no content filter of the repo.
+   Without a base the list says why; a problem in a file the base scan could not read counts as neither old nor new.
 6. **Fixed** is set by a scan only: the scanner finished, ran the rules of the finding, read its file (or the file is gone), and no file changed meanwhile.
    A finding that comes back opens again; an ignored package opens again with a new advisory.
+   The list of a task shows what the scan of its worktree saw; "fixed" in the workspace does not count there.
 7. **Privacy.** Source code stays on the machine. Package names and versions go to osv.dev unless `osv_offline` is on.
    No source text or secret reaches the database, logs or events, and `mk web` refuses every `security.*` request.
+   A rule from `rules_dir` is shown by its name, because its message can quote source.
 8. **Rules** are files in `security-rules/mkrew` and `security-rules/third-party` beside the programs.
    Tests score Mkrew's own against sample sets when `MKREW_TEST_OPENGREP` names an Opengrep program.
    `MKREW_SECURITY_RULES` names another folder, and `MKREW_FAKE_SCANNER` turns `mkrew-fakeagent` into the scanners.

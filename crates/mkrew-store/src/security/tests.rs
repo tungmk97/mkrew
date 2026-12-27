@@ -195,6 +195,70 @@ fn a_task_scan_leaves_the_workspace_alone() {
     assert_eq!(all.len(), 2);
 }
 
+/// Fixed or ignored in the workspace says nothing about the code of a task.
+#[test]
+fn a_task_shows_what_its_own_scan_saw() {
+    let db = db();
+    let task = Some(Ulid::new());
+    let is_package = |f: &Finding| matches!(f.detail, Detail::Dependency { .. });
+    let of = |task| -> [Finding; 2] {
+        let mut found = db.store.security_findings(db.project, task).unwrap();
+        found.sort_by_key(is_package);
+        found.try_into().unwrap()
+    };
+    db.scan(
+        None,
+        1,
+        &[source("a"), dependency(&["G-1"], "4.17.21")],
+        &[],
+    );
+    let [code, package] = of(None);
+    db.scan(None, 2, &[], &[code.id]);
+    db.store.ignore_finding(package.id, "dev only").unwrap();
+
+    db.scan(
+        task,
+        3,
+        &[source("a"), dependency(&["G-1"], "4.17.21")],
+        &[],
+    );
+    let [code, package] = of(task);
+    assert_eq!(code.handling, Handling::Open);
+    assert_eq!(package.handling, Handling::Ignored);
+
+    let mut worse = source("a");
+    worse.severity = Severity::Critical;
+    let mut major = dependency(&["G-1", "G-2"], "5.0.0");
+    major.impact = Impact::High;
+    db.scan(task, 4, &[worse, major], &[]);
+    let [code, package] = of(task);
+    assert_eq!(code.severity, Severity::Critical);
+    assert_eq!(package.handling, Handling::Open);
+    assert_eq!(package.impact, ImpactReport::estimated(Impact::High));
+    assert_eq!(target(&package.detail), Some("5.0.0"));
+    let [code, package] = of(None);
+    assert_eq!(code.handling, Handling::Fixed);
+    assert_eq!(package.handling, Handling::Ignored);
+}
+
+#[test]
+fn a_deleted_task_takes_its_scans_with_it() {
+    let db = db();
+    let task = db
+        .store
+        .create_task(db.project, "t", "", None, None, true)
+        .unwrap();
+    db.scan(Some(task.id), 1, &[source("a")], &[]);
+    db.scan(None, 2, &[source("a")], &[]);
+    db.store.delete_task(task.id).unwrap();
+    let rows = |table: &str| -> u32 {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        db.store.conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!((rows("security_scan"), rows("security_occurrence")), (1, 0));
+    assert_eq!(db.only().handling, Handling::Open);
+}
+
 #[test]
 fn old_scans_and_bases_go_but_findings_stay() {
     let db = db();

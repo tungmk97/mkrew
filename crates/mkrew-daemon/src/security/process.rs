@@ -2,6 +2,7 @@
 //! everything it started.
 
 use std::io;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -9,14 +10,13 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
 use tokio::sync::watch;
 
-/// Enough of stderr to recognize a scanner's error; it is never stored or logged.
-const MAX_STDERR: u64 = 64 * 1024;
-
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub time: Duration,
-    /// Bytes of stdout.
+    /// Bytes of stdout, and of the report file.
     pub output: u64,
+    /// Bytes of stderr that are kept; the rest is dropped. It is never stored or logged.
+    pub errors: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub enum End {
         code: Option<i32>,
         stdout: Vec<u8>,
         stderr: String,
+        /// There was more of it.
+        stderr_cut: bool,
     },
     TimedOut,
     TooMuchOutput,
@@ -33,10 +35,11 @@ pub enum End {
 }
 
 /// Runs `command` to its end. `cancel` turning true, a limit, and dropping the future all end the
-/// whole process tree.
+/// whole process tree. `report` is the file it writes its result to, if any.
 pub async fn run(
     mut command: Command,
     limits: Limits,
+    report: Option<&Path>,
     mut cancel: watch::Receiver<bool>,
 ) -> io::Result<End> {
     command
@@ -61,10 +64,11 @@ pub async fn run(
     let tree = tree::Tree::of(&child)?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let end = {
-        let work = read(&mut child, stdout, stderr, limits.output);
+        let work = read(&mut child, stdout, stderr, limits);
         tokio::select! {
             end = work => end,
             () = tokio::time::sleep(limits.time) => Ok(End::TimedOut),
+            () = outgrown(report, limits.output) => Ok(End::TooMuchOutput),
             // A dropped sender counts as canceled: nobody waits for the result any more.
             _ = cancel.wait_for(|canceled| *canceled) => Ok(End::Canceled),
         }
@@ -75,12 +79,23 @@ pub async fn run(
     end
 }
 
+/// Ends when `file` holds more than `max` bytes. The disk must not fill up meanwhile.
+async fn outgrown(file: Option<&Path>, max: u64) {
+    let Some(file) = file else {
+        return std::future::pending().await;
+    };
+    while !std::fs::metadata(file).is_ok_and(|m| m.len() > max) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 async fn read(
     child: &mut Child,
     stdout: Option<impl AsyncRead + Unpin>,
     stderr: Option<impl AsyncRead + Unpin>,
-    max: u64,
+    limits: Limits,
 ) -> io::Result<End> {
+    let max = limits.output;
     let out = async {
         let mut bytes = Vec::new();
         if let Some(pipe) = stdout {
@@ -94,19 +109,23 @@ async fn read(
         Ok(bytes)
     };
     let err = async {
-        let mut bytes = Vec::new();
+        let (mut bytes, mut more) = (Vec::new(), 0);
         if let Some(mut pipe) = stderr {
-            (&mut pipe).take(MAX_STDERR).read_to_end(&mut bytes).await?;
+            (&mut pipe)
+                .take(limits.errors)
+                .read_to_end(&mut bytes)
+                .await?;
             // Keep the pipe empty, or a chatty scanner blocks on it.
-            tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+            more = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
         }
-        Ok(bytes)
+        Ok((bytes, more > 0))
     };
     match tokio::try_join!(out, err, child.wait()) {
-        Ok((stdout, stderr, status)) => Ok(End::Exited {
+        Ok((stdout, (stderr, stderr_cut), status)) => Ok(End::Exited {
             code: status.code(),
             stdout,
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            stderr_cut,
         }),
         Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Ok(End::TooMuchOutput),
         Err(e) => Err(e),
@@ -196,6 +215,7 @@ mod tree {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::Instant;
 
     use super::*;
@@ -203,6 +223,7 @@ mod tests {
     const LIMITS: Limits = Limits {
         time: Duration::from_secs(30),
         output: 1024,
+        errors: 8,
     };
 
     /// The shell of the system runs `windows` or `unix`; what it starts is a grandchild.
@@ -235,6 +256,10 @@ mod tests {
         )
     }
 
+    async fn run_ticking(file: PathBuf, cancel: watch::Receiver<bool>) -> io::Result<End> {
+        run(ticking(&file), LIMITS, None, cancel).await
+    }
+
     fn size(file: &std::path::Path) -> u64 {
         std::fs::metadata(file).map_or(0, |m| m.len())
     }
@@ -264,13 +289,40 @@ mod tests {
             code,
             stdout,
             stderr,
-        } = run(command, LIMITS, cancel).await.unwrap()
+            stderr_cut,
+        } = run(command, LIMITS, None, cancel).await.unwrap()
         else {
             panic!("no exit")
         };
         assert_eq!(code, Some(3));
         assert_eq!(String::from_utf8_lossy(&stdout).trim(), "out");
         assert_eq!(stderr.trim(), "err");
+        assert!(!stderr_cut);
+    }
+
+    #[tokio::test]
+    async fn cut_errors_are_told_apart_from_all_of_them() {
+        let (_keep, cancel) = watch::channel(false);
+        let command = shell("echo 0123456789>&2", "echo 0123456789 >&2");
+        let end = run(command, LIMITS, None, cancel).await.unwrap();
+        let End::Exited {
+            stderr, stderr_cut, ..
+        } = end
+        else {
+            panic!("no exit")
+        };
+        assert_eq!((stderr.as_str(), stderr_cut), ("01234567", true));
+    }
+
+    #[tokio::test]
+    async fn a_report_that_grows_too_large_ends_the_scanner() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("report");
+        std::fs::write(&report, [0; 1025]).unwrap();
+        let (_keep, cancel) = watch::channel(false);
+        let sleep = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
+        let end = run(sleep, LIMITS, Some(&report), cancel).await.unwrap();
+        assert_eq!(end, End::TooMuchOutput);
     }
 
     #[tokio::test]
@@ -278,7 +330,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("ticks");
         let (stop, cancel) = watch::channel(false);
-        let running = tokio::spawn(run(ticking(&file), LIMITS, cancel));
+        let running = tokio::spawn(run_ticking(file.clone(), cancel));
         wait_for_ticks(&file).await;
         stop.send(true).unwrap();
         assert_eq!(running.await.unwrap().unwrap(), End::Canceled);
@@ -291,7 +343,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("ticks");
         let (_keep, cancel) = watch::channel(false);
-        let running = tokio::spawn(run(ticking(&file), LIMITS, cancel));
+        let running = tokio::spawn(run_ticking(file.clone(), cancel));
         wait_for_ticks(&file).await;
         running.abort();
         let _ = running.await;
@@ -308,13 +360,13 @@ mod tests {
         };
         let start = Instant::now();
         assert_eq!(
-            run(sleep, short, cancel.clone()).await.unwrap(),
+            run(sleep, short, None, cancel.clone()).await.unwrap(),
             End::TimedOut
         );
         // Endless output: only the limit can end this.
         let flood = shell("for /l %i in (0,0,1) do @echo xxxxxxxxxxxxxxxx", "yes");
         assert_eq!(
-            run(flood, LIMITS, cancel).await.unwrap(),
+            run(flood, LIMITS, None, cancel).await.unwrap(),
             End::TooMuchOutput
         );
         assert!(start.elapsed() < Duration::from_secs(20));
@@ -324,7 +376,7 @@ mod tests {
     async fn a_missing_program_is_an_error() {
         let (_keep, cancel) = watch::channel(false);
         assert!(
-            run(Command::new("mkrew-no-such-scanner"), LIMITS, cancel)
+            run(Command::new("mkrew-no-such-scanner"), LIMITS, None, cancel)
                 .await
                 .is_err()
         );

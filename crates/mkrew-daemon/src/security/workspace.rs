@@ -18,9 +18,10 @@ use mkrew_store::SeenFinding;
 use tokio::sync::watch;
 use ulid::Ulid;
 
+use super::process::{self, End};
 use super::rules::Rules;
 use super::scan::{self, Part, Report, Tools};
-use crate::git::GitBackend;
+use crate::git::{self, GitBackend};
 use crate::{files, git_view, worktree};
 
 /// What to scan and with what.
@@ -87,6 +88,10 @@ struct Checkout {
 
 impl Drop for Checkout {
     fn drop(&mut self) {
+        // Git did not get as far as the folder.
+        if !self.path.exists() {
+            return;
+        }
         if let Err(e) = self.git.base_worktree_remove(&self.repo, &self.path) {
             tracing::warn!("base checkout not removed: {e}");
             let _ = std::fs::remove_dir_all(&self.path);
@@ -110,18 +115,27 @@ pub async fn run(
     cancel: watch::Receiver<bool>,
 ) -> io::Result<Outcome> {
     let (git, dir) = (Arc::clone(&job.git), job.dir.clone());
-    let (repos, children) = blocking(move || {
+    let repos = blocking(move || {
         // Gitleaks calls a missing folder clean.
         if !dir.is_dir() {
             let message = format!("{} is missing", dir.display());
             return Err(io::Error::new(io::ErrorKind::NotFound, message));
         }
-        let children = files::child_repos(&dir);
-        let mut repos = children.clone();
+        let mut repos = files::child_repos(&dir);
         if repos.is_empty() || matches!(git.repo(&dir), Ok(Some(_))) {
             repos.insert(0, String::new());
         }
-        Ok((repos, children))
+        let mut next = 0;
+        while let Some(repo) = repos.get(next).cloned() {
+            for name in submodules(&*git, &folder(&dir, &repo))? {
+                let path = format!("{}{name}", prefix(&repo));
+                if !repos.contains(&path) {
+                    repos.push(path);
+                }
+            }
+            next += 1;
+        }
+        Ok(repos)
     })
     .await?;
     let mut outcome = Outcome {
@@ -137,18 +151,49 @@ pub async fn run(
         base_note: None,
         repos: Vec::new(),
     };
-    for repo in repos {
-        let others = if repo.is_empty() {
-            children.as_slice()
-        } else {
-            &[]
-        };
-        scan_repo(&job, &repo, others, &*cache, &cancel, &mut outcome).await?;
+    for repo in &repos {
+        // Those inside this one are scanned on their own.
+        let others: Vec<String> = (repos.iter())
+            .filter(|o| *o != repo)
+            .filter_map(|o| Some(o.strip_prefix(&prefix(repo))?.to_owned()))
+            .collect();
+        scan_repo(&job, repo, &others, &*cache, &cancel, &mut outcome).await?;
         if *cancel.borrow() {
             break;
         }
     }
     Ok(outcome)
+}
+
+fn folder(dir: &Path, repo: &str) -> PathBuf {
+    if repo.is_empty() {
+        dir.to_owned()
+    } else {
+        dir.join(repo)
+    }
+}
+
+/// What the paths of `repo` get in front to be relative to the workspace.
+fn prefix(repo: &str) -> String {
+    if repo.is_empty() {
+        String::new()
+    } else {
+        format!("{repo}/")
+    }
+}
+
+/// The submodules of the repo at `dir` that are checked out. Git lists them like files, and
+/// answers no question about paths below them.
+fn submodules(git: &dyn GitBackend, dir: &Path) -> io::Result<Vec<String>> {
+    if git.repo(dir)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut names = git.tracked_files(dir)?;
+    names.retain(|name| {
+        let path = dir.join(name);
+        std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) && path.join(".git").exists()
+    });
+    Ok(names)
 }
 
 /// The findings of `open` (with their fingerprints) that `outcome` proves gone.
@@ -184,22 +229,19 @@ async fn scan_repo(
     cancel: &watch::Receiver<bool>,
     outcome: &mut Outcome,
 ) -> io::Result<()> {
-    let dir = if repo.is_empty() {
-        job.dir.clone()
-    } else {
-        job.dir.join(repo)
-    };
-    let prefix = if repo.is_empty() {
-        String::new()
-    } else {
-        format!("{repo}/")
-    };
+    let (dir, prefix) = (folder(&job.dir, repo), prefix(repo));
     let before = listed(job, &dir).await?;
     let names: Vec<String> = before.keys().cloned().collect();
     let work = WorkFolder::new(&job.work)?;
     let mut report = scan::scan(&job.tools, &dir, &names, &work.0, cancel.clone()).await?;
     let tree_changed = listed(job, &dir).await? != before;
     drop_foreign(job, &dir, others, &mut report).await?;
+    // Opengrep fills the matched text into a message; Mkrew's rules are tested not to ask for it.
+    for m in &mut report.source.found.matches {
+        if !job.rules.shipped.contains(&m.rule) {
+            m.message.clone_from(&m.rule);
+        }
+    }
 
     let mut covered = coverage(&job.rules, &report, names, &prefix, tree_changed);
     covered.prefix.clone_from(&prefix);
@@ -217,7 +259,10 @@ async fn scan_repo(
     let mut seen = findings(&dir, &prefix, report).await?;
     if !*cancel.borrow() {
         match base(job, repo, &dir, &prefix, cache, cancel).await {
-            Ok(base) => mark_new(&mut seen, &base),
+            Ok((base, note)) => {
+                mark_new(&mut seen, &base);
+                outcome.base_note = outcome.base_note.take().or(note);
+            }
             Err(why) => outcome.base_note = Some(why),
         }
     }
@@ -296,6 +341,14 @@ async fn drop_foreign(
     paths.extend(report.secrets.found.iter().map(|m| m.place.path.clone()));
     let lockfiles = &report.dependencies.found.lockfiles;
     paths.extend(report.dependencies.unread.iter().chain(lockfiles).cloned());
+    let foreign = |path: &str| {
+        let below = |rest: &str| rest.is_empty() || rest.starts_with('/');
+        others
+            .iter()
+            .any(|o| path.strip_prefix(o.as_str()).is_some_and(below))
+    };
+    // First, because Git fails on a path below a submodule.
+    paths.retain(|p| !foreign(p));
     paths.sort();
     paths.dedup();
     let (git, dir) = (Arc::clone(&job.git), dir.to_owned());
@@ -306,10 +359,7 @@ async fn drop_foreign(
         })
     })
     .await?;
-    let keep = |path: &str| {
-        let top = path.split('/').next().unwrap_or(path);
-        !ignored.contains(path) && !others.iter().any(|o| o == top)
-    };
+    let keep = |path: &str| !ignored.contains(path) && !foreign(path);
     (report.source.found.matches).retain(|m| keep(&m.place.path));
     report.secrets.found.retain(|m| keep(&m.place.path));
     let dependencies = &mut report.dependencies;
@@ -317,7 +367,8 @@ async fn drop_foreign(
     dependencies.found.lockfiles.retain(|p| keep(p));
     dependencies.unread.retain(|p| keep(p));
     // A broken lockfile in an ignored folder does not make the scan incomplete.
-    if dependencies.state == ScannerState::Partial && dependencies.unread.is_empty() {
+    let only_those = dependencies.unread.is_empty() && dependencies.note.is_empty();
+    if dependencies.state == ScannerState::Partial && only_those {
         dependencies.state = ScannerState::Done;
     }
     Ok(())
@@ -352,8 +403,11 @@ fn coverage(
             &r.dependencies.found.lockfiles,
             &r.dependencies.unread,
         ),
-        // Gitleaks does not name the files it read.
-        secrets: of(r.secrets.state, &names, &r.secrets.unread),
+        // Gitleaks names neither the files it read nor those it skipped.
+        secrets: Coverage {
+            finished: r.secrets.state == ScannerState::Done,
+            ..of(r.secrets.state, &names, &[])
+        },
     }
 }
 
@@ -477,12 +531,17 @@ enum Base {
         fingerprints: HashSet<String>,
         /// Packages of the base with their advisories.
         dependencies: HashMap<String, HashSet<String>>,
+        /// Files of the base that were not read completely.
+        unread: HashSet<String>,
     },
 }
 
+/// In the cache an unread file stands among the fingerprints, with this in front.
+const UNREAD: &str = "unread:";
+
 fn mark_new(seen: &mut [SeenFinding], base: &Base) {
     for s in seen {
-        s.new_in_branch = Some(match (base, &s.detail) {
+        let new = match (base, &s.detail) {
             (Base::Same, _) => false,
             // The branch is at fault for an advisory its version brings, also in an old package.
             (Base::Known { dependencies, .. }, Detail::Dependency { advisories, .. }) => {
@@ -492,11 +551,15 @@ fn mark_new(seen: &mut [SeenFinding], base: &Base) {
                     .any(|a| known.is_none_or(|k| !k.contains(&a.id)))
             }
             (Base::Known { fingerprints, .. }, _) => !fingerprints.contains(&s.fingerprint),
-        });
+        };
+        let unknown =
+            |b: &Base| matches!(b, Base::Known { unread, .. } if unread.contains(&s.place.path));
+        s.new_in_branch = (!new || !unknown(base)).then_some(new);
     }
 }
 
-/// `Err`: why there is nothing to compare with, for the user.
+/// With a note when the comparison may be wrong. `Err`: why there is nothing to compare with. Both
+/// are for the user.
 async fn base(
     job: &Arc<Job>,
     repo: &str,
@@ -504,7 +567,7 @@ async fn base(
     prefix: &str,
     cache: &dyn BaseCache,
     cancel: &watch::Receiver<bool>,
-) -> Result<Base, String> {
+) -> Result<(Base, Option<String>), String> {
     let name = if repo.is_empty() {
         String::new()
     } else {
@@ -533,28 +596,13 @@ async fn base(
     });
     let commit = match found.await.map_err(failed)? {
         Err(why) => return Err(format!("{name}{why}")),
-        Ok((_, true)) => return Ok(Base::Same),
+        Ok((_, true)) => return Ok((Base::Same, None)),
         Ok((commit, false)) => commit,
     };
 
     let work = WorkFolder::new(&job.work).map_err(failed)?;
-    let (git, at) = (Arc::clone(&job.git), dir.to_owned());
     let (tree, hooks) = (work.0.join("base"), work.0.join("no-hooks"));
-    let on = commit.clone();
-    let (checkout, folder) = blocking(move || {
-        std::fs::create_dir_all(&hooks)?;
-        git.base_worktree_add(&at, &tree, &on, &hooks)?;
-        let checkout = Checkout {
-            git: Arc::clone(&git),
-            repo: at.clone(),
-            path: tree.clone(),
-        };
-        let folder = worktree::project_dir(&*git, &at, &tree)?.unwrap_or(tree);
-        Ok((checkout, folder))
-    })
-    .await
-    .map_err(failed)?;
-
+    std::fs::create_dir_all(&hooks).map_err(failed)?;
     let key = format!("{repo}|{commit}|{}|{}", job.versions, job.rules.hash);
     let known = cache.get(&key);
     let mut tools = job.tools.clone();
@@ -562,10 +610,24 @@ async fn base(
         // Packages are always looked up again: an advisory may be newer than the last look.
         (tools.opengrep, tools.gitleaks) = (None, None);
     }
+    // Before Git starts: a checkout that is stopped halfway has to go, too.
+    let checkout = Checkout {
+        git: Arc::clone(&job.git),
+        repo: dir.to_owned(),
+        path: tree.clone(),
+    };
     let result = async {
+        let command = git::base_checkout(dir, &tree, &commit, &hooks);
+        match process::run(command, scan::LIMITS, None, cancel.clone()).await? {
+            End::Exited { code: Some(0), .. } => {}
+            _ => return Err(io::Error::other("no checkout of the base")),
+        }
+        let (git, at) = (Arc::clone(&job.git), dir.to_owned());
+        let folder =
+            blocking(move || Ok(worktree::project_dir(&*git, &at, &tree)?.unwrap_or(tree))).await?;
         // The branch may have added the folder.
         if !folder.is_dir() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new(), true));
         }
         let names: Vec<String> = listed(job, &folder).await?.into_keys().collect();
         let mut report = scan::scan(&tools, &folder, &names, &work.0, cancel.clone()).await?;
@@ -575,27 +637,50 @@ async fn base(
         if source || bad(report.dependencies.state) {
             return Err(io::Error::other("a scanner did not finish"));
         }
-        findings(&folder, prefix, report).await
+        // A note stands for something missed that has no name.
+        let whole = report.dependencies.note.is_empty()
+            && (known.is_some()
+                || (report.source.note.is_empty() && report.secrets.state == ScannerState::Done));
+        let unread = report
+            .source
+            .unread
+            .iter()
+            .chain(&report.dependencies.unread);
+        let unread: Vec<String> = unread.map(|p| format!("{prefix}{p}")).collect();
+        Ok((findings(&folder, prefix, report).await?, unread, whole))
     }
     .await;
     // Git runs here, so not on this thread; before the work folder goes.
     let _ = tokio::task::spawn_blocking(move || drop(checkout)).await;
-    let (mut fingerprints, mut dependencies) = (Vec::new(), HashMap::new());
-    for s in result.map_err(failed)? {
+    let (found, unread, whole) = result.map_err(failed)?;
+    let (mut entries, mut dependencies) = (Vec::new(), HashMap::new());
+    for s in found {
         match s.detail {
             Detail::Dependency { advisories, .. } => {
                 let ids = advisories.into_iter().map(|a| a.id).collect();
                 dependencies.insert(s.fingerprint, ids);
             }
-            _ => fingerprints.push(s.fingerprint),
+            _ => entries.push(s.fingerprint),
         }
     }
-    let fingerprints = known.unwrap_or_else(|| {
-        cache.put(&key, &fingerprints);
-        fingerprints
+    let entries = known.unwrap_or_else(|| {
+        entries.extend(unread.iter().map(|p| format!("{UNREAD}{p}")));
+        if whole {
+            cache.put(&key, &entries);
+        }
+        entries
     });
-    Ok(Base::Known {
-        fingerprints: fingerprints.into_iter().collect(),
+    let mut unread: HashSet<String> = unread.into_iter().collect();
+    unread.extend(
+        entries
+            .iter()
+            .filter_map(|e| Some(e.strip_prefix(UNREAD)?.to_owned())),
+    );
+    let note = format!("{name}The base was not read completely, so old findings may show as new.");
+    let base = Base::Known {
+        fingerprints: entries.into_iter().collect(),
         dependencies,
-    })
+        unread,
+    };
+    Ok((base, (!whole).then_some(note)))
 }
