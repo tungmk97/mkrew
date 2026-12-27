@@ -3654,6 +3654,8 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    Source files over 300 KB are not scanned; they and files that cannot be opened are named, and the scan is Partial.
    Minified files and the folders of other people's code are left out without a word.
 3. **States.** Done, Partial (something was not read, even with exit code 0, or the repo's `.gitleaksignore` hides secrets), Nothing to check, Failed.
+   A scan needs one installed scanner; one that is missing is Failed.
+   An empty result says which frameworks and languages the rules cover, in the tab and in `mk`.
    "No findings" is said only when no scanner is Partial or Failed, and what was not there to check is named: code in a language without a rule is not clean code.
 4. **Findings.** Source: one place and CWE. Package: one per lockfile with all its advisories. Secret: one match.
    Each has a severity and the impact of its fix; the impact of a package update is estimated from the version numbers and is never "None".
@@ -3677,4 +3679,4 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    Keys: ↑ ↓ move, Enter opens, `/` filters.
 10. **Finding pane.** One per workspace (`{ "finding": id }` in the layout); another finding replaces it.
    It shows severity, impact, confidence and place, then Problem with the data path, Code, Fix, Impact on functionality and History; Open file, Rescan, and Ignore with a reason or Reopen.
-   The code is read from the file when it is shown; the daemon does not send it. Lines of secrets and hard-coded credentials are masked.
+   The code is read from the file when it is shown; the daemon does not send it. If a finding says that the file holds a secret or a hard-coded credential, no line of it is shown: after an edit the secret is in another line than the scan found.

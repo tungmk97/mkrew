@@ -247,10 +247,14 @@ fn report(list: &SecurityList, all: bool) -> String {
     for f in &rows {
         out.push_str(&format!("{}\n", row(f)));
     }
-    if rows.is_empty() && complete {
-        out.push_str("no findings\n");
-    } else if rows.is_empty() {
-        out.push_str("nothing found in what was checked\n");
+    if rows.is_empty() {
+        let absent = (scan.scanners.iter()).all(|s| s.state == ScannerState::NothingToCheck);
+        out.push_str(match complete {
+            true if absent => "nothing to check\n",
+            true => "no findings\n",
+            false => "nothing found in what was checked\n",
+        });
+        out.push_str(&format!("{RULES_COVER}\n"));
     }
     out
 }
@@ -332,7 +336,7 @@ mod tests {
     fn a_stopped_scan_does_not_show_the_result_before_it() {
         let before = list(ScannerState::Done);
         let id = before.last.as_ref().unwrap().id;
-        assert_eq!(result_of(id, &before).unwrap(), "no findings\n");
+        assert!(result_of(id, &before).unwrap().starts_with("no findings\n"));
         assert!(result_of(Ulid::from_parts(u64::MAX >> 16, 0), &before).is_err());
         let never = SecurityList {
             last: None,
@@ -344,10 +348,14 @@ mod tests {
     /// "no findings" is a promise; a scan that missed something must not make it.
     #[test]
     fn only_a_complete_scan_says_no_findings() {
-        assert_eq!(report(&list(ScannerState::Done), false), "no findings\n");
-        assert_eq!(
-            report(&list(ScannerState::NothingToCheck), false),
-            "- Opengrep had nothing to check\nno findings\n"
+        let done = report(&list(ScannerState::Done), false);
+        assert!(done.starts_with("no findings\n"), "{done}");
+        // Without it a Django project reads as clean.
+        assert!(done.contains("FastAPI"), "{done}");
+        let nothing = report(&list(ScannerState::NothingToCheck), false);
+        assert!(
+            nothing.starts_with("- Opengrep had nothing to check\n"),
+            "{nothing}"
         );
         let partial = report(&list(ScannerState::Partial), false);
         assert!(partial.contains("not read: api/a.py"), "{partial}");

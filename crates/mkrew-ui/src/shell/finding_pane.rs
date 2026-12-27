@@ -662,7 +662,12 @@ fn code_section(f: &Finding, code: &FindingCode, changed: bool, theme: &Theme) -
         FindingCode::Lines(Some(lines)) => lines,
     };
     let color = severity_look(f, theme).1;
+    let hidden = lines.iter().any(|line| line.text == security_view::MASK);
     block
+        .when(hidden, |el| {
+            let text = "This file holds a secret, so its text is not shown here.";
+            el.child(meta_line(theme, text.into()))
+        })
         .when(changed, |el| {
             el.child(notice(
                 theme.status_needs_input,

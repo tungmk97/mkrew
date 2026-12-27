@@ -1,8 +1,8 @@
 //! The Security tab and the Finding pane (SPEC §20Q): the parts without GPUI.
 
 use mkrew_protocol::security::{
-    Confidence, Detail, Finding, Handling, Impact, ImpactBasis, Place, Scan, Scanner, ScannerRun,
-    ScannerState, SecurityList, SecurityStatus, Severity,
+    Confidence, Detail, Finding, Handling, Impact, ImpactBasis, RULES_COVER, Scan, Scanner,
+    ScannerRun, ScannerState, SecurityList, SecurityStatus, Severity,
 };
 use ulid::Ulid;
 
@@ -12,7 +12,8 @@ use crate::text_box::Input;
 const CONTEXT: u32 = 3;
 /// A finding may span a whole file.
 const MAX_MARKED: u32 = 30;
-const MASK: &str = "••••••••";
+/// Stands for every line of a file that holds a secret.
+pub const MASK: &str = "••••••••";
 /// Weaknesses whose line holds a password or a key.
 const SECRET_CWES: [u32; 4] = [259, 321, 522, 798];
 
@@ -57,8 +58,6 @@ pub enum Body<'a> {
     NeverScanned,
     /// The first scan: nothing to show yet.
     FirstScan(&'a Scan),
-    /// The last scan found no file for any scanner.
-    NothingToCheck,
     /// Rows to show, or a word on why there are none.
     List,
 }
@@ -176,25 +175,39 @@ impl SecurityView {
             (None, Some(scan)) => Body::FirstScan(scan),
             (None, None) if status.is_some_and(missing_scanners) => Body::Install,
             (None, None) => Body::NeverScanned,
-            (Some(last), _)
-                if list.findings.is_empty()
-                    && (last.scanners.iter()).all(|s| s.state == ScannerState::NothingToCheck) =>
-            {
-                Body::NothingToCheck
-            }
             (Some(_), _) => Body::List,
         }
     }
 
+    /// What Enter opens: the selected finding, or the first one if the filter hides that.
+    pub fn picked(&self) -> Option<Ulid> {
+        let found = &self.found()?.findings;
+        let ids: Vec<Ulid> = (self.rows().into_iter())
+            .filter_map(|row| match row {
+                Row::Finding(at) => Some(found.get(at)?.id),
+                Row::Heading(..) => None,
+            })
+            .collect();
+        (self.selected.filter(|id| ids.contains(id))).or_else(|| ids.first().copied())
+    }
+
+    /// What the rules cover, beside an empty list: without it unchecked code looks clean.
+    pub fn coverage(&self) -> Option<&'static str> {
+        let all = self.show == Show::Open && self.filter.as_str().trim().is_empty();
+        all.then_some(RULES_COVER)
+    }
+
     /// Why the list has no rows. "No findings" only after a complete scan.
     pub fn nothing(&self) -> &'static str {
-        let complete = (self.found())
-            .and_then(|list| list.last.as_ref())
-            .is_some_and(|scan| gaps(scan).is_empty());
+        let last = self.found().and_then(|list| list.last.as_ref());
+        let complete = last.is_some_and(|scan| gaps(scan).is_empty());
+        let absent =
+            |scan: &Scan| (scan.scanners.iter()).all(|s| s.state == ScannerState::NothingToCheck);
         match self.show {
             _ if !self.filter.as_str().trim().is_empty() => "No matching findings",
             Show::Fixed => "No fixed findings",
             Show::Ignored => "No ignored findings",
+            Show::Open if last.is_some_and(absent) => "Nothing to check",
             Show::Open if !complete => "Nothing found in what was checked.",
             Show::Open if self.found().is_some_and(|l| !l.findings.is_empty()) => {
                 "No open findings"
@@ -230,7 +243,7 @@ fn matches(f: &Finding, words: &str) -> bool {
 
 /// A scanner is missing that Mkrew can download.
 pub fn missing_scanners(status: &SecurityStatus) -> bool {
-    (status.scanners.iter()).any(|s| !s.installed && s.download.is_some())
+    (status.scanners.iter()).any(|s| !s.installed && s.custom.is_none() && s.download.is_some())
 }
 
 /// Not one scanner is there: a scan cannot start before a download.
@@ -434,28 +447,27 @@ pub struct CodeLine {
 }
 
 /// The lines around `f` in `text`, the file as it is now; `None`: the file ends before them.
-/// Every line of `all` in this file that may hold a secret is masked, not only that of `f`.
+/// If a finding says that this file holds a secret, no line of it is shown: after an edit the
+/// secret is in another line than the scan found.
 pub fn code(text: &str, f: &Finding, all: &[Finding]) -> Option<Vec<CodeLine>> {
     let (start, end) = (f.place.start_line.max(1), f.place.end_line);
     let end = end.clamp(start, start.saturating_add(MAX_MARKED - 1));
-    let covers = |place: &Place, line| (place.start_line..=place.end_line).contains(&line);
-    let secret: Vec<&Place> = (all.iter())
-        .filter(|other| other.place.path == f.place.path && holds_secret(&other.detail))
-        .map(|other| &other.place)
-        .collect();
+    let secret = hidden(f, all);
     let first = start.saturating_sub(CONTEXT).max(1);
     let lines: Vec<CodeLine> = (first..=end.saturating_add(CONTEXT))
         .zip(text.lines().skip(first as usize - 1))
         .map(|(number, line)| CodeLine {
             number,
-            text: match secret.iter().any(|place| covers(place, number)) {
-                true => MASK.to_owned(),
-                false => line.to_owned(),
-            },
+            text: if secret { MASK } else { line }.to_owned(),
             marked: (start..=end).contains(&number),
         })
         .collect();
     lines.iter().any(|line| line.marked).then_some(lines)
+}
+
+/// The file of `f` holds a secret, so its text is not shown.
+fn hidden(f: &Finding, all: &[Finding]) -> bool {
+    (all.iter()).any(|other| other.place.path == f.place.path && holds_secret(&other.detail))
 }
 
 fn holds_secret(detail: &Detail) -> bool {
@@ -474,7 +486,7 @@ pub fn elapsed(from: i64, now: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::security::{Download, ImpactReport, ScannerInfo};
+    use mkrew_protocol::security::{Download, ImpactReport, Place, ScannerInfo};
 
     use super::*;
 
@@ -687,10 +699,11 @@ mod tests {
             ..Default::default()
         };
         view.loaded(Ok(list)).unwrap();
-        assert_eq!(view.body(None), Body::NothingToCheck);
+        assert_eq!(view.body(None), Body::List);
+        assert_eq!(view.nothing(), "Nothing to check");
         // A list that is on screen stays when a refresh fails.
         assert_eq!(view.loaded(Err("gone".into())), Err("gone".into()));
-        assert_eq!(view.body(None), Body::NothingToCheck);
+        assert_eq!(view.body(None), Body::List);
     }
 
     #[test]
@@ -741,25 +754,21 @@ mod tests {
     }
 
     #[test]
-    fn code_masks_every_secret_line_it_shows() {
-        let mut f = source("app.env", 5, Severity::High, None);
-        let mut other = source("app.env", 3, Severity::High, None);
-        other.detail = Detail::Secret { rule: "key".into() };
-        let elsewhere = Finding {
-            place: Place {
-                path: "b.env".into(),
-                start_line: 4,
-                end_line: 4,
-            },
-            ..other.clone()
-        };
-        let text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
-        let all = [f.clone(), other, elsewhere];
-        let lines = code(text, &f, &all).unwrap();
-        let shown: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(shown, ["2", MASK, "4", "5", "6", "7", "8"]);
-        assert_eq!(lines.iter().find(|l| l.marked).unwrap().number, 5);
+    fn a_file_with_a_secret_shows_no_text_even_after_an_edit() {
+        let f = source("app.env", 5, Severity::High, None);
+        let mut secret = source("app.env", 3, Severity::High, None);
+        secret.detail = Detail::Secret { rule: "key".into() };
+        let all = [f.clone(), secret.clone()];
+        // A line was added above after the scan: the secret is in line 4 now.
+        let text = "new\n1\n2\nKEY=hunter2\n4\n5\n6\n";
+        for shown in [&f, &secret] {
+            let lines = code(text, shown, &all).unwrap();
+            assert!(lines.iter().all(|l| l.text == MASK), "{lines:?}");
+            let marked = lines.iter().find(|l| l.marked).unwrap();
+            assert_eq!(marked.number, shown.place.start_line);
+        }
         for cwe in SECRET_CWES {
+            let mut f = f.clone();
             f.detail = Detail::Source {
                 rules: vec![],
                 cwe: Some(cwe),
@@ -767,8 +776,62 @@ mod tests {
                 flow: vec![],
             };
             let lines = code(text, &f, std::slice::from_ref(&f)).unwrap();
-            assert!(lines.iter().all(|l| l.marked == (l.text == MASK)), "{cwe}");
+            assert!(lines.iter().all(|l| l.text == MASK), "{cwe}");
         }
+    }
+
+    #[test]
+    fn code_shows_the_lines_around_a_problem() {
+        let f = source("a.py", 5, Severity::High, None);
+        let mut secret = source("b.env", 5, Severity::High, None);
+        secret.detail = Detail::Secret { rule: "key".into() };
+        let all = [f.clone(), secret];
+        let lines = code("1\n2\n3\n4\n5\n6\n7\n8\n9\n", &f, &all).unwrap();
+        let shown: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(shown, ["2", "3", "4", "5", "6", "7", "8"]);
+        assert_eq!(lines.iter().find(|l| l.marked).unwrap().number, 5);
         assert_eq!(code("1\n2\n3\n", &f, &all), None);
+    }
+
+    #[test]
+    fn enter_opens_a_finding_that_is_listed() {
+        let first = source("a.py", 1, Severity::High, Some(true));
+        let last = source("b.py", 1, Severity::High, Some(true));
+        let mut view = view(vec![first.clone(), last.clone()]);
+        view.selected = Some(first.id);
+        assert_eq!(view.picked(), Some(first.id));
+        view.filter.insert("b.py");
+        assert_eq!(view.picked(), Some(last.id));
+        view.filter.insert("no such");
+        assert_eq!(view.picked(), None);
+    }
+
+    #[test]
+    fn an_empty_result_says_what_the_rules_cover() {
+        let mut view = view(vec![]);
+        assert!(view.coverage().is_some_and(|text| text.contains("FastAPI")));
+        view.show = Show::Fixed;
+        assert_eq!(view.coverage(), None);
+    }
+
+    #[test]
+    fn a_program_of_the_user_is_never_downloaded() {
+        let mut status = SecurityStatus {
+            scanners: vec![ScannerInfo {
+                scanner: Scanner::Gitleaks,
+                installed: false,
+                custom: Some("C:/no/such.exe".into()),
+                download: Some(Download {
+                    version: "1".into(),
+                    license: "MIT".into(),
+                    url: String::new(),
+                    size: 1,
+                }),
+            }],
+            ..Default::default()
+        };
+        assert!(!missing_scanners(&status));
+        status.scanners[0].custom = None;
+        assert!(missing_scanners(&status));
     }
 }

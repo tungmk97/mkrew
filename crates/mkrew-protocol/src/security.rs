@@ -3,6 +3,11 @@
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+/// What the code rules cover. Said beside a result without findings, in the app and in `mk`.
+pub const RULES_COVER: &str = "Mkrew's code rules are for FastAPI, React, Next.js and Express. \
+    Code of other frameworks, such as Django, Flask or NestJS, is checked only in part, and \
+    languages without a rule, such as PHP or Rust, not at all.";
+
 /// How bad a problem is. The order counts: the worst is the greatest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

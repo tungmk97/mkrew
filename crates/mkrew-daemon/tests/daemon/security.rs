@@ -413,6 +413,23 @@ fn a_scan_after_a_stop_is_a_new_one() {
     assert_eq!(list.last.map(|s| s.id), Some(wanted.id));
 }
 
+/// One download failed, or an update of Mkrew brought one newer scanner: the others still work.
+#[test]
+fn a_scan_runs_with_the_scanners_that_are_there() {
+    let bench = Bench::new();
+    let program = built_bin("mkrew-fakeagent");
+    let program = program.display();
+    (bench.env).write_settings(&format!("[security]\nopengrep = '{program}'\n"));
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan(&mut client, target);
+    let last = list.last.as_ref().unwrap();
+    let states: Vec<_> = last.scanners.iter().map(|s| s.state).collect();
+    use ScannerState::{Done, Failed};
+    assert_eq!(states, [Done, Failed, Failed]);
+    assert_eq!(last.scanners[1].note, "It is not installed.");
+    assert_eq!(at(&list, "api/old.py").handling, Handling::Open);
+}
+
 #[test]
 fn without_scanners_a_scan_says_so() {
     let env = Env::new();

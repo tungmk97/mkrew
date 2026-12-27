@@ -339,7 +339,7 @@ impl Shell {
                 }
             }
             "enter" if plain && on_root => {
-                let Some(id) = ui.view.selected else { return };
+                let Some(id) = ui.view.picked() else { return };
                 self.open_finding(project_id, id, window, cx);
             }
             "escape" if plain && typing => ui.typing = false,
@@ -380,14 +380,6 @@ impl Shell {
         let installing = status.and_then(|status| status.installing);
         let install_error = status.and_then(|status| status.install_error.clone());
         let title = Some(Icon::ShieldCheck);
-        let scan_button = |id, label| {
-            primary_button(id, label, None, theme)
-                .mt(px(space::XS))
-                .focus_stop_filled(theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.scan_security(project_id, window, cx);
-                }))
-        };
         let body = match ui.view.body(status) {
             Body::Loading => message(theme, None, "Loading…".into(), None).into_any_element(),
             Body::Failed(error) => empty_state(
@@ -443,7 +435,14 @@ impl Shell {
                 "Checks code, packages and secrets.".into(),
                 Some("Package names are sent to osv.dev.".into()),
             )
-            .child(scan_button("security-first", "Scan"))
+            .child(
+                primary_button("security-first", "Scan", None, theme)
+                    .mt(px(space::XS))
+                    .focus_stop_filled(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.scan_security(project_id, window, cx);
+                    })),
+            )
             .into_any_element(),
             Body::FirstScan(scan) => div()
                 .flex()
@@ -451,15 +450,6 @@ impl Shell {
                 .child(self.security_header(project_id, ui, now, theme, cx))
                 .child(scan_progress(scan, theme))
                 .into_any_element(),
-            Body::NothingToCheck => empty_state(
-                theme,
-                title,
-                Some("Nothing to check"),
-                "This folder has no code, package list or text that the scanners read.".into(),
-                None,
-            )
-            .child(scan_button("security-again", "Scan again"))
-            .into_any_element(),
             Body::List => self
                 .security_list(project_id, ui, installing, now, theme, window, cx)
                 .into_any_element(),
@@ -636,7 +626,8 @@ impl Shell {
         });
         let rows = Rc::new(view.rows());
         let content = if rows.is_empty() {
-            message(theme, None, view.nothing().into(), None)
+            let covers = view.coverage().map(Into::into);
+            message(theme, None, view.nothing().into(), covers)
                 .flex_1()
                 .into_any_element()
         } else {
@@ -671,6 +662,9 @@ impl Shell {
             .map(|scan| (scan, security_view::gaps(scan)))
             .filter(|(_, gaps)| !gaps.is_empty());
         let last = list.and_then(|list| list.last.as_ref());
+        let install_error = (self.security_status.as_ref())
+            .filter(|status| installing.is_none() && security_view::missing_scanners(status))
+            .and_then(|status| status.install_error.clone());
         // Also why the findings are not split into new and existing ones.
         let notes = last.into_iter().flat_map(|scan| {
             let absent = security_view::absent(scan).into_iter().map(str::to_owned);
@@ -692,6 +686,9 @@ impl Shell {
                     .px(px(space::M))
                     .child(self.download_block(progress, theme, cx))
             }))
+            .children(
+                install_error.map(|error| div().px(px(space::M)).child(error_note(error, theme))),
+            )
             .children(
                 gaps.map(|(scan, gaps)| self.gaps_note(project_id, view, scan, gaps, theme, cx)),
             )

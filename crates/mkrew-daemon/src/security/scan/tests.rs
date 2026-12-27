@@ -78,6 +78,7 @@ fn source_files_opengrep_left_out_are_named() {
         "pkg/a_test.go",
         "README.md",
         "script",
+        ".yarn/releases/yarn.cjs",
     ];
     for file in files {
         let path = dir.path().join(file);

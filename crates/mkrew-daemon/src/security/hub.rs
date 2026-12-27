@@ -260,9 +260,9 @@ impl Security {
 
     /// Reads programs and rules. `Err` is for the user. Blocking.
     fn prepare(&self) -> Result<(Tools, Rules, String), String> {
-        let missing = |s: &Scanner| self.custom(*s).is_some() || own_package(*s).is_some();
         let programs = SCANNERS.map(|s| self.program(s));
-        if (SCANNERS.iter().zip(&programs)).any(|(s, p)| p.is_none() && missing(s)) {
+        // One that is missing is Failed in the result; the others still work.
+        if programs.iter().all(Option::is_none) {
             return Err("The scanners are not installed.".into());
         }
         let settings = self.settings.current().security;

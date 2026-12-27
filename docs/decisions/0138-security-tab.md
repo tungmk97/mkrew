@@ -18,7 +18,9 @@ The user wants to see how bad each problem is and what its fix may break, withou
   A test in the daemon keeps them so. Other rules show their text whole and no Fix section.
 - Source files that Opengrep left out without a word are named by comparing the listed files with those it reports.
 - A scan of code without a rule for its language says so instead of "No findings".
-- The code is read from the file when the pane shows it. Every line in it that a finding calls a secret is masked.
+- The code is read from the file when the pane shows it. A file in which a finding found a secret shows no text at all: its lines move with an edit, and masking the line of the last scan would then show the secret.
+- A scan runs with the scanners that are installed; a missing one is Failed, so the result is never complete without it.
+- An empty result names what the rules cover, because a Django or PHP project would look clean.
 - The reason for Ignore is a field in the pane, not a dialog.
 - There is no Verify and no Fix button until an agent can do it.
 

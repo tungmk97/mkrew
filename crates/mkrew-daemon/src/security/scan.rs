@@ -27,8 +27,18 @@ const MAX_SOURCE_BYTES: &str = "300000";
 const RULE_TIMEOUT: &str = "30";
 /// Opengrep skips these by itself. Named as a target, a folder is scanned.
 const SKIPPED: [&str; 4] = ["test", "tests", "build", "dist"];
-/// Code of others: never named as a target.
-const FOREIGN: [&str; 5] = ["node_modules", "vendor", ".venv", "venv", "site-packages"];
+/// Code of others: never named as a target. Opengrep skips most of these by itself.
+const FOREIGN: [&str; 9] = [
+    "node_modules",
+    "vendor",
+    ".venv",
+    "venv",
+    "site-packages",
+    ".yarn",
+    ".npm",
+    ".tox",
+    ".env",
+];
 /// Files the rules are for. One of these that Opengrep does not name was not read: it is over
 /// [`MAX_SOURCE_BYTES`], or could not be opened. Opengrep says nothing about either.
 const SOURCE: [&str; 15] = [
