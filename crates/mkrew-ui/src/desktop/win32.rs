@@ -13,13 +13,16 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use ulid::Ulid;
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, DIB_RGB_COLORS, DeleteObject, GetDC,
+    GetDIBits, ReleaseDC,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
-    FlashWindowEx, GetSystemMetrics, HICON, ICONINFO, IsIconic, SM_CXSMICON,
+    FlashWindowEx, GetIconInfo, GetSystemMetrics, HICON, ICONINFO, IsIconic, SM_CXSMICON,
     SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     ShowWindow, SystemParametersInfoW,
 };
@@ -100,6 +103,46 @@ pub fn icon_from(bitmap: &Bitmap) -> Option<OwnedIcon> {
             .ok()
             .map(OwnedIcon)
     }
+}
+
+/// The pixels of `icon`, a 32-bit alpha icon of `size` px.
+fn bitmap_of(icon: &OwnedIcon, size: u32) -> Option<Bitmap> {
+    let side = i32::try_from(size).ok()?;
+    let mut bitmap = Bitmap::new(size);
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: side,
+            // Negative: rows from the top.
+            biHeight: -side,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: `GetDIBits` writes at most `size` rows of `size * 4` bytes, which `bgra` holds;
+    // the two bitmaps `GetIconInfo` made and the screen DC are released here.
+    let lines = unsafe {
+        let mut parts = ICONINFO::default();
+        GetIconInfo(icon.0, &mut parts).ok()?;
+        let screen = GetDC(None);
+        let lines = GetDIBits(
+            screen,
+            parts.hbmColor,
+            0,
+            size,
+            Some(bitmap.bgra.as_mut_ptr().cast::<c_void>()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(None, screen);
+        let _ = DeleteObject(parts.hbmColor.into());
+        let _ = DeleteObject(parts.hbmMask.into());
+        lines
+    };
+    (lines == side).then_some(bitmap)
 }
 
 #[derive(Clone, Copy)]
@@ -303,7 +346,12 @@ impl State {
         let size = small_icon_size();
         let made = match icon {
             Icon::Idle => app_icon(size),
-            Icon::Working | Icon::NeedsYou => icon_from(&glyph::dot(size, rgb)),
+            Icon::Working | Icon::NeedsYou => {
+                let app = app_icon(size).and_then(|app| bitmap_of(&app, size));
+                icon_from(
+                    &app.map_or_else(|| glyph::dot(size, rgb), |app| glyph::with_dot(app, rgb)),
+                )
+            }
         };
         let tip = (self.shared.menu.lock())
             .unwrap_or_else(PoisonError::into_inner)
@@ -920,6 +968,13 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn an_icon_gives_its_pixels_back() {
+        let bitmap = glyph::badge(3, 16, 0xF5A623, 0x141519);
+        let icon = icon_from(&bitmap).unwrap();
+        assert_eq!(bitmap_of(&icon, 16), Some(bitmap));
     }
 
     #[test]

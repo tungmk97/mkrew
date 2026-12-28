@@ -72,6 +72,7 @@ impl MachineNotices {
                 sound: alert.sound,
                 machine: Some(self.machine.clone()),
                 pr: None,
+                state: Some(change.state),
             },
             self.clicked.clone(),
         );
@@ -204,6 +205,7 @@ mod tests {
                 sound: settings.sound,
                 machine: Some("Home PC".into()),
                 pr: None,
+                state: Some(SessionState::NeedsInput),
             }]
         );
 

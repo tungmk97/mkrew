@@ -1,7 +1,7 @@
 # 0079 — A Windows toast click opens a `mkrew://` link
 
 - Date: 2026-10-25
-- Status: accepted (SPEC §3, §7, §8, §20A)
+- Status: accepted (SPEC §3, §7, §8, §20A; the PowerShell app id is replaced by ADR 0144)
 - Milestone: none (bug report 2026-10-25)
 
 ## Context

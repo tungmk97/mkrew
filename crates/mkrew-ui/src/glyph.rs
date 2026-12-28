@@ -1,6 +1,6 @@
 //! Raster icons for the OS shell (ADR 0064): the taskbar badge and the tray's state dot. Pure,
-//! BGRA top-down, hard edges (alpha 0 or 255, so premultiplying changes nothing). Digits come
-//! from a 3×5 pixel font scaled by whole pixels: no font or GDI text is needed.
+//! BGRA top-down, drawn with hard edges (alpha 0 or 255, so premultiplying changes nothing).
+//! Digits come from a 3×5 pixel font scaled by whole pixels: no font or GDI text is needed.
 
 /// Digits 0–9 and `+`, one byte per row, the low three bits from left to right.
 const FONT: [[u8; 5]; 11] = [
@@ -25,7 +25,8 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    fn new(size: u32) -> Self {
+    /// A fully transparent picture.
+    pub fn new(size: u32) -> Self {
         Self {
             size,
             bgra: vec![0; (size * size * 4) as usize],
@@ -115,7 +116,30 @@ pub fn badge(count: usize, size: u32, bg: u32, ink: u32) -> Bitmap {
     bitmap
 }
 
-/// The tray's working / needs-you icon: a filled circle in `rgb`.
+/// The tray's working / needs-you icon: `app` (Mkrew's icon) with a dot in `rgb` over its
+/// bottom right quarter, set off by a transparent ring.
+pub fn with_dot(mut app: Bitmap, rgb: u32) -> Bitmap {
+    let size = app.size;
+    let (side, dot) = (size as i32, size as i32 / 2);
+    let ring = dot + 2 * (side / 16).max(1);
+    for y in 0..size {
+        for x in 0..size {
+            // Pixel centres in half-pixel units from the dot's middle.
+            let middle = 2 * side - dot;
+            let (dx, dy) = (2 * x as i32 + 1 - middle, 2 * y as i32 + 1 - middle);
+            let distance = dx * dx + dy * dy;
+            if distance <= dot * dot {
+                app.fill(x, y, rgb);
+            } else if distance <= ring * ring {
+                let at = ((y * size + x) * 4) as usize;
+                app.bgra[at..at + 4].fill(0);
+            }
+        }
+    }
+    app
+}
+
+/// The tray's working / needs-you icon when Mkrew's own cannot be read: a filled circle in `rgb`.
 pub fn dot(size: u32, rgb: u32) -> Bitmap {
     let mut bitmap = Bitmap::new(size);
     let side = size as i32;
@@ -183,6 +207,23 @@ mod tests {
     #[test]
     fn a_zero_badge_is_a_plain_square() {
         assert_eq!(count(&badge(0, 16, AMBER, INK), INK), 0);
+    }
+
+    #[test]
+    fn the_app_icon_stays_visible_behind_the_state_dot() {
+        const TILE: u32 = 0x7C8CFF;
+        for size in [16, 20, 24, 32] {
+            let mut app = Bitmap::new(size);
+            app.bgra = bgra(TILE).repeat((size * size) as usize);
+            let bitmap = with_dot(app, AMBER);
+            assert_eq!(bitmap.pixel(0, 0), bgra(TILE), "{size}");
+            assert_eq!(bitmap.pixel(size * 3 / 4, size * 3 / 4), bgra(AMBER));
+            // The ring between them, left of the dot.
+            let row = size * 3 / 4;
+            assert!((0..size).any(|x| bitmap.pixel(x, row)[3] == 0), "{size}");
+            let kept = count(&bitmap, TILE);
+            assert!(kept * 3 > (size * size * 2) as usize, "{size}: {kept}");
+        }
     }
 
     #[test]

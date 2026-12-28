@@ -1,8 +1,10 @@
 //! Windows toasts (ADR 0079): shown through WinRT with `activationType="protocol"`, so a click
 //! on the banner, or later in the Notification Center, opens the notice's `mkrew://` link
-//! even after this process forgot the toast.
+//! even after this process forgot the toast. They show under Mkrew's own name and icon
+//! ([`register_app`], ADR 0144).
 
 use mkrew_core::link::{pr_link, session_link};
+use mkrew_protocol::SessionState;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::core::HSTRING;
@@ -12,16 +14,28 @@ use std::path::{Path, PathBuf};
 
 use crate::notify::Notice;
 
-/// PowerShell's AUMID: an unpackaged app may show toasts under it without a Start Menu
-/// shortcut of its own (the toast header reads "Windows PowerShell").
-const POWERSHELL_APP_ID: &str =
-    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+/// Mkrew's app id: Windows takes the toast header's name and icon from [`APP_KEY`].
+const APP_ID: &str = "Mkrew";
+const APP_KEY: &str = r"Software\Classes\AppUserModelId\Mkrew";
+/// The pictures of a toast, written to [`pictures_dir`]: Windows reads them from files.
+const APP_PICTURE: &str = "mkrew.png";
+const NEEDS_INPUT_PICTURE: &str = "needs-input.png";
+const DONE_PICTURE: &str = "done.png";
+const PICTURES: [(&str, &[u8]); 3] = [
+    (APP_PICTURE, include_bytes!("../resources/toast/mkrew.png")),
+    (
+        NEEDS_INPUT_PICTURE,
+        include_bytes!("../resources/toast/needs-input.png"),
+    ),
+    (DONE_PICTURE, include_bytes!("../resources/toast/done.png")),
+];
 /// Where `mkrew://` is registered for the user.
 const CLASSES_KEY: &str = r"Software\Classes\mkrew";
 
-/// The toast for `notice`: title, body, the OS default sound or silence, and, when it is about
-/// pull requests or a session, the link a click opens.
-pub(crate) fn toast_xml(notice: &Notice) -> String {
+/// The toast for `notice`: title, body, the OS default sound or silence, the picture of the
+/// session's state from `pictures`, and, when it is about pull requests or a session, the link
+/// that a click or its Open button opens.
+fn toast_xml(notice: &Notice, pictures: Option<&Path>) -> String {
     let audio = if notice.sound {
         r#"<audio src="ms-winsoundevent:Notification.Default"/>"#
     } else {
@@ -33,11 +47,28 @@ pub(crate) fn toast_xml(notice: &Notice) -> String {
             .session_id
             .map(|id| session_link(id, notice.project_id, notice.machine.as_deref())),
     };
-    let launch = link.map_or_else(String::new, |link| {
-        format!(r#" activationType="protocol" launch="{}""#, escape(&link))
+    let (launch, actions) = link.map_or_else(Default::default, |link| {
+        let link = escape(&link);
+        (
+            format!(r#" activationType="protocol" launch="{link}""#),
+            format!(
+                r#"<actions><action content="Open" activationType="protocol" arguments="{link}"/></actions>"#
+            ),
+        )
     });
+    let picture = match notice.state {
+        Some(SessionState::NeedsInput) => Some(NEEDS_INPUT_PICTURE),
+        Some(SessionState::Done) => Some(DONE_PICTURE),
+        _ => None,
+    };
+    let image = pictures
+        .zip(picture)
+        .map_or_else(String::new, |(dir, name)| {
+            let path = escape(&dir.join(name).display().to_string());
+            format!(r#"<image placement="appLogoOverride" src="file:///{path}"/>"#)
+        });
     format!(
-        r#"<toast{launch}><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>{audio}</toast>"#,
+        r#"<toast{launch}><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{image}</binding></visual>{actions}{audio}</toast>"#,
         escape(&notice.title),
         escape(&notice.body),
     )
@@ -46,10 +77,56 @@ pub(crate) fn toast_xml(notice: &Notice) -> String {
 /// Shows `notice`; returns once Windows has it (nothing waits for a click).
 pub(crate) fn show(notice: &Notice) -> windows::core::Result<()> {
     let doc = XmlDocument::new()?;
-    doc.LoadXml(&HSTRING::from(toast_xml(notice)))?;
+    doc.LoadXml(&HSTRING::from(toast_xml(notice, pictures_dir().as_deref())))?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(POWERSHELL_APP_ID))?
-        .Show(&toast)
+    // A session's newer toast takes the place of its older one in the Notification Center.
+    if let Some(id) = notice.session_id {
+        toast.SetTag(&HSTRING::from(id.to_string()))?;
+    }
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
+}
+
+/// `%LOCALAPPDATA%\mkrew\toast`: one folder for every daemon of the user, so a test or dev
+/// daemon with its own data dir never leaves [`APP_KEY`] pointing into a deleted folder.
+fn pictures_dir() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(local).join("mkrew").join("toast"))
+}
+
+/// When the OS notifier starts: writes the pictures and names the app for Windows. Without the
+/// pictures toasts still show, only plainer.
+pub(crate) fn register_app() {
+    let pictures = pictures_dir();
+    if let Some(dir) = &pictures
+        && let Err(e) = write_pictures(dir)
+    {
+        tracing::warn!(dir = %dir.display(), "writing the notification pictures failed: {e}");
+    }
+    let icon = pictures.map(|dir| dir.join(APP_PICTURE));
+    if let Err(e) = name_app(APP_KEY, icon.as_deref()) {
+        tracing::warn!("registering Mkrew for notifications failed: {e}");
+    }
+}
+
+/// Writes each of [`PICTURES`] that is missing or differs from this build's.
+fn write_pictures(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, bytes) in PICTURES {
+        let path = dir.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(bytes) {
+            std::fs::write(&path, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// The name and icon of the toast header, under `HKCU\<key>`.
+fn name_app(key: &str, icon: Option<&Path>) -> io::Result<()> {
+    set(key, Some("DisplayName"), "Mkrew")?;
+    match icon {
+        Some(icon) => set(key, Some("IconUri"), &icon.display().to_string()),
+        None => Ok(()),
+    }
 }
 
 /// XML text / attribute escaping.
@@ -165,18 +242,66 @@ mod tests {
             sound,
             machine: None,
             pr: None,
+            state: Some(SessionState::NeedsInput),
         }
+    }
+
+    #[test]
+    fn a_toast_shows_the_picture_of_its_state() {
+        let dir = Path::new(r"C:\Users\Jane & Co\mkrew\toast");
+        let mut about = notice("a", true);
+        let xml = toast_xml(&about, Some(dir));
+        assert!(
+            xml.contains(r"file:///C:\Users\Jane &amp; Co\mkrew\toast\needs-input.png"),
+            "{xml}"
+        );
+        XmlDocument::new()
+            .unwrap()
+            .LoadXml(&HSTRING::from(&xml))
+            .unwrap();
+        about.state = Some(SessionState::Done);
+        assert!(toast_xml(&about, Some(dir)).contains(r"\done.png"));
+        about.state = None;
+        assert!(!toast_xml(&about, Some(dir)).contains("<image"));
+    }
+
+    #[test]
+    fn changed_pictures_are_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("toast");
+        write_pictures(&dir).unwrap();
+        std::fs::write(dir.join(DONE_PICTURE), b"older").unwrap();
+        write_pictures(&dir).unwrap();
+        for (name, bytes) in PICTURES {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+        }
+    }
+
+    /// Writes only under a throwaway `HKCU\Software\MkrewTestApp-<pid>`, deleted before asserting.
+    #[test]
+    fn the_app_gets_its_name_and_icon() {
+        let key = format!(r"Software\MkrewTestApp-{}", std::process::id());
+        let icon = r"C:\Users\Jane\AppData\Local\mkrew\toast\mkrew.png";
+        let written = name_app(&key, Some(Path::new(icon)));
+        let read = (get(&key, Some("DisplayName")), get(&key, Some("IconUri")));
+        delete_tree(&key);
+        written.unwrap();
+        assert_eq!(read, (Some("Mkrew".into()), Some(icon.into())));
     }
 
     #[test]
     fn a_click_opens_the_session_link() {
         let notice = notice("repo · claude", true);
-        let xml = toast_xml(&notice);
+        let xml = toast_xml(&notice, None);
         let launch = format!(
             r#"activationType="protocol" launch="{}""#,
             session_link(notice.session_id.unwrap(), notice.project_id, None)
         );
         assert!(xml.contains(&launch), "{xml}");
+        assert!(
+            xml.contains(r#"<action content="Open" activationType="protocol" arguments="mkrew://"#),
+            "{xml}"
+        );
         assert!(
             xml.contains("<text>repo · claude</text><text>Needs input</text>"),
             "{xml}"
@@ -187,8 +312,9 @@ mod tests {
     fn a_toast_without_a_session_has_no_link() {
         let mut failed = notice("⏰ nightly", true);
         failed.session_id = None;
-        let xml = toast_xml(&failed);
+        let xml = toast_xml(&failed, None);
         assert!(xml.starts_with("<toast><visual>"), "{xml}");
+        assert!(!xml.contains("<action"), "{xml}");
     }
 
     /// A machine window's toast names its machine, so the click opens that machine's window.
@@ -196,7 +322,7 @@ mod tests {
     fn a_machine_toast_links_to_its_machine() {
         let mut remote = notice("repo · claude", true);
         remote.machine = Some("Home PC".into());
-        let xml = toast_xml(&remote);
+        let xml = toast_xml(&remote, None);
         assert!(xml.contains("&amp;machine=Home%20PC"), "{xml}");
         let launch = session_link(
             remote.session_id.unwrap(),
@@ -205,7 +331,7 @@ mod tests {
         );
         assert!(xml.contains(&escape(&launch)), "{xml}");
         assert!(
-            !toast_xml(&notice("a", true)).contains("machine="),
+            !toast_xml(&notice("a", true), None).contains("machine="),
             "a notice without a machine keeps today's link"
         );
     }
@@ -219,7 +345,7 @@ mod tests {
             pr: None,
             thread: None,
         });
-        let xml = toast_xml(&about);
+        let xml = toast_xml(&about, None);
         let launch = format!(
             r#"activationType="protocol" launch="{}""#,
             pr_link(about.pr.as_ref().unwrap())
@@ -231,16 +357,16 @@ mod tests {
     #[test]
     fn sound_follows_the_notice() {
         assert!(
-            toast_xml(&notice("a", true))
+            toast_xml(&notice("a", true), None)
                 .contains(r#"<audio src="ms-winsoundevent:Notification.Default"/>"#)
         );
-        assert!(toast_xml(&notice("a", false)).contains(r#"<audio silent="true"/>"#));
+        assert!(toast_xml(&notice("a", false), None).contains(r#"<audio silent="true"/>"#));
     }
 
     /// A name may hold any character; Windows must still parse the toast.
     #[test]
     fn markup_in_names_is_escaped_and_parses() {
-        let xml = toast_xml(&notice(r#"a & <b> "c" 'd'"#, false));
+        let xml = toast_xml(&notice(r#"a & <b> "c" 'd'"#, false), None);
         assert!(
             xml.contains("<text>a &amp; &lt;b&gt; &quot;c&quot; &apos;d&apos;</text>"),
             "{xml}"

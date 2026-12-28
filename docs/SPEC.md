@@ -182,7 +182,7 @@ Rust stable, one Cargo workspace. When adding a crate, check its latest version 
 | IDs | `ulid` | time-sortable |
 | CLI | `clap` (derive) | |
 | File watching | `notify` | conflicts (M5), docs (M6) |
-| OS notifications | `notify-rust` (Linux, macOS); WinRT toasts through `windows` (Windows, ADR 0079) | |
+| OS notifications | `notify-rust` (Linux, macOS); WinRT toasts through `windows` (Windows, ADR 0079, ADR 0144) | |
 | Paths | `directories`, `dunce` | |
 | Markdown | `pulldown-cmark` | docs review (M6) |
 | Syntax highlighting | `syntect` (pure-Rust regex feature, lazy-loaded) | files & diffs (M7) |
@@ -922,7 +922,9 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **Notifications:** OS notification when a session enters needs_input or done; at most one per
   session per 30 s. Clicking it shows that session's pane: on Windows the toast opens
   `mkrew://session/<id>?project=<id>`, which the user's daemon registers under HKCU for the
-  `mkrew.exe` beside it (the running UI shows the pane, or a new UI starts on it, ADR 0079); on
+  `mkrew.exe` beside it (the running UI shows the pane, or a new UI starts on it, ADR 0079).
+  A Windows toast shows under the name and icon of Mkrew, with a picture of the state (needs input,
+  done) and an Open button; a session's newer toast replaces its older one (ADR 0144); on
   Linux it emits `notification.clicked`. Pull requests notify too (§20R). While `[web] push` is on, `mk web` also
   sends a Web Push notification to each phone that opted in, under the same `[notify]` switches and
   the same 30 s limit (ADR 0067; §20.0).
@@ -3332,9 +3334,9 @@ sidebar chip's count (§10, ADR 0036): needs input, plus finished and not yet vi
    taskbar button flashes until the window is focused (`FlashWindowEx`); it stops on focus and when
    nothing needs you any more. `[notify] flash_taskbar = false` turns it off (applies live). macOS:
    the Dock icon bounces once (§20L); Linux: nothing.
-3. **Tray icon (Windows).** Owned by the UI process, shown while it runs. Icon: Mkrew's own while
-   nothing works or waits, a dot in the working color while an agent works, a dot in the needs-input
-   color while something needs you; tooltip `Mkrew · 2 need you · 1 working`. Right-click menu: up to
+3. **Tray icon (Windows).** Owned by the UI process, shown while it runs. Icon: always Mkrew's own, plain while
+   nothing works or waits, with a dot at its bottom right in the working color while an agent works and in the needs-input
+   color while something needs you (ADR 0144); tooltip `Mkrew · 2 need you · 1 working`. Right-click menu: up to
    8 sessions that need you (asking for input first, then newest first), `agent · workspace — state, age` (a click shows the window
    and opens that pane); a greyed `● N working`; `Open Mkrew`; `Quit UI (agents keep running)`; `Restart Mkrew`; `Quit Mkrew` (item 8). A
    left click opens the window.

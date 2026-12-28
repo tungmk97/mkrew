@@ -21,6 +21,12 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-28 Notifications and tray icon (ADR 0144)
+
+- [ ] **Notification:** after the update, an agent that needs input and one that finishes each show a notification headed "Mkrew" with Mkrew's icon, not "Windows PowerShell"; the picture has an amber "!" or a green check. A click and the Open button both show the pane, also later from the Notification Center.
+- [ ] **Replaced:** a session that needs input and later finishes leaves one entry in the Notification Center.
+- [ ] **Tray:** Mkrew's icon is there at all times; a dot at its bottom right shows while an agent works (working color) and while something needs you (amber). Check a light and a dark taskbar.
+
 ### To verify - 2026-12-28 Room for tabs (ADR 0143)
 
 - [ ] **Need you chip:** with a window per workspace and an agent of another workspace waiting, the title bar shows a bell and a number; the tooltip says how many and where; a click lists the sessions. Dark and light.

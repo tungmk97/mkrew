@@ -56,6 +56,9 @@ pub struct Notice {
     /// What a click opens in place of a session, for a notice about pull requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr: Option<PrLink>,
+    /// The state the session entered; picks the picture of a Windows toast (ADR 0144).
+    #[serde(skip)]
+    pub state: Option<SessionState>,
 }
 
 /// Where a click on a shown notice is reported.
@@ -74,6 +77,7 @@ pub fn from_env() -> Option<Arc<dyn Notifier>> {
             {
                 // Before any WinRT call, see `keep_mta_alive`.
                 keep_mta_alive();
+                crate::wintoast::register_app();
                 crate::wintoast::register_link_handler();
             }
             Some(Arc::new(OsNotifier))
@@ -140,7 +144,7 @@ pub fn start(
                         let alert =
                             decide(e.session_id, e.state, &notify, &mut throttle, Instant::now());
                         let Some(alert) = alert else { continue };
-                        if let Some(notice) = notice(&hub, e.session_id, alert) {
+                        if let Some(notice) = notice(&hub, e.session_id, e.state, alert) {
                             notifier.show(notice, clicked.clone());
                         }
                     }
@@ -199,6 +203,7 @@ pub fn news_notice(
         sound,
         machine: None,
         pr: Some(link),
+        state: None,
     })
 }
 
@@ -242,7 +247,7 @@ pub fn decide(
     })
 }
 
-fn notice(hub: &Hub, session_id: Ulid, alert: Alert) -> Option<Notice> {
+fn notice(hub: &Hub, session_id: Ulid, state: SessionState, alert: Alert) -> Option<Notice> {
     let store = hub.store();
     let session = match store.list_sessions(None) {
         Ok(sessions) => sessions.into_iter().find(|s| s.id == session_id)?,
@@ -265,6 +270,7 @@ fn notice(hub: &Hub, session_id: Ulid, alert: Alert) -> Option<Notice> {
         sound: alert.sound,
         machine: None,
         pr: None,
+        state: Some(state),
     })
 }
 
@@ -661,6 +667,7 @@ mod tests {
                 sound: false,
                 machine: None,
                 pr: None,
+                state: Some(SessionState::NeedsInput),
             }]
         );
 
@@ -686,6 +693,7 @@ mod tests {
                 sound: true,
                 machine: None,
                 pr: None,
+                state: Some(SessionState::Done),
             }]
         );
         task.abort();
@@ -720,6 +728,7 @@ mod tests {
                     sound: true,
                     machine: None,
                     pr: None,
+                    state: Some(SessionState::NeedsInput),
                 },
                 Notice {
                     session_id: Some(second),
@@ -729,6 +738,7 @@ mod tests {
                     sound: true,
                     machine: None,
                     pr: None,
+                    state: Some(SessionState::Done),
                 },
             ]
         );
