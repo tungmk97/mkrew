@@ -104,6 +104,7 @@ Not compiled and not tested, at the user's request (drive C: almost full): the f
 Restart the daemon and the UI together after installing (protocol 76).
 Do the checks in the dark and in the light theme.
 
+- [ ] **Keyword colors:** on tabs, `CANCEL` is purple, `REVIEW` green, `TAB` blue, `ERROR` pink, `DOCS` teal and `AZURE` orange, readable in dark and light.
 - [ ] **Badge:** a session titled `USAGE: ...` shows the badge in its tab and in the sidebar; its color follows working, needs input, finished and idle; a narrow tab cuts the title before the badge.
 - [ ] **Group:** right-click a tab, Add to new group, type a name; then recolor, collapse, expand, Ungroup and Close group from the label's menu.
 - [ ] **Drag:** a tab into a group, out of it, onto both halves of a label; a label past another group. The line shows where it lands.

@@ -1197,15 +1197,39 @@ impl TabColors {
     };
 
     /// The color of a title's keyword (`history::title_badge`), the same in every tab and after
-    /// every start: a hash (FNV-1a) picks it. CANCEL is purple by request.
+    /// every start: common keywords by topic, a hash (FNV-1a) picks the color of any other.
     pub fn keyword(&self, keyword: &str) -> u32 {
-        if keyword == "CANCEL" {
-            return self.keywords[0];
+        let [purple, green, blue, pink, teal, orange] = self.keywords;
+        match keyword {
+            // Agents and models; CANCEL by request.
+            "CANCEL" | "AGENT" | "AGENTS" | "AI" | "MODEL" | "PROMPT" | "CHAT" | "VOICE"
+            | "MEET" | "SKILL" | "SKILLS" | "OMP" | "RAG" => purple,
+            // Review, tests, security.
+            "REVIEW" | "AUDIT" | "TEST" | "E2E" | "UAT" | "CVE" | "PENTST" | "VULN" | "SCAN"
+            | "WAPT" | "TDD" | "UT" => green,
+            // User interface.
+            "UI" | "UX" | "TAB" | "TABS" | "PANE" | "PANEL" | "SIDE" | "SIDEBR" | "INPUT"
+            | "SCROLL" | "FOCUS" | "SPLIT" | "ICON" | "THEME" | "FIGMA" | "MUI" | "MODAL"
+            | "TOAST" | "FONT" | "LAYOUT" | "STYLE" | "DESIGN" | "WINDOW" | "BOARD" | "DRAG"
+            | "MOBILE" => blue,
+            // Bugs, speed, alerts.
+            "ERROR" | "BUG" | "FIX" | "HOTFIX" | "LAG" | "SLOW" | "FREEZE" | "PERF" | "LATENC"
+            | "RAM" | "DISK" | "CLEAN" | "ALERT" | "NOTIF" | "HOLD" => pink,
+            // Documents and data.
+            "DOCS" | "README" | "DOCX" | "MD" | "FSD" | "PLAN" | "SPEC" | "GUIDE" | "USAGE"
+            | "SURVEY" | "DB" | "PG" | "CSV" | "SYNC" | "MIGR" | "SEED" | "UPLOAD" | "IMPORT"
+            | "EXPORT" | "FILES" | "CACHE" => teal,
+            // Infrastructure, releases, git.
+            "AZURE" | "INFRA" | "PROD" | "DEV" | "ENV" | "DEPLOY" | "DOKPLY" | "DOCKER"
+            | "BUILD" | "REL" | "SHIP" | "SETUP" | "UPDATE" | "RUN" | "GIT" | "MERGE" | "PUSH"
+            | "BRANCH" | "PR" | "SSH" | "COST" => orange,
+            _ => {
+                let hash = keyword.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+                    (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+                });
+                self.keywords[hash as usize % self.keywords.len()]
+            }
         }
-        let hash = keyword.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
-            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-        });
-        self.keywords[hash as usize % self.keywords.len()]
     }
 
     /// These colors on another theme's bar: the grounds step from `bar` toward `fg`, text and
@@ -3866,14 +3890,18 @@ mod tests {
     }
 
     #[test]
-    fn a_keyword_keeps_its_color_and_cancel_is_purple() {
+    fn a_common_keyword_has_its_topics_color_and_any_other_a_hashed_one() {
+        let topics = ["CANCEL", "REVIEW", "TAB", "ERROR", "USAGE", "AZURE"];
         for theme in all_themes() {
-            assert_eq!(theme.tab.keyword("CANCEL"), theme.tab.keywords[0]);
+            assert_eq!(topics.map(|k| theme.tab.keyword(k)), theme.tab.keywords);
         }
         let tab = Theme::dark().tab;
-        assert_eq!(tab.keyword("CANCEL"), 0xA99BFF);
         // Pinned: another hash would recolor every tab after an update.
-        assert_eq!(tab.keyword("USAGE"), 0x6CC5C0);
+        assert_eq!(tab.keyword("PBC"), 0x6CC5C0);
+        assert_eq!(tab.keyword("JIRA"), 0x6FCF8F);
+        // Only the whole keyword counts: `FIX-2` is not `FIX`.
+        assert_eq!(tab.keyword("FIX"), 0xF08FB8);
+        assert_ne!(tab.keyword("FIX-2"), tab.keyword("FIX"));
         // Every color is used by some keyword.
         let used: std::collections::HashSet<u32> =
             (0..100).map(|n| tab.keyword(&format!("KEY-{n}"))).collect();

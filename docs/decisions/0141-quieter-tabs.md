@@ -16,7 +16,7 @@ A window's strip holds the tabs of one workspace, so a real workspace key would 
 - Each tab is a rounded pill with a faint outline and a gap to the next, in a title bar of 44 px. The active one has a fill, a stronger outline and medium weight.
 - A status icon leads each tab with an agent: running, needs you, done, failed, idle. `TabStatus` gains `Done`, `Failed` and `Idle`.
 - An agent's logo shows only while the window's tabs hold agents of more than one profile.
-- The keyword on a tab is plain text in a color of its own, picked by a hash. The status icon now carries the state, so the keyword's color no longer has to. The sidebar's badge keeps the state's color.
+- The keyword on a tab is plain text in a color of its own: a fixed list gives common keywords the color of their topic, a hash picks any other's. The list comes from the keywords of the user's past sessions; codes of one project stay out of it. The status icon now carries the state, so the keyword's color no longer has to. The sidebar's badge keeps the state's color.
 - The × of an inactive tab lies over the end of its title on hover, so it takes no room at rest.
 - The running arc turns one of 8 places per status tick (500 ms), one turn in 4 s.
   It steps with reduce motion on too, as the loading dots and the orbit mark do: it is a changing picture, not a transition.
