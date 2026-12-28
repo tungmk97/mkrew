@@ -141,7 +141,7 @@ Restart the daemon and the UI together after installing (protocol 70).
 - [ ] **Audio:** record a real call with headphones; both sides are heard at a good level, and the times match the transcript.
 - [ ] **Recordings folder:** set one on another drive in Settings (General, Meetings); a folder that is not there is made, and a full or removed drive shows the line and the meeting goes on.
 - [ ] **Copy:** paste a conversation into Teams, Word and a chat.
-- [ ] **Text and audio file (2026-12-28, committed without a build or a test run):** hover an ended meeting in the list, in dark and light and in a narrow pane: "Text file" and "Audio file" stand beside Delete and open File Explorer on the file; a meeting without audio says so; the header has the text file button too; Delete removes both files.
+- [ ] **Text and audio file (2026-12-28, passes `cargo check`; its tests were not run):** hover an ended meeting in the list, in dark and light and in a narrow pane: "Text file" and "Audio file" stand beside Delete and open File Explorer on the file; a meeting without audio says so; the header has the text file button too; Delete removes both files.
 
 ### To verify - 2026-12-23 Meetings engine (ADR 0132, plan docs/superpowers/plans/2026-12-23-meetings-engine.md)
 

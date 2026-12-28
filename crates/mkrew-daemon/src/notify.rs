@@ -902,6 +902,7 @@ mod tests {
             sound: true,
             machine: None,
             pr: None,
+            state: None,
         };
         let (clicked, _) = mpsc::unbounded_channel();
         notifier.show(notice.clone(), clicked.clone());
