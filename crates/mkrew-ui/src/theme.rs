@@ -276,8 +276,26 @@ pub const ORBIT_DOT: f32 = 3.0;
 pub const ORBIT_RING_ALPHA: f32 = 0.22;
 pub const ORBIT_STEPS: i64 = 8;
 
-/// A tab chip in the title bar (Tern: 26 px, ADR 0116).
+/// A chip on the tab strip: a tab, a group's label, a title being typed (Tern: 26 px, ADR 0116).
 pub const TAB_CHIP_HEIGHT: f32 = 26.0;
+
+/// A tab of the title bar (ADR 0141): its side padding, and the smaller one after a × that
+/// always shows.
+pub const TAB_PADDING: f32 = 14.0;
+pub const TAB_PADDING_CLOSE: f32 = space::S;
+/// Widest an inactive and the active tab get (px at the default 13 px body, [`rems_px`]).
+pub const TAB_MAX_WIDTH: f32 = 290.0;
+pub const TAB_ACTIVE_MAX_WIDTH: f32 = 320.0;
+/// A tab's status icon; the dot and the ring drawn in it, and the ring's line.
+pub const TAB_STATUS_SIZE: f32 = 13.0;
+pub const TAB_STATUS_DOT: f32 = 8.0;
+pub const TAB_STATUS_RING: f32 = 1.5;
+/// The keyword of a tab's title (10 px at the default 13 px body).
+pub const TAB_KEYWORD_TEXT: Rems = rems(10.0 / 13.0);
+/// A tab's × and the strip's `+`: button, then icon ([`ICON_SIZE_SMALL`] in the `+`).
+pub const TAB_CLOSE_SIZE: f32 = 20.0;
+pub const TAB_CLOSE_ICON: f32 = 11.0;
+pub const NEW_TAB_SIZE: f32 = 28.0;
 
 /// The line in a tab group's color under its tabs.
 pub const TAB_GROUP_LINE: f32 = 2.0;
@@ -1121,6 +1139,101 @@ impl Fonts {
     }
 }
 
+/// The colors of the title bar's tabs (ADR 0141). The shown tab's fill is [`Theme::tab_active`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabColors {
+    /// The fill of a hovered tab.
+    pub hover: u32,
+    pub outline: u32,
+    pub outline_active: u32,
+    pub title: u32,
+    pub title_active: u32,
+    /// The × and the `+`: the icon, then icon and fill under the pointer.
+    pub control: u32,
+    pub control_over: u32,
+    pub control_bg: u32,
+    pub running: u32,
+    pub needs_you: u32,
+    pub done: u32,
+    pub failed: u32,
+    pub idle: u32,
+    /// Purple, green, blue, pink, teal, orange: see [`TabColors::keyword`].
+    pub keywords: [u32; 6],
+}
+
+impl TabColors {
+    const DARK: Self = Self {
+        hover: 0x141414,
+        outline: 0x1C1C1C,
+        outline_active: 0x333333,
+        title: 0xA3A19C,
+        title_active: 0xF4F2EE,
+        control: 0x9A9893,
+        control_over: 0xE8E6E3,
+        control_bg: 0x2A2A2A,
+        running: 0x8FBCFF,
+        needs_you: 0xF2A94E,
+        done: 0x5FBF7F,
+        failed: 0xEF6B6B,
+        idle: 0x8A8884,
+        keywords: [0xA99BFF, 0x6FCF8F, 0x8FBCFF, 0xF08FB8, 0x6CC5C0, 0xE0A05A],
+    };
+
+    const LIGHT: Self = Self {
+        hover: 0xE4E4E1,
+        outline: 0xDADAD7,
+        outline_active: 0xBEBEBB,
+        title: 0x55575F,
+        title_active: 0x1B1C20,
+        control: 0x55575F,
+        control_over: 0x1B1C20,
+        control_bg: 0xC6C6C3,
+        running: 0x2559A8,
+        needs_you: 0x8B570D,
+        done: 0x1E6B3A,
+        failed: 0xA83426,
+        idle: 0x6A6C74,
+        keywords: [0x5241B5, 0x1E6335, 0x23529C, 0x98295F, 0x175E5B, 0x7A460A],
+    };
+
+    /// The color of a title's keyword (`history::title_badge`), the same in every tab and after
+    /// every start: a hash (FNV-1a) picks it. CANCEL is purple by request.
+    pub fn keyword(&self, keyword: &str) -> u32 {
+        if keyword == "CANCEL" {
+            return self.keywords[0];
+        }
+        let hash = keyword.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        self.keywords[hash as usize % self.keywords.len()]
+    }
+
+    /// These colors on another theme's bar: the grounds step from `bar` toward `fg`, text and
+    /// marks move toward `fg` only as far as they need to read.
+    fn on(self, bar: u32, active: u32, fg: u32) -> Self {
+        let hover = mix(bar, fg, 0.06);
+        let grounds = [bar, hover, active];
+        let text = |color| readable(color, fg, &grounds, 4.5);
+        let mark = |color| readable(color, fg, &grounds, 3.0);
+        Self {
+            hover,
+            outline: mix(bar, fg, 0.08),
+            outline_active: mix(bar, fg, 0.20),
+            title: text(self.title),
+            title_active: text(self.title_active),
+            control: mark(self.control),
+            control_over: text(self.control_over),
+            control_bg: mix(bar, fg, 0.18),
+            running: mark(self.running),
+            needs_you: mark(self.needs_you),
+            done: mark(self.done),
+            failed: mark(self.failed),
+            idle: mark(self.idle),
+            keywords: self.keywords.map(text),
+        }
+    }
+}
+
 /// `[ui] light_theme` / `dark_theme` (ADR 0078), as a GPUI global read by [`refresh`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeNames {
@@ -1205,9 +1318,10 @@ pub struct Theme {
     pub chrome: u32,
     /// Board cards and other blocks that sit on `bg`.
     pub card: u32,
-    /// The fill of the shown tab chip in the title bar; always differs from `pane_gap` (the
+    /// The fill of the shown tab in the title bar; always differs from `pane_gap` (the
     /// "active tab" rule of `problems`).
     pub tab_active: u32,
+    pub tab: TabColors,
     /// A hovered row or quiet button.
     pub hover: u32,
     /// The selected row (sidebar session, list item).
@@ -1474,8 +1588,7 @@ impl Theme {
             sidebar: 0x0B0B0D,
             chrome: 0x202022,
             card: 0x1B1B1F,
-            // Ink 10.5 % over the bar.
-            tab_active: 0x252526,
+            tab_active: 0x181818,
             // l1 over `bg`.
             hover: 0x252528,
             selected: 0x27272B,
@@ -1588,6 +1701,7 @@ impl Theme {
             chrome: 0xE3E3E2,
             card: 0xFFFFFF,
             tab_active: 0xD6D6D4,
+            tab: TabColors::LIGHT,
             hover: 0xEDEEEE,
             selected: 0xE7E7E7,
             selected_ring: 0xA8A7E5,
@@ -1786,6 +1900,7 @@ impl Theme {
             chrome: 0,
             card: 0,
             tab_active: 0,
+            tab: TabColors::DARK,
             hover: 0,
             selected: 0,
             selected_ring: 0,
@@ -2214,6 +2329,7 @@ impl Theme {
             surface: p.surface,
             card: p.surface,
             tab_active,
+            tab: base.tab.on(pane_gap, tab_active, letter),
             surface_raised,
             selected: surface_raised,
             hover,
@@ -2919,8 +3035,8 @@ pub fn title_bar_inset(os: Os, fullscreen: bool) -> f32 {
 }
 
 /// Layout heights from the redesign (ADR 0027), in px at the default font size.
-/// The custom title bar (ADR 0034; was the 44 px toolbar of ADR 0027).
-pub const TITLE_BAR_HEIGHT: f32 = 42.0;
+/// The custom title bar (ADR 0034, ADR 0141).
+pub const TITLE_BAR_HEIGHT: f32 = 44.0;
 /// The right panel's tab row (the terminal tabs are in the title bar).
 pub const TAB_STRIP_HEIGHT: f32 = 44.0;
 /// One icon tab of the right panel's tab row (Files, Session, Git; ADR 0110).
@@ -2953,12 +3069,10 @@ pub const PULSE_PERIOD: Duration = Duration::from_millis(1600);
 pub const PULSE_MIN_OPACITY: f32 = 0.35;
 /// Widest a floating badge over a pane gets: a long conflict warning ellipsizes past it.
 pub const PANE_BADGE_MAX_WIDTH: f32 = 320.0;
-/// Longest tab title before it truncates.
-pub const TAB_TITLE_MAX_WIDTH: f32 = 220.0;
-/// Narrowest a terminal tab chip gets: the chips shrink to this before the tab area scrolls.
-/// An inactive chip shows the status icon, one pane icon (`TAB_ICON_SIZE` each), about five
-/// title letters and the ×.
+/// Narrowest a tab gets: the tabs shrink to this before the tab area scrolls. The active one
+/// keeps room for a few words after its keyword.
 pub const TAB_MIN_WIDTH: f32 = 120.0;
+pub const TAB_ACTIVE_MIN_WIDTH: f32 = 200.0;
 /// Reading width of an agent pane: the terminal is at most this wide (≈ 120–140 columns at
 /// the default font) and centered, so the program wraps there (the PTY gets fewer columns).
 pub const READING_WIDTH: f32 = 960.0;
@@ -3165,6 +3279,26 @@ pub fn problems(theme: &Theme) -> Vec<Problem> {
     // text must read on it.
     check("active tab", t.tab_active, t.pane_gap, 1.1);
     check("active tab", t.text, t.tab_active, 4.5);
+    // The tabs (ADR 0141): titles and keywords are text, the other colors are icons.
+    for ground in [t.pane_gap, t.tab.hover, t.tab_active] {
+        for fg in [t.tab.title, t.tab.title_active]
+            .into_iter()
+            .chain(t.tab.keywords)
+        {
+            check("tab colors", fg, ground, 4.5);
+        }
+        for mark in [
+            t.tab.control,
+            t.tab.running,
+            t.tab.needs_you,
+            t.tab.done,
+            t.tab.failed,
+            t.tab.idle,
+        ] {
+            check("tab colors", mark, ground, 3.0);
+        }
+    }
+    check("tab colors", t.tab.control_over, t.tab.control_bg, 3.0);
     // The frame the panes sit on is a step off the terminal ground, so a pane looks raised
     // (Tern panes, ADR 0108).
     check("pane gap", t.pane_gap, t.terminal_bg, PANE_GAP_MIN_CONTRAST);
@@ -3700,6 +3834,16 @@ mod tests {
                 },
             ),
             (
+                "tab colors",
+                Theme {
+                    tab: TabColors {
+                        idle: t.pane_gap,
+                        ..t.tab
+                    },
+                    ..t.clone()
+                },
+            ),
+            (
                 "brand logo",
                 Theme {
                     brand_claude: t.pane_gap,
@@ -3719,6 +3863,21 @@ mod tests {
             let rules: Vec<&str> = problems(&theme).iter().map(|p| p.rule).collect();
             assert!(rules.contains(&rule), "{rule} missing from {rules:?}");
         }
+    }
+
+    #[test]
+    fn a_keyword_keeps_its_color_and_cancel_is_purple() {
+        for theme in all_themes() {
+            assert_eq!(theme.tab.keyword("CANCEL"), theme.tab.keywords[0]);
+        }
+        let tab = Theme::dark().tab;
+        assert_eq!(tab.keyword("CANCEL"), 0xA99BFF);
+        // Pinned: another hash would recolor every tab after an update.
+        assert_eq!(tab.keyword("USAGE"), 0x6CC5C0);
+        // Every color is used by some keyword.
+        let used: std::collections::HashSet<u32> =
+            (0..100).map(|n| tab.keyword(&format!("KEY-{n}"))).collect();
+        assert_eq!(used.len(), tab.keywords.len());
     }
 
     #[test]
@@ -4207,12 +4366,11 @@ mod tests {
 
     #[test]
     fn the_traffic_lights_stay_centered_in_the_title_bar_at_any_font_size() {
-        // The default 13 px body: the lights keep the place they always had.
-        assert_eq!(traffic_light_pos(Os::Mac, 13.0), Some((12.0, 14.0)));
-        // 16 px body: the bar is 42 * 16 / 13 = 51.7 px tall, so the lights sit lower.
+        assert_eq!(traffic_light_pos(Os::Mac, 13.0), Some((12.0, 15.0)));
+        // 16 px body: the bar is 44 * 16 / 13 = 54.2 px tall, so the lights sit lower.
         let (x, y) = traffic_light_pos(Os::Mac, 16.0).unwrap();
         assert_eq!(x, MAC_TRAFFIC_LIGHT_X);
-        assert!((y - 18.846).abs() < 0.01, "{y}");
+        assert!((y - 20.077).abs() < 0.01, "{y}");
         // A tiny font never puts them above the window's top edge.
         assert!(traffic_light_pos(Os::Mac, 1.0).unwrap().1 >= 0.0);
         assert_eq!(traffic_light_pos(Os::Windows, 16.0), None);

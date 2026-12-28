@@ -914,45 +914,162 @@ pub(crate) fn underline_tab(
         })
 }
 
-/// A tab of the top bar (a terminal, file or Diff tab), Tern style: `TAB_CHIP_HEIGHT` high,
-/// regular weight in every state. The shown one is a solid `tab_active` chip (it always
-/// differs from `pane_gap`, see `theme::problems`) with full text and no border; the others
-/// are transparent and muted and get the `pressable` hover fill. `attention` fills a tab that
-/// is not shown and needs the user, with full text. `id` is also the hover group of a ✕ inside.
-pub(crate) fn tab_frame(
-    id: SharedString,
-    shown: bool,
-    attention: Option<u32>,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
+/// What a tab shrinks to before the tab area scrolls.
+pub(crate) fn tab_min_width(shown: bool) -> f32 {
+    if shown {
+        theme::TAB_ACTIVE_MIN_WIDTH
+    } else {
+        theme::TAB_MIN_WIDTH
+    }
+}
+
+/// A tab of the title bar (ADR 0141): a pill of its own, with a faint outline. The shown one has
+/// the `tab_active` fill and a stronger outline. `id` is also the hover group of the × inside
+/// ([`tab_close_slot`]).
+pub(crate) fn tab_frame(id: SharedString, shown: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let frame = div()
         .id(id.clone())
         .group(id)
         .relative()
+        .h(theme::rems_px(theme::TAB_CHIP_HEIGHT))
         .flex()
         .items_center()
         .gap(px(space::S))
-        .h(theme::rems_px(theme::TAB_CHIP_HEIGHT))
-        .px(px(space::M))
+        .pl(px(theme::TAB_PADDING))
         .rounded(px(radius::MEDIUM))
-        // The same (transparent) border as the rename field, so the bar does not shift while
-        // a tab is renamed.
         .border(px(theme::BORDER_WIDTH))
-        .border_color(gpui::transparent_black())
-        .whitespace_nowrap()
-        .text_size(font_size::META)
-        .text_color(rgb(if shown || attention.is_some() {
-            theme.text
+        .border_color(rgb(if shown {
+            theme.tab.outline_active
         } else {
-            theme.text_muted
-        }));
-    match attention.filter(|_| !shown) {
-        Some(fill) => frame.bg(rgb(fill)).pressable_on(Look::Chip, fill, theme),
-        // The shown tab is picked, not disabled: the pointer for the double-click rename.
-        None => frame
-            .when(shown, |el| el.bg(rgb(theme.tab_active)))
-            .pressable_unless(shown, Look::Chip, theme),
+            theme.tab.outline
+        }))
+        .whitespace_nowrap()
+        .text_size(font_size::BODY);
+    if shown {
+        frame
+            .max_w(theme::rems_px(theme::TAB_ACTIVE_MAX_WIDTH))
+            .pr(px(theme::TAB_PADDING_CLOSE))
+            .bg(rgb(theme.tab_active))
+            .text_color(rgb(theme.tab.title_active))
+            .font_weight(FontWeight(weight::MEDIUM))
+            // Picked, not disabled: the pointer for the double-click rename.
+            .pressable_unless(true, Look::Chip, theme)
+    } else {
+        let frame = frame
+            .max_w(theme::rems_px(theme::TAB_MAX_WIDTH))
+            .pr(px(theme::TAB_PADDING))
+            .text_color(rgb(theme.tab.title))
+            .font_weight(FontWeight(weight::REGULAR));
+        apply_press(
+            frame,
+            PressStyle {
+                hover_bg: Some(rgb(theme.tab.hover)),
+                pressed_bg: Some(rgb(theme.tab_active)),
+                hover_fg: None,
+                ..press_style(Look::Chip, true, theme)
+            },
+        )
     }
+}
+
+/// Where the × of a tab that is not shown sits: over the end of the title while the pointer is on
+/// the tab (`group`), so at rest the title has the whole width.
+pub(crate) fn tab_close_slot(
+    group: SharedString,
+    close: impl IntoElement,
+    theme: &Theme,
+) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .px(px(space::XS))
+        .rounded(px(radius::MEDIUM))
+        .bg(rgb(theme.tab.hover))
+        .invisible()
+        .group_hover(group, |style| style.visible())
+        .child(close)
+}
+
+/// A button of the tab strip (a tab's ×, the `+`): a `size` px square with an `icon_size` icon
+/// that lights with its fill under the pointer.
+pub(crate) fn tab_control(
+    id: SharedString,
+    glyph: Icon,
+    (size, icon_size): (f32, f32),
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let over = rgb(theme.tab.control_over);
+    let button = div()
+        .id(id.clone())
+        .group(id.clone())
+        .flex_none()
+        .size(theme::rems_px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::TAG));
+    apply_press(
+        button,
+        PressStyle {
+            hover_bg: Some(rgb(theme.tab.control_bg)),
+            pressed_bg: None,
+            hover_fg: None,
+            active_opacity: opacity::ACTIVE,
+            ..press_style(Look::Icon, true, theme)
+        },
+    )
+    // An svg does not inherit its parent's hover color.
+    .child(
+        icon_svg(glyph, icon_size, theme.tab.control)
+            .group_hover(id, move |style| style.text_color(over)),
+    )
+}
+
+/// The status icon that leads a tab (ADR 0141), named for screen readers. The running arc turns
+/// one step per [`theme::STATUS_TICK`], like [`orbit_mark`] (`Shell::tab_runs` keeps the bar
+/// redrawing).
+pub(crate) fn tab_status_mark(
+    id: SharedString,
+    state: TabStatus,
+    now: i64,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let tab = &theme.tab;
+    let icon = |glyph, color| icon_svg(glyph, theme::TAB_STATUS_SIZE, color);
+    let dot = || {
+        div()
+            .size(theme::rems_px(theme::TAB_STATUS_DOT))
+            .rounded_full()
+    };
+    let mark = match state {
+        TabStatus::Working => {
+            let turn = gpui::percentage(status::orbit_step(now) as f32 / theme::ORBIT_STEPS as f32);
+            icon(Icon::LoaderCircle, tab.running)
+                .with_transformation(gpui::Transformation::rotate(turn))
+                .into_any_element()
+        }
+        TabStatus::NeedsInput => dot().bg(rgb(tab.needs_you)).into_any_element(),
+        TabStatus::Finished(_) | TabStatus::Done => icon(Icon::Check, tab.done).into_any_element(),
+        TabStatus::Failed => icon(Icon::X, tab.failed).into_any_element(),
+        TabStatus::Idle => dot()
+            .border(theme::rems_px(theme::TAB_STATUS_RING))
+            .border_color(rgb(tab.idle))
+            .into_any_element(),
+    };
+    div()
+        .id(id)
+        .role(gpui::Role::Image)
+        .aria_label(state.label())
+        .flex_none()
+        .size(theme::rems_px(theme::TAB_STATUS_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
 }
 
 /// The 1 px rule between two groups of the tab area.

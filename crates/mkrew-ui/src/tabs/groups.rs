@@ -22,12 +22,15 @@ impl<'a> StripItem<'a> {
     }
 }
 
-/// What a collapsed group's label says of the tabs it hides: needs input, finished, working.
+/// What a collapsed group's label says of the tabs it hides: the state to notice first.
 pub fn most_urgent(statuses: impl Iterator<Item = TabStatus>) -> Option<TabStatus> {
     statuses.min_by_key(|status| match status {
         TabStatus::NeedsInput => 0,
         TabStatus::Finished(_) => 1,
-        TabStatus::Working => 2,
+        TabStatus::Failed => 2,
+        TabStatus::Working => 3,
+        TabStatus::Done => 4,
+        TabStatus::Idle => 5,
     })
 }
 
@@ -633,16 +636,21 @@ mod tests {
     #[test]
     fn the_most_urgent_status_wins() {
         let id = Ulid::new();
+        // From the least to the most urgent: each one wins over those before it.
         let all = [
+            TabStatus::Idle,
+            TabStatus::Done,
             TabStatus::Working,
+            TabStatus::Failed,
             TabStatus::Finished(id),
             TabStatus::NeedsInput,
         ];
-        assert_eq!(most_urgent(all.into_iter()), Some(TabStatus::NeedsInput));
-        assert_eq!(
-            most_urgent(all[..2].iter().copied()),
-            Some(TabStatus::Finished(id))
-        );
+        for last in 1..=all.len() {
+            assert_eq!(
+                most_urgent(all[..last].iter().copied()),
+                Some(all[last - 1])
+            );
+        }
         assert_eq!(most_urgent(std::iter::empty()), None);
     }
 }

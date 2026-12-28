@@ -1096,15 +1096,15 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   the same drag look as tabs and rows; off while filtering and in the compact rail.
 - **Views per workspace:** Terminals (a click on any tab: terminal, file or diff), Board and Docs (icons in the title bar, only with `[features] docs` for Docs; a second click returns to Terminals).
   There is no Editor view and no Diff view: files and the diff are tabs and panes of Terminals (ADR 0108).
-- **Title bar** (42 px, ADR 0027, ADR 0034, ADR 0054, ADR 0106), one bar across both columns, left to right:
+- **Title bar** (44 px, ADR 0027, ADR 0034, ADR 0054, ADR 0106, ADR 0141), one bar across both columns, left to right:
   in a machine window (ADR 0089) the machine chip (below); the sidebar toggle `◧`; the workspace avatar + name ▾ (a dropdown of the workspaces, click switches, plus "Add workspace…");
   the tab area; a drag space; the right group; on Windows the window controls.
   A 1 px rule (`title_rule`) sets the groups apart: between the left group and the tab area, between the `+` row and the drag space, and before the right group (the one before the window controls stays).
   A rule is never a drag or press target; a detached window draws the rules where its groups exist (no rule for a missing left group).
   - **Tab area:** the pinned tabs, a 1 px rule, the other tabs (terminal tabs, file tabs and the Diff tab alike), and the `+` row (below).
-    The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a chip shrinks to `TAB_MIN_WIDTH` before the area scrolls, `TAB_TITLE_MAX_WIDTH` is its maximum; the `+` row stays visible after the scrolled tabs.
+    The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a tab shrinks to `TAB_MIN_WIDTH` (`TAB_ACTIVE_MIN_WIDTH` for the active one) before the area scrolls, `TAB_MAX_WIDTH` (`TAB_ACTIVE_MAX_WIDTH` for the active one) is its maximum; the `+` row stays visible after the scrolled tabs.
     Only the drag space moves the window, so a click on a tab never does.
-    A tab shows one icon (see Terminals below), a pin icon when pinned, its title and ×; the active tab has a solid `tab_active` fill (never equal to `chrome`, a `theme::problems()` rule) with radius 8 and no border, the others are transparent with muted text and a hover fill, or tinted with full text while they need the user (§11); a click activates the tab and shows Terminals.
+    A tab shows its status icon (see Terminals below), a pin icon when pinned, its keyword, its title and ×; the active tab has a solid `tab_active` fill (never equal to `pane_gap`, a `theme::problems()` rule) and a stronger outline, the others are transparent with a hover fill (§14); a click activates the tab and shows Terminals, a middle click closes it.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
     On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O; the E2E item only in a workspace with `e2e/e2e.config.ts`, §20P).
@@ -1170,10 +1170,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   A file or the diff opens as a tab right after the active tab, or as a pane when dropped on a pane (below).
   Panes sit on a frame with an 8 px gap and no border; a stripe at the top edge marks the focused pane, a pane that needs input or a pane color (§14).
   Each file and the diff exist at most once per workspace, in one pane across all tabs and windows.
-  Each tab chip starts with one 12 px icon (ADR 0116): the focused pane's (`square-terminal` for a shell, `play` for a run pane, an agent's logo or glyph) in a neutral color, or in `status-working` while an agent works; a tab without panes shows none.
-  While the tab needs the user, a bell or a check replaces that icon and the chip is tinted (§11).
-  A title that starts with an upper-case keyword (`USAGE: Brainstorm`) shows the keyword as a badge (§11).
-  Next come a pin icon when pinned, the title and a ✕ (always on the active tab, on hover for the others); closing never
+  Each tab starts with its status icon (ADR 0141, §11), when it has a status.
+  The focused pane's 12 px icon follows in a neutral color: `square-terminal` for a shell, `play` for a run pane, the kind of a file, diff or other pane.
+  An agent's logo or glyph shows only while the window's tabs hold agents of more than one profile, or while the agent has no status yet; a tab without panes shows no icon.
+  Next come a pin icon when pinned, the keyword of the title (`USAGE: Brainstorm`, §11), the rest of the title and a ✕ (always on the active tab; on hover over the end of the title for the others); closing never
   activates the tab first.
   The chip's tooltip says the status in words.
   A file or diff pane adds its file-type icon or the diff icon (in `text-muted`) to the pane icons, and the tab's title follows the focused pane (§11).
@@ -1427,18 +1427,22 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
-**Title badge:** a title of the form `KEYWORD: rest` (2 to 12 of `A-Z`, `0-9`, `-`, `_`, a letter first) shows the keyword as a badge without the colon, then the rest, on tab chips and on the sidebar's agent rows.
-Its border and tint take the state's color: working, needs input, finished and not viewed; gray (`text_subtle`) for every other state.
+**Title badge:** a title of the form `KEYWORD: rest` (2 to 12 of `A-Z`, `0-9`, `-`, `_`, a letter first) shows the keyword without the colon, then the rest, on tabs and on the sidebar's agent rows.
+On a tab it is plain mono text in a color of its own (`TabColors::keyword`: a hash picks one of six, `CANCEL` is purple), the same on every tab and after every start (ADR 0141).
+In the sidebar it is a badge; its border and tint take the state's color: working, needs input, finished and not viewed; gray (`text_subtle`) for every other state.
 The stored title does not change: tooltips, renaming and search keep the full text. Files, pages and other panes that are not sessions get no badge.
 
-The tab chip marks only a state to notice, the first that holds for any of its panes:
+A tab shows one status icon (ADR 0141), of the first state that holds for any of its panes; its accessible name is in brackets:
 
-1. A pane needs input: a bell in `status-needs-input` on a `warning-bg` chip, until it no longer asks.
-2. A pane finished and was not viewed, or was marked unread (the "Needs you" rule of the sidebar): `circle-check` in `status-done` on a `success-bg` chip, until that pane is focused.
-3. An agent works: the pane icon in `status-working`, no fill.
+1. A pane needs input: a filled dot (Needs you).
+2. A pane finished and was not viewed, or was marked unread (the "Needs you" rule of the sidebar): a check (Done).
+3. A session exited with a non-zero code: a cross (Failed). Most panes close when their session exits, so this is rare.
+4. An agent works: three quarters of a ring that turns one of 8 places per status tick (Running).
+5. An agent is done and was viewed: a check (Done).
+6. An agent is idle: a hollow ring (Idle).
 
-The active tab keeps its `tab_active` fill and shows only the icon.
-The tooltip gives the status in words, the time and the turns, so color is never the only signal.
+A tab without an agent (a shell, a run command, a file) has no status and shows only its pane's icon.
+The tooltip gives the full title, the status in words, the time and the turns, so color is never the only signal.
 
 | State | Icon | Extra |
 | --- | --- | --- |
@@ -1451,7 +1455,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
 | unknown | · | |
 
 - Each state's mark has its own color (`status_working`, `status_needs_input`, `status_done`, `status_exited`, `status_idle`; dark and light), drawn beside its icon or text, never alone.
-  Nothing loops while an agent works: the dot is still and the time text moves (ADR 0086).
+  Nothing loops while an agent works: the dot is still and the time text moves (ADR 0086); the running arc of a tab is the exception and moves on the status tick only (ADR 0141).
   The loading mark (a pane being started, a transcription, a Jira fetch, the omp dock's working row, an omp `spinner` of style `dots`) is three dots taking turns on the status tick.
   Any other omp `spinner`, and a progress of unknown amount, is the orbit mark: a 12 px ring at 22 % with a 3 px dot that moves one of 8 places per tick (ADR 0116).
   A pane shows dots in one place only; the model pill, the todo HUD, checklist phases and subagent chips show still marks.
@@ -1540,7 +1544,7 @@ The tooltip gives the status in words, the time and the turns, so color is never
   The tab menu has Rename pane, Close pane, Zoom pane, Follow in Zed, Turns… and Change color for the focused pane.
   The palette has "Pane: Pin / Unpin" and "Agent: Mark unread".
   A colored pane draws a 2 px line of its color at its top; the border still shows state (ADR 0037).
-- Tab chip: a bell, a check or the working color (above, and §10, Terminals).
+- Tab: the status icon (above, and §10, Terminals).
 - Workspace row: `● N working` (a pill, a still dot) while an agent works, else `N idle`; amber
   `? N` while N need input; no token total (the Session tab shows usage). Sidebar session rows
   sit indented in the workspace's card (ADR 0062): agent chip (an accent chip while working;
@@ -2083,7 +2087,7 @@ The terminal is the hero; everything else steps back.
    of a colored pane.
 3. **One accent color** for selection, primary buttons, focus. Status colors only for agent states.
 4. **Progressive disclosure.** Secondary actions on cards and rows appear on hover/focus.
-5. **Gentle motion.** Panels, menus, toasts, view and tab switches, switches and new rows: 120–180 ms ease-out, then still (ADR 0130). Sizes of panes and panels, terminals and typed text never move. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086).
+5. **Gentle motion.** Panels, menus, toasts, view and tab switches, switches and new rows: 120–180 ms ease-out, then still (ADR 0130). Sizes of panes and panels, terminals and typed text never move. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086); only the running arc of a tab steps on the status tick (ADR 0141).
    Respect the OS reduce-motion setting.
 6. **Helpful empty states.** One short sentence plus one primary action with its shortcut.
 7. **Keyboard = mouse.** Everything clickable has a visible focus ring; tooltips show shortcuts.
@@ -2175,12 +2179,15 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - Spacing scale 4 · 8 · 12 · 16 · 24 · 32 px. Card padding 12, gap between cards 8, main padding 16–24.
 - Radius 5 (area chips, key hints), 6 (chips, segments, tree rows), 8 (buttons, inputs, rows),
   9 (segmented container), 10 (cards), 12 (dialogs, palette), 16 (the composer card, `radius::PANEL`), 999 (pills); 4 for old badges.
-- Heights: controls 30, inputs 32, title bar 42 (it holds the tabs, ADR 0106), the right panel tab row 44 with 28 px icon tabs (the shown one: `accent-bg` fill, `accent-text` icon), Git repo strip 42, Git section segmented control (META size) in a 47 px strip, Files tree rows 24, Git file rows 28 with a 16 px status chip, Jira rows 32 (px at 13 px body; ADR 0110).
+- Heights: controls 30, inputs 32, title bar 44 (it holds the tabs, ADR 0106, ADR 0141), the right panel tab row 44 with 28 px icon tabs (the shown one: `accent-bg` fill, `accent-text` icon), Git repo strip 42, Git section segmented control (META size) in a 47 px strip, Files tree rows 24, Git file rows 28 with a 16 px status chip, Jira rows 32 (px at 13 px body; ADR 0110).
 - Cards (board, Jira and the session panel; ADR 0117): the `card` fill, `radius::CARD`, a 1 px `divider` ring at rest, `border` on hover and `accent` when selected. (The omp `card` node below is a different element and keeps `surface_raised`.)
-- Tab chip (Tern look, ADR 0106, ADR 0116): height `TAB_CHIP_HEIGHT` (26), radius 8 (`radius::MEDIUM`), no border, META text at regular weight; the active chip has a solid `tab_active` fill and `text` (`tab_active` always differs from `chrome`, which `theme::problems()` checks); the others are transparent with `text_muted` and a hover fill through `.pressable(Look::Chip, ..)`; the × shows on the active chip and on hover for the others.
-  A chip shows one icon, its focused pane's, in `text_subtle` (`text_muted` when active), never a brand color; a working or needs-input tab colors that icon `status_working` / `status_needs_input` instead of adding a glyph, and its tooltip names the state.
-  No rule separates pinned tabs from the others.
-  Chips shrink to `TAB_MIN_WIDTH` (120, room for the pane icon, about five title letters and the ×) before the tab area scrolls; `TAB_TITLE_MAX_WIDTH` is the maximum.
+- Tab (ADR 0141): a pill, `TAB_CHIP_HEIGHT` (26) high, radius 8 (`radius::MEDIUM`), a faint 1 px outline, 4 px between tabs, padding 14 (8 after the × of the active tab), gap 8, BODY text.
+  The active tab has the `tab_active` fill, medium weight and a stronger outline; the others are transparent, at regular weight, with a hover fill.
+  Its colors are `Theme.tab` (`TabColors`): fixed values in Mkrew and Tern themes, moved only as far as they need to read in the others (the "tab colors" rule of `theme::problems()`).
+  The × is a 20 px button (radius 5, icon 11), the `+` a 28 px one (icon 14).
+  The keyword is 10 px semibold in the terminal font; the status icon is 13 px.
+  Tabs shrink to `TAB_MIN_WIDTH` (120, the active one 200 so its title still reads) before the tab area scrolls; at most they are 290 px wide, the active one 320.
+  A group's label and the rename field are as high as a tab.
 - Pane (ADR 0106, ADR 0108, ADR 0109): no header and no border.
   Panes fill the tab area edge to edge with square corners: no gap between them and none at the area's edge, so they touch the sidebar, the right panel and the title bar.
   Two panes meet at a 1 px `divider` line; the right panel keeps the same line, the sidebar has none (it sits on `pane_gap`, the title bar's ground, so the step to `bg` sets it apart, ADR 0117).

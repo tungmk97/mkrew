@@ -42,9 +42,9 @@ impl Shell {
             return div()
                 .id("new-tab")
                 .flex_none()
-                .min_w(theme::rems_px(theme::CONTROL_HEIGHT))
-                .h(theme::rems_px(theme::CONTROL_HEIGHT))
-                .px(px(space::S))
+                .min_w(theme::rems_px(theme::NEW_TAB_SIZE))
+                .h(theme::rems_px(theme::NEW_TAB_SIZE))
+                .px(px(space::XS))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -75,37 +75,32 @@ impl Shell {
         let open = self.plus.shown(host)
             || (main && self.new_menu)
             || self.plus_focus.contains_focused(window, cx);
-        let plus = div()
-            .id("new-tab")
-            .flex_none()
-            .h(theme::rems_px(theme::CONTROL_HEIGHT))
-            .px(px(space::S))
-            .flex()
-            .items_center()
-            .rounded(px(radius::MEDIUM))
-            .text_color(rgb(theme.text_muted))
-            .pressable(Look::Icon, true, theme)
-            .focus_stop(theme)
-            .chip_arrows(0, stops)
-            // The row names its items once open; the tooltip would sit on top of them.
-            .when(!open, |el| {
-                el.tooltip(tooltip(
-                    theme,
-                    "New tab",
-                    format!(
-                        "{} / {}",
-                        self.keymap.label(Command::NewAgentTab),
-                        self.keymap.label(Command::NewShellTab)
-                    ),
-                ))
-            })
-            // Enter on a focused `+` clicks it too (gpui). An open menu already closed on
-            // this mouse down (outside it): the click reopens it. A detached window has none.
-            .on_press(
-                main,
-                cx.listener(|shell, _, window, cx| shell.open_new_menu(window, cx)),
-            )
-            .child(icon_svg(Icon::Plus, theme::ICON_SIZE, theme.text_muted));
+        let plus = tab_control(
+            "new-tab".into(),
+            Icon::Plus,
+            (theme::NEW_TAB_SIZE, theme::ICON_SIZE_SMALL),
+            theme,
+        )
+        .focus_stop(theme)
+        .chip_arrows(0, stops)
+        // The row names its items once open; the tooltip would sit on top of them.
+        .when(!open, |el| {
+            el.tooltip(tooltip(
+                theme,
+                "New tab",
+                format!(
+                    "{} / {}",
+                    self.keymap.label(Command::NewAgentTab),
+                    self.keymap.label(Command::NewShellTab)
+                ),
+            ))
+        })
+        // Enter on a focused `+` clicks it too (gpui). An open menu already closed on
+        // this mouse down (outside it): the click reopens it. A detached window has none.
+        .on_press(
+            main,
+            cx.listener(|shell, _, window, cx| shell.open_new_menu(window, cx)),
+        );
         let row = open.then(|| {
             let items =
                 div()

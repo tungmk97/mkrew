@@ -68,11 +68,17 @@ impl Shell {
                 ),
                 ", finished, not viewed yet",
             ),
+            Some(TabStatus::Failed) => (
+                Some(
+                    icon_svg(Icon::X, theme::TAB_ICON_SIZE, theme.status_exited).into_any_element(),
+                ),
+                ", failed",
+            ),
             Some(TabStatus::Working) => (
                 Some(status_dot(theme.status_working, false).into_any_element()),
                 ", working",
             ),
-            None => (None, ""),
+            Some(TabStatus::Done | TabStatus::Idle) | None => (None, ""),
         };
         let count = here.len();
         let name = if group.name.is_empty() {

@@ -102,6 +102,7 @@ icons! {
         Link => "link",
         ListChecks => "list-checks",
         ListFilter => "list-filter",
+        LoaderCircle => "loader-circle",
         Lock => "lock",
         Maximize2 => "maximize-2",
         MessageSquare => "message-square",

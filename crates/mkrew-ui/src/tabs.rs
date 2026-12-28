@@ -936,7 +936,7 @@ pub fn rename_params(tab: &Tab, draft: &str) -> Option<TabRenameParams> {
     })
 }
 
-/// The state a tab chip is marked for: only a state the user should notice.
+/// The state a tab's icon shows (ADR 0141).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabStatus {
     Working,
@@ -944,6 +944,24 @@ pub enum TabStatus {
     /// This session of the tab needs the user without asking for input: it finished and was
     /// not viewed yet, or it was marked unread ([`inbox::needs_you`]).
     Finished(Ulid),
+    /// An agent finished and was viewed.
+    Done,
+    /// A session exited with a non-zero code.
+    Failed,
+    Idle,
+}
+
+impl TabStatus {
+    /// The accessible name of the state's icon.
+    pub fn label(self) -> &'static str {
+        match self {
+            TabStatus::Working => "Running",
+            TabStatus::NeedsInput => "Needs you",
+            TabStatus::Finished(_) | TabStatus::Done => "Done",
+            TabStatus::Failed => "Failed",
+            TabStatus::Idle => "Idle",
+        }
+    }
 }
 
 /// The icon of one pane in a tab chip.
@@ -974,25 +992,34 @@ pub enum PaneIcon {
 /// What a tab chip shows in front of its title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabIcons {
-    /// `None` unless a pane needs the user or an agent works.
+    /// `None` for a tab without an agent in a known state (a file, a shell).
     pub status: Option<TabStatus>,
     /// The focused pane's icon; `None` for a tab without a known pane.
     pub pane: Option<PaneIcon>,
 }
 
-/// The icons of `tab`'s chip. Status: needs input beats finished and not viewed, which beats a
-/// working agent; every other state (idle, viewed done, exited, starting) shows none. One pane
-/// icon: the focused pane's; a pane without a known session has none.
+/// The icons of `tab`'s chip. Status, the first that holds for any pane: needs input, finished
+/// and not viewed, failed, then an agent that works, is done, is idle. A shell's or run
+/// process's own working and idle states say nothing, and a clean exit or a start shows none.
+/// One pane icon: the focused pane's; a pane without a known session has none.
 pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
     let ids = tab.sessions();
     let known = |id: &Ulid| sessions.iter().find(|s| s.id == *id);
     let panes = || ids.iter().filter_map(known);
+    let agent_is =
+        |state: SessionState| panes().any(|s| s.kind == SessionKind::Agent && s.state == state);
     let status = if panes().any(|s| s.state == SessionState::NeedsInput) {
         Some(TabStatus::NeedsInput)
     } else if let Some(finished) = panes().find(|s| inbox::needs_you(s, viewed)) {
         Some(TabStatus::Finished(finished.id))
-    } else if panes().any(|s| s.state == SessionState::Working && s.kind == SessionKind::Agent) {
+    } else if panes().any(|s| s.state == SessionState::Exited && crate::history::failed(s)) {
+        Some(TabStatus::Failed)
+    } else if agent_is(SessionState::Working) {
         Some(TabStatus::Working)
+    } else if agent_is(SessionState::Done) {
+        Some(TabStatus::Done)
+    } else if agent_is(SessionState::Idle) {
+        Some(TabStatus::Idle)
     } else {
         None
     };
@@ -1013,6 +1040,17 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
         PaneKey::Finding => Some(PaneIcon::Finding),
     });
     TabIcons { status, pane }
+}
+
+/// Whether `tabs` hold agents of more than one profile: only then does a tab show its agent's
+/// logo.
+pub fn several_agents<'a>(tabs: impl IntoIterator<Item = &'a Tab>, sessions: &[Session]) -> bool {
+    let mut first: Option<&str> = None;
+    tabs.into_iter()
+        .flat_map(Tab::sessions)
+        .filter_map(|id| sessions.iter().find(|s| s.id == id))
+        .filter(|s| s.kind == SessionKind::Agent)
+        .any(|s| *first.get_or_insert(&s.agent_profile) != s.agent_profile)
 }
 
 /// Whether `tab` still has its default name: `Terminal` or `Terminal N`.

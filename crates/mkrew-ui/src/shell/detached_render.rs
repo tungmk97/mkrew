@@ -156,6 +156,12 @@ impl Shell {
             .map(|ui| ui.strip.clone())
             .unwrap_or_default();
         let sessions = self.sidebar.sessions();
+        let logos = several_agents(
+            (tabs.iter()).filter_map(|DockTab::Terminal { project, tab_id }| {
+                self.tabs.get(project)?.tab(*tab_id)
+            }),
+            sessions,
+        );
         let chips: Vec<gpui::AnyElement> = tabs
             .iter()
             .enumerate()
@@ -193,6 +199,7 @@ impl Shell {
                         project,
                         tab,
                         active == Some(*dock),
+                        logos,
                         workspace,
                         move |shell: &mut Shell| {
                             shell.detached.select(key, index);
@@ -207,7 +214,7 @@ impl Shell {
                     item,
                     true,
                     space::XS,
-                    Some(theme::TAB_MIN_WIDTH),
+                    Some(tab_min_width(active == Some(*dock))),
                     theme,
                     cx,
                 ))

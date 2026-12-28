@@ -29,6 +29,7 @@ T8.3–T8.10). If a check fails or the human wants more work: add a milestone/fi
 SPEC §18), set `status: RUNNING` and restart the loop.
 
 ## Notes for the next session
+- 2026-12-28 quieter tabs (branch `feat/flat-tabs`, ADR 0141, no protocol or migration, SPEC §10, §11, §14): `Theme.tab` (`TabColors`, `keyword`), `TabStatus::{Done, Failed, Idle}`, `tabs::several_agents`, `tab_frame` / `tab_control` / `tab_status_mark` in `shell/widgets.rs`, `Shell::tab_runs` on the status tick. Checks in HUMAN_CHECKS "2026-12-28 Quieter tabs". Outside the milestone loop.
 
 - 2026-12-26 Agent Review pane (branch `feat/agent-review-engine`, ADR 0135, no new protocol or migration, SPEC §20S items 4 and 6, plan docs/superpowers/plans/2026-12-26-agent-review-3-pane.md): model `mkrew_ui::review_view`, `shell/review.rs` (requests, actions, keys), `shell/review_pane.rs` (drawing), leaf `Leaf::Review`, `thread_view::Page::turn_at`. Checks in HUMAN_CHECKS "2026-12-26 Agent Review". Outside the milestone loop.
 - 2026-12-26 Agent Review engine (ADR 0135, protocol 77, migration 0031, SPEC §20S, plan docs/superpowers/plans/2026-12-26-agent-review-2-engine.md): `agent_review.*`, daemon `agent_review.rs` (find, read, sessions) and `server/agent_review.rs`, core `agent_review/{compare,excerpts,suggest}.rs`.

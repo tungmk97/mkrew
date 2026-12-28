@@ -792,10 +792,10 @@ fn a_tab_has_no_icon_when_empty_and_a_run_pane_its_own() {
     );
 }
 
-/// The status shows only a state to notice: needs input beats finished and not viewed, which
-/// beats a working agent; idle, exited, starting and a live run process show none.
+/// Needs input beats finished and not viewed, which beats a working agent, which beats an idle
+/// one; a clean exit, a start and a live run process show none.
 #[test]
-fn a_tab_status_shows_needs_input_then_finished_then_working() {
+fn a_tab_status_shows_needs_input_then_finished_then_working_then_idle() {
     let (tabs, a, b) = two_panes();
     let project = tabs.project_id();
     let tab = tabs.active().unwrap();
@@ -823,12 +823,71 @@ fn a_tab_status_shows_needs_input_then_finished_then_working() {
     assert_eq!(status(Done, Working, false), Some(TabStatus::Finished(a)));
     assert_eq!(status(Working, Done, false), Some(TabStatus::Finished(b)));
     assert_eq!(status(Idle, Working, false), Some(TabStatus::Working));
-    assert_eq!(status(Idle, Idle, false), None);
+    assert_eq!(status(Idle, Idle, false), Some(TabStatus::Idle));
     assert_eq!(status(Exited, Exited, false), None);
-    assert_eq!(status(Idle, Starting, false), None);
-    assert_eq!(status(Idle, Idle, true), None, "a live run process");
+    assert_eq!(status(Starting, Starting, false), None);
+    assert_eq!(status(Starting, Idle, true), None, "a live run process");
     // A working shell or run process is not an agent at work.
-    assert_eq!(status(Idle, Working, true), None);
+    assert_eq!(status(Idle, Working, true), Some(TabStatus::Idle));
+}
+
+/// A non-zero exit is a failure and beats a working agent; a clean one is not. An exit code on a
+/// session that still runs says nothing.
+#[test]
+fn a_tab_with_a_failed_session_says_so() {
+    let (tabs, a, b) = two_panes();
+    let project = tabs.project_id();
+    let tab = tabs.active().unwrap();
+    let status = |state: SessionState, exit_code: Option<i32>| {
+        let mut one = session(project, state, 1);
+        one.id = a;
+        one.exit_code = exit_code;
+        let mut two = session(project, SessionState::Working, 2);
+        two.id = b;
+        tab_icons(tab, &[one, two], &Viewed::default()).status
+    };
+    assert_eq!(
+        status(SessionState::Exited, Some(1)),
+        Some(TabStatus::Failed)
+    );
+    assert_eq!(
+        status(SessionState::Exited, Some(0)),
+        Some(TabStatus::Working)
+    );
+    assert_eq!(
+        status(SessionState::Idle, Some(1)),
+        Some(TabStatus::Working)
+    );
+}
+
+/// A finished agent keeps its check once viewed, without needing the user.
+#[test]
+fn a_viewed_finished_agent_is_done() {
+    let (tabs, a, _) = two_panes();
+    let mut done = session(tabs.project_id(), SessionState::Done, 1);
+    done.id = a;
+    let mut viewed = Viewed::default();
+    viewed.view(&done);
+    assert_eq!(
+        tab_icons(tabs.active().unwrap(), &[done], &viewed).status,
+        Some(TabStatus::Done)
+    );
+}
+
+/// The logo tells agents apart, so it needs two profiles among the tabs; shells do not count.
+#[test]
+fn several_agents_needs_two_profiles() {
+    let (tabs, a, b) = two_panes();
+    let project = tabs.project_id();
+    let mut one = session(project, SessionState::Idle, 1);
+    one.id = a;
+    let mut two = session(project, SessionState::Idle, 2);
+    two.id = b;
+    assert!(!several_agents(tabs.tabs(), &[one.clone(), two.clone()]));
+    two.agent_profile = "other".into();
+    assert!(several_agents(tabs.tabs(), &[one.clone(), two.clone()]));
+    two.kind = SessionKind::Shell;
+    assert!(!several_agents(tabs.tabs(), &[one, two]));
 }
 
 /// Viewing the finished pane clears the tab's mark, "Mark unread" brings it back; a pane that

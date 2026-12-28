@@ -28,6 +28,7 @@ impl Shell {
         // element of the row (scrolling): labels are in the row but take no slot.
         let mut slot = 0;
         let mut active_child = None;
+        let logos = several_agents(tabs.tabs(), self.sidebar.sessions());
         for pinned in [true, false] {
             for (index, item) in tabs.strip(pinned).into_iter().enumerate() {
                 let tab = match item {
@@ -49,7 +50,9 @@ impl Shell {
                 let shown = is_active && view == View::Terminals;
                 let recorder = record_strip(strip.clone(), Some(slot));
                 chips.push(
-                    self.render_strip_tab(project_id, tab, index, shown, recorder, theme, cx),
+                    self.render_strip_tab(
+                        project_id, tab, index, shown, logos, recorder, theme, cx,
+                    ),
                 );
                 slot += 1;
             }
@@ -76,6 +79,7 @@ impl Shell {
         tab: &Tab,
         index: usize,
         shown: bool,
+        logos: bool,
         recorder: impl IntoElement,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
@@ -103,7 +107,7 @@ impl Shell {
             .group()
             .map(|group| group_line(group_color(group, theme)));
         let chip = self
-            .tab_chip(project_id, tab, shown, None, select, theme, cx)
+            .tab_chip(project_id, tab, shown, logos, None, select, theme, cx)
             .children(line)
             .child(recorder);
         let fresh = self.arrivals.fresh(("tab", tab_id), Instant::now());
@@ -117,7 +121,7 @@ impl Shell {
             item,
             true,
             space::XS,
-            Some(theme::TAB_MIN_WIDTH),
+            Some(tab_min_width(shown)),
             theme,
             cx,
         )
@@ -169,12 +173,11 @@ impl Shell {
                 div()
                     .id("tab-area-scroll")
                     .min_w_0()
+                    .h_full()
                     .flex_shrink_1()
                     .flex()
                     .items_center()
                     .gap(px(space::XS))
-                    // Room for the line under a group's tabs: a scrolled row clips.
-                    .py(px(space::XS))
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
                     .children(chips),
@@ -230,9 +233,25 @@ impl Shell {
             .or_else(|| finding_label(tab))
     }
 
-    /// One tab of the title bar's tab area (main or detached): the focused pane's icon
-    /// (recolored while an agent works; a bell or a check on a tinted chip while the tab needs
-    /// the user), pin, title, ×. `select` makes it the shown tab of its window
+    /// Whether a tab on some window's strip shows the running arc, which turns on the status tick
+    /// (ADR 0141).
+    pub(crate) fn tab_runs(&self) -> bool {
+        (self.sidebar.sessions().iter())
+            .filter(|s| s.kind == SessionKind::Agent && s.state == SessionState::Working)
+            .any(|s| {
+                let Some(tabs) = self.tabs.get(&s.project_id) else {
+                    return false;
+                };
+                tabs.tab_of(s.id).is_some_and(|tab| {
+                    self.is_detached_tab(s.project_id, tab.id)
+                        || (self.space_of(s.project_id).is_some() && !tabs.folded(tab))
+                })
+            })
+    }
+
+    /// One tab of the title bar's tab area (main or detached): the status icon (the focused
+    /// pane's icon in a tab without one), the agent's logo when `logos` (the window's tabs hold
+    /// several agents), pin, keyword, title, ×. `select` makes it the shown tab of its window
     /// (a click); `prefix` (the workspace name, in a detached strip) leads the title. The
     /// caller wraps it for drag and drop.
     #[allow(clippy::too_many_arguments)]
@@ -241,6 +260,7 @@ impl Shell {
         project_id: Ulid,
         tab: &Tab,
         is_active: bool,
+        logos: bool,
         prefix: Option<&str>,
         select: impl Fn(&mut Shell) + 'static,
         theme: &Theme,
@@ -262,24 +282,20 @@ impl Shell {
             _ => status::most_urgent(self.sidebar.sessions(), &tab.sessions()),
         };
         let group = SharedString::from(format!("tab-{tab_id}"));
-        // A tab that needs the user: this icon instead of the pane's, on this fill.
-        let attention = match icons.status {
-            Some(TabStatus::NeedsInput) => {
-                Some((Icon::Bell, theme.status_needs_input, theme.warning_bg))
-            }
-            Some(TabStatus::Finished(_)) => {
-                Some((Icon::CircleCheck, theme.status_done, theme.success_bg))
-            }
-            Some(TabStatus::Working) | None => None,
-        };
-        // One icon, never a brand color: `text_subtle` (`text_muted` on the shown chip), or the
-        // working color.
-        let color = match icons.status {
-            Some(TabStatus::Working) => theme.status_working,
-            _ if is_active => theme.text_muted,
-            _ => theme.text_subtle,
-        };
-        let pane_icon = icons.pane.as_ref().filter(|_| attention.is_none());
+        let now = status::now_ms();
+        let mark = icons.status.map(|state| {
+            tab_status_mark(
+                SharedString::from(format!("tab-status-{tab_id}")),
+                state,
+                now,
+                theme,
+            )
+        });
+        // Never a brand color: color is for status. An agent's logo says nothing while every
+        // agent is the same; the other kinds of pane keep their icon.
+        let color = theme.tab.control;
+        let pane_icon = (icons.pane.as_ref())
+            .filter(|pane| mark.is_none() || logos || !matches!(pane, PaneIcon::Agent(_)));
         let pane_icon = pane_icon.map(|pane| match pane {
             PaneIcon::Agent(profile) => match self.agent_badge(profile) {
                 sidebar::Badge::Logo(logo) => {
@@ -335,12 +351,6 @@ impl Shell {
         let badge = (pane_label.is_none())
             .then(|| history::title_badge(title))
             .flatten();
-        let badge_color = match icons.status {
-            Some(TabStatus::Working) => theme.status_working,
-            Some(TabStatus::NeedsInput) => theme.status_needs_input,
-            Some(TabStatus::Finished(_)) => theme.status_done,
-            None => theme.text_subtle,
-        };
         let shown_title = badge.map_or(title, |(_, rest)| rest);
         let dirty = file.as_ref().is_some_and(|file| file.dirty);
         let tip = match urgent {
@@ -351,7 +361,7 @@ impl Shell {
                     pane.state,
                     pane.exit_code,
                     pane.state_changed_at,
-                    status::now_ms(),
+                    now,
                     self.turns.get(pane.id),
                 ),
                 match icons.status {
@@ -364,95 +374,107 @@ impl Shell {
             }
             None => worktree_target::with_worktree(title, worktree.as_deref()),
         };
-        tab_frame(
-            group.clone(),
-            is_active,
-            attention.map(|(.., fill)| fill),
+        let close = tab_control(
+            SharedString::from(format!("tab-close-{tab_id}")),
+            Icon::X,
+            (theme::TAB_CLOSE_SIZE, theme::TAB_CLOSE_ICON),
             theme,
         )
-        // Shrinks to `TAB_MIN_WIDTH` before the tab area scrolls.
-        .flex_shrink_1()
-        .min_w(px(theme::TAB_MIN_WIDTH))
-        .on_press(
-            true,
-            cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
-                select(shell);
-                // A tab of a Space window shows its terminals, also from Board or
-                // Docs.
-                if shell.host_of(window).space().is_some() {
-                    shell.show_view(View::Terminals, window, cx);
-                }
-                shell.sync_panes(window, cx);
-                if event.click_count() == 2 {
-                    match rename_pane {
-                        Some(session) => shell.start_pane_rename(session, window, cx),
-                        None => shell.start_rename(window, cx),
+        .tooltip(tooltip(
+            theme,
+            "Close tab",
+            if is_active {
+                self.keymap.label(Command::CloseTab)
+            } else {
+                String::new()
+            },
+        ))
+        .on_click(cx.listener(move |shell, _, window, cx| {
+            // Never activate the tab being closed.
+            cx.stop_propagation();
+            shell.close_tab(project_id, tab_id, window, cx);
+        }));
+        // Always on the active tab, on hover for the others.
+        let close = if is_active {
+            close.into_any_element()
+        } else {
+            tab_close_slot(group.clone(), close, theme).into_any_element()
+        };
+        tab_frame(group, is_active, theme)
+            .flex_shrink_1()
+            .min_w(px(tab_min_width(is_active)))
+            .on_press(
+                true,
+                cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                    select(shell);
+                    // A tab of a Space window shows its terminals, also from Board or
+                    // Docs.
+                    if shell.host_of(window).space().is_some() {
+                        shell.show_view(View::Terminals, window, cx);
                     }
-                }
-                cx.notify();
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
-                shell.open_tab_menu(tab_id, event.position, window, cx);
-            }),
-        )
-        .children(attention.map(|(glyph, color, _)| icon_svg(glyph, theme::TAB_ICON_SIZE, color)))
-        .children(pane_icon)
-        // The tooltip states the status in words and the time: color is never the only
-        // signal.
-        .tooltip(tooltip(theme, &tip, ""))
-        .when(tab.pinned, |el| el.child(pin_mark(theme)))
-        .children(prefix.map(|name| {
-            div()
-                .max_w(theme::rems_px(theme::TITLE_CHIP_MAX_WIDTH))
-                .pb(px(theme::TEXT_LIFT * 2.0))
-                .truncate()
-                .text_size(font_size::META)
-                .text_color(rgb(theme.text_muted))
-                .child(name.to_owned())
-        }))
-        .children(badge.map(|(keyword, _)| keyword_badge(keyword, badge_color, theme)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .max_w(px(theme::TAB_TITLE_MAX_WIDTH))
-                // See `TEXT_LIFT`: the name reads centered in the chip.
-                .pb(px(theme::TEXT_LIFT * 2.0))
-                .truncate()
-                .when(file.as_ref().is_some_and(|file| file.preview), |el| {
-                    el.italic()
-                })
-                .child(format!("{}{shown_title}", if dirty { "● " } else { "" })),
-        )
-        .child(
-            row_action(
-                SharedString::from(format!("tab-close-{tab_id}")),
-                icon_svg(Icon::X, theme::TAB_ICON_SIZE, theme.text_muted),
-                theme,
+                    shell.sync_panes(window, cx);
+                    if event.click_count() == 2 {
+                        match rename_pane {
+                            Some(session) => shell.start_pane_rename(session, window, cx),
+                            None => shell.start_rename(window, cx),
+                        }
+                    }
+                    cx.notify();
+                }),
             )
-            // Always on the active tab, on hover for the others.
-            .when(!is_active, |el| {
-                el.opacity(opacity::HIDDEN)
-                    .group_hover(group, |style| style.opacity(opacity::FULL))
-            })
-            .tooltip(tooltip(
-                theme,
-                "Close tab",
-                if is_active {
-                    self.keymap.label(Command::CloseTab)
-                } else {
-                    String::new()
-                },
-            ))
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                // Never activate the tab being closed.
-                cx.stop_propagation();
-                shell.close_tab(project_id, tab_id, window, cx);
-            })),
-        )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
+                    shell.open_tab_menu(tab_id, event.position, window, cx);
+                }),
+            )
+            .on_aux_click(
+                cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        shell.close_tab(project_id, tab_id, window, cx);
+                    }
+                }),
+            )
+            .children(mark)
+            .children(pane_icon)
+            // The tooltip states the status in words and the time: color is never the only
+            // signal.
+            .tooltip(tooltip(theme, &tip, ""))
+            .when(tab.pinned, |el| el.child(pin_mark(theme)))
+            .children(prefix.map(|name| {
+                div()
+                    .max_w(theme::rems_px(theme::TITLE_CHIP_MAX_WIDTH))
+                    .pb(px(theme::TEXT_LIFT * 2.0))
+                    .truncate()
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.tab.title))
+                    .child(name.to_owned())
+            }))
+            .children(badge.map(|(keyword, _)| {
+                // Gives way after the title.
+                div()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.terminal_font_family.clone())
+                    .text_size(theme::TAB_KEYWORD_TEXT)
+                    .font_weight(FontWeight(weight::SEMIBOLD))
+                    .text_color(rgb(theme.tab.keyword(keyword)))
+                    .child(keyword.to_owned())
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // See `TEXT_LIFT`: the name reads centered in the tab.
+                    .pb(px(theme::TEXT_LIFT * 2.0))
+                    .truncate()
+                    .when(file.as_ref().is_some_and(|file| file.preview), |el| {
+                        el.italic()
+                    })
+                    .child(format!("{}{shown_title}", if dirty { "● " } else { "" })),
+            )
+            .child(close)
     }
 
     /// The title being renamed inline: the draft with its caret and selection, in the active

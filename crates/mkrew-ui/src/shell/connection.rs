@@ -198,6 +198,7 @@ impl Shell {
                     // The live meeting's running time, in the pane and the title bar.
                     let meeting_due = now / 1_000 != last / 1_000 && shell.live.live().is_some();
                     let due = board_due
+                        || shell.tab_runs()
                         || meeting_due
                         || minute_due
                         || scan_due
