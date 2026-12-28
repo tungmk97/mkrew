@@ -1567,6 +1567,13 @@ impl Theme {
         (self.text, fill)
     }
 
+    /// [`Theme::tab`] and the shown tab's fill on a sidebar card instead of the title bar: the
+    /// agent rows (ADR 0141).
+    pub fn card_tab(&self) -> (TabColors, u32) {
+        let active = mix(self.card, self.text, 0.12);
+        (self.tab.on(self.card, active, self.text), active)
+    }
+
     /// The expand / collapse chevron of a workspace row: the only sign of the row's state, so
     /// `text_muted` (≥ 3:1), not the graphics-only `subtle`.
     pub fn chevron_color(&self) -> u32 {
@@ -3886,6 +3893,25 @@ mod tests {
         for (rule, theme) in broken {
             let rules: Vec<&str> = problems(&theme).iter().map(|p| p.rule).collect();
             assert!(rules.contains(&rule), "{rule} missing from {rules:?}");
+        }
+    }
+
+    #[test]
+    fn agent_rows_read_on_the_sidebar_cards() {
+        for theme in all_themes() {
+            let (tab, active) = theme.card_tab();
+            assert!(contrast(active, theme.card) >= 1.1, "{}", theme.name);
+            for ground in [theme.card, tab.hover, active] {
+                for fg in [tab.title, tab.title_active]
+                    .into_iter()
+                    .chain(tab.keywords)
+                {
+                    assert!(contrast(fg, ground) >= 4.5, "{}: {fg:06X}", theme.name);
+                }
+                for mark in [tab.running, tab.needs_you, tab.done, tab.failed, tab.idle] {
+                    assert!(contrast(mark, ground) >= 3.0, "{}: {mark:06X}", theme.name);
+                }
+            }
         }
     }
 

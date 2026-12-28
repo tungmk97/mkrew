@@ -233,9 +233,12 @@ impl Shell {
             .or_else(|| finding_label(tab))
     }
 
-    /// Whether a tab on some window's strip shows the running arc, which turns on the status tick
-    /// (ADR 0141).
+    /// Whether a tab on some window's strip or an agent row of the full sidebar shows the running
+    /// arc, which turns on the status tick (ADR 0141).
     pub(crate) fn tab_runs(&self) -> bool {
+        if self.sidebar_drawn() && !self.sidebar_layout.compact() && self.sidebar.shows_running() {
+            return true;
+        }
         (self.sidebar.sessions().iter())
             .filter(|s| s.kind == SessionKind::Agent && s.state == SessionState::Working)
             .any(|s| {
@@ -288,27 +291,16 @@ impl Shell {
                 SharedString::from(format!("tab-status-{tab_id}")),
                 state,
                 now,
-                theme,
+                &theme.tab,
             )
         });
-        // Never a brand color: color is for status. An agent's logo says nothing while every
-        // agent is the same; the other kinds of pane keep their icon.
+        // An agent's logo says nothing while every agent is the same; the other kinds of pane
+        // keep their icon.
         let color = theme.tab.control;
         let pane_icon = (icons.pane.as_ref())
             .filter(|pane| mark.is_none() || logos || !matches!(pane, PaneIcon::Agent(_)));
         let pane_icon = pane_icon.map(|pane| match pane {
-            PaneIcon::Agent(profile) => match self.agent_badge(profile) {
-                sidebar::Badge::Logo(logo) => {
-                    icons::logo_svg(logo, theme::TAB_ICON_SIZE, color).into_any_element()
-                }
-                sidebar::Badge::Text(text) => div()
-                    .flex_none()
-                    .pb(px(theme::TEXT_LIFT * 2.0))
-                    .text_size(font_size::META)
-                    .text_color(rgb(color))
-                    .child(text)
-                    .into_any_element(),
-            },
+            PaneIcon::Agent(profile) => tab_agent_icon(self.agent_badge(profile), color),
             PaneIcon::Shell => {
                 icon_svg(Icon::SquareTerminal, theme::TAB_ICON_SIZE, color).into_any_element()
             }
@@ -378,6 +370,7 @@ impl Shell {
             SharedString::from(format!("tab-close-{tab_id}")),
             Icon::X,
             (theme::TAB_CLOSE_SIZE, theme::TAB_CLOSE_ICON),
+            &theme.tab,
             theme,
         )
         .tooltip(tooltip(
@@ -398,7 +391,7 @@ impl Shell {
         let close = if is_active {
             close.into_any_element()
         } else {
-            tab_close_slot(group.clone(), close, theme).into_any_element()
+            tab_close_slot(group.clone(), close, &theme.tab).into_any_element()
         };
         tab_frame(group, is_active, theme)
             .flex_shrink_1()
@@ -450,18 +443,7 @@ impl Shell {
                     .text_color(rgb(theme.tab.title))
                     .child(name.to_owned())
             }))
-            .children(badge.map(|(keyword, _)| {
-                // Gives way after the title.
-                div()
-                    .flex_shrink_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme.terminal_font_family.clone())
-                    .text_size(theme::TAB_KEYWORD_TEXT)
-                    .font_weight(FontWeight(weight::SEMIBOLD))
-                    .text_color(rgb(theme.tab.keyword(keyword)))
-                    .child(keyword.to_owned())
-            }))
+            .children(badge.map(|(keyword, _)| tab_keyword(keyword, &theme.tab, theme)))
             .child(
                 div()
                     .flex_1()

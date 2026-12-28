@@ -14,6 +14,7 @@ use crate::icons::AgentLogo;
 use crate::inbox::{self, Viewed};
 use crate::optimistic::Edit;
 use crate::status;
+use crate::tabs::TabStatus;
 use crate::text_box::Input;
 use crate::theme::{self, Theme};
 
@@ -320,6 +321,19 @@ impl SessionRow {
             SessionState::Idle => None,
             SessionState::Working if self.shell => None,
             state => Some(state),
+        }
+    }
+
+    /// The status icon of an agent's row, as on a tab with this one pane
+    /// ([`crate::tabs::tab_icons`]; an exited session has no row).
+    pub fn tab_status(&self) -> Option<TabStatus> {
+        match self.state {
+            SessionState::NeedsInput => Some(TabStatus::NeedsInput),
+            _ if self.unseen => Some(TabStatus::Finished(self.session_id)),
+            SessionState::Working => Some(TabStatus::Working),
+            SessionState::Done => Some(TabStatus::Done),
+            SessionState::Idle => Some(TabStatus::Idle),
+            _ => None,
         }
     }
 
@@ -798,6 +812,16 @@ impl Sidebar {
             }));
         }
         View { counts, rows }
+    }
+
+    /// Whether an open workspace has a working agent, whose row turns its running arc.
+    pub fn shows_running(&self) -> bool {
+        let filtering = self.filtering();
+        (self.sessions.iter()).any(|s| {
+            s.kind == SessionKind::Agent
+                && s.state == SessionState::Working
+                && (filtering || self.expanded.contains(&s.project_id))
+        })
     }
 
     /// [`Sidebar::view`]'s rows with no `done` session counted as viewed: what the tests and the

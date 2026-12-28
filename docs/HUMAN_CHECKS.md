@@ -43,6 +43,7 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **Real agents:** with Claude Code and omp, the arc turns while one works, the dot shows when it asks, the check when it finished and the ring when it is idle; with only one kind of agent open no logo shows.
 - [ ] **Mouse:** middle click closes a tab and asks when an agent runs; drag to reorder, tear off and drop back still work, and the drop line sits between two tabs.
 - [ ] **Groups:** the group's line runs unbroken under its tabs.
+- [ ] **Sidebar agent rows:** they look like the tabs in dark and light; the arc turns while an agent works, × shows on the selected row and on hover, and drag to reorder still works.
 - [ ] **CPU:** with agents working for a while, the UI's CPU use is acceptable (the title bar redraws twice a second).
 
 ### To verify - 2026-12-26 Agent Review (ADR 0135)

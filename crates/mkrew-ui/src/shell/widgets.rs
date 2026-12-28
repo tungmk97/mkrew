@@ -927,6 +927,11 @@ pub(crate) fn tab_min_width(shown: bool) -> f32 {
 /// the `tab_active` fill and a stronger outline. `id` is also the hover group of the × inside
 /// ([`tab_close_slot`]).
 pub(crate) fn tab_frame(id: SharedString, shown: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let (max_width, right) = if shown {
+        (theme::TAB_ACTIVE_MAX_WIDTH, theme::TAB_PADDING_CLOSE)
+    } else {
+        (theme::TAB_MAX_WIDTH, theme::TAB_PADDING)
+    };
     let frame = div()
         .id(id.clone())
         .group(id)
@@ -936,35 +941,46 @@ pub(crate) fn tab_frame(id: SharedString, shown: bool, theme: &Theme) -> gpui::S
         .items_center()
         .gap(px(space::S))
         .pl(px(theme::TAB_PADDING))
+        .pr(px(right))
+        .max_w(theme::rems_px(max_width));
+    tab_look(frame, shown, &theme.tab, theme.tab_active, theme)
+}
+
+/// The pill of a tab, without its size: outline, fill, text and hover, in `colors` with the fill
+/// `active` when `shown`. A tab of the title bar and an agent row of the sidebar share it.
+pub(crate) fn tab_look(
+    el: gpui::Stateful<gpui::Div>,
+    shown: bool,
+    colors: &theme::TabColors,
+    active: u32,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let frame = el
         .rounded(px(radius::MEDIUM))
         .border(px(theme::BORDER_WIDTH))
         .border_color(rgb(if shown {
-            theme.tab.outline_active
+            colors.outline_active
         } else {
-            theme.tab.outline
+            colors.outline
         }))
         .whitespace_nowrap()
         .text_size(font_size::BODY);
     if shown {
         frame
-            .max_w(theme::rems_px(theme::TAB_ACTIVE_MAX_WIDTH))
-            .pr(px(theme::TAB_PADDING_CLOSE))
-            .bg(rgb(theme.tab_active))
-            .text_color(rgb(theme.tab.title_active))
+            .bg(rgb(active))
+            .text_color(rgb(colors.title_active))
             .font_weight(FontWeight(weight::MEDIUM))
             // Picked, not disabled: the pointer for the double-click rename.
             .pressable_unless(true, Look::Chip, theme)
     } else {
         let frame = frame
-            .max_w(theme::rems_px(theme::TAB_MAX_WIDTH))
-            .pr(px(theme::TAB_PADDING))
-            .text_color(rgb(theme.tab.title))
+            .text_color(rgb(colors.title))
             .font_weight(FontWeight(weight::REGULAR));
         apply_press(
             frame,
             PressStyle {
-                hover_bg: Some(rgb(theme.tab.hover)),
-                pressed_bg: Some(rgb(theme.tab_active)),
+                hover_bg: Some(rgb(colors.hover)),
+                pressed_bg: Some(rgb(active)),
                 hover_fg: None,
                 ..press_style(Look::Chip, true, theme)
             },
@@ -977,7 +993,7 @@ pub(crate) fn tab_frame(id: SharedString, shown: bool, theme: &Theme) -> gpui::S
 pub(crate) fn tab_close_slot(
     group: SharedString,
     close: impl IntoElement,
-    theme: &Theme,
+    colors: &theme::TabColors,
 ) -> gpui::Div {
     div()
         .absolute()
@@ -988,10 +1004,40 @@ pub(crate) fn tab_close_slot(
         .items_center()
         .px(px(space::XS))
         .rounded(px(radius::MEDIUM))
-        .bg(rgb(theme.tab.hover))
+        .bg(rgb(colors.hover))
         .invisible()
         .group_hover(group, |style| style.visible())
         .child(close)
+}
+
+/// The keyword of a tab's title (`history::title_badge`): small mono text in its own color. Gives
+/// way after the title.
+pub(crate) fn tab_keyword(keyword: &str, colors: &theme::TabColors, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_shrink_1()
+        .min_w_0()
+        .truncate()
+        .font_family(theme.terminal_font_family.clone())
+        .text_size(theme::TAB_KEYWORD_TEXT)
+        .font_weight(FontWeight(weight::SEMIBOLD))
+        .text_color(rgb(colors.keyword(keyword)))
+        .child(keyword.to_owned())
+}
+
+/// An agent's badge on a tab. Never a brand color: color is for status.
+pub(crate) fn tab_agent_icon(badge: sidebar::Badge, color: u32) -> gpui::AnyElement {
+    match badge {
+        sidebar::Badge::Logo(logo) => {
+            icons::logo_svg(logo, theme::TAB_ICON_SIZE, color).into_any_element()
+        }
+        sidebar::Badge::Text(text) => div()
+            .flex_none()
+            .pb(px(theme::TEXT_LIFT * 2.0))
+            .text_size(font_size::META)
+            .text_color(rgb(color))
+            .child(text)
+            .into_any_element(),
+    }
 }
 
 /// A button of the tab strip (a tab's ×, the `+`): a `size` px square with an `icon_size` icon
@@ -1000,9 +1046,10 @@ pub(crate) fn tab_control(
     id: SharedString,
     glyph: Icon,
     (size, icon_size): (f32, f32),
+    colors: &theme::TabColors,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let over = rgb(theme.tab.control_over);
+    let over = rgb(colors.control_over);
     let button = div()
         .id(id.clone())
         .group(id.clone())
@@ -1015,7 +1062,7 @@ pub(crate) fn tab_control(
     apply_press(
         button,
         PressStyle {
-            hover_bg: Some(rgb(theme.tab.control_bg)),
+            hover_bg: Some(rgb(colors.control_bg)),
             pressed_bg: None,
             hover_fg: None,
             active_opacity: opacity::ACTIVE,
@@ -1024,7 +1071,7 @@ pub(crate) fn tab_control(
     )
     // An svg does not inherit its parent's hover color.
     .child(
-        icon_svg(glyph, icon_size, theme.tab.control)
+        icon_svg(glyph, icon_size, colors.control)
             .group_hover(id, move |style| style.text_color(over)),
     )
 }
@@ -1036,9 +1083,8 @@ pub(crate) fn tab_status_mark(
     id: SharedString,
     state: TabStatus,
     now: i64,
-    theme: &Theme,
+    tab: &theme::TabColors,
 ) -> gpui::Stateful<gpui::Div> {
-    let tab = &theme.tab;
     let icon = |glyph, color| icon_svg(glyph, theme::TAB_STATUS_SIZE, color);
     let dot = || {
         div()
@@ -1133,24 +1179,6 @@ pub(crate) fn tinted_chip(text: impl Into<SharedString>, fg: u32, theme: &Theme)
         .font_weight(FontWeight(weight::MEDIUM))
         .text_color(rgb(fg))
         .child(text.into())
-}
-
-/// The keyword of a title (`history::title_badge`), in the color of the agent's status. The
-/// label is `text`: a status color is too light on its own tint. Gives way after the title.
-pub(crate) fn keyword_badge(keyword: &str, color: u32, theme: &Theme) -> gpui::Div {
-    div()
-        .flex_shrink_1()
-        .min_w_0()
-        .px(px(space::XS))
-        .rounded(px(radius::SMALL))
-        .bg(theme.tint(color))
-        .border(px(theme::BORDER_WIDTH))
-        .border_color(rgb(color))
-        .text_size(font_size::META)
-        .font_weight(FontWeight(weight::MEDIUM))
-        .text_color(rgb(theme.text))
-        .truncate()
-        .child(keyword.to_owned())
 }
 
 /// A section overline: 11/600 upper case in `text_subtle` (STAGED, CHANGES).

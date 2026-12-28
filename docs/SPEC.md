@@ -1049,10 +1049,11 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   chevron, colored letter avatar, semibold name (body size), a pin icon, then its status: a
   `● 1 working` pill (a still dot) while an agent works, else muted `2 idle`, plus amber `? N`
   while N need input; the ⋯ menu on hover (or right-click). Its sessions sit indented in the
-  card, agents first without a label (TERMINAL is labeled beside agents or RUN): agent glyph
-  (in an accent chip while working; its hover says the state), title
-  (ellipsized), the glyph of a waiting / done agent (none while idle), the time, ✕ on hover; the
-  selected row is ringed. The shown workspace's header is filled only while none of its rows
+  card, agents first without a label (TERMINAL is labeled beside agents or RUN).
+  An agent row looks like a tab (ADR 0141, §14): status icon (its hover says the state), the
+  agent's logo while the listed agents have more than one profile, pin, keyword, title
+  (ellipsized), the time, ✕ (always on the selected row, else on hover). A terminal row has its
+  chip, title, the glyph of a waiting one and ✕ on hover, and an accent fill when selected. The shown workspace's header is filled only while none of its rows
   is the selected one (collapsed, filtered out, or no session focused; ADR 0068), so one
   highlight marks where you are. Run sessions are not session rows: a **RUN** group under the
   workspace lists each run command (green dot running, hollow gray stopped, red exited), its
@@ -1434,8 +1435,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
 **Title badge:** a title of the form `KEYWORD: rest` (2 to 12 of `A-Z`, `0-9`, `-`, `_`, a letter first) shows the keyword without the colon, then the rest, on tabs and on the sidebar's agent rows.
-On a tab it is plain mono text in a color of its own (`TabColors::keyword`, one of six: a fixed list gives common keywords the color of their topic, a hash picks any other's), the same on every tab and after every start (ADR 0141).
-In the sidebar it is a badge; its border and tint take the state's color: working, needs input, finished and not viewed; gray (`text_subtle`) for every other state.
+It is plain mono text in a color of its own (`TabColors::keyword`, one of six: a fixed list gives common keywords the color of their topic, a hash picks any other's), the same on every tab and row and after every start (ADR 0141).
 The stored title does not change: tooltips, renaming and search keep the full text. Files, pages and other panes that are not sessions get no badge.
 
 A tab shows one status icon (ADR 0141), of the first state that holds for any of its panes; its accessible name is in brackets:
@@ -1461,7 +1461,7 @@ The tooltip gives the full title, the status in words, the time and the turns, s
 | unknown | · | |
 
 - Each state's mark has its own color (`status_working`, `status_needs_input`, `status_done`, `status_exited`, `status_idle`; dark and light), drawn beside its icon or text, never alone.
-  Nothing loops while an agent works: the dot is still and the time text moves (ADR 0086); the running arc of a tab is the exception and moves on the status tick only (ADR 0141).
+  Nothing loops while an agent works: the dot is still and the time text moves (ADR 0086); the running arc of a tab or a sidebar agent row is the exception and moves on the status tick only (ADR 0141).
   The loading mark (a pane being started, a transcription, a Jira fetch, the omp dock's working row, an omp `spinner` of style `dots`) is three dots taking turns on the status tick.
   Any other omp `spinner`, and a progress of unknown amount, is the orbit mark: a 12 px ring at 22 % with a 3 px dot that moves one of 8 places per tick (ADR 0116).
   A pane shows dots in one place only; the model pill, the todo HUD, checklist phases and subagent chips show still marks.
@@ -1553,11 +1553,10 @@ The tooltip gives the full title, the status in words, the time and the turns, s
 - Tab: the status icon (above, and §10, Terminals).
 - Workspace row: `● N working` (a pill, a still dot) while an agent works, else `N idle`; amber
   `? N` while N need input; no token total (the Session tab shows usage). Sidebar session rows
-  sit indented in the workspace's card (ADR 0062): agent chip (an accent chip while working;
-  its hover gives the
-  state in words and when it changed), title, the state glyph of a waiting or done agent (none
-  while idle) and, on the right, only the time of a working or idle session (`17m`). Agent rows,
-  selected or not, show just the session/task title on one line (the chip names the agent);
+  sit indented in the workspace's card (ADR 0062). An agent row looks like a tab (§10, ADR 0141):
+  the status icon (its hover gives the state in words and when it changed), keyword, title
+  (semibold while finished and not viewed) and, on the right, only the time of a working or idle
+  session (`17m`). Agent rows, selected or not, show just the session/task title on one line;
   terminal rows keep `powershell · title`. Agent terminal
   titles drop omp's leading `π` logo (ADR 0031).
 - Pinned workspaces, sessions and tabs lead their lists and show a pin icon next to the name (§10 Pin);
@@ -2194,6 +2193,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The keyword is 10 px semibold in the terminal font; the status icon is 13 px.
   Tabs shrink to `TAB_MIN_WIDTH` (120, the active one 200 so its title still reads) before the tab area scrolls; at most they are 290 px wide, the active one 320.
   A group's label and the rename field are as high as a tab.
+  The sidebar's agent rows use the same pill at full width, 4 px apart, in `Theme::card_tab()`: the tab colors moved to the `card` ground.
 - Pane (ADR 0106, ADR 0108, ADR 0109): no header and no border.
   Panes fill the tab area edge to edge with square corners: no gap between them and none at the area's edge, so they touch the sidebar, the right panel and the title bar.
   Two panes meet at a 1 px `divider` line; the right panel keeps the same line, the sidebar has none (it sits on `pane_gap`, the title bar's ground, so the step to `bg` sets it apart, ADR 0117).

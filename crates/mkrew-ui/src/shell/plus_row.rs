@@ -79,6 +79,7 @@ impl Shell {
             "new-tab".into(),
             Icon::Plus,
             (theme::NEW_TAB_SIZE, theme::ICON_SIZE_SMALL),
+            &theme.tab,
             theme,
         )
         .focus_stop(theme)

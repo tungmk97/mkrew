@@ -788,6 +788,27 @@ fn a_typing_shell_is_not_working_and_idle_rows_have_no_mark() {
         ..rows[0].clone()
     };
     assert_eq!(asking.mark(), Some(SessionState::NeedsInput));
+    // The agent row's icon is the one of its tab: unseen says done, except while it asks.
+    let icon = |state, unseen| {
+        SessionRow {
+            state,
+            unseen,
+            ..rows[0].clone()
+        }
+        .tab_status()
+    };
+    assert_eq!(icon(SessionState::Idle, false), Some(TabStatus::Idle));
+    assert_eq!(
+        icon(SessionState::Idle, true),
+        Some(TabStatus::Finished(agent.id))
+    );
+    assert_eq!(
+        icon(SessionState::NeedsInput, true),
+        Some(TabStatus::NeedsInput)
+    );
+    assert_eq!(icon(SessionState::Starting, false), None);
+    // A typing shell turns no arc.
+    assert!(!sidebar.shows_running());
     sidebar.set_chip(Chip::Working);
     assert!(session_ids(&sidebar.rows()).is_empty());
 }

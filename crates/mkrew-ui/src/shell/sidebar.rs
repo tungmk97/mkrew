@@ -578,6 +578,13 @@ impl Shell {
                 .into_any_element()
         } else {
             let filtering = self.sidebar.filtering();
+            let card_tab = theme.card_tab();
+            // As on the tabs: an agent's logo says nothing while every agent is the same.
+            let mut profiles = (view.rows.iter()).filter_map(|row| match row {
+                Row::Session(row) if !row.shell => Some(&row.agent),
+                _ => None,
+            });
+            let logos = (profiles.next()).is_some_and(|first| profiles.any(|p| p != first));
             let mut list = Vec::new();
             let mut agents = Vec::new();
             let mut terminals = Vec::new();
@@ -704,7 +711,14 @@ impl Shell {
                         // One lookup, for the selected row only.
                         let progress = selected.then(|| self.plans.fraction(session_id)).flatten();
                         let badge = self.agent_badge(&row.agent);
-                        let row = session_row(row, badge, selected, progress, now, theme, cx);
+                        // Agent rows are pills, apart from each other like tabs.
+                        let gap = if row.shell { 0.0 } else { space::XS };
+                        let row = if row.shell {
+                            shell_row(row, badge, selected, progress, theme, cx)
+                        } else {
+                            let badge = (logos || row.tab_status().is_none()).then_some(badge);
+                            agent_row(row, badge, selected, progress, now, &card_tab, theme, cx)
+                        };
                         let at = Instant::now();
                         let fresh = self.arrivals.fresh(("session", session_id), at)
                             || self.arrivals.fresh(("workspace", project_of_row), at);
@@ -713,13 +727,13 @@ impl Shell {
                         let row = if filtering {
                             row
                         } else {
-                            self.reorderable(row, item, false, 0.0, theme, cx)
+                            self.reorderable(row, item, false, gap, theme, cx)
                         };
                         // Outermost: the id above it names the place, which a newer row takes.
                         rows_of.push(arrive(
                             SharedString::from(format!("session-arrive-{session_id}")),
                             fresh,
-                            div().child(row),
+                            div().pt(px(gap)).child(row),
                         ));
                     }
                     // Hide what's empty: an open workspace without sessions shows nothing.
@@ -1299,45 +1313,180 @@ pub(crate) fn workspace_avatar(name: &str, color: Option<u32>, theme: &Theme) ->
         )
 }
 
-/// A session row: the agent glyph (in an accent chip while the agent works; its hover gives
-/// the status in words), the title (ellipsized), the state glyph of a waiting or finished
-/// agent (none while idle), the time right-aligned, and × on hover. The selected row has the accent tint and bar (`with_pick`).
-pub(crate) fn session_row(
+/// An agent's row, in the look of a tab of the title bar (ADR 0141): the status icon (its hover
+/// gives the status in words), the agent's logo (`badge`, `None` while it says nothing), pin,
+/// keyword, title and time; × as on a tab. `card_tab` is [`Theme::card_tab`], `progress` the plan
+/// bar of the selected row, under the name line.
+#[allow(clippy::too_many_arguments)]
+fn agent_row(
+    row: SessionRow,
+    badge: Option<sidebar::Badge>,
+    selected: bool,
+    progress: Option<f32>,
+    now: i64,
+    (colors, active): &(theme::TabColors, u32),
+    theme: &Theme,
+    cx: &mut Context<'_, Shell>,
+) -> gpui::AnyElement {
+    let session_id = row.session_id;
+    let name = row.title.as_deref().unwrap_or(&row.agent);
+    let (keyword, name) = match history::title_badge(name) {
+        Some((keyword, rest)) => (Some(keyword), rest),
+        None => (None, name),
+    };
+    let row_id = SharedString::from(format!("session-{session_id}"));
+    let close = tab_control(
+        SharedString::from(format!("session-remove-{session_id}")),
+        Icon::X,
+        (theme::TAB_CLOSE_SIZE, theme::TAB_CLOSE_ICON),
+        colors,
+        theme,
+    )
+    .tooltip(tooltip(theme, "Remove from the sidebar", ""))
+    .on_click(cx.listener(move |shell, _, window, cx| {
+        // Not a click on the row (which would open the session).
+        cx.stop_propagation();
+        shell.remove_session(session_id, window, cx);
+    }));
+    // Always on the selected row, on hover for the others.
+    let close = if selected {
+        close.into_any_element()
+    } else {
+        tab_close_slot(row_id.clone(), close, colors).into_any_element()
+    };
+    let frame = div()
+        .id(row_id.clone())
+        .group(row_id)
+        .relative()
+        .min_h(theme::rems_px(theme::TAB_CHIP_HEIGHT))
+        .flex()
+        .items_center()
+        .gap(px(space::S))
+        .pl(px(theme::TAB_PADDING))
+        .pr(px(if selected {
+            theme::TAB_PADDING_CLOSE
+        } else {
+            theme::TAB_PADDING
+        }))
+        .when(progress.is_some(), |el| el.py(px(space::XS)));
+    let frame = tab_look(frame, selected, colors, *active, theme)
+        // Finished and not viewed: the icon alone looks like a viewed one's.
+        .when(row.unseen, |el| {
+            el.text_color(rgb(colors.title_active))
+                .font_weight(FontWeight(weight::SEMIBOLD))
+        });
+    session_actions(frame, session_id, selected, cx)
+        .child(
+            div()
+                .id(SharedString::from(format!("session-status-{session_id}")))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .tooltip(status_tooltip(
+                    theme,
+                    row.state,
+                    row.state_source,
+                    row.state_changed_at,
+                ))
+                .children(row.tab_status().map(|state| {
+                    tab_status_mark(
+                        SharedString::from(format!("session-mark-{session_id}")),
+                        state,
+                        now,
+                        colors,
+                    )
+                }))
+                .children(badge.map(|badge| tab_agent_icon(badge, colors.control))),
+        )
+        .when(row.pinned, |el| el.child(pin_mark(theme)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S))
+                        .children(keyword.map(|keyword| tab_keyword(keyword, colors, theme)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                // See `TEXT_LIFT`: the name reads centered in the pill.
+                                .pb(px(theme::TEXT_LIFT * 2.0))
+                                .truncate()
+                                .child(name.to_owned()),
+                        ),
+                )
+                .children(
+                    progress
+                        .map(|fraction| progress_bar(fraction, theme::PLAN_ROW_BAR_HEIGHT, theme)),
+                ),
+        )
+        .children(row.time_text(now).map(|time| {
+            div()
+                .flex_none()
+                .text_size(font_size::META)
+                .font_weight(FontWeight(weight::REGULAR))
+                .text_color(rgb(colors.title))
+                .child(time)
+        }))
+        .child(close)
+        .into_any_element()
+}
+
+/// What the pointer does on a session's row: a click opens it, a right-click its menu, a hover
+/// its peek.
+fn session_actions(
+    row: gpui::Stateful<gpui::Div>,
+    session_id: Ulid,
+    selected: bool,
+    cx: &mut Context<'_, Shell>,
+) -> gpui::Stateful<gpui::Div> {
+    row.when(selected, |el| {
+        el.child(record_bounds(Anchor::SessionRow(session_id), cx))
+    })
+    .on_press(
+        true,
+        cx.listener(move |shell, _, window, cx| {
+            shell.open_session(session_id, window, cx);
+        }),
+    )
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
+            // Show the pane first: the menu's Rename edits the title in its tab chip, which
+            // exists only for the pane on screen (same as a left click).
+            shell.open_session(session_id, window, cx);
+            shell.open_pane_menu(session_id, event.position, window, cx);
+        }),
+    )
+    .on_hover(cx.listener(move |shell, hovered: &bool, window, cx| {
+        shell.hover_row(session_id, *hovered, window, cx);
+    }))
+}
+
+/// A terminal's row: the shell's chip (its hover gives the status in words), `powershell · title`
+/// (the chip does not say which shell; ellipsized), the glyph of a waiting or finished one, and ×
+/// on hover. The selected row has the accent tint and bar (`with_pick`).
+fn shell_row(
     row: SessionRow,
     badge: sidebar::Badge,
     selected: bool,
     progress: Option<f32>,
-    now: i64,
     theme: &Theme,
     cx: &mut Context<'_, Shell>,
 ) -> gpui::AnyElement {
     let session_id = row.session_id;
     let unseen = row.unseen;
     let mark = row.mark();
-    let working = mark == Some(SessionState::Working);
-    let time = row.time_text(now);
-    // Agent rows show just the title (the agent chip already names the agent), selected or
-    // not; terminal rows keep `powershell · title` (their chip does not say which shell).
-    // `progress` is the plan bar of the selected row, under the name line.
     let name = match &row.title {
-        Some(title) if row.shell => format!("{} · {title}", row.agent),
-        Some(title) => title.clone(),
+        Some(title) => format!("{} · {title}", row.agent),
         None => row.agent.clone(),
-    };
-    // A terminal row starts with its shell's name: no keyword there.
-    let split = (!row.shell)
-        .then(|| history::title_badge(&name))
-        .flatten()
-        .map(|(keyword, rest)| (keyword.to_owned(), rest.to_owned()));
-    let badge_color = match mark {
-        Some(SessionState::Working) => theme.status_working,
-        Some(SessionState::NeedsInput) => theme.status_needs_input,
-        _ if unseen => theme.status_done,
-        _ => theme.text_subtle,
-    };
-    let (keyword, name) = match split {
-        Some((keyword, rest)) => (Some(keyword), rest),
-        None => (None, name),
     };
     let row_id = SharedString::from(format!("session-{session_id}"));
     let frame = div()
@@ -1357,29 +1506,8 @@ pub(crate) fn session_row(
             theme.text_muted
         }));
     // The selected row is picked, not disabled: the pointer, no hover fill.
-    with_pick(frame, selected, theme)
-        .pressable_unless(selected, Look::Row, theme)
-        .when(selected, |el| {
-            el.child(record_bounds(Anchor::SessionRow(session_id), cx))
-        })
-        .on_press(
-            true,
-            cx.listener(move |shell, _, window, cx| {
-                shell.open_session(session_id, window, cx);
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
-                // Show the pane first: the menu's Rename edits the title in its tab chip, which
-                // exists only for the pane on screen (same as a left click).
-                shell.open_session(session_id, window, cx);
-                shell.open_pane_menu(session_id, event.position, window, cx);
-            }),
-        )
-        .on_hover(cx.listener(move |shell, hovered: &bool, window, cx| {
-            shell.hover_row(session_id, *hovered, window, cx);
-        }))
+    let frame = with_pick(frame, selected, theme).pressable_unless(selected, Look::Row, theme);
+    session_actions(frame, session_id, selected, cx)
         .child(
             // The glyph says what runs; its hover says the state in words and when it changed.
             div()
@@ -1391,21 +1519,7 @@ pub(crate) fn session_row(
                     row.state_source,
                     row.state_changed_at,
                 ))
-                .child(
-                    agent_chip(
-                        badge,
-                        if working {
-                            theme.accent_text
-                        } else {
-                            theme.text
-                        },
-                        theme,
-                    )
-                    .when(working, |chip| {
-                        chip.bg(rgb(theme.accent_bg))
-                            .border_color(rgb(theme.status_working))
-                    }),
-                ),
+                .child(agent_chip(badge, theme.text, theme)),
         )
         .child(
             div()
@@ -1415,27 +1529,16 @@ pub(crate) fn session_row(
                 .flex_col()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::XS))
-                        .children(
-                            keyword.map(|keyword| keyword_badge(&keyword, badge_color, theme)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(font_size::BODY)
-                                .when(selected || unseen, |el| {
-                                    el.font_weight(FontWeight(if unseen {
-                                        weight::SEMIBOLD
-                                    } else {
-                                        weight::MEDIUM
-                                    }))
-                                })
-                                .child(name),
-                        ),
+                        .truncate()
+                        .text_size(font_size::BODY)
+                        .when(selected || unseen, |el| {
+                            el.font_weight(FontWeight(if unseen {
+                                weight::SEMIBOLD
+                            } else {
+                                weight::MEDIUM
+                            }))
+                        })
+                        .child(name),
                 )
                 .children(
                     progress
@@ -1449,20 +1552,12 @@ pub(crate) fn session_row(
                     .tooltip(tooltip(theme, "Pinned", "")),
             )
         })
-        .children(mark.filter(|_| !working).map(|state| {
+        .children(mark.map(|state| {
             div()
                 .flex_none()
                 .text_size(font_size::META)
                 .text_color(rgb(sidebar::status_color(theme, state)))
                 .child(status::icon(state))
-        }))
-        .children(time.map(|time| {
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .text_size(font_size::META)
-                .text_color(rgb(theme.text_muted))
-                .child(time)
         }))
         .child(
             row_action(
@@ -1550,7 +1645,7 @@ pub(crate) fn compact_workspace_row(
     .into_any_element()
 }
 
-/// A session in the compact rail: its status mark and agent chip. Clicks as [`session_row`];
+/// A session in the compact rail: its status mark and agent chip. Clicks as [`session_actions`];
 /// the tooltip has `agent · full title` and the status in words. No hover peek (the tooltip
 /// replaces it); the keyboard peek still hangs on this row.
 pub(crate) fn compact_session_row(
@@ -1593,7 +1688,7 @@ pub(crate) fn compact_session_row(
     .on_mouse_down(
         MouseButton::Right,
         cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
-            // As in `session_row`: show the pane first (Rename edits its tab chip).
+            // As in `session_actions`: show the pane first (Rename edits its tab chip).
             shell.open_session(session_id, window, cx);
             shell.open_pane_menu(session_id, event.position, window, cx);
         }),
