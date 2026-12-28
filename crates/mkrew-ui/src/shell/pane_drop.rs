@@ -2,10 +2,13 @@
 //! A Files tree row, a tab (from the tab area) or a pane (by the grip on its top edge) dragged
 //! over a pane lights the half of the pane on the side of the edge nearest to the pointer; the
 //! drop puts the dragged leaf there.
+//! With Ctrl (Cmd on macOS) held, a Files tree row lights a whole session pane instead, and the
+//! drop types its path there (ADR 0142).
 //! One handler set serves every drag type ([`PaneDragged`]); the pane frame and its drag strip
 //! both carry it, because a drop only reaches the element under the pointer.
 
 use crate::*;
+use mkrew_ui::drop_zone::{Landing, landing};
 
 /// Payload of a pane drag: the pane `key` of workspace `project_id`.
 #[derive(Debug, Clone)]
@@ -15,11 +18,26 @@ pub(crate) struct DraggedPane {
     pub(crate) title: SharedString,
 }
 
-/// Where a drag over a pane lands: on the `edge` side of `target`.
+/// The pane a drag is over and what a drop there can do; the Ctrl key of the moment picks one
+/// ([`PaneDrop::landing`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaneDrop {
     pub(crate) target: PaneKey,
+    /// The edge nearest to the pointer.
     pub(crate) edge: Edge,
+    /// [`PaneDragged::takes`]: a plain drop puts the dragged leaf on `edge`.
+    pub(crate) splits: bool,
+    /// [`PaneDragged::types`]: a drop with Ctrl held types into the pane's session.
+    pub(crate) types: bool,
+}
+
+impl PaneDrop {
+    /// What a drop does now. The keys are read from the window, not kept: Ctrl may change while
+    /// the pointer rests.
+    fn landing(&self, window: &Window) -> Option<Landing> {
+        let ctrl = window.modifiers().secondary();
+        landing(self.edge, self.splits, self.types, ctrl)
+    }
 }
 
 /// A drag payload that may land on a pane.
@@ -37,6 +55,21 @@ pub(crate) trait PaneDragged: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<'_, Shell>,
     );
+
+    /// Whether a drop with Ctrl held types this drag into `target`'s session (`type_into`).
+    fn types(&self, _project_id: Ulid, _target: &PaneKey) -> bool {
+        false
+    }
+
+    /// The Ctrl drop on `session`'s pane.
+    fn type_into(
+        &self,
+        _shell: &mut Shell,
+        _session: Ulid,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Shell>,
+    ) {
+    }
 
     /// Runs on every release over the pane, before `land`, also when nothing lands.
     fn ended(&self, _shell: &mut Shell, _cx: &mut Context<'_, Shell>) {}
@@ -110,6 +143,21 @@ impl PaneDragged for DraggedPath {
             window,
             cx,
         );
+    }
+
+    /// Files and folders, on any session pane of their workspace.
+    fn types(&self, project_id: Ulid, target: &PaneKey) -> bool {
+        self.project_id == project_id && target.session().is_some()
+    }
+
+    fn type_into(
+        &self,
+        shell: &mut Shell,
+        session: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Shell>,
+    ) {
+        shell.type_tree_ref(session, self, window, cx);
     }
 }
 
@@ -235,8 +283,10 @@ impl Shell {
     ) -> E {
         let key = key.clone();
         el.on_drag_move(cx.listener(move |shell, event: &DragMoveEvent<T>, _, cx| {
-            let takes = event.drag(cx).takes(shell, project_id, &key);
-            shell.hover_pane_drop(&key, takes, event, cx);
+            let drag = event.drag(cx);
+            let splits = drag.takes(shell, project_id, &key);
+            let types = drag.types(project_id, &key);
+            shell.hover_pane_drop(&key, splits, types, event, cx);
         }))
     }
 
@@ -249,33 +299,54 @@ impl Shell {
         let key = key.clone();
         el.on_drop(cx.listener(move |shell, dragged: &T, window, cx| {
             dragged.ended(shell, cx);
-            let edge = shell.take_pane_drop(&key);
+            let landing = shell.take_pane_drop(&key, window);
             cx.notify();
             // No drop while a dialog is open.
-            if let Some(edge) = edge.filter(|_| !shell.modal_open()) {
-                dragged.land(shell, project_id, key.clone(), edge, window, cx);
+            match landing.filter(|_| !shell.modal_open()) {
+                Some(Landing::Split(edge)) => {
+                    dragged.land(shell, project_id, key.clone(), edge, window, cx);
+                }
+                Some(Landing::Type) => {
+                    if let Some(session) = key.session() {
+                        dragged.type_into(shell, session, window, cx);
+                    }
+                }
+                None => {}
             }
         }))
     }
 
-    /// The overlay on the half of the pane `key` a drop would fill: the side of the edge nearest
-    /// to the pointer.
+    /// Ctrl went down or up in a window: a pane under a drag may show the other landing.
+    pub(crate) fn drop_keys_changed(
+        &mut self,
+        _: &gpui::ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.pane_drop.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The overlay on the part of the pane `key` a drop would fill: the side of the edge nearest
+    /// to the pointer, or the whole pane when the drop types a path.
     pub(crate) fn pane_drop_overlay(
         &self,
         key: &PaneKey,
         theme: &Theme,
+        window: &Window,
         cx: &Context<'_, Self>,
     ) -> Option<gpui::Div> {
         let drop =
             (self.pane_drop.as_ref()).filter(|drop| drop.target == *key && cx.has_active_drag())?;
-        let half = mkrew_ui::drop_zone::edge_half(drop.edge);
+        let area = drop.landing(window)?.area();
         Some(
             div()
                 .absolute()
-                .left(relative(half.x as f32))
-                .top(relative(half.y as f32))
-                .w(relative(half.w as f32))
-                .h(relative(half.h as f32))
+                .left(relative(area.x as f32))
+                .top(relative(area.y as f32))
+                .w(relative(area.w as f32))
+                .h(relative(area.h as f32))
                 .rounded(px(radius::MEDIUM))
                 .border(px(theme::BORDER_WIDTH))
                 .border_color(rgb(theme.accent))
@@ -292,17 +363,19 @@ impl Shell {
         Some((project_id, tab))
     }
 
-    /// A drag that `takes` (may drop on `target`'s pane) moved: over the pane it picks the edge,
+    /// A drag that `splits` or `types` on `target`'s pane moved: over the pane it picks the edge,
     /// off the pane it lets go of it. Nothing lights up while a dialog is open.
     fn hover_pane_drop<T: 'static>(
         &mut self,
         target: &PaneKey,
-        takes: bool,
+        splits: bool,
+        types: bool,
         event: &DragMoveEvent<T>,
         cx: &mut Context<'_, Self>,
     ) {
         let (position, bounds) = (event.event.position, event.bounds);
-        let next = if takes && !self.modal_open() && bounds.contains(&position) {
+        let lands = (splits || types) && !self.modal_open();
+        let next = if lands && bounds.contains(&position) {
             let at = position - bounds.origin;
             // Off the tab area: no reorder line.
             if let Some(reorder) = &mut self.reorder {
@@ -312,6 +385,8 @@ impl Shell {
             Some(PaneDrop {
                 target: target.clone(),
                 edge: Edge::nearest(at.x / bounds.size.width, at.y / bounds.size.height),
+                splits,
+                types,
             })
         } else if (self.pane_drop.as_ref()).is_some_and(|drop| drop.target == *target) {
             None
@@ -341,10 +416,12 @@ impl Shell {
         }
     }
 
-    /// The edge of `target` the drop showed, taken.
-    pub(crate) fn take_pane_drop(&mut self, target: &PaneKey) -> Option<Edge> {
+    /// The landing on `target` the drop showed, taken.
+    fn take_pane_drop(&mut self, target: &PaneKey, window: &Window) -> Option<Landing> {
         let drop = self.pane_drop.take()?;
-        (drop.target == *target).then_some(drop.edge)
+        (drop.target == *target)
+            .then(|| drop.landing(window))
+            .flatten()
     }
 
     /// Pane `moved` was dropped on the `edge` of `target`: it moves there, whole leaf, saved at

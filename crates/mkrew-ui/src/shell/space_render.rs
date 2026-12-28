@@ -123,6 +123,7 @@ impl Shell {
             .when(self.view(self.space_host(window)) == View::Docs, |el| {
                 el.key_context(DOCS_CONTEXT)
             })
+            .on_modifiers_changed(cx.listener(Self::drop_keys_changed))
             .on_action(cx.listener(Self::run))
             .on_action(cx.listener(Self::expand_diagram))
             .on_action(cx.listener(Self::open_preview_link))

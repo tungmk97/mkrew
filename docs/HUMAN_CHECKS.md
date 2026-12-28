@@ -21,6 +21,12 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-28 Ctrl drop types a path (ADR 0142)
+
+- [ ] **Ctrl drop:** drag a file from the Files tree over an omp chat: half the pane lights up; hold Ctrl: the whole pane lights up, also without moving the mouse; drop: `@path ` is in the composer, nothing is sent and no pane opens. Same with a folder, and in dark and light.
+- [ ] **Plain drop:** without Ctrl, or with Ctrl let go before the drop, the file opens in a split as before.
+- [ ] **Other panes:** Ctrl drop types into a Claude Code or Codex terminal and a shell (bare path); on a file or diff pane Ctrl changes nothing.
+
 ### To verify - 2026-12-28 Quieter tabs (ADR 0141)
 
 - [ ] **Real agents:** with Claude Code and omp, the arc turns while one works, the dot shows when it asks, the check when it finished and the ring when it is idle; with only one kind of agent open no logo shows.

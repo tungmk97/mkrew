@@ -22,6 +22,41 @@ pub fn edge_half(edge: Edge) -> Rect {
     Rect { x, y, w, h }
 }
 
+/// What a drop on a pane does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// The dragged leaf takes the half on this edge.
+    Split(Edge),
+    /// The dragged path is typed into the pane's session (ADR 0142).
+    Type,
+}
+
+impl Landing {
+    /// The part of the pane the drop overlay tints: the half a split fills, the whole pane
+    /// for a typed path.
+    pub fn area(self) -> Rect {
+        match self {
+            Self::Split(edge) => edge_half(edge),
+            Self::Type => Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        }
+    }
+}
+
+/// What a drop near `edge` does: a drag that `types` does so while `ctrl` is held; any other
+/// drop splits if the drag `splits`, else nothing lands.
+pub fn landing(edge: Edge, splits: bool, types: bool, ctrl: bool) -> Option<Landing> {
+    if ctrl && types {
+        Some(Landing::Type)
+    } else {
+        splits.then_some(Landing::Split(edge))
+    }
+}
+
 /// What an OS file drop may open.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct OsFiles {
@@ -148,6 +183,21 @@ mod tests {
                 assert_ne!(half, edge_half(*other));
             }
         }
+    }
+
+    #[test]
+    fn ctrl_types_only_what_can_be_typed_and_every_other_drop_splits() {
+        let split = Some(Landing::Split(Edge::Left));
+        let at = |splits, types, ctrl| landing(Edge::Left, splits, types, ctrl);
+        // A file row on a session pane.
+        assert_eq!(at(true, true, false), split);
+        assert_eq!(at(true, true, true), Some(Landing::Type));
+        // A folder row on a session pane: only Ctrl does something.
+        assert_eq!(at(false, true, false), None);
+        assert_eq!(at(false, true, true), Some(Landing::Type));
+        // A file row on a file pane, a tab or a pane: Ctrl changes nothing.
+        assert_eq!(at(true, false, true), split);
+        assert_eq!(at(false, false, true), None);
     }
 
     #[test]

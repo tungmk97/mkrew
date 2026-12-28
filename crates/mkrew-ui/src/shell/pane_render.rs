@@ -884,7 +884,7 @@ impl Shell {
                     )
                 },
             )
-            .children(self.pane_drop_overlay(&key, theme, cx))
+            .children(self.pane_drop_overlay(&key, theme, window, cx))
             .when_some(stripe, |el, stripe| {
                 el.child(
                     div()

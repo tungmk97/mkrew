@@ -1058,11 +1058,9 @@ impl Shell {
         .detach();
     }
 
-    /// A Files tree row, file or folder, dropped on `session`'s composer (§20B.5, ADR 0081):
-    /// `composer.file_ref` on an agent, the bare relative path on a shell, a folder ending in
-    /// `/`, typed like an OS drop (`type_into_pane`) with no Enter.
-    /// This was the pane's drop; a pane now opens the file, so only a composer that is shown
-    /// takes the row.
+    /// A Files tree row, file or folder, dropped on `session`'s composer (§20B.5, ADR 0081).
+    /// Only a composer that is shown takes the row; a plain drop on the rest of the pane opens
+    /// the file, a drop with Ctrl held types it too (`pane_drop`).
     pub(crate) fn drop_tree_on_composer(
         &mut self,
         session: Ulid,
@@ -1074,9 +1072,21 @@ impl Shell {
             .is_some_and(|(project_id, _)| project_id == dragged.project_id);
         let docked = self.composers.shown(session).is_some();
         let omp = !docked && self.tsps.contains_key(&session);
-        if self.modal_open() || !in_workspace || !(docked || omp) {
-            return;
+        if in_workspace && (docked || omp) {
+            self.type_tree_ref(session, dragged, window, cx);
         }
+    }
+
+    /// Types a Files tree row into `session`'s pane (`type_into_pane`, no Enter):
+    /// `composer.file_ref` on an agent, the bare relative path on a shell, a folder ending in
+    /// `/`.
+    pub(crate) fn type_tree_ref(
+        &mut self,
+        session: Ulid,
+        dragged: &DraggedPath,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let agent = (self.sidebar.sessions().iter())
             .any(|s| s.id == session && s.kind == SessionKind::Agent);
         // A missing or broken settings file types the default form (the daemon reports it).

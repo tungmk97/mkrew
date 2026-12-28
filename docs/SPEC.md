@@ -1212,7 +1212,8 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Every draggable uses them: a file row of the Files tree (opens the file), a `+` row item (starts that agent, shell or note), a tab (merges its panes, keeping its layout) and a pane by the grip on its top edge (an 8 px strip that shows a grip on hover; only in a split tab), which moves the whole leaf, of any kind.
   A pane or tab dropped on the empty part of the tab area becomes a tab of its own; a file row or a `+` row item dropped there becomes a new tab right after the active one.
   A pane dropped on itself, or a tab on the tab that holds only that pane, does nothing; nothing drops while a dialog is open.
-  A file row dropped on an agent pane's composer inserts the path (§20B.5) and is not accepted by any terminal.
+  A file row dropped on an agent pane's composer inserts the path (§20B.5).
+  With `Ctrl` held (`Cmd` on macOS) at the drop, a file or folder row dropped anywhere on a session pane types its path there instead of splitting, and the whole pane lights up (ADR 0142).
   A pane moves within its tab or out of another one; an emptied tab closes after both layouts are saved (`tab.set_layout`, then `tab.close`).
   OS files dropped on a terminal pane type their paths (§20B.5); on a file or diff pane they open as new tabs.
   Sessions are `agent` (from a profile) or `shell` (a shell profile, §6: the workspace's default
@@ -2968,10 +2969,12 @@ context_window = 200000        # tokens, for the % shown
    way; copied files type their paths. Text clipboard behaves as before.
    **Drag from the file tree** (ADR 0108).
    Dragging a row of the file tree (§12A) onto an agent pane's composer inserts `composer.file_ref` with the path relative to the tree's folder (the project, or the task worktree); a folder inserts its path ending with `/`, then one space; no Enter.
-   A composer that is not shown takes no drop, and a row dropped on a terminal types nothing.
+   A composer that is not shown takes no drop.
+   With `Ctrl` held (`Cmd` on macOS) at the drop, a file or folder row dropped anywhere on a session pane types the same text: into the composer while it is shown, else into the omp composer field, else into the terminal; a shell gets the bare path (ADR 0142).
+   Without it, a row dropped on a terminal types nothing.
    The composer shows an accent ring while a row hovers it.
    A file row dropped on a pane (terminal, file or diff) opens the file there, at the edge under the pointer: the pane splits and the new file pane takes that side (§10 "Drops").
-   A folder row is accepted only by a composer.
+   A folder row is accepted only by a composer, or by a session pane with `Ctrl` held.
    **Drops on file and diff panes.**
    OS files dropped on a file or diff pane open each file that is inside the workspace root or the notes folder as a new tab.
    Folders and files outside both are skipped, and one error toast says "Only files inside the workspace or the notes folder open in Mkrew".
