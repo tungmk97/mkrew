@@ -51,6 +51,7 @@ impl Shell {
         let sidebar_mode = ui.sidebar;
         let right_panel = inspector::RightPanel::from_mode(ui.right_panel);
         let panel_side = ui.panel_side;
+        let run_button = ui.run_button;
         let (window_mode, open_pref) = (ui.window_mode, ui.open_workspace);
         let prompts_dir = paths.prompts_dir();
         let themes_dir = paths.themes_dir();
@@ -420,6 +421,7 @@ impl Shell {
             plan_error: None,
             sidebar_layout: sidebar::Layout::from_mode(sidebar_mode),
             panel_side,
+            run_button,
             window_mode,
             open_pref,
             open_ask: None,
@@ -1246,6 +1248,7 @@ impl Shell {
                     self.chat_default = settings.ui.chat_default;
                     self.board_all = settings.ui.board_all_workspaces;
                     self.panel_side = settings.ui.panel_side;
+                    self.run_button = settings.ui.run_button;
                     self.open_pref = settings.ui.open_workspace;
                     // A hand edit of `window_mode` (ADR 0115): to `per_workspace` the open
                     // windows become the windows of their workspaces (no picker); to `single`

@@ -594,6 +594,8 @@ pub struct UiSettings {
     pub open_workspace: OpenWorkspace,
     /// `[ui] panel_side` (ADR 0115).
     pub panel_side: PanelSide,
+    /// `[ui] run_button` (ADR 0143): the title bar shows the Run button.
+    pub run_button: bool,
     /// `[ui] board_all_workspaces` (SPEC §10): the Board shows every workspace's tasks, not only
     /// the active workspace's. The Board's `This workspace | All workspaces` switch writes it.
     pub board_all_workspaces: bool,
@@ -631,6 +633,7 @@ impl Default for UiSettings {
             window_mode: WindowMode::Single,
             open_workspace: OpenWorkspace::Ask,
             panel_side: PanelSide::Right,
+            run_button: false,
             board_all_workspaces: false,
             md_mode: MdMode::Preview,
             md_split: MD_SPLIT_DEFAULT,
@@ -824,6 +827,7 @@ pub fn template() -> &'static str {
      # Windows: single (one window, workspaces in the sidebar) or per_workspace (a window each).\n\
      # Open workspace (per_workspace): ask, new_window or replace the current window's workspace.\n\
      # Panel side: the Files / Session / Git panel on the right or the left of the panes.\n\
+     # Run button: show it in the title bar; the command palette always has the Run commands.\n\
      # Markdown files open in preview, split (source | preview) or source; switching writes it.\n\
      # Markdown split: the source's share in percent (20-80); dragging the divider writes it.\n\
      [ui]\n\
@@ -844,6 +848,7 @@ pub fn template() -> &'static str {
      # window_mode = \"single\"\n\
      # open_workspace = \"ask\"\n\
      # panel_side = \"right\"\n\
+     # run_button = false\n\
      # board_all_workspaces = false\n\
      # md_mode = \"preview\"\n\
      # md_split = 50\n\
@@ -1686,6 +1691,11 @@ push = true
             assert_eq!(load(&path).unwrap().ui.panel_side, side);
         }
         assert_eq!(PanelSide::Left.other(), PanelSide::Right);
+        assert!(!defaults.run_button);
+        for shown in [true, false] {
+            write_ui_value(&path, "run_button", &shown.to_string()).unwrap();
+            assert_eq!(load(&path).unwrap().ui.run_button, shown);
+        }
     }
 
     #[test]

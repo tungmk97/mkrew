@@ -984,8 +984,9 @@ impl Shell {
     }
 
     /// The title bar chip of a Space window in mode 2 (ADR 0115): sessions of the other
-    /// workspaces that need the user, `● N need you · <place>`; it never shrinks (the tab area
-    /// gives way first). A click lists them. `None` while no other workspace needs the user.
+    /// workspaces that need the user, a bell and their number (ADR 0143: the room goes to the
+    /// tabs), `N need you · <place>` in the tooltip; it never shrinks (the tab area gives way
+    /// first). A click lists them. `None` while no other workspace needs the user.
     pub(crate) fn render_need_you_chip(
         &self,
         host: HostId,
@@ -1009,13 +1010,14 @@ impl Shell {
             .rounded(px(radius::PILL))
             .bg(rgb(theme.warning_bg))
             .text_size(font_size::META)
+            .font_features(tabular_digits())
             .text_color(rgb(theme.status_needs_input))
             .pressable_on(Look::Chip, theme.warning_bg, theme)
             // Not while its menu is open: the tooltip would cover the rows.
             .when(!open, |el| {
                 el.tooltip(tooltip(
                     theme,
-                    "Sessions in other workspaces need you",
+                    &need.label,
                     self.keymap.label(Command::NextInbox),
                 ))
             })
@@ -1023,8 +1025,12 @@ impl Shell {
                 true,
                 cx.listener(|shell, _, window, cx| shell.open_need_you(window, cx)),
             )
-            .child(status_dot(theme.status_needs_input, false))
-            .child(need.label);
+            .child(icon_svg(
+                Icon::Bell,
+                theme::ICON_SIZE_SMALL,
+                theme.status_needs_input,
+            ))
+            .child(need.count.to_string());
         let menu = (open && !self.modal_open()).then(|| {
             render_menu(
                 self.menu_state(),

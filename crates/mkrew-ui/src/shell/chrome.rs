@@ -285,7 +285,8 @@ impl Shell {
     /// tab area (the terminal, file and Diff tabs, the `+` row); a drag area; on the right the
     /// voice status (only while the sidebar is hidden), the "need you" chip (a Space window in
     /// mode 2, ADR 0115), the limits chip (Space windows, only at 80% or more; it shows
-    /// without a workspace too), the Run pill, the update button, the Board and Docs icons,
+    /// without a workspace too), the Run pill (only with `[ui] run_button`, ADR 0143), the
+    /// update button, the Board and Docs icons,
     /// Split (while Terminals shows in a Space window, always in a detached one) and the panel
     /// toggle; on Windows minimize, maximize, close. A detached window (`host` is not a Space
     /// window) has no left group, no workspace controls and no limits chip. A 1 px rule sets
@@ -405,7 +406,7 @@ impl Shell {
                     .map(IntoElement::into_any_element),
             );
         }
-        if let Some(project_id) = workspace {
+        if let Some(project_id) = workspace.filter(|_| self.run_button) {
             right.push(
                 self.render_run_button(project_id, theme, cx)
                     .into_any_element(),

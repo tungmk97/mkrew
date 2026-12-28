@@ -1116,7 +1116,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     While a session starts the row shows the starting spinner (loading dots) instead.
     Every item is a `Look::Icon` button with a focus ring.
     Alt+Shift+A and Alt+Shift+S add a pane to the current tab instead.
-  - **Right group:** the voice status while the sidebar is hidden, the "need you" chip (a window per workspace only, see "Window modes"), the limits chip (Space windows, only at 80% or more, see "Limits chip"), the Run pill, the update button (only when an update is known), the toggles of the focused agent pane (below), Board (`SquareKanban`), Docs (`BookOpen`, only with `[features] docs`), Split ▾ (`◫`: Split right, Split down, Equalize panes, layouts, then "Open each workspace in its own window…" or "Combine into one window"; in a Space window only while Terminals show, a detached window always has it) and the right panel toggle (`◨`, ADR 0038, ADR 0081).
+  - **Right group:** the voice status while the sidebar is hidden, the "need you" chip (a window per workspace only, see "Window modes"), the limits chip (Space windows, only at 80% or more, see "Limits chip"), the Run pill (only with `[ui] run_button`, off by default, ADR 0143), the update button (only when an update is known), the toggles of the focused agent pane (below), Board (`SquareKanban`), Docs (`BookOpen`, only with `[features] docs`), Split ▾ (`◫`: Split right, Split down, Equalize panes, layouts, then "Open each workspace in its own window…" or "Combine into one window"; in a Space window only while Terminals show, a detached window always has it) and the right panel toggle (`◨`, ADR 0038, ADR 0081).
     Board and Docs show in the accent color while their view is shown.
   - **Pane toggles** (ADR 0106; only while an agent pane has the focus and its terminals are on screen; they act on that pane): Terminal | Chat (`MessageSquare`, only for a pane that can chat, accent while Chat shows, Ctrl+Alt+T and the palette "Agent: Toggle chat view"; new agent panes follow `[ui] chat_default`; on an omp pane with TSP it restarts omp in the other view, see §11 and ADR 0121), Reading width (`AlignCenter`, accent while on, the palette "Pane: Reading width (on / off)") and, only with `[features] share`, Share (`Share2`, accent while following; its menu has "Follow in Zed").
   - History (palette "Global: History…"), the theme toggle (Ctrl+Shift+J, palette, Settings > Appearance), Phone access (palette "Global: Phone access…"), the branch chip and repository menu (the Git panel, Ctrl+Shift+4) and the logo are not in the bar.
@@ -1324,7 +1324,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   Output is held back while the labels show (up to 1 MiB, like copy mode).
   Any key, a wheel scroll, a click or the pane losing focus ends the hints and applies the held output.
   No link on screen: a toast says "No links on screen.".
-- **Run pill** (ADR 0018, ADR 0054) in the title bar: while something runs a green pill
+- **Run pill** (ADR 0018, ADR 0054) in the title bar, shown only with `[ui] run_button = true`
+  (default `false`, a switch on Settings → General, applies live, ADR 0143; hidden, it stays hidden
+  while commands run, and the palette's Run commands and the sidebar's RUN group do its work):
+  while something runs a green pill
   `● 2 running :8080 :5180 ▾` (`run-pill-*` tokens; amber dot and `1/2 running` when some
   exited; a steady dot: a pulse would redraw the window for as long as a server runs, §15);
   otherwise a muted `Run ▾`. Ports: every distinct port of the live run sessions, config order,
@@ -1392,7 +1395,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 - `[ui] window_mode` picks how workspaces map to windows: `single` (default) is one Space window with the sidebar listing every workspace; `per_workspace` gives each opened workspace its own Space window, at most one per workspace.
 - Mode 1 looks and behaves as before.
 - Mode 2 has no sidebar: `◧` is hidden and the sidebar commands (Toggle sidebar, Toggle compact sidebar, Collapse / Expand all workspaces, Focus sidebar filter) are not in the palette and do nothing.
-  The tabs and the palette's Sessions scope list the sessions, the Run pill holds RUN, the "need you" chip and Ctrl+Shift+I replace the Inbox footer.
+  The tabs and the palette's Sessions scope list the sessions, the Run pill (when shown) and the palette hold RUN, the "need you" chip and Ctrl+Shift+I replace the Inbox footer.
 - A mode 2 window shows its workspace in the OS title (`<workspace> - Mkrew`, so the taskbar and Alt+Tab name it); no color stripe (ADR 0115, amended).
 - The switcher lists every workspace; one that has a window ends with `◳`.
 - **Mode 1 to mode 2:** the palette "Window: Open each workspace in its own window…", the Settings row Windows, or the same row of the Split ▾ menu (mode 1, two or more workspaces).
@@ -1409,7 +1412,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 - **Mode 2 to mode 1:** the palette "Window: Combine into one window", the Settings row or the Split ▾ menu.
   The window the user is in becomes the single window with the sidebar and keeps its workspace; every other Space window closes without a question (sessions and tabs live in the daemon); detached windows stay; a toast says "Combined N windows" (N counts every window combined, this one too) when some closed.
 - Changing `window_mode` in Settings runs these flows (`per_workspace` opens the picker and saves only when it is confirmed); a hand edit of `settings.toml` switches without a picker (to `per_workspace` every window becomes its workspace's window; to `single` they combine into the one used last).
-- **"Need you" chip** (mode 2): while sessions of other workspaces need the user (§20J), the title bar shows `● N need you · <workspace>` (or `· M workspaces`) in the needs-input color.
+- **"Need you" chip** (mode 2): while sessions of other workspaces need the user (§20J), the title bar shows a bell and their number in the needs-input color (ADR 0143); the tooltip says `N need you · <workspace>` (or `· M workspaces`).
   A click lists them, `<workspace> · <title> · <state>` with the workspace avatar, newest first; picking one shows the session where it lives.
   It never shrinks: the tab area gives way first.
 - **Closing:** in mode 2 a Space window's ✕ closes that window only; the agents keep running and its detached windows stay.
@@ -2788,6 +2791,7 @@ close_to_tray = true        # §20J, §20L; Windows: ✕ of the last Space windo
 window_mode = "single"      # §10 Window modes; "single" (one window, sidebar) | "per_workspace" (a window per workspace, no sidebar)
 open_workspace = "ask"      # §10 Window modes; per_workspace only: opening a workspace without a window "ask" | "new_window" | "replace"
 panel_side = "right"        # §10; "right" | "left": the Files / Session / Git panel's side of the panes
+run_button = false          # §10; true: the title bar shows the Run pill
 board_all_workspaces = false # §10; the Board shows every workspace's tasks; its `This workspace | All workspaces` switch writes it
 md_mode = "preview"         # §12A; preview | split | source: how the next .md file opens; switching a file's mode writes it
 md_split = 50               # §12A; the source's share of the Markdown Split view, percent (kept 20-80); dragging the divider writes it

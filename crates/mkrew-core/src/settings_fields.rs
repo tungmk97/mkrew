@@ -157,6 +157,15 @@ pub const SETTINGS: &[Setting] = &[
     ),
     row(
         General,
+        "Layout",
+        "ui",
+        "run_button",
+        Bool,
+        "Run button",
+        "Shows Run in the title bar. Off leaves more room for tabs; the command palette still has the Run commands.",
+    ),
+    row(
+        General,
         "Workspace",
         "composer",
         "file_ref",

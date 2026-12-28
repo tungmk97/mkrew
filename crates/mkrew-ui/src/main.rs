@@ -806,6 +806,8 @@ struct Shell {
     views: HashMap<Ulid, View>,
     /// The panel's side of the panes, from `[ui] panel_side` (ADR 0115).
     panel_side: PanelSide,
+    /// `[ui] run_button` (ADR 0143): the title bar shows the Run button.
+    run_button: bool,
     /// `[ui] window_mode` (ADR 0115): one window, or one per workspace.
     window_mode: WindowMode,
     /// `[ui] open_workspace` (ADR 0115): where opening a workspace goes in mode 2.

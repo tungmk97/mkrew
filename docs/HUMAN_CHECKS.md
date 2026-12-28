@@ -21,6 +21,11 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-28 Room for tabs (ADR 0143)
+
+- [ ] **Need you chip:** with a window per workspace and an agent of another workspace waiting, the title bar shows a bell and a number; the tooltip says how many and where; a click lists the sessions. Dark and light.
+- [ ] **Run button:** it is gone after the update; Settings > General > Run button brings it back at once and hides it again, also while commands run; "Run: Start all", "Run: Stop all" and "Run: Setup…" work from the palette while it is hidden.
+
 ### To verify - 2026-12-28 Ctrl drop types a path (ADR 0142)
 
 - [ ] **Ctrl drop:** drag a file from the Files tree over an omp chat: half the pane lights up; hold Ctrl: the whole pane lights up, also without moving the mouse; drop: `@path ` is in the composer, nothing is sent and no pane opens. Same with a folder, and in dark and light.

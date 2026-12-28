@@ -366,7 +366,7 @@ pub struct NeedRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeedYou {
     pub count: usize,
-    /// `N need you · web`, or `N need you · M workspaces`.
+    /// The chip's tooltip: `N need you · web`, or `N need you · M workspaces`.
     pub label: String,
     /// Newest first.
     pub rows: Vec<NeedRow>,
