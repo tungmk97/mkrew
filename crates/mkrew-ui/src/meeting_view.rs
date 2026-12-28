@@ -11,9 +11,9 @@ use chrono::{Datelike, TimeZone};
 
 pub use mkrew_core::meeting::{clock_label, label, mark_text};
 use mkrew_protocol::{
-    API_KEY_WORDS, AudioDevices, LiveMeeting, Meeting, MeetingLevel, MeetingSource, MeetingState,
-    MeetingStatus, MeetingUpdate, PendingText, Segment, SegmentKind, SourceState, SourceStatus,
-    SummaryState,
+    API_KEY_WORDS, AudioDevices, LiveMeeting, Meeting, MeetingDetail, MeetingLevel, MeetingSource,
+    MeetingState, MeetingStatus, MeetingUpdate, PendingText, Segment, SegmentKind, SourceState,
+    SourceStatus, SummaryState,
 };
 use ulid::Ulid;
 
@@ -1263,6 +1263,35 @@ where
         summary_line(meeting, now, zone),
         mkrew_core::meeting::transcript_text(rows, true)
     )
+}
+
+/// The name and the content of a finished meeting's text file: title, when, then the summary,
+/// the notes and the conversation, each only if there is one.
+pub fn text_file<Z: TimeZone>(detail: &MeetingDetail, zone: &Z) -> (String, String)
+where
+    Z::Offset: std::fmt::Display,
+{
+    let meeting = &detail.meeting;
+    // From the start, not the title: a renamed meeting keeps its one file.
+    let name = match zone.timestamp_millis_opt(meeting.started_at).single() {
+        Some(start) => format!("Meeting {}.txt", start.format("%Y-%m-%d %H%M")),
+        None => "Meeting.txt".into(),
+    };
+    // `now` = 0: the file is read in later years, so the year is always said.
+    let mut text = format!("{}\n{}\n", meeting.title, summary_line(meeting, 0, zone));
+    let transcript = mkrew_core::meeting::transcript_text(&detail.segments, true);
+    let parts = [
+        ("Summary", detail.summary.as_deref().unwrap_or_default()),
+        ("Notes", detail.notes.as_str()),
+        ("Transcript", transcript.as_str()),
+    ];
+    for (heading, part) in parts {
+        let part = part.trim();
+        if !part.is_empty() {
+            text.push_str(&format!("\n=== {heading} ===\n\n{part}\n"));
+        }
+    }
+    (name, text)
 }
 
 /// Whether row `ix` is a mark that looks like the row above it, so it is not drawn again.

@@ -19,10 +19,11 @@ use crate::launch;
 use crate::meeting::hub::MeetingError;
 use crate::meeting::summary;
 
-/// The audio file goes first: while it cannot be deleted (it is being played, or its drive is
-/// away), the meeting stays, so that no file is left that nothing names. Blocks: the folder may
-/// be on a network, so the store is not held meanwhile. An ended meeting never goes live again.
-fn remove_meeting(hub: &crate::session::Hub, id: ulid::Ulid) -> Outcome {
+/// The files go first: while one cannot be deleted (it is being played, or its drive is away),
+/// the meeting stays, so that no file is left that nothing names. Blocks: the folder may be on
+/// a network, so the store is not held meanwhile. An ended meeting never goes live again.
+/// `text_dir` holds the text file the UI wrote, if it was asked for.
+fn remove_meeting(hub: &crate::session::Hub, id: ulid::Ulid, text_dir: &Path) -> Outcome {
     let found = {
         let store = hub.store();
         (store.meeting(id)).and_then(|m| Ok((m.state, store.meeting_recording(id)?)))
@@ -32,6 +33,15 @@ fn remove_meeting(hub: &crate::session::Hub, id: ulid::Ulid) -> Outcome {
         Ok((state, recording)) => recording.filter(|_| state != MeetingState::Live),
         Err(e) => return store_outcome::<()>(Err(e)),
     };
+    if let Err(e) = std::fs::remove_dir_all(text_dir)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        let message = format!(
+            "its text file in {} could not be deleted: {e}",
+            text_dir.display()
+        );
+        return Outcome::error(ErrorCode::InvalidState, message);
+    }
     if let Some(path) = recording
         && let Err(reason) = remove_recording(Path::new(&path))
     {
@@ -96,8 +106,10 @@ impl Daemon {
             Request::MeetingStop => Box::pin(async move { outcome(meetings.stop().await) }),
             Request::MeetingRemove(p) => {
                 let hub = Arc::clone(&self.hub);
+                let text_dir = self.paths.meeting_text_dir(p.id);
                 Box::pin(async move {
-                    let removed = tokio::task::spawn_blocking(move || remove_meeting(&hub, p.id));
+                    let removed =
+                        tokio::task::spawn_blocking(move || remove_meeting(&hub, p.id, &text_dir));
                     removed.await.unwrap_or_else(|e| {
                         Outcome::error(ErrorCode::Internal, format!("request failed: {e}"))
                     })

@@ -101,6 +101,11 @@ impl Paths {
         self.data_dir.join("recordings")
     }
 
+    /// The text file of a meeting, written when the user asks to see it; goes with the meeting.
+    pub fn meeting_text_dir(&self, id: ulid::Ulid) -> PathBuf {
+        self.data_dir.join("meetings").join(id.to_string())
+    }
+
     /// Downloaded security scanners (SPEC §20Q).
     pub fn scanners_dir(&self) -> PathBuf {
         self.data_dir.join("scanners")

@@ -501,25 +501,54 @@ impl Shell {
         let meta = meeting_view::summary_line(meeting, now, &chrono::Local);
         let id = meeting.id;
         let title = SharedString::from(meeting.title.clone());
-        let delete = (!live).then(|| {
+        let actions = (!live).then(|| {
             let title = title.clone();
-            row_action(
-                SharedString::from(format!("meeting-row-delete-{ix}")),
-                "Delete",
-                theme,
-            )
-            .when(!picked, |el| {
-                el.invisible()
-                    .group_hover(group.clone(), |style| style.visible())
-            })
-            .tooltip(tooltip(theme, "Delete this meeting", "Del"))
-            .on_press(
-                true,
-                cx.listener(move |shell, _, window, cx| {
-                    cx.stop_propagation();
-                    shell.delete_meeting(pane, id, &title, window, cx);
-                }),
-            )
+            let action = |name: &str, label: &'static str| {
+                row_action(
+                    SharedString::from(format!("meeting-row-{name}-{ix}")),
+                    label,
+                    theme,
+                )
+            };
+            let text = action("text", "Text file")
+                .tooltip(tooltip(theme, "Show as a text file in its folder", ""))
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, _, cx| {
+                        cx.stop_propagation();
+                        shell.show_meeting_text(id, cx);
+                    }),
+                );
+            let audio = action("audio", "Audio file")
+                .tooltip(tooltip(theme, "Show the audio file in its folder", ""))
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, _, cx| {
+                        cx.stop_propagation();
+                        shell.show_meeting_audio(id, cx);
+                    }),
+                );
+            let delete = action("delete", "Delete")
+                .tooltip(tooltip(theme, "Delete this meeting", "Del"))
+                .on_press(
+                    true,
+                    cx.listener(move |shell, _, window, cx| {
+                        cx.stop_propagation();
+                        shell.delete_meeting(pane, id, &title, window, cx);
+                    }),
+                );
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(space::XS))
+                .when(!picked, |el| {
+                    el.invisible()
+                        .group_hover(group.clone(), |style| style.visible())
+                })
+                .child(text)
+                .child(audio)
+                .child(delete)
         });
         list_row(ElementId::from(("meeting", ix)), picked, theme)
             .group(group)
@@ -548,7 +577,7 @@ impl Shell {
                             .child(meta_line(theme, meta.into())),
                     ),
             )
-            .children(delete)
+            .children(actions)
             .on_press(
                 true,
                 cx.listener(move |shell, _, window, cx| {
@@ -1646,6 +1675,9 @@ impl Shell {
                 .child(self.meeting_back_button(id, theme, cx))
                 .child(title)
                 .children(ready.then(|| self.meeting_copy_button(id, open, theme, cx)))
+                .children(
+                    (ready && !live).then(|| self.meeting_text_button(open.meeting.id, theme, cx)),
+                )
                 .children(
                     (open.recording.clone().filter(|_| ready && !live))
                         .map(|path| self.meeting_recording_button(path, theme, cx)),

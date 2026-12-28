@@ -38,6 +38,14 @@ Copy:
 
 - One button copies the title, the date and every final row, each with its time, speaker and translation.
 
+Text file (added 2026-12-28):
+
+- The user asked to open the content of a saved meeting in File Explorer, as the audio file.
+  The database stays the only source; the UI writes a `.txt` copy to `<data>/meetings/<id>/` each time it is asked for.
+- Plain text and not Markdown: it opens everywhere, and Markdown would join the transcript's lines.
+- The daemon deletes that folder with the meeting, before the row, as it does the audio file.
+- `meeting.list` does not say which meetings have audio, so "Audio file" shows on every ended row and says when there is none; this needs no protocol change.
+
 ## Consequences
 
 - ADR 0132's "Mkrew stores no sound" and "the app's text never says recording" hold only while the switch is off.

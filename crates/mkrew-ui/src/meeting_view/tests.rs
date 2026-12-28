@@ -986,6 +986,37 @@ fn a_copied_conversation_names_the_meeting_and_holds_both_languages() {
     );
 }
 
+#[test]
+fn a_text_file_holds_what_there_is_of_a_meeting() {
+    let mut detail = MeetingDetail {
+        meeting: Meeting {
+            state: MeetingState::Ended,
+            started_at: 1_767_225_600_000, // 2026-01-01 00:00 UTC
+            ended_at: Some(1_767_225_660_000),
+            ..live_meeting().meeting
+        },
+        notes: "call back\n".into(),
+        segments: vec![segment(0, 5_000, "Hello")],
+        summary: Some("## Summary\nAgreed.".into()),
+        summarizing: false,
+        recording: None,
+    };
+    let (name, text) = text_file(&detail, &chrono::Utc);
+    assert_eq!(name, "Meeting 2026-01-01 0000.txt");
+    assert!(text.starts_with("Weekly\n1 Jan 2026, 00:00"), "{text}");
+    assert!(
+        text.ends_with(
+            "\n\n=== Summary ===\n\n## Summary\nAgreed.\n\n=== Notes ===\n\ncall back\n\
+             \n=== Transcript ===\n\n[0:05] Client 1: Hello\n"
+        ),
+        "{text}"
+    );
+    detail.summary = None;
+    detail.notes.clear();
+    let (_, text) = text_file(&detail, &chrono::Utc);
+    assert!(!text.contains("=== Summary") && !text.contains("=== Notes"));
+}
+
 fn live_meeting() -> LiveMeeting {
     LiveMeeting {
         recording: false,

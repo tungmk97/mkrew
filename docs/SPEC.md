@@ -3613,7 +3613,8 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
    - **List:** the workspace's meetings, newest first (the live one says "Live"), with a search over title, transcript, translation, notes and summary, Keywords and New meeting.
      With no search and no row picked, Enter opens the New meeting form.
      A meeting opened from a search shows its first matching row, with the matches of text and translation marked until Esc.
-     Delete shows on hover and focus of an ended meeting and asks first.
+     "Text file", "Audio file" and Delete show on hover and focus of an ended meeting; Delete asks first.
+     The first two show the file in File Explorer (item 11); a meeting without a recording says so in a toast.
    - **New meeting:** title ("Meeting 15:34", selected), client sound and microphone with a loudness meter each, the translate switch, the "Save the audio" switch (off by default, remembered) and Start; the reason stands beside a disabled Start.
      The API key block shows while there is no key, or after "Replace API key"; "Get a key" opens https://console.soniox.com, and without a key the caret starts in the key field.
      A saved key is tested at once, and Start is refused while the last test found the key refused (a network failure does not count).
@@ -3624,7 +3625,7 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
      While Mkrew has no daemon, the time is faded and End and the translate switch are off.
      "Change key" on a refused key shows the key field alone ("Change API key") with "Back to the meeting".
      The page follows new text; scrolling up stops that and shows "Back to live".
-     Finished: the date and length, title editing by a click, Delete, "Show the audio file" for a recorded one, and the tabs Transcript and Summary (a narrow pane adds Notes).
+     Finished: the date and length, title editing by a click, Delete, "Show as a text file", "Show the audio file" for a recorded one, and the tabs Transcript and Summary (a narrow pane adds Notes).
      A copy button in both headers copies the whole conversation: title, date, and each final row as `[12:20] Client 1: words` with its translation under it.
    Notes are one plain text field per meeting beside the transcript, saved after typing stops, when the pane closes or shows something else, and on End; `Ctrl+;` writes the time of a live meeting (`[12:20] `).
    After a reconnect the notes that were being typed get the keyboard back before any other pane; keys of a detached window meanwhile are dropped.
@@ -3650,6 +3651,8 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
     With `record`, both sources are mixed into one WAV file (16 kHz, mono, 16-bit, about 115 MB per hour) named `Meeting <date> <time>.wav` in `[meeting] recording_folder`, else `<data>/recordings`.
     The live header says "Recording"; a disk error ends the recording, shows one line, and the meeting goes on.
     A crash leaves a file that plays up to the last second.
+    **Text file:** the text of a meeting lives in the database; "Text file" writes title, date, summary, notes and transcript to `<data>/meetings/<id>/Meeting <date> <time>.txt`, over an older one, and shows it.
+    It is a copy: edits to it do not come back, and deleting the meeting deletes that folder.
 12. **Summary (ADR 0133).**
     "Summarize" on a finished meeting has the workspace's default agent, or the first installed one with an `ask` or `oneshot` command, write minutes in English from the transcript and the notes: Summary, Key points, Decisions, Next actions (owner, due date), Questions and answers, Open questions.
     The daemon runs it in the scratch folder for at most 5 minutes and saves the Markdown; closing the UI does not stop it.

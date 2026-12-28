@@ -150,8 +150,14 @@ fn a_recorded_meeting_leaves_a_wav_that_goes_with_it() {
     let error = refused.unwrap_err().to_string();
     assert!(error.contains("folder is not there"), "{error}");
     std::fs::rename(&away, &folder).unwrap();
+    // The text file the UI writes goes with the meeting too.
+    let texts = env.data_dir().join("meetings");
+    let text_dir = texts.join(meeting.id.to_string());
+    std::fs::create_dir_all(&text_dir).unwrap();
+    std::fs::write(text_dir.join("Meeting.txt"), SPOKEN).unwrap();
     let _: () = ask(&mut client, remove);
     assert!(!recording.exists());
+    assert!(!text_dir.exists() && texts.exists());
     // Not asked for: no file.
     let plain = begin(&mut client, &project);
     let _: Meeting = ask(&mut client, Request::MeetingStop);

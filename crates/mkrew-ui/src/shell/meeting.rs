@@ -898,8 +898,8 @@ impl Shell {
             PromptLevel::Critical,
             &format!("Delete the meeting \"{title}\"?"),
             Some(
-                "Its transcript, summary, notes and audio file go with it. Daily backups keep a \
-                 copy of the text for a while.",
+                "Its transcript, summary, notes, text file and audio file go with it. Daily \
+                 backups keep a copy of the text for a while.",
             ),
             &task_dialog::DELETE_ANSWERS,
             cx,
