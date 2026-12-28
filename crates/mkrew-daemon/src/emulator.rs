@@ -346,10 +346,11 @@ fn trim_trailing_blanks(runs: &mut Vec<CellRun>) {
     }
 }
 
-/// The length of the `HH:MM` or `HH:MM:SS` that starts at column `at`, else 0. Part of a longer
-/// run of digits and colons (`file:10:20`, `1:10:20`) is not a clock.
-// ponytail: an elapsed `MM:SS` looks the same; an agent that changes only that while it works
-// would read as idle. Compare with the local time if one ever does.
+/// The length of the `HH:MM`, `HH:MM:SS` or `H:MM:SS` that starts at column `at`, else 0. Part
+/// of a longer run of digits and colons (`file:10:20`) is not a clock, nor is `H:MM`: that is
+/// how a short elapsed time looks (`3:07`).
+// ponytail: an elapsed `MM:SS` or `H:MM:SS` looks the same; an agent that changes only that
+// while it works would read as idle. Compare with the local time if one ever does.
 fn clock_len(char_at: impl Fn(usize) -> Option<char>, at: usize) -> usize {
     let digit = |column| char_at(column).is_some_and(|c| c.is_ascii_digit());
     let colon = |column| char_at(column) == Some(':');
@@ -357,10 +358,18 @@ fn clock_len(char_at: impl Fn(usize) -> Option<char>, at: usize) -> usize {
     if at > 0 && (digit(at - 1) || colon(at - 1)) {
         return 0;
     }
-    if !(pair(at) && colon(at + 2) && pair(at + 3)) {
+    let hours = if pair(at) { 2 } else { 1 };
+    let minutes = at + hours;
+    if !(digit(at) && colon(minutes) && pair(minutes + 1)) {
         return 0;
     }
-    let len = if colon(at + 5) && pair(at + 6) { 8 } else { 5 };
+    let len = if colon(minutes + 3) && pair(minutes + 4) {
+        hours + 6
+    } else if hours == 2 {
+        5
+    } else {
+        return 0;
+    };
     if digit(at + len) || colon(at + len) {
         return 0;
     }
@@ -465,13 +474,18 @@ mod tests {
         };
         assert!(same("\u{f017} 11:48:20 x", "\u{f017} 11:48:21 x"));
         assert!(same("09:59", "10:00"));
+        // omp writes the hours before 10:00 with one digit.
+        assert!(same("\u{f017} 0:34:59 x", "\u{f017} 0:35:00 x"));
+        assert!(same("             9:48:20", "             9:48:21"));
         // Up to the last column.
         assert!(same("            11:48:20", "            11:48:21"));
         assert!(!same("11:48:20 a", "11:48:21 b"), "the text beside it");
         assert!(!same("11:48:20", " 11:48:20"), "a clock that moved");
         assert!(!same("11:48:20", ""), "a clock that went away");
         assert!(!same("12s", "13s"));
-        assert!(!same("1:10:20", "1:10:21"));
+        assert!(!same("3:07", "3:08"), "an elapsed time");
+        assert!(!same("1:10:201", "1:10:202"));
+        assert!(!same("a.rs:1:10:20", "a.rs:1:10:21"));
         assert!(!same("a.rs:10:20", "a.rs:10:21"));
         assert!(!same("11:48:201", "11:48:202"));
     }

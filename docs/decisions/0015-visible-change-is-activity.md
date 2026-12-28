@@ -47,3 +47,12 @@ It changed the visible text every second, so four resting sessions stayed `worki
   Work the hooks do not report would not show.
 - Limit: an elapsed time written as `MM:SS` looks the same.
   An agent that changes nothing else on the screen while it works shows `idle`.
+
+## Amendment 2026-12-29: hours with one digit
+
+omp writes the hours before 10:00 with one digit (`0:34:57`), which the first amendment did not match.
+Resting sessions turned `working` at midnight and would have stayed so until 10:00.
+
+- `H:MM:SS` is a clock too.
+- `H:MM` is not: it is how a short elapsed time looks (`3:07`), and a working agent would show `idle`.
+- The limit above now also covers an elapsed time written as `H:MM:SS`.
