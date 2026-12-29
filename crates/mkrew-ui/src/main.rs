@@ -120,7 +120,7 @@ use mkrew_ui::stt;
 use mkrew_ui::tabs::{
     FIRST_TAB_TITLE, FileLabel, PaneIcon, StripItem, Tab, TabStatus, Tabs, WebPlace, db_ids,
     db_label, double_click_renames, e2e_label, file_label, finding_label, fixed_label,
-    meeting_label, most_urgent, newest_unplaced, on_screen, rename_params, session_label,
+    meeting_label, most_urgent, newest_unplaced, on_screen, pr_label, rename_params, session_label,
     several_agents, tab_icons, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
@@ -1091,6 +1091,12 @@ struct Shell {
     scan_after_install: Option<Ulid>,
     /// The Finding pane of each workspace that has one.
     findings: HashMap<Ulid, shell::finding_pane::FindingUi>,
+    /// The pull request panes, by leaf id.
+    pr_panes: HashMap<Ulid, shell::pr_pane::PrPaneUi>,
+    /// The thread `open_pr` asked for, until its pane is there.
+    pr_thread: Option<(Ulid, String)>,
+    /// The focused pull request the daemon was told of.
+    pr_viewing: mkrew_ui::pr_view::pane::Viewing,
     /// The rows that just came into a list: they fade in.
     arrivals: Arrivals,
     /// The edits shown before the daemon answered them.

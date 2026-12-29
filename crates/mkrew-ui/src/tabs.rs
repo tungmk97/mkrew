@@ -987,6 +987,8 @@ pub enum PaneIcon {
     E2e,
     /// A security finding.
     Finding,
+    /// A pull request pane.
+    Pr,
 }
 
 /// What a tab chip shows in front of its title.
@@ -1038,6 +1040,7 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
         PaneKey::Review => Some(PaneIcon::Review),
         PaneKey::E2e(_) => Some(PaneIcon::E2e),
         PaneKey::Finding => Some(PaneIcon::Finding),
+        PaneKey::Pr(_) => Some(PaneIcon::Pr),
     });
     TabIcons { status, pane }
 }
@@ -1113,6 +1116,14 @@ pub fn db_label(tab: &Tab) -> Option<Ulid> {
 pub fn meeting_label(tab: &Tab) -> Option<Ulid> {
     match tab.focused()? {
         PaneKey::Meeting(id) if has_default_title(tab) => Some(*id),
+        _ => None,
+    }
+}
+
+/// The pull request pane that names the tab, like [`db_label`].
+pub fn pr_label(tab: &Tab) -> Option<Ulid> {
+    match tab.focused()? {
+        PaneKey::Pr(id) if has_default_title(tab) => Some(*id),
         _ => None,
     }
 }

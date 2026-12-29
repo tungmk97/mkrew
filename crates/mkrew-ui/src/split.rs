@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use mkrew_protocol::PrRef;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
@@ -69,6 +70,8 @@ pub enum PaneKey {
     E2e(Ulid),
     /// The security finding of the workspace that is open; one per workspace, like `Diff`.
     Finding,
+    /// A pull request pane, by its leaf's own id.
+    Pr(Ulid),
 }
 
 impl PaneKey {
@@ -83,7 +86,8 @@ impl PaneKey {
             | PaneKey::Meeting(_)
             | PaneKey::Review
             | PaneKey::E2e(_)
-            | PaneKey::Finding => None,
+            | PaneKey::Finding
+            | PaneKey::Pr(_) => None,
         }
     }
 }
@@ -135,6 +139,9 @@ pub enum Leaf {
     },
     /// A security finding (ADR 0138), by its id. Another one replaces it in place.
     Finding { finding: Ulid },
+    /// A pull request pane: the PR, the repository of the workspace it was opened from (`""`
+    /// for the project folder) and the id that names the pane.
+    Pr { pr: PrRef, repo: String, id: Ulid },
     /// A Meeting pane (ADR 0132): the meeting it shows, empty for the list. The key is always
     /// written: without it a broken leaf of another kind would read as this one.
     Meeting {
@@ -239,6 +246,7 @@ impl Leaf {
             Leaf::Db { id, .. } => PaneKey::Db(*id),
             Leaf::E2e { id, .. } => PaneKey::E2e(*id),
             Leaf::Finding { .. } => PaneKey::Finding,
+            Leaf::Pr { id, .. } => PaneKey::Pr(*id),
             Leaf::Meeting { id, .. } => PaneKey::Meeting(*id),
             Leaf::Review { .. } => PaneKey::Review,
         }
@@ -257,6 +265,7 @@ impl Leaf {
             (Leaf::Meeting { id, .. }, PaneKey::Meeting(key)) => id == key,
             (Leaf::E2e { id, .. }, PaneKey::E2e(key)) => id == key,
             (Leaf::Finding { .. }, PaneKey::Finding) => true,
+            (Leaf::Pr { id, .. }, PaneKey::Pr(key)) => id == key,
             _ => false,
         }
     }
@@ -617,7 +626,8 @@ impl Node {
             | Leaf::Meeting { .. }
             | Leaf::Review { .. }
             | Leaf::E2e { .. }
-            | Leaf::Finding { .. } => None,
+            | Leaf::Finding { .. }
+            | Leaf::Pr { .. } => None,
         }
     }
 
@@ -632,7 +642,8 @@ impl Node {
             | Leaf::Meeting { .. }
             | Leaf::Review { .. }
             | Leaf::E2e { .. }
-            | Leaf::Finding { .. } => None,
+            | Leaf::Finding { .. }
+            | Leaf::Pr { .. } => None,
         }
     }
 
@@ -998,6 +1009,7 @@ fn overlap(a: f64, a_len: f64, b: f64, b_len: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use mkrew_protocol::PrRef;
     use serde_json::json;
 
     use super::*;
@@ -1649,6 +1661,28 @@ mod tests {
         assert!(matches!(
             serde_json::from_value(meeting).unwrap(),
             Leaf::Meeting { .. }
+        ));
+    }
+
+    #[test]
+    fn a_pr_leaf_is_read_back_and_never_as_another_kind() {
+        let leaf = Leaf::Pr {
+            pr: PrRef {
+                account_id: Ulid::from_parts(1, 2),
+                path: "acme/shop".into(),
+                number: 12,
+            },
+            repo: String::new(),
+            id: Ulid::from_parts(1, 3),
+        };
+        let json = serde_json::to_value(&leaf).unwrap();
+        assert_eq!(serde_json::from_value::<Leaf>(json).unwrap(), leaf);
+        assert_eq!(leaf.key(), PaneKey::Pr(Ulid::from_parts(1, 3)));
+        assert!(leaf.has_key(&leaf.key()));
+        let e2e = serde_json::json!({"e2e": "", "id": Ulid::from_parts(1, 3)});
+        assert!(matches!(
+            serde_json::from_value::<Leaf>(e2e).unwrap(),
+            Leaf::E2e { .. }
         ));
     }
 

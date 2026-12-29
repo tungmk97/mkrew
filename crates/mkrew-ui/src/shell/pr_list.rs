@@ -115,6 +115,29 @@ pub(crate) fn pr_row(
         }))
 }
 
+/// Why what is shown may be old, and what to do about it.
+pub(crate) fn note_line(
+    text: String,
+    action: Option<gpui::Stateful<gpui::Div>>,
+    theme: &Theme,
+) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_start()
+        .gap(px(space::S))
+        .px(px(space::M))
+        .text_size(font_size::META)
+        .text_color(rgb(theme.text_muted))
+        .child(icon_svg(
+            Icon::TriangleAlert,
+            theme::ICON_SIZE_SMALL,
+            theme.status_needs_input,
+        ))
+        .child(div().flex_1().min_w_0().child(text))
+        .children(action)
+}
+
 /// A list line in the height of its `uniform_list`.
 fn line(row: impl IntoElement) -> gpui::AnyElement {
     div()
@@ -126,7 +149,7 @@ fn line(row: impl IntoElement) -> gpui::AnyElement {
 }
 
 /// `14:20`, local time, of Unix ms.
-fn clock(at: i64) -> String {
+pub(crate) fn clock(at: i64) -> String {
     let mut time = mkrew_ui::chat::clock_hms(at / 1000, &crate::shell::limits::local_offset);
     time.truncate(5);
     time
@@ -557,21 +580,7 @@ impl Shell {
                             }
                         }))
                 });
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_start()
-                    .gap(px(space::S))
-                    .px(px(space::M))
-                    .text_size(font_size::META)
-                    .text_color(rgb(theme.text_muted))
-                    .child(icon_svg(
-                        Icon::TriangleAlert,
-                        theme::ICON_SIZE_SMALL,
-                        theme.status_needs_input,
-                    ))
-                    .child(div().flex_1().min_w_0().child(note.text))
-                    .children(action)
+                note_line(note.text, action, theme)
             })
             .collect()
     }
@@ -710,12 +719,18 @@ impl Shell {
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let pick = row.pick();
-        let press = cx.listener(move |shell: &mut Shell, _: &gpui::ClickEvent, window, cx| {
-            if let Some(at) = pick.clone() {
-                shell.prs.view_mut(project_id).typing = false;
-                shell.pr_activate(project_id, at, window, cx);
-            }
-        });
+        let press = cx.listener(
+            move |shell: &mut Shell, event: &gpui::ClickEvent, window, cx| {
+                // The second click of a double click would ask for a second pane.
+                if event.click_count() > 1 {
+                    return;
+                }
+                if let Some(at) = pick.clone() {
+                    shell.prs.view_mut(project_id).typing = false;
+                    shell.pr_activate(project_id, at, window, cx);
+                }
+            },
+        );
         match row {
             PrRow::Pr(pr) => {
                 let kind =

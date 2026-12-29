@@ -1057,6 +1057,10 @@ pub const READABLE_WIDTH: f32 = 560.0;
 pub const FINDING_ROW_HEIGHT: f32 = 44.0;
 /// A row of the pull requests tab: two lines, and as high as a group heading.
 pub const PR_ROW_HEIGHT: f32 = 44.0;
+/// The pull request pane: the column of its Overview, and the width under which the header
+/// buttons are icons.
+pub const PR_TEXT_WIDTH: f32 = 760.0;
+pub const PR_NARROW_WIDTH: f32 = 600.0;
 /// The Finding pane's column, the names of its facts and its line numbers.
 pub const FINDING_MAX_WIDTH: f32 = 760.0;
 pub const FINDING_FACT_WIDTH: f32 = 128.0;

@@ -53,6 +53,8 @@ pub struct Screen {
     pub full_sidebar: bool,
     /// The Settings page of the accounts is open.
     pub settings: bool,
+    /// A pull request pane is on screen: it names its account's state.
+    pub panes: bool,
 }
 
 impl Change {
@@ -72,7 +74,7 @@ impl Change {
         self.tabs.iter().any(|id| screen.tabs.contains(id))
             || self.counts.iter().any(|id| screen.panels.contains(id))
             || (screen.full_sidebar && self.counts())
-            || (self.accounts && (screen.settings || !screen.tabs.is_empty()))
+            || (self.accounts && (screen.settings || screen.panes || !screen.tabs.is_empty()))
     }
 }
 
@@ -111,6 +113,8 @@ fn shown<'a>(
 #[derive(Default)]
 pub struct PrData {
     accounts: Vec<ForgeAccount>,
+    /// The accounts were read on this connection.
+    listed: bool,
     lists: Vec<PrList>,
     /// The repositories of the workspaces whose tab was on screen.
     repos: HashMap<Ulid, Vec<ForgeRepo>>,
@@ -159,6 +163,11 @@ impl PrData {
 
     pub fn account(&self, id: Ulid) -> Option<&ForgeAccount> {
         self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// Whether `id` is known not to be connected.
+    pub fn account_gone(&self, id: Ulid) -> bool {
+        self.listed && self.account(id).is_none()
     }
 
     pub fn lists(&self) -> &[PrList] {
@@ -319,6 +328,7 @@ impl PrData {
         let same = self.accounts.len() == accounts.len()
             && (self.accounts.iter().zip(&accounts)).all(|(a, b)| same_account(a, b));
         self.accounts = accounts;
+        let first = !std::mem::replace(&mut self.listed, true);
         let gone = self
             .lists
             .iter()
@@ -329,7 +339,7 @@ impl PrData {
             lists.retain(|l| self.account(l.account_id).is_some());
             change = self.put_lists(lists);
         }
-        change.accounts = !same;
+        change.accounts = !same || first;
         (change, arrived)
     }
 
@@ -673,6 +683,23 @@ mod tests {
     }
 
     #[test]
+    fn an_account_is_gone_only_after_the_accounts_were_read() {
+        let mut data = PrData::default();
+        let id = Ulid::from_parts(9, 9);
+        assert!(!data.account_gone(id));
+        // None at all: a pane on screen draws it.
+        let (change, _) = data.set_accounts(Vec::new());
+        assert!(data.account_gone(id));
+        let pane = Screen {
+            panes: true,
+            ..Screen::default()
+        };
+        assert!(change.visible(&pane));
+        data.reset();
+        assert!(!data.account_gone(id));
+    }
+
+    #[test]
     fn an_answer_redraws_only_what_is_on_screen() {
         let mut data = connected();
         let screen = |tabs: &[Ulid], full_sidebar: bool| Screen {
@@ -680,6 +707,7 @@ mod tests {
             panels: tabs.to_vec(),
             full_sidebar,
             settings: false,
+            panes: false,
         };
         let first = put(&mut data, vec![list(WS, "", "acme/shop", &[1])]);
         assert!(first.visible(&screen(&[WS], false)));

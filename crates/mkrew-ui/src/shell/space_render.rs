@@ -93,6 +93,7 @@ impl Shell {
         if viewed_changed {
             self.sync_attention(cx);
         }
+        self.sync_pr_viewing(window);
         // Mode 2 (ADR 0115): no sidebar; the workspace's name in the OS title, so its taskbar
         // button and Alt+Tab say which workspace it is.
         let per_workspace = self.window_mode == WindowMode::PerWorkspace;

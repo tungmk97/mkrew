@@ -2,7 +2,7 @@
 //! again, and the commands that open the tab.
 
 use mkrew_protocol::files::ProjectRef;
-use mkrew_protocol::{ForgeAccount, ForgeListParams, ForgeRepo, PrList, PrRef, RepoRef};
+use mkrew_protocol::{ForgeAccount, ForgeListParams, ForgeRepo, PrList};
 use mkrew_ui::pr_view::data::{Change, Screen};
 use mkrew_ui::settings_dialog::Tab;
 use serde::de::DeserializeOwned;
@@ -76,6 +76,7 @@ impl Shell {
             settings: (self.settings_dialog.as_ref()).is_some_and(|d| d.tab == Tab::PullRequests),
             ..Screen::default()
         };
+        screen.panes = !self.pr_panes.is_empty() && !self.prs_on_screen().is_empty();
         for (key, project) in self.spaces_shown() {
             let (host, Some(project_id)) = (HostId::Space(key), project) else {
                 continue;
@@ -160,6 +161,7 @@ impl Shell {
     /// `arrived`: the first accounts since the start or the reconnect.
     fn prs_reloaded(&mut self, arrived: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
         let again = self.prs.end_round();
+        self.retitle_pr_panes(cx);
         // An account may have come or gone: the repositories on screen link again.
         let shown = self.pr_screen().tabs;
         self.prs.retain_repos(&shown);
@@ -243,30 +245,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Event::ForgeChanged(changed) = event
-            && changed.pr.is_none()
-        {
-            self.reload_prs(window, cx);
-        }
-    }
-
-    /// Opens a pull request: its web page.
-    pub(crate) fn open_pr(
-        &mut self,
-        at: RepoRef,
-        pr: PrRef,
-        _thread: Option<String>,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let url = (self.prs.lists().iter())
-            .filter(|list| list.at == at)
-            .flat_map(|list| &list.prs)
-            .find(|summary| summary.pr == pr)
-            .map(|summary| summary.url.as_str());
-        // Host text is untrusted: only web links open.
-        if let Some(url) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-            cx.open_url(url);
+        if let Event::ForgeChanged(changed) = event {
+            if changed.pr.is_none() {
+                self.reload_prs(window, cx);
+            }
+            self.pr_panes_changed(changed.account_id, changed.pr.as_ref(), window, cx);
         }
     }
 }

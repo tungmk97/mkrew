@@ -418,6 +418,7 @@ impl Shell {
         self.sync_meetings(window, cx);
         self.sync_review(window, cx);
         self.sync_e2es(window, cx);
+        self.sync_prs(window, cx);
         self.sync_security(window, cx);
         self.start_db_loads(window, cx);
         let hosted = self.hosted_sessions();
@@ -587,6 +588,15 @@ impl Shell {
             && let Some(ui) = self.e2es.get(&id)
         {
             window.focus(&ui.focus, cx);
+            return;
+        }
+        if let Some(PaneKey::Pr(id)) = self.focused_key(window)
+            && let Some(ui) = self.pr_panes.get(&id)
+        {
+            // A click on a button of the pane keeps the keyboard there.
+            if !ui.focus.contains_focused(window, cx) {
+                window.focus(&ui.focus, cx);
+            }
             return;
         }
         if self.focused_key(window) == Some(PaneKey::Finding)

@@ -960,7 +960,9 @@ impl Shell {
                     self.remove_leaf(project_id, PaneKey::Review, window, cx);
                 }
             }
-            Some(key @ PaneKey::E2e(_)) => self.close_e2e_pane(&key, window, cx),
+            Some(key @ (PaneKey::E2e(_) | PaneKey::Pr(_))) => {
+                self.close_keyed_pane(&key, window, cx)
+            }
             Some(PaneKey::Finding) => {
                 if let Some((project_id, _)) = self.tab_scope(window) {
                     self.remove_leaf(project_id, PaneKey::Finding, window, cx);
@@ -1009,6 +1011,21 @@ impl Shell {
                 })
                 .detach();
             }
+        }
+    }
+
+    /// Closes a pane whose key names one leaf, in whatever workspace it is.
+    pub(crate) fn close_keyed_pane(
+        &mut self,
+        key: &PaneKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let project = (self.tabs.iter())
+            .find(|(_, tabs)| tabs.tab_with(key).is_some())
+            .map(|(project, _)| *project);
+        if let Some(project_id) = project {
+            self.remove_leaf(project_id, key.clone(), window, cx);
         }
     }
 

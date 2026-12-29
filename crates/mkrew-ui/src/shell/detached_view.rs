@@ -26,6 +26,9 @@ impl DetachedWindow {
             }),
             // As a Space window's: coming back views the focused pane and ends the flash.
             cx.observe_window_activation(window, move |this, window, cx| {
+                let _ = this
+                    .shell
+                    .update(cx, |shell, _| shell.sync_pr_viewing(window));
                 if window.is_window_active() {
                     let _ = this.shell.update(cx, |shell, _| {
                         shell.activated(HostId::Detached(key));

@@ -3,6 +3,7 @@
 pub mod connect;
 pub mod data;
 pub mod list;
+pub mod pane;
 
 use mkrew_protocol::ForgeKind;
 

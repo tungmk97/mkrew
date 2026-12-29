@@ -373,20 +373,6 @@ impl Shell {
         (self.tab_scope(window).map(|(project, _)| project)).or_else(|| self.workspace_in(window))
     }
 
-    pub(crate) fn close_e2e_pane(
-        &mut self,
-        key: &PaneKey,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let project = (self.tabs.iter())
-            .find(|(_, tabs)| tabs.tab_with(key).is_some())
-            .map(|(project, _)| *project);
-        if let Some(project_id) = project {
-            self.remove_leaf(project_id, key.clone(), window, cx);
-        }
-    }
-
     pub(crate) fn e2e_target(&self, id: Ulid) -> Option<E2eTarget> {
         self.e2es.get(&id).map(E2eUi::target)
     }

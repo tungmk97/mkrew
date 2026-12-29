@@ -46,6 +46,9 @@ impl SpaceWindow {
             // Coming back to the window views the focused pane (a done session leaves the
             // Inbox), even one marked unread while it kept the keyboard, and ends the flash.
             cx.observe_window_activation(window, move |this, window, cx| {
+                let _ = this
+                    .shell
+                    .update(cx, |shell, _| shell.sync_pr_viewing(window));
                 if window.is_window_active() {
                     cx.set_reduce_motion(mkrew_ui::desktop::reduce_motion());
                     let _ = this.shell.update(cx, |shell, cx| {

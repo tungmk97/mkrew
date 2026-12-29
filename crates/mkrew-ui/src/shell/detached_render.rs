@@ -44,6 +44,7 @@ impl Shell {
         if viewed_changed {
             self.sync_attention(cx);
         }
+        self.sync_pr_viewing(window);
         let now = status::now_ms();
         window.set_rem_size(px(cx.global::<theme::Fonts>().ui_size));
         self.sync_traffic_lights(host, window, cx.global::<theme::Fonts>().ui_size);
@@ -190,6 +191,7 @@ impl Shell {
                         .or_else(|| db_label(tab).map(|id| self.db_title(id)))
                         .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
                         .or_else(|| e2e_label(tab).map(|_| "E2E"))
+                        .or_else(|| pr_label(tab).map(|id| self.pr_title(id)))
                         .or_else(|| session_label(tab, sessions))
                         .unwrap_or(&tab.title)
                         .to_owned()

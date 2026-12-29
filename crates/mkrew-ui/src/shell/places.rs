@@ -247,6 +247,7 @@ impl Shell {
                 PaneKey::Meeting(id) => self.meetings.get(id).map(|ui| &ui.focus),
                 PaneKey::E2e(id) => self.e2es.get(id).map(|ui| &ui.focus),
                 PaneKey::Finding => self.findings.get(&project_id).map(|ui| &ui.focus),
+                PaneKey::Pr(id) => self.pr_panes.get(id).map(|ui| &ui.focus),
                 _ => None,
             };
             if let Some(focus) = focus {

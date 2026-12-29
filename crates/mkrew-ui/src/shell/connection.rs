@@ -164,10 +164,11 @@ impl Shell {
                         shell.notification_clicked(session, project, window, cx);
                     }
                     // Pull requests on screen ask the host again every minute (spec §7).
-                    if now / 60_000 != last / 60_000
-                        && let Some(project_id) = shell.pr_active_workspace(cx)
-                    {
-                        shell.refresh_pr_lists(Some(project_id), true, window, cx);
+                    if now / 60_000 != last / 60_000 {
+                        if let Some(project_id) = shell.pr_active_workspace(cx) {
+                            shell.refresh_pr_lists(Some(project_id), true, window, cx);
+                        }
+                        shell.poll_pr_panes(window, cx);
                     }
                     let sessions = shell.sidebar.sessions();
                     let board_due = shell.spaces_shown().any(|(key, project)| {
@@ -609,6 +610,9 @@ impl Shell {
             pr_connect: None,
             scan_after_install: None,
             findings: HashMap::new(),
+            pr_panes: HashMap::new(),
+            pr_thread: None,
+            pr_viewing: Default::default(),
             arrivals: Arrivals::default(),
             edits: Edits::default(),
             git_summary_busy: HashSet::new(),
@@ -1018,6 +1022,11 @@ impl Shell {
         self.security.clear();
         self.security_status = None;
         self.prs.reset();
+        for ui in self.pr_panes.values_mut() {
+            ui.reset();
+        }
+        // The new connection has not been told.
+        self.pr_viewing = Default::default();
         self.sidebar.set_reviews(HashMap::new());
         self.scan_after_install = None;
         self.edits.clear();
@@ -1133,6 +1142,7 @@ impl Shell {
                             shell.security.retain(|id, _| known(id));
                             shell.prs.retain_views(known);
                             shell.findings.retain(|id, _| known(id));
+                            shell.pr_panes.retain(|_, ui| known(&ui.project));
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);

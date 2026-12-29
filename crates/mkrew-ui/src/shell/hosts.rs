@@ -228,6 +228,7 @@ impl Shell {
             .or_else(|| db_label(tab).map(|id| self.db_title(id)))
             .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
             .or_else(|| e2e_label(tab).map(|_| "E2E"))
+            .or_else(|| pr_label(tab).map(|id| self.pr_title(id)))
             .or_else(|| session_label(tab, self.sidebar.sessions()))
             .unwrap_or(&tab.title);
         Some(format!("{label} - {name}"))
