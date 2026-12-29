@@ -32,6 +32,7 @@ fn context(view: View) -> Context {
         diff_pane: false,
         pr_files: false,
         pr_viewed: false,
+        pr_comment: false,
         task_changes: false,
         worktree_task: false,
         fan_out: false,

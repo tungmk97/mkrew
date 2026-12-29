@@ -12,7 +12,7 @@ use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list;
 use mkrew_ui::pr_view::pane;
 use mkrew_ui::pr_view::reply::ReplyBox;
-use mkrew_ui::pr_view::rows::{self, Row};
+use mkrew_ui::pr_view::rows::{self, Inline, Row};
 use mkrew_ui::preview::{self, Flavor};
 use mkrew_ui::text_box::TextBox;
 use serde::de::IgnoredAny;
@@ -29,11 +29,23 @@ const MAY_BE_THERE: &str = "The reply may already be there.";
 const SEND_AGAIN: &str = "Send it again?";
 const SEND_AGAIN_ANSWERS: [&str; 2] = ["Send again", "Cancel"];
 
-/// The reply field of one thread in one pane.
+/// The field of one card in one pane.
 pub(super) struct CardUi {
     pub(super) focus: FocusHandle,
     /// A key or a click moved the caret: the next frame scrolls it into view.
-    reveal: Rc<Cell<bool>>,
+    pub(super) reveal: Rc<Cell<bool>>,
+}
+
+/// What the text field of a card says and does.
+pub(super) struct Field<'a> {
+    pub(super) name: &'static str,
+    pub(super) placeholder: &'static str,
+    pub(super) text: &'a TextBox,
+    pub(super) card: &'a CardUi,
+    pub(super) theme: &'a Theme,
+    /// Read only for now: faded, without a caret.
+    pub(super) off: bool,
+    pub(super) on_key: ime::OnKey<Shell>,
 }
 
 impl CardUi {
@@ -70,7 +82,8 @@ fn follow_caret(
             else {
                 return;
             };
-            let line = layout.line_height();
+            // The caret's line and the row of buttons under the field.
+            let line = layout.line_height() + px(theme::CONTROL_HEIGHT + space::XL);
             // On the next frame: the diff list cannot be asked while it paints its own rows.
             window.on_next_frame(move |window, _| {
                 // How far down the content has to move for the caret to be in `view`.
@@ -105,6 +118,8 @@ pub(super) struct DiffList {
     laid: RefCell<Option<Laid>>,
     /// A row to scroll to once the list is laid out.
     scroll_to: RefCell<Option<Row>>,
+    /// A card to bring into view once the list is laid out.
+    show: RefCell<Option<Inline>>,
 }
 
 /// What `list` was last laid out for.
@@ -123,7 +138,12 @@ impl DiffList {
             list: ListState::new(0, ListAlignment::Top, px(theme::GIT_DIFF_OVERDRAW)),
             laid: RefCell::new(None),
             scroll_to: RefCell::new(None),
+            show: RefCell::new(None),
         }
+    }
+
+    pub(super) fn show_card(&self, card: Inline) {
+        *self.show.borrow_mut() = Some(card);
     }
 
     pub(super) fn scroll_to(&self, row: Row) {
@@ -148,9 +168,9 @@ impl DiffList {
         // A card in the list keeps its field alive while it is scrolled away.
         let handles = |rows: &[Row]| -> Vec<Option<FocusHandle>> {
             (rows.iter())
-                .map(|row| {
-                    rows::thread_of(row)
-                        .and_then(|id| ui.cards.get(id).map(|card| card.focus.clone()))
+                .map(|row| match card_of(row)? {
+                    Inline::Thread(id) => ui.cards.get(id).map(|card| card.focus.clone()),
+                    Inline::Draft(id) => (ui.draft_cards.get(id)).map(|c| c.ui.focus.clone()),
                 })
                 .collect()
         };
@@ -208,17 +228,35 @@ impl DiffList {
                 offset_in_item: px(0.),
             });
         }
+        if let Some(card) = self.show.borrow_mut().take()
+            && let Some(at) = rows.iter().position(|row| card_of(row) == Some(&card))
+        {
+            // With the lines over it.
+            self.list.scroll_to(ListOffset {
+                item_ix: at.saturating_sub(3),
+                offset_in_item: px(0.),
+            });
+        }
         rows
     }
 
-    /// The card of `thread` changed its height.
-    fn remeasure_thread(&self, thread: &str) {
-        let at = self.laid.borrow().as_ref().and_then(|laid| {
-            (laid.rows.iter()).position(|row| rows::thread_of(row) == Some(thread))
-        });
+    /// `card` changed its height.
+    pub(super) fn remeasure_card(&self, card: &Inline) {
+        let at = self
+            .laid
+            .borrow()
+            .as_ref()
+            .and_then(|laid| (laid.rows.iter()).position(|row| card_of(row) == Some(card)));
         if let Some(at) = at {
             self.list.remeasure_items(at..at + 1);
         }
+    }
+}
+
+fn card_of(row: &Row) -> Option<&Inline> {
+    match row {
+        Row::Inline(card) | Row::Outdated(card) => Some(card),
+        Row::Diff(_) => None,
     }
 }
 
@@ -231,7 +269,7 @@ pub(super) fn was_at(anchor: &PrAnchor, outdated: bool) -> String {
 }
 
 /// `src/a.rs:3` or `src/a.rs:2-3`.
-fn place(anchor: &PrAnchor) -> String {
+pub(super) fn place(anchor: &PrAnchor) -> String {
     let side = anchor.end.side();
     let (path, old) = match side {
         DiffSide::New => (&anchor.new_path, ""),
@@ -246,8 +284,60 @@ fn place(anchor: &PrAnchor) -> String {
 }
 
 impl Shell {
+    /// The text field of a card, with its caret, keys, clicks and platform text input.
+    pub(super) fn pr_field(
+        &self,
+        ui: &PrPaneUi,
+        field: Field<'_>,
+        click: impl Fn(&mut Shell, mkrew_ui::field::Caret) + 'static,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = field.theme;
+        let handle = &field.card.focus;
+        let focused = handle.is_focused(window) && !field.off;
+        let click_focus = handle.clone();
+        let input = field.text.input();
+        let (shown, layout) = caret_text(
+            input.as_str(),
+            input.cursor(),
+            input.selection(),
+            field.placeholder,
+            focused,
+            theme,
+        );
+        let around = match ui.model.section {
+            pane::Section::Files => Around::List(ui.files.diff.list.clone()),
+            _ => Around::Column(ui.overview.clone()),
+        };
+        let follow = follow_caret(
+            Rc::clone(&field.card.reveal),
+            around,
+            layout.clone(),
+            input.cursor(),
+        );
+        let on_key = field.on_key;
+        caret_mouse(
+            field_frame(field.name, focused, theme).child(shown),
+            &cx.entity(),
+            layout,
+            click,
+        )
+        .child(follow)
+        .when(field.off, |el| el.opacity(opacity::DISABLED))
+        // Its letters and brackets are typed, not commands of the pane.
+        .key_context(keymap::PR_FIELD_CONTEXT)
+        .track_focus(handle)
+        .on_key_down(cx.listener(on_key))
+        .child(self.typing(handle, on_key, cx))
+        .on_click(cx.listener(move |_, _, window, cx| {
+            window.focus(&click_focus, cx);
+            cx.notify();
+        }))
+    }
+
     /// Why nothing of this pull request can be sent to the host now.
-    fn pr_write_blocked(&self, pr: &PrRef) -> Option<String> {
+    pub(super) fn pr_write_blocked(&self, pr: &PrRef) -> Option<String> {
         if self.connection.is_none() {
             return Some(NOT_CONNECTED.to_owned());
         }
@@ -301,7 +391,7 @@ impl Shell {
                 if let Some(card) = ui.cards.get(&thread) {
                     card.reveal.set(true);
                 }
-                ui.files.diff.remeasure_thread(&thread);
+                ui.files.diff.remeasure_card(&Inline::Thread(thread));
                 self.replies_edited(cx);
                 cx.notify();
             }
@@ -446,8 +536,8 @@ impl Shell {
         );
     }
 
-    /// A key wrote a reply: the file follows within [`theme::PR_REPLY_SAVE_DELAY`].
-    fn replies_edited(&mut self, cx: &mut Context<'_, Self>) {
+    /// A key wrote a reply or a draft: the file follows within [`theme::PR_REPLY_SAVE_DELAY`].
+    pub(super) fn replies_edited(&mut self, cx: &mut Context<'_, Self>) {
         self.replies_dirty = true;
         if std::mem::replace(&mut self.replies_timer, true) {
             return;
@@ -738,56 +828,31 @@ impl Shell {
         let mut field = None;
         match ui.cards.get(&thread.id) {
             Some(card) if open => {
-                let handle = &card.focus;
                 let sending = reply.is_some_and(ReplyBox::sending);
                 let empty = TextBox::default();
                 let text = reply.map_or(&empty, |r| &r.text);
                 let (to, at) = (pr.clone(), thread.id.clone());
-                let focused = handle.is_focused(window) && !sending;
-                let click = handle.clone();
-                let input = text.input();
-                let (shown, layout) = caret_text(
-                    input.as_str(),
-                    input.cursor(),
-                    input.selection(),
-                    PLACEHOLDER,
-                    focused,
-                    theme,
-                );
-                let around = match ui.model.section {
-                    pane::Section::Files => Around::List(ui.files.diff.list.clone()),
-                    _ => Around::Column(ui.overview.clone()),
-                };
-                let follow = follow_caret(
-                    Rc::clone(&card.reveal),
-                    around,
-                    layout.clone(),
-                    input.cursor(),
-                );
                 let reveal = Rc::clone(&card.reveal);
-                field = Some(
-                    caret_mouse(
-                        field_frame("pr-reply", focused, theme).child(shown),
-                        &cx.entity(),
-                        layout,
-                        move |shell: &mut Shell, caret| {
-                            let reply = shell.prs.reply_mut(&to, &at);
-                            reply.text.click(caret.at, caret.extend, caret.clicks);
-                            reveal.set(true);
-                        },
-                    )
-                    .child(follow)
-                    .when(sending, |el| el.opacity(opacity::DISABLED))
-                    // Its letters and brackets are typed, not commands of the pane.
-                    .key_context(keymap::PR_FIELD_CONTEXT)
-                    .track_focus(handle)
-                    .on_key_down(cx.listener(Shell::pr_reply_key_down))
-                    .child(self.typing(handle, Shell::pr_reply_key_down, cx))
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        window.focus(&click, cx);
-                        cx.notify();
-                    })),
-                );
+                let typed = Field {
+                    name: "pr-reply",
+                    placeholder: PLACEHOLDER,
+                    text,
+                    card,
+                    theme,
+                    off: sending,
+                    on_key: Shell::pr_reply_key_down,
+                };
+                field = Some(self.pr_field(
+                    ui,
+                    typed,
+                    move |shell: &mut Shell, caret| {
+                        let reply = shell.prs.reply_mut(&to, &at);
+                        reply.text.click(caret.at, caret.extend, caret.clicks);
+                        reveal.set(true);
+                    },
+                    window,
+                    cx,
+                ));
                 let again = reply.is_some_and(ReplyBox::again);
                 let label = if again { "Send again" } else { "Reply" };
                 let why = blocked

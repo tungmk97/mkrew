@@ -346,6 +346,8 @@ pub enum Command {
     /// `]` / `[`: the next or previous open review thread.
     PrNextThread,
     PrPreviousThread,
+    /// Pull request only: the field of a comment on the picked lines.
+    PrComment,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -543,6 +545,7 @@ impl Command {
             Command::PrToggleWrap,
             Command::PrNextThread,
             Command::PrPreviousThread,
+            Command::PrComment,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -740,6 +743,7 @@ impl Command {
             Command::PrToggleDiffMode => "pr_toggle_diff_mode".into(),
             Command::PrToggleWrap => "pr_toggle_wrap".into(),
             Command::PrNextThread => "pr_next_thread".into(),
+            Command::PrComment => "pr_comment".into(),
             Command::PrPreviousThread => "pr_previous_thread".into(),
             Command::OpenKept => "open_kept".into(),
         }
@@ -1050,6 +1054,7 @@ impl Command {
             Command::PrToggleDiffMode => "d".into(),
             Command::PrToggleWrap => "w".into(),
             Command::PrNextThread => "]".into(),
+            Command::PrComment => "c".into(),
             Command::PrPreviousThread => "[".into(),
             Command::OpenKept => "alt-enter".into(),
         }
@@ -1122,7 +1127,8 @@ impl Command {
             | Command::PrToggleDiffMode
             | Command::PrToggleWrap
             | Command::PrNextThread
-            | Command::PrPreviousThread => Some(PR_CONTEXT),
+            | Command::PrPreviousThread
+            | Command::PrComment => Some(PR_CONTEXT),
             _ => None,
         }
     }
@@ -2154,6 +2160,7 @@ mod tests {
             ("d", Command::PrToggleDiffMode),
             ("w", Command::PrToggleWrap),
             ("]", Command::PrNextThread),
+            ("c", Command::PrComment),
             ("[", Command::PrPreviousThread),
         ] {
             assert_eq!(command.context(), Some(PR_CONTEXT), "{command:?}");

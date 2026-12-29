@@ -616,6 +616,8 @@ impl Shell {
             replies_file,
             replies_dirty: false,
             replies_timer: false,
+            pr_draft_edits: 0,
+            pr_draft_edits_sent: 0,
             pr_focus: cx.focus_handle(),
             pr_menu: None,
             pr_file_menu: None,
@@ -1160,6 +1162,7 @@ impl Shell {
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);
                         shell.reload_prs(window, cx);
+                        shell.send_pr_drafts(window, cx);
                         shell.refresh_meeting_status(window, cx);
                         shell.resend_meeting_notes(cx);
                         shell.load_usage(window, cx);

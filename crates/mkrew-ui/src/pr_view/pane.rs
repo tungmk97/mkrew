@@ -4,15 +4,18 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use mkrew_core::forge::quote_of;
 use mkrew_core::settings::DiffMode;
 use mkrew_protocol::files::ChangedFile;
-use mkrew_protocol::{PrDetail, PrFiles, PrRef, PrReview, PrThread, RepoRef};
+use mkrew_protocol::{
+    LineRef, PrAnchor, PrDetail, PrDraft, PrFiles, PrRef, PrReview, PrThread, RepoRef, SendState,
+};
 use ulid::Ulid;
 
 use crate::docs::Shown;
 use crate::git_view;
 use crate::markdown::{Block, BlockKind, Run};
-use crate::pr_view::rows::{self, Row};
+use crate::pr_view::rows::{self, Pick, Row};
 
 /// The daemon's words for a `since` commit that is not an ancestor of the head
 /// (`forge/diff.rs`); only the words tell this refusal from another one.
@@ -20,6 +23,12 @@ pub const REWRITTEN: &str = "The branch was rewritten since your last review.";
 
 /// The daemon's words when the head asked for is not the head any more (`ForgeError::HeadMoved`).
 pub const HEAD_MOVED: &str = "the pull request has new commits";
+
+/// Why nothing can be picked on the diff of one commit or of the changes since a review.
+pub const NOT_ALL_CHANGES: &str = "Show all changes to comment.";
+
+/// Why the drafts cannot be changed while the review is on its way (the daemon's words).
+pub const LOCKED: &str = "This review is being sent; wait until Mkrew has checked what arrived.";
 
 /// The key of the description among the parsed texts; comment ids are never empty.
 pub const DESCRIPTION: &str = "";
@@ -395,6 +404,12 @@ pub struct PrPane {
     folded: HashSet<String>,
     /// The head and the files of the whole PR as they were listed last.
     whole: Option<(String, Vec<ChangedFile>)>,
+    /// The drafts of the pull request without their texts: what places their cards.
+    drafts: Vec<PrDraft>,
+    /// The lines picked in the shown diff.
+    pick: Option<Pick>,
+    /// The outdated draft the next click on a line puts there.
+    pub placing: Option<Ulid>,
     revision: u64,
     texts: HashMap<String, Text>,
     shown: bool,
@@ -439,6 +454,9 @@ impl PrPane {
             opened: HashSet::new(),
             folded: HashSet::new(),
             whole: None,
+            drafts: Vec::new(),
+            pick: None,
+            placing: None,
             revision: 0,
             texts: HashMap::new(),
             shown: false,
@@ -684,6 +702,7 @@ impl PrPane {
     /// What belongs to the diff on screen is forgotten.
     fn leave_file(&mut self) {
         self.unfolded = false;
+        self.pick = None;
         self.hunk = None;
         self.pending_hunk = None;
         self.at_thread = None;
@@ -1039,7 +1058,93 @@ impl PrPane {
     pub fn thread_rows(&self, shown: &git_view::Shown, mode: DiffMode) -> Vec<Row> {
         let path = self.selected.as_deref().unwrap_or_default();
         let files = self.files().unwrap_or_default();
-        rows::layout(shown, mode, files, path, self.threads(), &[], None)
+        let head = self.files.as_ref().map_or("", |f| f.head.as_str());
+        let drafts = match self.target.takes_comments() {
+            true => self.drafts.as_slice(),
+            false => &[],
+        };
+        rows::layout(shown, mode, files, path, head, self.threads(), drafts)
+    }
+
+    /// The drafts as they are now; returns whether a card moved, came or went.
+    pub fn set_drafts(&mut self, drafts: Vec<PrDraft>) -> bool {
+        let same = self.drafts == drafts;
+        if !same {
+            self.drafts = drafts;
+            self.revision += 1;
+        }
+        !same
+    }
+
+    /// What a card says changed: the list measures it again.
+    pub fn touch(&mut self) {
+        self.revision += 1;
+    }
+
+    /// The head of the files of the whole pull request, once they are listed.
+    pub fn whole_head(&self) -> Option<&str> {
+        self.whole.as_ref().map(|(head, _)| head.as_str())
+    }
+
+    /// The files of the whole pull request, once they are listed.
+    pub fn whole_files(&self) -> Option<&[ChangedFile]> {
+        self.whole.as_ref().map(|(_, files)| files.as_slice())
+    }
+
+    /// Why no comment can be written on the diff on screen.
+    pub fn comment_blocked(&self) -> Option<&'static str> {
+        if !self.target.takes_comments() {
+            Some(NOT_ALL_CHANGES)
+        } else if self.locked() {
+            Some(LOCKED)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the review is on its way, so its drafts cannot be changed.
+    pub fn locked(&self) -> bool {
+        (self.review.as_ref())
+            .is_some_and(|r| matches!(r.state, SendState::Sending | SendState::Unknown))
+    }
+
+    pub fn pick(&self) -> Option<Pick> {
+        self.pick
+    }
+
+    pub fn clear_pick(&mut self) {
+        self.pick = None;
+    }
+
+    /// A click on a line of the shown diff; `extend` with Shift.
+    pub fn pick_line(&mut self, line: LineRef, extend: bool) {
+        if self.comment_blocked().is_some() {
+            return;
+        }
+        let now = self.pick;
+        let next = match self.diff() {
+            DiffState::Shown(shown) => rows::pick(&shown.diff, now, line, extend),
+            _ => return,
+        };
+        self.pick = Some(next);
+    }
+
+    /// Where a comment on `pick` of the selected file goes: its anchor, quote and head.
+    pub fn anchor_of(&self, pick: Pick) -> Option<(PrAnchor, String, String)> {
+        let (_, file) = self.selected_file()?;
+        let DiffState::Shown(shown) = self.diff() else {
+            return None;
+        };
+        let quote = quote_of(&shown.diff, pick.start, pick.end)?;
+        let anchor = PrAnchor {
+            old_path: file.old_path.clone().unwrap_or_else(|| file.path.clone()),
+            new_path: file.path.clone(),
+            start: pick.start,
+            end: pick.end,
+            start_at: None,
+            end_at: None,
+        };
+        Some((anchor, quote, self.files.as_ref()?.head.clone()))
     }
 
     fn threads(&self) -> &[PrThread] {
@@ -2011,6 +2116,28 @@ mod tests {
         pane.ask_diff(key.clone());
         let shown = diff(&key.path, hunks);
         assert!(pane.diff_loaded(key, Ok(shown)));
+    }
+
+    #[test]
+    fn a_pick_becomes_the_anchor_of_a_comment_and_goes_with_its_file() {
+        let mut pane = loaded_pane();
+        answer(&mut pane, 1);
+        let line = mkrew_protocol::LineRef {
+            old: Some(1),
+            new: Some(1),
+        };
+        pane.pick_line(line, false);
+        let (anchor, quote, head) = pane.anchor_of(pane.pick().unwrap()).unwrap();
+        assert_eq!((anchor.new_path.as_str(), anchor.start), ("a.rs", line));
+        assert_eq!((quote.as_str(), head.as_str()), ("x", "h1"));
+        pane.select("b.rs");
+        assert_eq!(pane.pick(), None);
+        // No comments on one commit.
+        assert_eq!(pane.comment_blocked(), None);
+        pane.show(Target::Commit("c1".into()));
+        assert_eq!(pane.comment_blocked(), Some(NOT_ALL_CHANGES));
+        pane.pick_line(line, false);
+        assert_eq!(pane.pick(), None);
     }
 
     #[test]

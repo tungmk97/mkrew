@@ -7,11 +7,14 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_view;
 use mkrew_ui::git_history;
+use mkrew_ui::pr_view::draft::DraftBox;
 use mkrew_ui::pr_view::list::{self, NoteAction};
 use mkrew_ui::pr_view::pane::{self, PrPane, Section, Target};
+use mkrew_ui::pr_view::rows;
 use mkrew_ui::pr_view::{noun, number};
 use mkrew_ui::preview::{self, Flavor};
 
+use super::pr_drafts::DraftCard;
 use super::pr_files::PrFilesUi;
 use super::pr_list::{clock, note_line};
 use super::pr_threads::{CardUi, was_at};
@@ -28,6 +31,8 @@ pub(crate) struct PrPaneUi {
     pub(super) overview: ScrollHandle,
     /// The keyboard of each thread's reply field.
     pub(super) cards: HashMap<String, CardUi>,
+    /// The keyboard of each draft's field.
+    pub(super) draft_cards: HashMap<Ulid, DraftCard>,
     pub(crate) files: PrFilesUi,
     commits: UniformListScrollHandle,
     /// What the tab says: number and title.
@@ -127,6 +132,7 @@ impl Shell {
         });
         // A pane closed: what was typed in it is on the disk.
         if self.pr_panes.len() < open {
+            self.send_pr_drafts(window, cx);
             self.save_replies();
         }
         let added = !new.is_empty();
@@ -140,6 +146,7 @@ impl Shell {
                 focus: cx.focus_handle(),
                 overview: ScrollHandle::new(),
                 cards: HashMap::new(),
+                draft_cards: HashMap::new(),
                 files: PrFilesUi::new(),
                 commits: UniformListScrollHandle::new(),
             };
@@ -149,7 +156,10 @@ impl Shell {
             if self.focused_key(window) == Some(PaneKey::Pr(id)) {
                 window.focus(&ui.focus, cx);
             }
+            let pr = ui.model.pr.clone();
             self.pr_panes.insert(id, ui);
+            // Drafts typed before the pane was there.
+            self.sync_pr_drafts(&pr, window, cx);
         }
         if added {
             self.retitle_pr_panes(cx);
@@ -329,15 +339,22 @@ impl Shell {
             return;
         };
         let (pr, serial) = (ui.model.pr.clone(), ui.model.ask_review());
+        let asked = self.prs.tick();
         self.forge_request::<PrReview>(
-            Request::ForgeReview(pr),
-            move |shell, reply, _, cx| match reply {
+            Request::ForgeReview(pr.clone()),
+            move |shell, reply, window, cx| match reply {
                 Ok(review) => {
+                    shell.prs.merge_review(&pr, &review.drafts, asked);
                     if (shell.pr_panes.get_mut(&id))
                         .is_some_and(|ui| ui.model.review_loaded(serial, review))
                     {
                         cx.notify();
                     }
+                    shell.sync_pr_drafts(&pr, window, cx);
+                    // What the file kept goes out; what the daemon has leaves it.
+                    shell.send_pr_drafts(window, cx);
+                    shell.save_replies_now();
+                    shell.show_focused_pr_draft(window);
                 }
                 Err(error) => tracing::warn!("forge.review failed: {error}"),
             },
@@ -476,8 +493,21 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let modifiers = event.keystroke.modifiers;
-        if event.keystroke.key != "tab" || modifiers.control || modifiers.alt || modifiers.platform
-        {
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return;
+        }
+        // Escape ends placing a draft, then drops the picked lines.
+        if event.keystroke.key == "escape" {
+            if let Some(ui) = self.pr_panes.get_mut(&id)
+                && (ui.model.placing.take().is_some() || ui.model.pick().is_some())
+            {
+                ui.model.clear_pick();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if event.keystroke.key != "tab" {
             return;
         }
         let Some(ui) = self.pr_panes.get(&id) else {
@@ -628,7 +658,7 @@ impl Shell {
         .children(note.map(|note| note.pb(px(space::S))))
         .child(pr_sections(id, ui, detail, theme, cx))
         .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-        .child(pr_footer(ui, theme))
+        .child(pr_footer(self.prs.drafts(&ui.model.pr), theme))
         .into_any_element()
     }
 
@@ -743,6 +773,22 @@ impl Shell {
         column.extend((gone.into_iter()).map(|(thread, reply)| {
             block().child(self.pr_gone_reply(pr, thread, reply.text.text(), theme, cx))
         }));
+        // The drafts no line of the diff shows: general ones, and those of a file it lost.
+        let listed = ui.model.whole_files();
+        let drafts: Vec<_> = (self.prs.drafts(pr))
+            .filter(|draft| match (&draft.draft().anchor, listed) {
+                (None, _) => true,
+                (Some(anchor), Some(files)) => rows::file_of(anchor, files).is_none(),
+                (Some(_), None) => false,
+            })
+            .collect();
+        if !drafts.is_empty() {
+            column.push(block().child(overline("Your draft comments", theme)));
+            column.extend(drafts.into_iter().map(|draft| {
+                let lost = draft.draft().anchor.is_some();
+                block().child(self.pr_draft_card(id, ui, draft, lost, theme, window, cx))
+            }));
+        }
         div()
             .id("pr-overview")
             .size_full()
@@ -981,8 +1027,8 @@ fn pr_sections(
 }
 
 /// The unsent review and Submit.
-fn pr_footer(ui: &PrPaneUi, theme: &Theme) -> gpui::Div {
-    let drafts = ui.model.review().map_or(0, |review| review.drafts.len());
+fn pr_footer<'a>(drafts: impl Iterator<Item = &'a DraftBox>, theme: &Theme) -> gpui::Div {
+    let drafts = drafts.filter(|draft| !draft.field().is_blank()).count();
     let unsent = match drafts {
         0 => None,
         1 => Some("1 draft, not sent".to_owned()),

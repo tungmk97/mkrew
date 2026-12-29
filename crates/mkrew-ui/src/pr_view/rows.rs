@@ -3,20 +3,61 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use mkrew_core::forge::quote_of;
 use mkrew_core::settings::DiffMode;
-use mkrew_protocol::files::{ChangeKind, ChangedFile};
+use mkrew_protocol::files::{ChangeKind, ChangedFile, FileDiff};
 use mkrew_protocol::{DiffSide, LineRef, PrAnchor, PrDraft, PrThread};
 use ulid::Ulid;
 
 use crate::git_view::{DiffRow, Shown, SplitRow};
+
+/// The lines picked for a comment: on one side, `start` above `end`, in one hunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    pub start: LineRef,
+    pub end: LineRef,
+}
+
+impl Pick {
+    /// Whether a line with these numbers is picked on `side`.
+    pub fn holds(self, side: DiffSide, old: Option<u32>, new: Option<u32>) -> bool {
+        let number = match side {
+            DiffSide::Old => old,
+            DiffSide::New => new,
+        };
+        side == self.start.side()
+            && number.is_some_and(|n| (self.start.number()..=self.end.number()).contains(&n))
+    }
+}
+
+/// The pick after a click on `line`; with `extend` it reaches from the pick there is to `line`.
+/// One that would leave its side or its hunk starts anew at `line`.
+pub fn pick(diff: &FileDiff, now: Option<Pick>, line: LineRef, extend: bool) -> Pick {
+    let alone = Pick {
+        start: line,
+        end: line,
+    };
+    let Some(now) = now.filter(|p| extend && p.start.side() == line.side()) else {
+        return alone;
+    };
+    let (start, end) = if line.number() < now.start.number() {
+        (line, now.end)
+    } else {
+        (now.start, line)
+    };
+    // `None`: not in one hunk.
+    if quote_of(diff, start, end).is_some() {
+        Pick { start, end }
+    } else {
+        alone
+    }
+}
 
 /// A card under a line of the diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Inline {
     Thread(String),
     Draft(Ulid),
-    /// The field of a new comment.
-    Compose,
 }
 
 /// One row of the list.
@@ -89,15 +130,16 @@ pub fn splice(old: &[Row], new: &[Row], top: usize) -> Splice {
     }
 }
 
-/// The rows of the diff with the cards of `path` under their last lines.
+/// The rows of the diff at `head` with the cards of `path` under their last lines. A draft of
+/// another head is not put on a line: its numbers may name another one now.
 pub fn layout(
     shown: &Shown,
     mode: DiffMode,
     files: &[ChangedFile],
     path: &str,
+    head: &str,
     threads: &[PrThread],
     drafts: &[PrDraft],
-    compose: Option<LineRef>,
 ) -> Vec<Row> {
     let place = |end: LineRef| row_of(shown, end).and_then(|row| list_row(shown, mode, row));
     let mut top = Vec::new();
@@ -115,12 +157,9 @@ pub fn layout(
     }
     for draft in drafts {
         if let Some(anchor) = draft.anchor.as_ref().filter(here) {
-            let at = place(anchor.end).filter(|_| !draft.outdated);
+            let at = place(anchor.end).filter(|_| !draft.outdated && draft.head == head);
             put(Inline::Draft(draft.id), at);
         }
-    }
-    if let Some(line) = compose {
-        put(Inline::Compose, place(line));
     }
     let mut rows = top;
     for at in 0..shown.list_len(mode) {
@@ -225,6 +264,35 @@ mod tests {
     }
 
     #[test]
+    fn a_range_stays_on_one_side_and_in_one_hunk() {
+        let diff = shown().diff;
+        let first = pick(&diff, None, new(2), false);
+        assert_eq!(
+            first,
+            Pick {
+                start: new(2),
+                end: new(2)
+            }
+        );
+        let both = Pick {
+            start: new(2),
+            end: new(3),
+        };
+        assert_eq!(pick(&diff, Some(first), new(3), true), both);
+        // Upwards too.
+        let last = pick(&diff, None, new(3), false);
+        assert_eq!(pick(&diff, Some(last), new(2), true), both);
+        // Another side starts a new pick.
+        assert_eq!(
+            pick(&diff, Some(first), old(2), true),
+            Pick {
+                start: old(2),
+                end: old(2)
+            }
+        );
+    }
+
+    #[test]
     fn a_line_is_found_by_the_number_on_its_side() {
         let shown = shown();
         let text = |line| match &shown.rows[row_of(&shown, line).unwrap()] {
@@ -252,9 +320,9 @@ mod tests {
                 mode,
                 &[listed("a.rs", None, ChangeKind::Modified)],
                 "a.rs",
+                "h1",
                 &threads,
-                &[],
-                Some(new(4)),
+                &[draft(new(4))],
             );
             let cards: Vec<&Row> = (rows.iter())
                 .filter(|r| !matches!(r, Row::Diff(_)))
@@ -264,7 +332,7 @@ mod tests {
                 [
                     &Row::Inline(Inline::Thread("t2".into())),
                     &Row::Inline(Inline::Thread("t1".into())),
-                    &Row::Inline(Inline::Compose)
+                    &Row::Inline(Inline::Draft(Ulid::from_parts(1, 1)))
                 ],
                 "{mode:?}"
             );
@@ -281,9 +349,9 @@ mod tests {
             DiffMode::Unified,
             &[listed("a.rs", None, ChangeKind::Modified)],
             "a.rs",
+            "h1",
             std::slice::from_ref(&gone),
             &[],
-            None,
         );
         assert_eq!(rows[0], Row::Outdated(Inline::Thread("gone".into())));
         gone.outdated = true;
@@ -293,11 +361,50 @@ mod tests {
             DiffMode::Unified,
             &[listed("a.rs", None, ChangeKind::Modified)],
             "a.rs",
+            "h1",
             &[gone],
             &[],
-            None,
         );
         assert_eq!(rows[0], Row::Outdated(Inline::Thread("gone".into())));
+    }
+
+    fn draft(end: LineRef) -> PrDraft {
+        PrDraft {
+            id: Ulid::from_parts(1, 1),
+            author: "user".into(),
+            body: String::new(),
+            finished: false,
+            anchor: thread("", "a.rs", end, end).anchor,
+            quote: "x".into(),
+            head: "h1".into(),
+            diff_hash: None,
+            outdated: false,
+        }
+    }
+
+    #[test]
+    fn a_draft_of_another_head_or_an_outdated_one_is_not_put_on_a_line() {
+        let files = [listed("a.rs", None, ChangeKind::Modified)];
+        let at = |draft: PrDraft, head: &str| {
+            let shown = shown();
+            let drafts = [draft];
+            let rows = layout(
+                &shown,
+                DiffMode::Unified,
+                &files,
+                "a.rs",
+                head,
+                &[],
+                &drafts,
+            );
+            rows[0].clone()
+        };
+        let card = Inline::Draft(Ulid::from_parts(1, 1));
+        assert_eq!(at(draft(new(2)), "h1"), Row::Diff(0));
+        assert_eq!(at(draft(new(2)), "h2"), Row::Outdated(card.clone()));
+        let mut outdated = draft(new(2));
+        outdated.outdated = true;
+        assert_eq!(at(outdated, "h1"), Row::Outdated(card));
     }
 
     #[test]
@@ -314,9 +421,9 @@ mod tests {
             DiffMode::Unified,
             &[listed("a.rs", None, ChangeKind::Modified)],
             "a.rs",
+            "h1",
             &threads,
             &[],
-            None,
         );
         let at = |id: &str| {
             (rows.iter())
@@ -383,7 +490,7 @@ mod tests {
         threads[0].anchor.as_mut().unwrap().old_path = "a.rs".into();
         let shown = shown();
         let cards = |path: &str| {
-            layout(&shown, DiffMode::Unified, &files, path, &threads, &[], None)
+            layout(&shown, DiffMode::Unified, &files, path, "h1", &threads, &[])
                 .iter()
                 .filter(|r| !matches!(r, Row::Diff(_)))
                 .count()
@@ -399,7 +506,7 @@ mod tests {
             thread("second", "a.rs", new(2), new(2)),
         ];
         for mode in [DiffMode::Unified, DiffMode::Split] {
-            let rows = layout(&shown(), mode, &files, "a.rs", &threads, &[], None);
+            let rows = layout(&shown(), mode, &files, "a.rs", "h1", &threads, &[]);
             let at = (rows.iter())
                 .position(|r| thread_of(r) == Some("first"))
                 .unwrap();
@@ -420,7 +527,7 @@ mod tests {
             hunks: Vec::new(),
         });
         let threads = [thread("t", "a.rs", new(2), new(2))];
-        let rows = layout(&empty, DiffMode::Split, &files, "a.rs", &threads, &[], None);
+        let rows = layout(&empty, DiffMode::Split, &files, "a.rs", "h1", &threads, &[]);
         assert_eq!(rows, [Row::Outdated(Inline::Thread("t".into()))]);
     }
 

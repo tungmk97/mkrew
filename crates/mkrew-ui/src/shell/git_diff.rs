@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use mkrew_protocol::DiffSide;
+
 use super::widgets::DialogControl;
 use crate::*;
 
@@ -655,7 +657,8 @@ impl Shell {
                 let (row, new_number) = match mode {
                     DiffMode::Unified => match shown.rows.get(index) {
                         Some(git_view::DiffRow::Line(line)) => {
-                            let row = unified_line(&shown, index, line, picked, wrap, theme);
+                            let on = is_picked(line.new_line, picked);
+                            let row = unified_line(&shown, index, line, on, wrap, theme);
                             (pickable(row, line.new_line, cx), line.new_line)
                         }
                         Some(_) => (span(index, cx), None),
@@ -667,10 +670,17 @@ impl Shell {
                         // lines.
                         Some(row) => {
                             let mut new_number = None;
-                            let row = git_split_row(&shown, row, picked, wrap, theme, |half, n| {
-                                new_number = n;
-                                pickable(half, n, cx)
-                            });
+                            let on = |side, line: &mkrew_protocol::DiffLine| {
+                                side == DiffSide::New && is_picked(line.new_line, picked)
+                            };
+                            let half = |half, side, line: Option<&mkrew_protocol::DiffLine>| {
+                                if side == DiffSide::Old {
+                                    return half;
+                                }
+                                new_number = line.and_then(|line| line.new_line);
+                                pickable(half, new_number, cx)
+                            };
+                            let row = git_split_row(&shown, row, on, wrap, theme, half);
                             (row, new_number)
                         }
                         None => return div().into_any_element(),
@@ -910,7 +920,9 @@ pub(crate) fn git_diff_preview_row(
     cx: &mut Context<'_, Shell>,
 ) -> gpui::Div {
     match shown.rows.get(index) {
-        Some(git_view::DiffRow::Line(line)) => unified_line(shown, index, line, None, false, theme),
+        Some(git_view::DiffRow::Line(line)) => {
+            unified_line(shown, index, line, false, false, theme)
+        }
         _ => span_row(shown, index, None, None, "", None, project_id, theme, cx),
     }
 }
@@ -1073,7 +1085,7 @@ fn is_picked(number: Option<u32>, picked: Option<Selection>) -> bool {
 
 /// The width of a diff half's line-number gutter for numbers of `digits` digits: 40 px, wider
 /// for 5+ digits.
-fn gutter_width(digits: usize) -> Pixels {
+pub(crate) fn gutter_width(digits: usize) -> Pixels {
     px(theme::DIFF_GUTTER_WIDTH.max(digits as f32 * theme::DIFF_DIGIT_WIDTH + space::S))
 }
 
@@ -1109,18 +1121,17 @@ fn gutter(fill: Option<u32>, picked: bool, theme: &Theme) -> gpui::Div {
         .when(picked, |el| el.bg(rgb(theme.accent_bg)))
 }
 
-/// One Unified line: old and new numbers and the sign in the gutter, then the text. Picked
-/// lines get the accent bar and gutter.
+/// One Unified line: old and new numbers and the sign in the gutter, then the text. A picked
+/// line gets the accent bar and gutter.
 pub(crate) fn unified_line(
     shown: &git_view::Shown,
     index: usize,
     line: &mkrew_protocol::DiffLine,
-    picked: Option<Selection>,
+    is_picked: bool,
     wrap: bool,
     theme: &Theme,
 ) -> gpui::Div {
     let look = line_colors(line.kind, theme);
-    let is_picked = is_picked(line.new_line, picked);
     let number = if is_picked {
         theme.accent_text
     } else {
@@ -1241,21 +1252,14 @@ fn diff_text(
         })
 }
 
-/// Which half of a Split row.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiffSide {
-    Old,
-    New,
-}
-
 /// One half of a Split row: the old (left) or new (right) line `index` of `shown.rows`, or a
 /// hatched cell where that side has no line. Removed lines are red on the old side, added
-/// ones green on the new side. Only the new side shows the picked bar.
+/// ones green on the new side. `picked` gives the line the picked bar.
 pub(crate) fn split_half(
     shown: &git_view::Shown,
     index: Option<usize>,
     side: DiffSide,
-    picked: Option<Selection>,
+    picked: impl Fn(&mkrew_protocol::DiffLine) -> bool,
     theme: &Theme,
 ) -> gpui::Div {
     let half = div()
@@ -1278,7 +1282,7 @@ pub(crate) fn split_half(
         DiffSide::Old => line.old_line,
         DiffSide::New => line.new_line,
     };
-    let is_picked = side == DiffSide::New && is_picked(line.new_line, picked);
+    let is_picked = picked(line);
     let number_color = if is_picked {
         theme.accent_text
     } else {
@@ -1299,38 +1303,39 @@ pub(crate) fn split_half(
 }
 
 /// A Split row that pairs lines (`Same` / `Change`; spans are [`span_row`]s): old half, a
-/// 1 px divider, new half, in one row so wrapped halves stay the same height. `on_new_half`
-/// gets the new half and its new-side line number (`None` for a hatched cell) so the caller
-/// can make it pickable for a comment.
+/// 1 px divider, new half, in one row so wrapped halves stay the same height. `picked` says
+/// which lines show the picked bar; `on_half` gets each half and its line (`None` for a
+/// hatched cell) so the caller can make it pickable for a comment.
 pub(crate) fn git_split_row(
     shown: &git_view::Shown,
     row: &git_view::SplitRow,
-    picked: Option<Selection>,
+    picked: impl Fn(DiffSide, &mkrew_protocol::DiffLine) -> bool,
     wrap: bool,
     theme: &Theme,
-    on_new_half: impl FnOnce(gpui::Div, Option<u32>) -> gpui::Div,
+    mut on_half: impl FnMut(gpui::Div, DiffSide, Option<&mkrew_protocol::DiffLine>) -> gpui::Div,
 ) -> gpui::Div {
     let (old, new) = match row {
         git_view::SplitRow::Same(at) => (Some(*at), Some(*at)),
         git_view::SplitRow::Change { old, new } => (*old, *new),
         git_view::SplitRow::Span(_) => (None, None),
     };
-    let new_number = new.and_then(|at| match shown.rows.get(at) {
-        Some(git_view::DiffRow::Line(line)) => line.new_line,
+    let line = |at: Option<usize>| match shown.rows.get(at?) {
+        Some(git_view::DiffRow::Line(line)) => Some(line),
         _ => None,
-    });
+    };
+    let mut half = |at, side| {
+        let el = split_half(shown, at, side, |line| picked(side, line), theme);
+        on_half(el, side, line(at))
+    };
     diff_frame(wrap, theme)
-        .child(split_half(shown, old, DiffSide::Old, picked, theme))
+        .child(half(old, DiffSide::Old))
         .child(
             div()
                 .flex_none()
                 .w(px(theme::BORDER_WIDTH))
                 .bg(rgb(theme.border)),
         )
-        .child(on_new_half(
-            split_half(shown, new, DiffSide::New, picked, theme),
-            new_number,
-        ))
+        .child(half(new, DiffSide::New))
 }
 
 /// Makes `el` (a diff row, or the new half of a Split row) pick new-side line `number` for a

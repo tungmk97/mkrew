@@ -768,6 +768,33 @@ pub(crate) fn pick_surface(el: gpui::Div, picked: bool, border: u32) -> gpui::Di
     })
 }
 
+/// The "+" over the sign of a diff line, shown while the pointer is on its row (the group
+/// `pr-line`): opens a comment there.
+pub(crate) fn line_add_button(
+    id: impl Into<gpui::ElementId>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .w(px(theme::DIFF_SIGN_WIDTH))
+        .h(px(theme::DIFF_LINE_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::TAG))
+        .bg(rgb(theme.accent))
+        .invisible()
+        .group_hover("pr-line", |style| style.visible())
+        .pressable_on(Look::Raised, theme.accent, theme)
+        .child(icon_svg(
+            Icon::Plus,
+            theme::ICON_SIZE_SMALL,
+            theme.on_accent,
+        ))
+}
+
 /// A board card (task card, issue card): a pointer, the border lights on hover unless the card
 /// is `selected`, and it dims while pressed. The fill does not change on hover, so a chip
 /// inside the card (Edit, Undo) keeps a hover of its own that is visible.

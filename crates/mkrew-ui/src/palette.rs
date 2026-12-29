@@ -79,6 +79,8 @@ pub struct Context {
     pub pr_files: bool,
     /// Its selected file can be marked as viewed now.
     pub pr_viewed: bool,
+    /// Lines are picked on the diff of the focused pull request pane.
+    pub pr_comment: bool,
     /// The selected board card offers "View changes".
     pub task_changes: bool,
     /// The selected board card offers "Merge back…" and "Remove worktree…".
@@ -800,6 +802,7 @@ pub fn title(command: Command) -> String {
         Command::PrToggleDiffMode => "Pull request: Toggle Unified / Split diff".into(),
         Command::PrToggleWrap => "Pull request: Toggle Wrap of the diff".into(),
         Command::PrNextThread => "Pull request: Next open thread".into(),
+        Command::PrComment => "Pull request: Comment on the picked lines".into(),
         Command::PrPreviousThread => "Pull request: Previous open thread".into(),
         Command::GitToggleViewed => "Git: Mark file as viewed / not viewed".into(),
         Command::GitStageAll => "Git: Stage all (selected group, else every change)".into(),
@@ -1005,6 +1008,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::PrNextThread
         | Command::PrPreviousThread => context.pr_files,
         Command::PrToggleViewed => context.pr_viewed,
+        Command::PrComment => context.pr_comment,
         Command::Card(_) => in_view(View::Board),
     }
 }

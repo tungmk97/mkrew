@@ -270,6 +270,7 @@ fn detached_commands_are_an_explicit_list() {
         Command::PrToggleDiffMode,
         Command::PrToggleWrap,
         Command::PrNextThread,
+        Command::PrComment,
         Command::PrPreviousThread,
     ] {
         assert!(handles(command), "{command:?}");

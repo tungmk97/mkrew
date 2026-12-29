@@ -1089,6 +1089,10 @@ struct Shell {
     replies_file: mkrew_ui::pr_view::reply::Unsent,
     replies_dirty: bool,
     replies_timer: bool,
+    /// Counts the keys that changed a draft, and the count the daemon was last sent; they
+    /// differ while the typing has not rested.
+    pr_draft_edits: u64,
+    pr_draft_edits_sent: u64,
     pr_focus: FocusHandle,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
     /// The pull request pane whose menu of files is open (a narrow pane).

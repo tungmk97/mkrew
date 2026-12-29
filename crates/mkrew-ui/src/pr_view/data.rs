@@ -4,11 +4,12 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::UniformListScrollHandle;
-use mkrew_protocol::{AccountState, ForgeAccount, ForgeRepo, PrList, PrRef};
+use mkrew_protocol::{AccountState, ForgeAccount, ForgeRepo, PrDraft, PrList, PrRef};
 use ulid::Ulid;
 
+use super::draft::{DraftBox, Save};
 use super::list::{self, Pick, Row};
-use super::reply::{ReplyBox, SavedReply};
+use super::reply::{ReplyBox, SavedDraft, SavedReply, Texts};
 use crate::text_box::Input;
 
 /// One workspace's tab; what the user did in it is kept over a reconnect.
@@ -131,6 +132,12 @@ pub struct PrData {
     removing: HashSet<Ulid>,
     /// The reply field of each thread: outside the panes, so what was typed stays.
     replies: HashMap<PrRef, HashMap<String, ReplyBox>>,
+    /// The draft comments of each pull request, oldest first, outside the panes too.
+    drafts: HashMap<PrRef, Vec<DraftBox>>,
+    /// The ids that were removed: a review asked for before cannot bring one back.
+    removed_drafts: HashSet<Ulid>,
+    /// Orders the answers of saves against the reviews asked for.
+    tick: u64,
     /// Counts the reconnects.
     generation: u64,
     /// Counts the links; `linked` has the last one of each workspace.
@@ -147,12 +154,20 @@ impl PrData {
         let mut views = std::mem::take(&mut self.views);
         // What was typed is never lost.
         let replies = std::mem::take(&mut self.replies);
+        let mut drafts = std::mem::take(&mut self.drafts);
+        for draft in drafts.values_mut().flatten() {
+            draft.reconnected();
+        }
+        let removed_drafts = std::mem::take(&mut self.removed_drafts);
         for view in views.values_mut() {
             view.rows.clear();
         }
         *self = PrData {
             views,
             replies,
+            drafts,
+            removed_drafts,
+            tick: self.tick,
             generation: self.generation + 1,
             ..PrData::default()
         };
@@ -181,9 +196,20 @@ impl PrData {
             .collect()
     }
 
-    /// The replies of the file. What was typed since wins over it.
-    pub fn restore(&mut self, saved: Vec<SavedReply>) {
-        for reply in saved {
+    /// The texts of the file. What was typed since wins over them.
+    pub fn restore(&mut self, saved: Texts) {
+        for saved in saved.drafts {
+            let pr = PrRef {
+                account_id: saved.account_id,
+                path: saved.path,
+                number: saved.number,
+            };
+            let id = saved.kept.draft.id;
+            if self.draft(&pr, id).is_none() {
+                self.add_draft(&pr, DraftBox::restored(saved.kept));
+            }
+        }
+        for reply in saved.replies {
             let pr = PrRef {
                 account_id: reply.account_id,
                 path: reply.path,
@@ -196,17 +222,112 @@ impl PrData {
         }
     }
 
-    /// The typed replies that removing the account would delete.
+    /// The drafts the daemon does not have as they are here, for the file.
+    pub fn unsent_drafts(&self) -> Vec<SavedDraft> {
+        (self.drafts.iter())
+            .flat_map(|(pr, drafts)| {
+                drafts.iter().filter_map(|draft| {
+                    Some(SavedDraft {
+                        account_id: pr.account_id,
+                        path: pr.path.clone(),
+                        number: pr.number,
+                        kept: draft.saved()?,
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The drafts of `pr` that are not discarded or sent, oldest first.
+    pub fn drafts(&self, pr: &PrRef) -> impl Iterator<Item = &DraftBox> {
+        (self.drafts.get(pr).into_iter().flatten()).filter(|draft| !draft.hidden())
+    }
+
+    pub fn draft(&self, pr: &PrRef, id: Ulid) -> Option<&DraftBox> {
+        self.drafts.get(pr)?.iter().find(|draft| draft.id() == id)
+    }
+
+    pub fn draft_mut(&mut self, pr: &PrRef, id: Ulid) -> Option<&mut DraftBox> {
+        (self.drafts.get_mut(pr)?.iter_mut()).find(|draft| draft.id() == id)
+    }
+
+    /// The drafts of `pr`, the discarded ones too.
+    pub fn drafts_mut(&mut self, pr: &PrRef) -> impl Iterator<Item = &mut DraftBox> {
+        self.drafts.get_mut(pr).into_iter().flatten()
+    }
+
+    pub fn add_draft(&mut self, pr: &PrRef, draft: DraftBox) {
+        self.drafts.entry(pr.clone()).or_default().push(draft);
+    }
+
+    /// What is to be sent for the drafts now; each counts as on its way from here on.
+    pub fn due_drafts(&mut self) -> Vec<(PrRef, Save)> {
+        (self.drafts.iter_mut())
+            .flat_map(|(pr, drafts)| {
+                (drafts.iter_mut()).filter_map(move |draft| Some((pr.clone(), draft.due()?)))
+            })
+            .collect()
+    }
+
+    /// Forgets the drafts with nothing left to keep or send.
+    pub fn drop_done_drafts(&mut self) {
+        let removed = &mut self.removed_drafts;
+        for drafts in self.drafts.values_mut() {
+            drafts.retain(|draft| {
+                if draft.done() {
+                    removed.insert(draft.id());
+                }
+                !draft.done()
+            });
+        }
+        self.drafts.retain(|_, drafts| !drafts.is_empty());
+    }
+
+    /// The next number in the order of answers and reviews.
+    pub fn tick(&mut self) -> u64 {
+        self.tick += 1;
+        self.tick
+    }
+
+    /// The drafts of a review that was asked for at `asked`.
+    pub fn merge_review(&mut self, pr: &PrRef, daemon: &[PrDraft], asked: u64) {
+        let drafts = self.drafts.entry(pr.clone()).or_default();
+        drafts.retain(|draft| {
+            daemon.iter().any(|d| d.id == draft.id()) || !draft.gone_from_daemon(asked)
+        });
+        for new in daemon {
+            match drafts.iter_mut().find(|draft| draft.id() == new.id) {
+                Some(draft) => draft.adopt(new, asked),
+                None if !self.removed_drafts.contains(&new.id) => {
+                    drafts.push(DraftBox::new(new.clone()));
+                }
+                None => {}
+            }
+        }
+        if drafts.is_empty() {
+            self.drafts.remove(pr);
+        }
+    }
+
+    /// The typed replies, and the drafts only this window has, that removing the account would
+    /// delete.
     pub fn unsent_of_account(&self, id: Ulid) -> usize {
-        (self.replies.iter())
+        let replies = (self.replies.iter())
             .filter(|(pr, _)| pr.account_id == id)
             .flat_map(|(_, threads)| threads.values())
             .filter(|reply| !reply.text.is_blank())
-            .count()
+            .count();
+        let drafts = (self.drafts.iter())
+            .filter(|(pr, _)| pr.account_id == id)
+            .flat_map(|(_, drafts)| drafts)
+            .filter(|draft| draft.only_here())
+            .count();
+        replies + drafts
     }
 
     pub fn forget_account_replies(&mut self, id: Ulid) {
         self.replies.retain(|pr, _| pr.account_id != id);
+        self.drafts.retain(|pr, _| pr.account_id != id);
     }
 
     /// The threads of `pr` with a typed reply, by id.
@@ -909,7 +1030,10 @@ mod tests {
         sent.begin();
         sent.sent();
         let mut back = PrData::default();
-        back.restore(data.unsent());
+        back.restore(Texts {
+            replies: data.unsent(),
+            drafts: Vec::new(),
+        });
         let ids: Vec<&str> = back.replies_of(&pr).iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, ["sending", "typed"]);
         // One on its way at the quit may be on the host.
@@ -919,6 +1043,44 @@ mod tests {
         };
         assert_eq!(again("sending"), Some(("On its way.", true, true)));
         assert_eq!(again("typed"), Some(("Done.", false, true)));
+    }
+
+    fn draft(id: u64, body: &str) -> PrDraft {
+        PrDraft {
+            id: Ulid::from_parts(9, id.into()),
+            author: "user".into(),
+            body: body.into(),
+            finished: true,
+            anchor: None,
+            quote: String::new(),
+            head: "h1".into(),
+            diff_hash: None,
+            outdated: false,
+        }
+    }
+
+    #[test]
+    fn a_review_adds_and_takes_drafts_and_brings_no_removed_one_back() {
+        let pr = shop(ACCOUNT);
+        let mut data = PrData::default();
+        let asked = data.tick();
+        data.merge_review(&pr, &[draft(1, "one"), draft(2, "two")], asked);
+        let ids = |data: &PrData| -> Vec<String> {
+            data.drafts(&pr).map(|d| d.text().to_owned()).collect()
+        };
+        assert_eq!(ids(&data), ["one", "two"]);
+        // Discarded here; a review asked for before the removal still names it.
+        let two = draft(2, "two").id;
+        data.draft_mut(&pr, two).unwrap().discard();
+        assert_eq!(data.due_drafts().len(), 1);
+        data.draft_mut(&pr, two).unwrap().removed(Ok(()));
+        data.drop_done_drafts();
+        data.merge_review(&pr, &[draft(1, "one"), draft(2, "two")], asked);
+        assert_eq!(ids(&data), ["one"]);
+        // Sent with the review: it goes.
+        let asked = data.tick();
+        data.merge_review(&pr, &[], asked);
+        assert!(ids(&data).is_empty());
     }
 
     #[test]

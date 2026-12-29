@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use super::data::PrData;
+use super::draft::KeptDraft;
 use crate::client::CLOSED_BEFORE_REPLY;
 use crate::text_box::TextBox;
 
@@ -130,7 +131,7 @@ pub fn answer_lost(error: &str) -> bool {
 }
 
 /// What a refusal says in a card.
-fn shown(error: String) -> String {
+pub(super) fn shown(error: String) -> String {
     if answer_lost(&error) {
         CUT.to_owned()
     } else {
@@ -151,10 +152,30 @@ pub struct SavedReply {
     pub maybe: Vec<String>,
 }
 
+/// One draft the daemon does not have as it is here.
+#[derive(Serialize, Deserialize)]
+pub struct SavedDraft {
+    pub account_id: Ulid,
+    pub path: String,
+    pub number: u64,
+    #[serde(flatten)]
+    pub kept: KeptDraft,
+}
+
+/// The unsent texts of one window. No `Debug`: they go to no log.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Texts {
+    #[serde(default)]
+    pub replies: Vec<SavedReply>,
+    #[serde(default)]
+    pub drafts: Vec<SavedDraft>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Saved {
     version: u32,
-    replies: Vec<SavedReply>,
+    #[serde(flatten)]
+    texts: Texts,
 }
 
 const VERSION: u32 = 1;
@@ -168,10 +189,10 @@ pub fn file_name(instance: Option<&str>) -> String {
     )
 }
 
-pub fn save(file: &Path, replies: Vec<SavedReply>) -> std::io::Result<()> {
+pub fn save(file: &Path, texts: Texts) -> std::io::Result<()> {
     let saved = Saved {
         version: VERSION,
-        replies,
+        texts,
     };
     let text = serde_json::to_string(&saved)?;
     crate::detached::write_atomic(file, &text)
@@ -180,14 +201,14 @@ pub fn save(file: &Path, replies: Vec<SavedReply>) -> std::io::Result<()> {
 /// What [`save`] wrote; nothing for no file. A broken one is set aside, so that the next save
 /// does not write over it, and is logged without what it holds. An error: it could be neither
 /// read nor set aside, so it must not be written.
-pub fn load(file: &Path) -> io::Result<Vec<SavedReply>> {
+pub fn load(file: &Path) -> io::Result<Texts> {
     let text = match std::fs::read(file) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Texts::default()),
         Err(error) => return Err(error),
     };
     match serde_json::from_slice::<Saved>(&text) {
-        Ok(saved) if saved.version == VERSION => Ok(saved.replies),
+        Ok(saved) if saved.version == VERSION => Ok(saved.texts),
         broken => {
             // The words of a parse error can quote the file.
             let at = broken.err().map(|e| (e.line(), e.column()));
@@ -198,7 +219,7 @@ pub fn load(file: &Path) -> io::Result<Vec<SavedReply>> {
             let mut aside = file.as_os_str().to_owned();
             aside.push(".bad");
             std::fs::rename(file, aside)?;
-            Ok(Vec::new())
+            Ok(Texts::default())
         }
     }
 }
@@ -231,13 +252,19 @@ impl Unsent {
     /// Writes what `prs` holds unsent, joined with a file that could not be read before.
     pub fn save(&mut self, prs: &mut PrData) -> io::Result<()> {
         self.read(prs)?;
-        save(&self.path, prs.unsent())
+        let texts = Texts {
+            replies: prs.unsent(),
+            drafts: prs.unsent_drafts(),
+        };
+        save(&self.path, texts)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use mkrew_protocol::PrRef;
+
+    use crate::pr_view::draft::{DraftBox, Save};
 
     use super::*;
 
@@ -386,11 +413,50 @@ mod tests {
         )
         .unwrap();
         unsent.save(&mut prs).unwrap();
-        let mut texts: Vec<String> = (load(&file).unwrap().into_iter())
+        let mut texts: Vec<String> = (load(&file).unwrap().replies.into_iter())
             .map(|reply| reply.text)
             .collect();
         texts.sort();
         assert_eq!(texts, ["typed before", "typed now"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unsent_draft_is_read_back_after_a_restart() {
+        let (dir, file) = temp();
+        let mut prs = PrData::default();
+        let mut unsent = Unsent::open(file.clone(), &mut prs);
+        let draft = mkrew_protocol::PrDraft {
+            id: Ulid::from_parts(5, 5),
+            author: "user".into(),
+            body: String::new(),
+            finished: false,
+            anchor: None,
+            quote: String::new(),
+            head: "h1".into(),
+            diff_hash: None,
+            outdated: false,
+        };
+        let id = draft.id;
+        prs.add_draft(&pr(), DraftBox::new(draft));
+        prs.draft_mut(&pr(), id).unwrap().set("half a comment");
+        unsent.save(&mut prs).unwrap();
+        let mut after = PrData::default();
+        Unsent::open(file.clone(), &mut after);
+        assert_eq!(after.draft(&pr(), id).unwrap().text(), "half a comment");
+        // The daemon takes it: the file drops it.
+        let due = after.due_drafts();
+        let [(_, Save::Put(sent))] = due.as_slice() else {
+            panic!("{due:?}")
+        };
+        after
+            .draft_mut(&pr(), id)
+            .unwrap()
+            .answered(Ok(sent.clone()));
+        Unsent::open(file.clone(), &mut after)
+            .save(&mut after)
+            .unwrap();
+        assert!(load(&file).unwrap().drafts.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -411,7 +477,7 @@ mod tests {
     #[test]
     fn unsent_replies_are_read_back_and_a_broken_file_is_set_aside() {
         let (dir, file) = temp();
-        assert!(load(&file).unwrap().is_empty());
+        assert!(load(&file).unwrap().replies.is_empty());
         let reply = SavedReply {
             account_id: Ulid::from_parts(1, 1),
             path: "acme/shop".into(),
@@ -420,14 +486,18 @@ mod tests {
             text: "Done.\nSecond line.".into(),
             maybe: vec!["Done.".into()],
         };
-        save(&file, vec![reply]).unwrap();
-        let read = load(&file).unwrap();
+        let texts = Texts {
+            replies: vec![reply],
+            drafts: Vec::new(),
+        };
+        save(&file, texts).unwrap();
+        let read = load(&file).unwrap().replies;
         assert_eq!(read.len(), 1);
         assert_eq!((read[0].number, read[0].thread.as_str()), (12, "t1"));
         assert_eq!(read[0].text, "Done.\nSecond line.");
         assert_eq!(read[0].maybe, ["Done."]);
         std::fs::write(&file, "{\"version\":1,\"replies\":[{").unwrap();
-        assert!(load(&file).unwrap().is_empty());
+        assert!(load(&file).unwrap().replies.is_empty());
         // Kept aside: the next save does not write over what was typed.
         assert!(dir.join("replies.json.bad").exists());
         std::fs::remove_dir_all(dir).unwrap();

@@ -3,17 +3,19 @@
 
 use std::time::Instant;
 
-use mkrew_protocol::files::{ChangedFile, FileDiff};
-use mkrew_protocol::{ForgeDiffTarget, ForgeFileParams, ForgeSetViewedParams, PrDetail, PrFiles};
+use mkrew_protocol::files::{ChangedFile, DiffLine, FileDiff};
+use mkrew_protocol::{
+    DiffSide, ForgeDiffTarget, ForgeFileParams, ForgeSetViewedParams, LineRef, PrDetail, PrFiles,
+};
 use mkrew_ui::pr_view::pane::{self, DiffKey, DiffState, Jump, Since, Step, Target};
 use mkrew_ui::pr_view::rows::{Inline, Row};
 use serde::de::IgnoredAny;
 
-use super::git_diff::{git_split_row, span_row, unified_line, unwrapped_width};
+use super::git_diff::{git_split_row, gutter_width, span_row, unified_line, unwrapped_width};
 use super::pr_list::note_line;
 use super::pr_pane::{PrPaneUi, web};
 use super::pr_threads::DiffList;
-use super::widgets::DialogControl;
+use super::widgets::{DialogControl, line_add_button, pick_surface};
 use crate::*;
 
 /// What a PR pane holds for its Files section besides the model.
@@ -211,10 +213,19 @@ impl Shell {
             return;
         };
         let moved = matches!(&got, Err(error) if error == pane::HEAD_MOVED);
+        let whole = (key.target == Target::Whole).then(|| key.head.clone());
         if ui.model.diff_loaded(key, got) {
             self.pr_settle(id);
             if moved {
                 self.pr_head_moved(id, window, cx);
+            }
+            if let Some(head) = whole
+                && let Some(ui) = self.pr_panes.get(&id)
+                && let DiffState::Shown(shown) = ui.model.diff()
+            {
+                let (pr, shown) = (ui.model.pr.clone(), Rc::clone(shown));
+                self.follow_pr_drafts(&pr, &shown, &head, window, cx);
+                self.show_focused_pr_draft(window);
             }
             cx.notify();
         }
@@ -434,6 +445,7 @@ impl Shell {
                 }
                 self.pr_file_changed(id, window, cx);
             }
+            Command::PrComment => self.pr_comment(id, window, cx),
             Command::PrToggleDiffMode => self.set_diff_mode(self.diff_mode.other(), cx),
             Command::PrToggleWrap => self.set_diff_wrap(!self.diff_wrap, cx),
             _ => {}
@@ -494,14 +506,18 @@ impl Shell {
                     .map_or(sha.as_str(), |c| c.title.as_str());
                 Some(
                     bar()
+                        .flex_wrap()
                         .child(of(format!("Changes of {title}")))
-                        .child(back(cx)),
+                        .child(back(cx))
+                        .child(of(pane::NOT_ALL_CHANGES.into())),
                 )
             }
             Target::Since(_) => Some(
                 bar()
+                    .flex_wrap()
                     .child(of("Changes since your last review".into()))
-                    .child(back(cx)),
+                    .child(back(cx))
+                    .child(of(pane::NOT_ALL_CHANGES.into())),
             ),
             Target::Whole => match pane::since(detail) {
                 Since::Hidden => None,
@@ -576,12 +592,27 @@ impl Shell {
                 .into_any_element(),
             Some(_) => self.pr_tree_and_diff(id, ui, detail, width, theme, window, cx),
         };
+        let placing = ui.model.placing.map(|_| {
+            let cancel = row_action("pr-place-cancel".into(), "Cancel", theme)
+                .text_color(rgb(theme.accent_text))
+                .focus_stop(theme)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if let Some(ui) = shell.pr_panes.get_mut(&id) {
+                        ui.model.placing = None;
+                        window.focus(&ui.focus, cx);
+                        cx.notify();
+                    }
+                }));
+            let text = "Click a line to place the comment.";
+            note_line(text.into(), Some(cancel), theme)
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(toolbar)
             .children(outdated.map(|note| note.pt(px(space::S))))
+            .children(placing.map(|note| note.pt(px(space::S))))
             .child(body)
             .into_any_element()
     }
@@ -844,6 +875,9 @@ impl Shell {
         let project = ui.project;
         let row_theme = theme.clone();
         let lines = !shown.rows.is_empty();
+        let pick = ui.model.pick();
+        let can_comment = ui.model.comment_blocked().is_none();
+        let keys = self.keymap.label(Command::PrComment);
         let list = list(
             state.list.clone(),
             cx.processor(move |shell, index: usize, window, cx| {
@@ -852,21 +886,83 @@ impl Shell {
                 let span = |at: usize, cx: &mut Context<'_, Shell>| {
                     span_row(&shown, at, current, None, "", None, project, theme, cx)
                 };
+                let picked = |side, line: &DiffLine| {
+                    pick.is_some_and(|p| p.holds(side, line.old_line, line.new_line))
+                };
+                // A click picks the line, the "+" over its sign opens a comment at once.
+                // `numbers` columns of line numbers are left of the sign.
+                let pickable = |el: gpui::Div,
+                                line: &DiffLine,
+                                on: bool,
+                                numbers: f32,
+                                (side, key): (DiffSide, usize),
+                                cx: &mut Context<'_, Shell>| {
+                    if !can_comment {
+                        return el;
+                    }
+                    let at = LineRef {
+                        old: line.old_line,
+                        new: line.new_line,
+                    };
+                    let add = line_add_button(("pr-add", key), theme)
+                        .left(gutter_width(shown.number_width) * numbers)
+                        .tooltip(tooltip(theme, "Comment on this line", keys.clone()))
+                        // On the press: a click would reach the line under it first.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                shell.pr_comment_at(id, at, side, window, cx);
+                            }),
+                        );
+                    pick_surface(el.relative().group("pr-line"), on, theme.border)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                let extend = event.modifiers.shift;
+                                shell.pr_click_line(id, at, extend, window, cx);
+                            }),
+                        )
+                        .child(add)
+                };
                 let (card, outdated) = match rows.get(index) {
                     Some(&Row::Diff(at)) => {
                         return match mode {
                             DiffMode::Unified => match shown.rows.get(at) {
                                 Some(git_view::DiffRow::Line(line)) => {
-                                    unified_line(&shown, at, line, None, wrap, theme)
+                                    let side = LineRef {
+                                        old: line.old_line,
+                                        new: line.new_line,
+                                    }
+                                    .side();
+                                    // A pick of removed lines covers the unchanged ones between.
+                                    let on = picked(side, line)
+                                        || side == DiffSide::New && picked(DiffSide::Old, line);
+                                    let row = unified_line(&shown, at, line, on, wrap, theme);
+                                    pickable(row, line, on, 2.0, (side, at), cx)
                                 }
                                 Some(_) => span(at, cx),
                                 None => div(),
                             },
                             DiffMode::Split => match shown.split.get(at) {
                                 Some(git_view::SplitRow::Span(at)) => span(*at, cx),
-                                Some(row) => {
-                                    git_split_row(&shown, row, None, wrap, theme, |half, _| half)
-                                }
+                                Some(row) => git_split_row(
+                                    &shown,
+                                    row,
+                                    picked,
+                                    wrap,
+                                    theme,
+                                    |half, side, line| match line {
+                                        Some(line) => {
+                                            let key = at * 2 + usize::from(side == DiffSide::New);
+                                            let on = picked(side, line);
+                                            pickable(half.flex_1(), line, on, 1.0, (side, key), cx)
+                                        }
+                                        None => half,
+                                    },
+                                ),
                                 None => div(),
                             },
                         }
@@ -880,8 +976,9 @@ impl Shell {
                     Inline::Thread(thread) => shell
                         .pr_card_row(id, thread, outdated, lines, width, theme, window, cx)
                         .into_any_element(),
-                    // No drafts and no new comment are passed to the layout yet.
-                    Inline::Draft(_) | Inline::Compose => div().into_any_element(),
+                    Inline::Draft(draft) => shell
+                        .pr_draft_row(id, *draft, outdated, width, theme, window, cx)
+                        .into_any_element(),
                 }
             }),
         )

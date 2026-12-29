@@ -383,6 +383,7 @@ impl Shell {
             diff_pane: self.focused_diff(window).is_some(),
             pr_files: self.focused_pr_files(window).is_some(),
             pr_viewed: self.pr_viewed_offered(window),
+            pr_comment: self.pr_comment_offered(window),
             worktree_task,
             task_changes,
             fan_out,
