@@ -56,7 +56,7 @@ struct GridCellView<'a> {
 
 impl Shell {
     /// Header, (Browse) filter row and rows in one box that scrolls sideways, with the
-    /// vertical scroll bar over the rows' right edge.
+    /// vertical scroll bar over the rows' right edge and the sideways one in a strip below.
     pub(crate) fn render_db_grid(
         &self,
         spec: GridSpec,
@@ -68,9 +68,19 @@ impl Shell {
             return div().into_any_element();
         };
         let browse = spec.kind == GridKind::Browse;
-        let (scroll, drag) = match spec.kind {
-            GridKind::Browse => (&ui.grid_scroll, &ui.grid_drag),
-            GridKind::Result => (&ui.result_scroll, &ui.result_drag),
+        let (scroll, drag, side, side_drag) = match spec.kind {
+            GridKind::Browse => (
+                &ui.grid_scroll,
+                &ui.grid_drag,
+                &ui.grid_side,
+                &ui.grid_side_drag,
+            ),
+            GridKind::Result => (
+                &ui.result_scroll,
+                &ui.result_drag,
+                &ui.result_side,
+                &ui.result_side_drag,
+            ),
         };
         // The cells are drawn in the mono font at the body size: measure exactly that.
         let text_system = window.text_system();
@@ -112,7 +122,7 @@ impl Shell {
                 let (id, kind, first_row) = (spec.id, spec.kind, spec.first_row);
                 let columns = spec.columns.clone();
                 let widths = widths.clone();
-                uniform_list(
+                let mut rows = uniform_list(
                     "db-grid-rows",
                     count,
                     cx.processor(move |shell, range: Range<usize>, _, cx| {
@@ -128,8 +138,10 @@ impl Shell {
                 )
                 .track_scroll(scroll)
                 .flex_1()
-                .min_h_0()
-                .into_any_element()
+                .min_h_0();
+                // Else Shift+wheel, which scrolls the box around it sideways, also moves the rows.
+                rows.style().restrict_scroll_to_axis = Some(true);
+                rows.into_any_element()
             }
         };
         // Header and filter row are as high as a data row: the bar starts under them.
@@ -155,7 +167,17 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_x_scroll()
+                    // Else gpui turns the plain wheel into a sideways scroll.
+                    .restrict_scroll_to_axis()
+                    .track_scroll(side)
                     .child(content),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .relative()
+                    .h(px(theme::SCROLLBAR_WIDTH))
+                    .child(scrollbar::bar_x(side.clone(), Rc::clone(side_drag), theme)),
             )
             .child(
                 scrollbar::bar(
@@ -163,7 +185,8 @@ impl Shell {
                     Rc::clone(drag),
                     theme,
                 )
-                .top(theme::rems_px(above)),
+                .top(theme::rems_px(above))
+                .bottom(px(theme::SCROLLBAR_WIDTH)),
             )
             .into_any_element()
     }
@@ -200,6 +223,11 @@ impl Shell {
                             .filter(|(name, _)| *name == column.name)
                             .map(|(_, dir)| *dir);
                         let name = column.name.clone();
+                        let tip = if sortable {
+                            format!("{} (click to sort)", column.tip)
+                        } else {
+                            column.tip.clone()
+                        };
                         div()
                             .id(("db-head", col))
                             .flex_none()
@@ -214,12 +242,16 @@ impl Shell {
                             .border_color(rgb(theme.divider))
                             .text_size(font_size::BODY)
                             .font_weight(FontWeight(weight::MEDIUM))
-                            .text_color(rgb(theme.text_dim))
+                            .text_color(rgb(if mark.is_some() {
+                                theme.text
+                            } else {
+                                theme.text_dim
+                            }))
                             .when(column.foreign, |el| el.italic())
                             // A number column's name sits over its right-aligned values.
                             .when(column.number, |el| el.flex_row_reverse())
                             .pressable(Look::Row, sortable, theme)
-                            .tooltip(tooltip(theme, &column.tip, ""))
+                            .tooltip(tooltip(theme, &tip, ""))
                             .child(div().min_w_0().truncate().child(column.name.clone()))
                             .children(mark.map(|dir| {
                                 let glyph = match dir {
@@ -264,6 +296,7 @@ impl Shell {
             .children(widths.iter().enumerate().map(|(col, width)| {
                 let input = ui.model.filters.get(col).unwrap_or(&empty);
                 let focused = pane_focused && ui.model.focus == DbFocus::Filter(col);
+                let filtering = !input.as_str().trim().is_empty();
                 let field = caret_field(
                     "db-filter",
                     input,
@@ -291,6 +324,10 @@ impl Shell {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .relative()
+                // A column that narrows the rows stands out in a wide table.
+                .when(filtering && !focused, |el| {
+                    el.border_color(rgb(theme.selected_ring))
+                })
                 .when(focused, |el| {
                     el.child(self.typing(&ui.focus, Self::db_key_down, cx))
                 })
@@ -354,6 +391,13 @@ impl Shell {
         theme: &Theme,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
+        let picked = self.dbs.get(&id).is_some_and(|ui| {
+            let selected = match kind {
+                GridKind::Browse => ui.model.selected,
+                GridKind::Result => ui.result_selected,
+            };
+            selected.is_some_and(|at| at.row == index)
+        });
         let gutter = div()
             .flex_none()
             .w(px(theme::DB_GUTTER_WIDTH))
@@ -385,6 +429,8 @@ impl Shell {
             .flex_none()
             .w_full()
             .h(theme::rems_px(theme::DB_ROW_HEIGHT))
+            // The row of the selected cell, so a wide row can be followed sideways.
+            .when(picked, |el| el.bg(gpui::rgba(theme.layer[0])))
             .child(gutter)
             .children(cells)
             .into_any_element()

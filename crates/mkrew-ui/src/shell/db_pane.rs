@@ -334,7 +334,11 @@ impl Shell {
         widths.resize(columns.len(), theme::DB_COLUMN_MIN_CHARS);
         let body = match &ui.model.page {
             Load::Ready(page) if page.rows.is_empty() => GridBody::Note {
-                text: "No rows.".into(),
+                text: if db_grid::has_filters(&ui.model) {
+                    "No rows match the filters.".into()
+                } else {
+                    "No rows.".into()
+                },
                 error: false,
             },
             Load::Ready(page) => GridBody::Rows(page.rows.len()),
@@ -366,7 +370,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The table picker, Refresh, Clear filters and "Filter in any column".
+    /// The table picker, Refresh, Clear filters (while there are any) and "Filter in any column".
     fn db_browse_toolbar(
         &self,
         id: Ulid,
@@ -408,15 +412,13 @@ impl Shell {
                 self.keymap.label(Command::DbRefresh),
             ))
             .on_click(cx.listener(move |shell, _, window, cx| shell.load_db_page(id, window, cx)));
-        let clear = if db_grid::has_filters(&ui.model) {
-            quiet_button("db-clear-filters", "Clear filters", theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
+        let clear = db_grid::has_filters(&ui.model).then(|| {
+            quiet_button("db-clear-filters", "Clear filters", theme).on_click(cx.listener(
+                move |shell, _, window, cx| {
                     shell.db_clear_filters(id, window, cx);
-                }))
-                .into_any_element()
-        } else {
-            disabled_button("db-clear-filters", "Clear filters", theme, false).into_any_element()
-        };
+                },
+            ))
+        });
         let focused = ui.focus.is_focused(window) && ui.model.focus == DbFocus::Global;
         let global = caret_field_bare(
             "db-global",
@@ -453,7 +455,7 @@ impl Shell {
             .pb(px(space::S))
             .child(picker)
             .child(refresh)
-            .child(clear)
+            .children(clear)
             .child(div().flex_1())
             .child(
                 div()
@@ -463,7 +465,8 @@ impl Shell {
             )
     }
 
-    /// First / Previous / Next / Last, `1 - 500 of N`, and "Go to row".
+    /// First / Previous / Next / Last, `1 - 500 of N`, "Loading…" while a page is on its way
+    /// (the old rows stay until then), and "Go to row".
     fn db_footer(
         &self,
         id: Ulid,
@@ -539,6 +542,15 @@ impl Shell {
                         truncated,
                     )),
             )
+            .when(ui.page_pending, |el| {
+                el.child(orbit_mark(status::now_ms(), theme.status_working))
+                    .child(
+                        div()
+                            .text_size(font_size::META)
+                            .text_color(rgb(theme.text_muted))
+                            .child("Loading…"),
+                    )
+            })
             .child(div().flex_1())
             .child(
                 div()

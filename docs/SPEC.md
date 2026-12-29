@@ -3531,14 +3531,17 @@ Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
    A tab chip shows the database icon and the connection name; the layout key is the pane's `id`.
 2. **The pane.**
    Header: the database icon, the muted host or folder and the database name, a `Browse · Execute` control, Revert, "Write Changes · N" (disabled with nothing staged) and a `⋯` menu (Refresh schema, Edit connection, Disconnect).
-   Browse: a table / view picker, Refresh, Clear filters and "Filter in any column"; a grid with a row-number gutter, column names (sort cycles ascending, descending, off), one filter field per column, numbers right-aligned, `NULL` muted and italic, `<blob 1.2 KB>` for blobs; a footer with first, previous, next, last, `1 - 500 of 12,480` and "Go to row".
+   Browse: a table / view picker, Refresh, Clear filters (while a filter is set) and "Filter in any column"; a grid with a row-number gutter, column names (sort cycles ascending, descending, off), one filter field per column, numbers right-aligned, `NULL` muted and italic, `<blob 1.2 KB>` for blobs; a footer with first, previous, next, last, `1 - 500 of 12,480` and "Go to row".
    Execute: SQL tabs (`SQL 1`, `+`), an editor with SQL highlighting, Execute (Ctrl+Enter runs the selection or the whole text), Execute current statement (Ctrl+Alt+Enter, Cmd+Alt+Enter on macOS), Stop while a query runs, "Results · N rows" over a read-only grid, and a log strip with one line per statement and "Execution finished without errors." at the end.
    The log of a failure starts with the error and names the line of the failing statement; a statement that was cut says "showing first 10,000 rows".
    States: "Connecting to <name>…", a failure with Retry and Edit connection, "Enter the password for <name>." (keyring entry gone), "No tables in this database.", "Connection removed." with Close.
-   Layout, spacing and colors follow §14; the grid scrolls sideways with Shift+wheel and has no horizontal bar.
+   Layout, spacing and colors follow §14.
+   The wheel scrolls the grid's rows only; Shift+wheel or the bar under the grid scrolls it sideways.
+   The row of the selected cell is tinted, a column filter in use has an accent ring, and the footer says "Loading…" while a page is on its way.
 3. **Data flow.**
    One connection per pane, opened on the first request and closed with the pane; the next request after a drop opens it again.
-   Pages are 500 rows, ordered by the sort column then the key (or `rowid`); a filter waits 200 ms and a reply older than the newest request is dropped.
+   Pages are 500 rows, ordered by the sort column then the key (or `rowid`), by the column's own type; a filter waits 200 ms and a reply older than the newest request is dropped.
+   A pane has one `db.page` in flight: a filter or sort changed meanwhile is sent once, when that one answers.
    Filters: `abc` contains (case-insensitive), `=x`, `!=x`, `>x`, `<x`, `>=x`, `<=x`, `a~b` between, `NULL`, `!NULL`; `%` and `_` match literally; a value the database refuses shows its error in the grid.
    PostgreSQL selects every column as text and casts back on write.
    The count of a page shows `of many` when it takes more than 2 s (both engines); a PostgreSQL page and count run in a transaction with `SET LOCAL statement_timeout` (30 s and 2 s).
@@ -3566,7 +3569,7 @@ Spec: `docs/superpowers/specs/2026-12-02-db-pane-design.md`.
    Connect times out after 10 s.
    `mk web` refuses every `db.*` request.
 6. **Not done.**
-   MySQL and SQL Server, MongoDB, the Structure area and Pragmas, New Record, deleting rows, export to CSV or JSON, undo after Write, certificate verification (`verify-full`), a keyring on Linux, a horizontal scroll bar, saving staged edits across a quit.
+   MySQL and SQL Server, MongoDB, the Structure area and Pragmas, New Record, deleting rows, export to CSV or JSON, undo after Write, certificate verification (`verify-full`), a keyring on Linux, saving staged edits across a quit.
 
 ### §20O Meetings (outside the milestones, ADR 0132)
 

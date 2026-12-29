@@ -497,6 +497,9 @@ pub const DB_COLUMN_MAX_CHARS: usize = 40;
 /// A Browse column is at least this many mono characters wide, so its filter field shows its placeholder.
 pub const DB_COLUMN_MIN_CHARS: usize = 7;
 
+/// Room a Browse column keeps beside its name for the sort arrow, in mono characters.
+pub const DB_SORT_MARK_CHARS: usize = 2;
+
 /// Width of the table picker, the "Filter in any column" box, the "Go to row" field and the password field.
 pub const DB_PICKER_WIDTH: f32 = 220.0;
 pub const DB_SEARCH_WIDTH: f32 = 280.0;

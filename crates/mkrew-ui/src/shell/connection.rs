@@ -179,7 +179,8 @@ impl Shell {
                     let transcribing = matches!(shell.voice, voice::State::Transcribing);
                     let jira_busy = shell.jira.values().any(JiraView::busy);
                     let db_busy = (shell.dbs.values()).any(|ui| {
-                        matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
+                        ui.page_pending
+                            || matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
                     });
                     // A running E2E run's elapsed time and mark.
                     let e2e_busy = !shell.e2es.is_empty()

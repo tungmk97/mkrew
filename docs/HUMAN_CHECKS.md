@@ -21,6 +21,16 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-29 Database grid: scroll, sort, filter
+
+Written without a build or a test run (drive C): `sh scripts/verify.sh` comes first.
+
+- [ ] **Scroll:** in a table wider than the pane, the wheel moves only the rows, Shift+wheel only sideways, and the bar under the grid drags; the same in Execute results.
+- [ ] **PostgreSQL sort:** a click on a numeric key's header gives 1, 2, 3 (not 1, 10, 100), a second click the highest first; the grid goes back to its first row.
+- [ ] **PostgreSQL filter:** type in a column filter and in "Filter in any column" on a large table: the footer says "Loading…", then the rows match the last text typed.
+- [ ] **Look (dark + light):** the tinted row of the selected cell, the accent ring of a used filter, the sort arrow beside a full column name; "Clear filters" shows only while a filter is set.
+- [ ] **`postgres_conforms`** with `MKREW_TEST_PG_URL` set: its `big` table checks the numeric order.
+
 ### To verify - 2026-12-28 Notifications and tray icon (ADR 0144)
 
 - [ ] **Notification:** after the update, an agent that needs input and one that finishes each show a notification headed "Mkrew" with Mkrew's icon, not "Windows PowerShell"; the picture has an amber "!" or a green check. A click and the Open button both show the pane, also later from the Notification Center.
@@ -273,7 +283,7 @@ Screenshots: docs/screenshots/db-pane-*-dark.png and -light.png (browse, filters
 - [ ] **Discard asked:** open a cell editor, then close the tab, and again archive the workspace: both ask `Discard {n} unsaved changes?`; Cancel keeps the edit.
 - [ ] **Quit keeps SQL:** type in an Execute tab and quit within 1 s; the text is back after the restart. Staged cell edits are lost on quit (known).
 - [ ] **Dark tints:** a pending cell and a conflict cell in a dark theme: the tints are readable next to normal cells (retune the Task 11 tokens if not).
-- [ ] **Wide table:** a table wider than the pane scrolls sideways with Shift+wheel (there is no horizontal bar); at 800 px wide the footer keeps one row (the smoke sandbox cannot go below its minimum width).
+- [ ] **Wide table:** a table wider than the pane scrolls sideways with Shift+wheel and the bar under the grid; at 800 px wide the footer keeps one row (the smoke sandbox cannot go below its minimum width).
 - [ ] **Connecting state:** open a pane right after `Database: Open`: the orbit and `Connecting to shop…` show for a moment (too short to capture on SQLite).
 - [ ] **Detached window:** `New connection…` and Save from a detached window: the dialog opens in the Space window and the new pane opens in the detached window or the Space window as expected (the primary window may stay in front).
 - [ ] **Dark Files editor:** the code keyword colour (`syntax_keyword` 0xB69CF8) reads well in the Files editor in dark, not only in Execute.
