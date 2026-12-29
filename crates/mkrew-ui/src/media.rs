@@ -29,6 +29,8 @@ pub const MAX_TRIES: u8 = 3;
 pub enum Kind {
     Image,
     Svg,
+    /// Audio, video, PDF or AVIF: the web view shows the file, nothing here reads it (ADR 0146).
+    Page,
 }
 
 impl Kind {
@@ -38,11 +40,16 @@ impl Kind {
         let (_, ext) = name.rsplit_once('.')?;
         let is = |list: &[&str]| list.iter().any(|known| known.eq_ignore_ascii_case(ext));
         if is(&[
-            "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico",
+            "png", "jpg", "jpeg", "jfif", "webp", "gif", "bmp", "tif", "tiff", "ico",
         ]) {
             Some(Kind::Image)
         } else if is(&["svg"]) {
             Some(Kind::Svg)
+        } else if is(&[
+            // What the web view shows from a `file://` page; it downloads `mov` and `aac`.
+            "mp3", "wav", "m4a", "ogg", "opus", "flac", "mp4", "m4v", "webm", "mkv", "pdf", "avif",
+        ]) {
+            Some(Kind::Page)
         } else {
             None
         }
@@ -724,7 +731,7 @@ pub fn step(siblings: &[FsEntry], current: &str, forward: bool) -> Option<String
 /// mode ("Edit source", ADR 0122).
 pub fn shows_media(path: &str, md: Option<MdMode>) -> bool {
     match Kind::of(path) {
-        Some(Kind::Image) => true,
+        Some(Kind::Image | Kind::Page) => true,
         Some(Kind::Svg) => md != Some(MdMode::Source),
         None => false,
     }
@@ -826,6 +833,9 @@ mod tests {
         assert_eq!(Kind::of("a/b.PNG"), Some(Kind::Image));
         assert_eq!(Kind::of("x.jpeg"), Some(Kind::Image));
         assert_eq!(Kind::of("icons/logo.Svg"), Some(Kind::Svg));
+        for path in ["a/song.mp3", "clip.MP4", "Meeting 1.wav", "spec.pdf"] {
+            assert_eq!(Kind::of(path), Some(Kind::Page), "{path}");
+        }
         assert_eq!(Kind::of("README.md"), None);
         assert_eq!(Kind::of("Makefile"), None);
         assert_eq!(Kind::of("dir.png/notes"), None);

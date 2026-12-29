@@ -437,6 +437,9 @@ pub const TEXT_CARD_HEIGHT: f32 = 320.0;
 /// delay of a tooltip).
 pub const MEDIA_HOVER_DELAY: Duration = Duration::from_millis(400);
 pub const MEDIA_CARD_DELAY: Duration = Duration::from_millis(500);
+/// The floating preview builds the page of an audio, video or PDF file after this, so a double
+/// click still lands on Mkrew (ADR 0146).
+pub const MEDIA_PLAY_DELAY: Duration = Duration::from_millis(300);
 /// A toast's shortest box, and the alpha of an error toast's `status_exited` ring.
 pub const TOAST_MIN_HEIGHT: f32 = 40.0;
 pub const TOAST_ERROR_RING_ALPHA: f32 = 0.4;

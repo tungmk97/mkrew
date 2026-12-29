@@ -49,6 +49,7 @@ pub(crate) mod media_card;
 pub(crate) mod media_float;
 mod media_load;
 pub(crate) mod media_pane;
+pub(crate) mod media_play;
 mod picking;
 mod send_dialog;
 

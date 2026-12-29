@@ -21,6 +21,18 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-29 Audio, video and PDF preview (ADR 0146)
+
+Not built (drive C): the crate was type-checked only, and the formats were tried in headless Edge.
+Run `sh scripts/verify.sh` first.
+
+- [ ] **Hover:** `mp4` shows a frame, `mp3` its cover, `wav` only its size; dark and light.
+- [ ] **Click:** `mp3`, `wav` and `mp4` play in the floating preview; Space pauses; Esc (also after a click on the player), ✕ and a click outside close it and the sound stops.
+- [ ] **PDF:** a click shows the pages; after a click inside the pages the viewer keeps the keys, so Esc may not close the preview; ✕ and a click outside do.
+- [ ] **Tab:** a double click and ⇲ open a tab that waits for Play; it is still silent after a restart of Mkrew.
+- [ ] **Overlays:** the palette, a menu and dragging the preview's top strip hide the player; it comes back after.
+- [ ] **Images:** `png`, `jpeg`, `gif` and `svg` still hover and open as before; `avif` opens.
+
 ### To verify - 2026-12-29 Database grid: scroll, sort, filter
 
 Written without a build or a test run (drive C): `sh scripts/verify.sh` comes first.

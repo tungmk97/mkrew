@@ -15,6 +15,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if Kind::of(&file.path) == Some(Kind::Page) {
+            return;
+        }
         let key = (project_id, file.clone());
         match self.media.want(&key) {
             Want::Nothing => {}

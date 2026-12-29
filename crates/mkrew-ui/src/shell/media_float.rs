@@ -188,6 +188,7 @@ impl Shell {
             "escape" => self.close_floating(window, cx),
             "left" => self.step_floating(false, window, cx),
             "right" => self.step_floating(true, window, cx),
+            "space" => self.toggle_floating_play(),
             _ => return,
         }
         cx.stop_propagation();

@@ -22,7 +22,7 @@ impl NativeView {
         _parent: &Parent,
         _id: Ulid,
         _url: &str,
-        _keys: &[String],
+        _script: String,
         _dark: bool,
         _data_dir: Option<&Path>,
         _events: async_channel::Sender<(Ulid, PageEvent)>,

@@ -1701,7 +1701,7 @@ Only edit this file. When done, for EACH comment run:
   on the page puts the editor's caret on that block's first line (scrolled into view only when
   it is off screen). The page has its own keyboard focus (selection, Ctrl+C, Ctrl+A); ✎ works as in Preview.
 - **Media preview** (ADR 0122):
-  Images (`png jpg jpeg webp gif bmp tif tiff ico`) and SVGs preview in Mkrew.
+  Images (`png jpg jpeg jfif webp gif bmp tif tiff ico`) and SVGs preview in Mkrew.
   Hovering a media row of the tree for half a second shows a card with the image (at most `MEDIA_THUMB_SIZE`, 240 px), its size in pixels and bytes, and its git status; the image is read after `MEDIA_HOVER_DELAY` (0.4 s), so the card is rarely empty, and a grey box and "Loading…" show while it is read.
   The card hangs beside the tree: its top-right corner is `space::S` left of the right panel's edge (right of it when the panel is on the left) and its top is level with the hovered row (kept inside the window), so it never covers the row or the rows below.
   It takes no mouse input; it goes away when the pointer leaves the row, the tree scrolls, a mouse button is pressed, the preview opens, or the tree, workspace or view changes.
@@ -1724,6 +1724,13 @@ Only edit this file. When done, for EACH comment run:
   An image of another computer is read in 1 MiB chunks in a machine window (8 MiB on this computer), so a large image shows a little later there.
   A file changed on disk is shown again; the old image stays until the new one is ready, and the zoom stays when the size is the same.
   It works in machine windows (the bytes come from that computer's daemon).
+- **Audio, video, PDF and AVIF** (ADR 0146):
+  `mp3 wav m4a ogg opus flac`, `mp4 m4v webm mkv`, `pdf` and `avif` files hover, open, step and drag like images.
+  The hover card shows the picture Explorer has of the file (a video's frame, a song's cover; none when it has none) and "<size> · Click to open".
+  The preview and the pane show the file in the OS web view with its own controls; zoom, fit and copy of images do not apply.
+  In the floating preview audio and video start at once and Space plays or pauses; in a tab they wait for Play, so a restored tab makes no sound.
+  Closing the view stops the sound; a hidden tab plays on.
+  Windows only: macOS, Linux and Windows without the WebView2 Runtime show "Open in default app", and a machine window says that the file is on the other computer.
 - **Send selection from the preview** (ADR 0103): `Ctrl+Shift+L` with text selected on the page (Preview, or Split while the editor selects nothing) sends the Markdown source of the blocks the selection touches, with `path:a-b` (§20B.4).
   A selection inside one block sends that block's whole line range.
   With nothing selected on the page it sends the editor's selected lines or its caret's line, as before.

@@ -124,6 +124,7 @@ pub mod theme;
 pub mod theme_catalog;
 pub mod theme_file;
 pub mod thread_view;
+pub mod thumbnail;
 pub mod toast;
 pub mod tsp;
 pub mod tsp_picker;
