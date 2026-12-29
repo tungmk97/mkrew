@@ -314,13 +314,15 @@ fn spot(path: &str, (start, end): (u32, u32), base: &str, head: &str) -> Value {
 /// Moves `position` to `head` when the new lines it names in `old` are in `new` exactly once,
 /// as a host does; else it stays where it was, outdated.
 fn follow(position: &mut Value, old: &[&str], new: &[&str], head: &str) {
-    let range = &position["line_range"];
-    let (Some(start), Some(end)) = (
-        range["start"]["new_line"].as_u64(),
-        range["end"]["new_line"].as_u64(),
-    ) else {
+    // Only an old number: a removed line. It is a line of the base, which a push keeps.
+    let Some(end) = position["new_line"].as_u64() else {
+        position["head_sha"] = head.into();
         return;
     };
+    // A comment on one line has no range.
+    let start = position["line_range"]["start"]["new_line"]
+        .as_u64()
+        .unwrap_or(end);
     let Some(lines) = old.get(start as usize - 1..end as usize) else {
         return;
     };
@@ -331,8 +333,10 @@ fn follow(position: &mut Value, old: &[&str], new: &[&str], head: &str) {
     let (first, last) = (at + 1, at + lines.len());
     position["head_sha"] = head.into();
     position["new_line"] = last.into();
-    position["line_range"]["start"]["new_line"] = first.into();
-    position["line_range"]["end"]["new_line"] = last.into();
+    if let Some(range) = position.get_mut("line_range") {
+        range["start"]["new_line"] = first.into();
+        range["end"]["new_line"] = last.into();
+    }
 }
 
 /// The old and new number of a line of a position.
@@ -1337,6 +1341,22 @@ mod tests {
         let world = Arc::new(Mutex::new(World::new(repo.path()).unwrap()));
         let host = start(&world, Kind::Gitlab);
         let one = "/api/v4/projects/acme%2Fshop/merge_requests/12";
+        let mr = ask(&host, "GET", one, Value::Null).1;
+        // As the daemon sends a comment on one line: its number on one side, no `line_range`.
+        let on_line = |key: &str, line: u32, head: &Value| {
+            let base = &mr["diff_refs"]["base_sha"];
+            let mut at = json!({"position_type": "text", "base_sha": base, "start_sha": base,
+                "head_sha": head, "old_path": "src/order/client.rs",
+                "new_path": "src/order/client.rs"});
+            at[key] = line.into();
+            at
+        };
+        // An added line that stays, and a removed one.
+        for (key, line) in [("new_line", 11), ("old_line", 5)] {
+            let body = json!({"body": "One line.", "position": on_line(key, line, &mr["sha"])});
+            let discussions = format!("{one}/discussions");
+            assert_eq!(ask(&host, "POST", &discussions, body).0, 201);
+        }
         assert_eq!(ask(&host, "POST", "/_do/push", Value::Null).0, 200);
         let head = ask(&host, "GET", one, Value::Null).1["sha"].clone();
         let threads = ask(&host, "GET", &format!("{one}/discussions"), Value::Null).1;
@@ -1351,6 +1371,8 @@ mod tests {
         );
         assert_ne!(at(1)["head_sha"], head);
         assert_eq!(at(1)["new_line"], 3);
+        assert_eq!(at(3), &on_line("new_line", 10, &head));
+        assert_eq!(at(4), &on_line("old_line", 5, &head));
     }
 
     #[test]
