@@ -452,6 +452,11 @@ impl Shell {
             | Command::DbRefresh
             | Command::DbShowBrowse
             | Command::DbShowExecute => self.db_command(command, window, cx),
+            Command::PrNextHunk
+            | Command::PrPreviousHunk
+            | Command::PrToggleViewed
+            | Command::PrToggleDiffMode
+            | Command::PrToggleWrap => self.pr_command(command, window, cx),
             Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

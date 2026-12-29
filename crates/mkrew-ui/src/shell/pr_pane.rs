@@ -2,16 +2,17 @@
 //! The rules are in `mkrew_ui::pr_view::pane`.
 
 use mkrew_protocol::{
-    AccountState, CiState, ForgeDiffTarget, ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail,
-    PrFiles, PrRef, PrReview, PrState, PrThread, RepoRef, ReviewState,
+    AccountState, CiState, ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail, PrRef, PrReview,
+    PrState, PrThread, RepoRef, ReviewState,
 };
 use mkrew_ui::db_view;
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list::{self, NoteAction};
-use mkrew_ui::pr_view::pane::{self, PrPane, Section, Since, Target};
+use mkrew_ui::pr_view::pane::{self, PrPane, Section, Target};
 use mkrew_ui::pr_view::{noun, number};
 use mkrew_ui::preview::{self, Flavor};
 
+use super::pr_files::PrFilesUi;
 use super::pr_list::{clock, note_line};
 use super::widgets::DialogControl;
 use crate::shell::pr_connect::ConnectTo;
@@ -24,7 +25,7 @@ pub(crate) struct PrPaneUi {
     pub(crate) model: PrPane,
     pub(crate) focus: FocusHandle,
     overview: ScrollHandle,
-    files: UniformListScrollHandle,
+    pub(crate) files: PrFilesUi,
     commits: UniformListScrollHandle,
     /// What the tab says: number and title.
     title: String,
@@ -40,7 +41,7 @@ fn pane_title(kind: ForgeKind, pr: &PrRef, title: Option<&str>) -> String {
 }
 
 /// Host text is untrusted: only web links open.
-fn web(url: &str) -> bool {
+pub(crate) fn web(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
@@ -130,7 +131,7 @@ impl Shell {
                 model: PrPane::new(pr, at),
                 focus: cx.focus_handle(),
                 overview: ScrollHandle::new(),
-                files: UniformListScrollHandle::new(),
+                files: PrFilesUi::new(),
                 commits: UniformListScrollHandle::new(),
             };
             if let Some(thread) = thread {
@@ -283,7 +284,7 @@ impl Shell {
     }
 
     /// Reads the files when they are due, and scrolls to a thread that was asked for.
-    fn pr_show(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn pr_show(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
@@ -304,43 +305,7 @@ impl Shell {
         if ui.model.files_due() {
             self.load_pr_files(id, window, cx);
         }
-    }
-
-    fn load_pr_files(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.connection.is_none() {
-            return;
-        }
-        let Some(ui) = self.pr_panes.get_mut(&id) else {
-            return;
-        };
-        let serial = ui.model.ask_files();
-        cx.notify();
-        let (since, commit) = match ui.model.target() {
-            Target::Whole => (None, None),
-            Target::Since(sha) => (Some(sha.clone()), None),
-            Target::Commit(sha) => (None, Some(sha.clone())),
-        };
-        let target = ForgeDiffTarget {
-            at: ui.model.at.clone(),
-            pr: ui.model.pr.clone(),
-            since,
-            commit,
-        };
-        self.forge_request::<PrFiles>(
-            Request::ForgeFiles(target),
-            move |shell, reply, window, cx| {
-                let Some(ui) = shell.pr_panes.get_mut(&id) else {
-                    return;
-                };
-                if ui.model.files_loaded(serial, reply) {
-                    cx.notify();
-                    // A rewritten branch goes back to the whole pull request.
-                    shell.pr_show(id, window, cx);
-                }
-            },
-            window,
-            cx,
-        );
+        self.load_pr_diff(id, window, cx);
     }
 
     fn load_pr_review(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -465,12 +430,13 @@ impl Shell {
         if let Some(ui) = self.pr_panes.get_mut(&id) {
             ui.model.section = section;
             window.focus(&ui.focus, cx);
+            self.load_pr_diff(id, window, cx);
             cx.notify();
         }
     }
 
     /// Compares `target` in the Files section.
-    fn show_pr_target(
+    pub(crate) fn show_pr_target(
         &mut self,
         id: Ulid,
         target: Target,
@@ -517,6 +483,7 @@ impl Shell {
         id: Ulid,
         width: f32,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let Some(ui) = self.pr_panes.get(&id) else {
@@ -534,6 +501,7 @@ impl Shell {
             .text_color(rgb(theme.text))
             .bg(rgb(theme.surface))
             .track_focus(&ui.focus)
+            .key_context(PR_CONTEXT)
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
                 shell.pr_pane_key(id, event, window, cx);
             }));
@@ -629,7 +597,7 @@ impl Shell {
         };
         let body = match ui.model.section {
             Section::Overview => pr_overview(ui, detail, now, theme, cx),
-            Section::Files => self.pr_files(id, ui, detail, theme, cx),
+            Section::Files => self.pr_files(id, ui, detail, width, theme, window, cx),
             Section::Commits => self.pr_commits(id, ui, detail, now, theme, cx),
         };
         pane.child(pr_header(
@@ -646,178 +614,6 @@ impl Shell {
         .child(div().flex_1().min_h_0().flex().flex_col().child(body))
         .child(pr_footer(ui, theme))
         .into_any_element()
-    }
-
-    /// What is compared, then the changed files.
-    fn pr_files(
-        &self,
-        id: Ulid,
-        ui: &PrPaneUi,
-        detail: &PrDetail,
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> gpui::AnyElement {
-        let bar = || {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(space::S))
-                .px(px(space::M))
-                .pt(px(space::S))
-        };
-        let back = |cx: &mut Context<'_, Self>| {
-            row_action("pr-show-all".into(), "Show all changes", theme)
-                .text_color(rgb(theme.accent_text))
-                .focus_stop(theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.show_pr_target(id, Target::Whole, window, cx);
-                }))
-        };
-        let of = |text: String| {
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(font_size::META)
-                .text_color(rgb(theme.text_muted))
-                .child(text)
-        };
-        let toolbar = match ui.model.target() {
-            Target::Commit(sha) => {
-                let title = (detail.commits.iter())
-                    .find(|c| c.sha == *sha)
-                    .map_or(sha.as_str(), |c| c.title.as_str());
-                Some(
-                    bar()
-                        .child(of(format!("Changes of {title}")))
-                        .child(back(cx)),
-                )
-            }
-            Target::Since(_) => Some(
-                bar()
-                    .child(of("Changes since your last review".into()))
-                    .child(back(cx)),
-            ),
-            Target::Whole => match pane::since(detail) {
-                Since::Hidden => None,
-                Since::Offer(_) if ui.model.rewritten() => Some(
-                    bar().child(
-                        disabled_button("pr-since", "Changes since my last review", theme, false)
-                            .tooltip(tooltip(theme, pane::REWRITTEN, "")),
-                    ),
-                ),
-                Since::Offer(head) => Some(
-                    bar().child(
-                        secondary_button("pr-since", "Changes since my last review", theme)
-                            .focusable_bordered(theme)
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                let since = Target::Since(head.clone());
-                                shell.show_pr_target(id, since, window, cx);
-                            })),
-                    ),
-                ),
-            },
-        };
-        // A list of an older head stays; why, and what to do about it.
-        let old = "This list is of an older commit.";
-        let outdated = (ui.model.files()).and_then(|_| match ui.model.files_error() {
-            Some(error) => {
-                let text = if ui.model.files_stale() {
-                    format!("{}. {old}", error.trim_end_matches('.'))
-                } else {
-                    error.to_owned()
-                };
-                let retry = row_action("pr-files-note-retry".into(), "Retry", theme)
-                    .text_color(rgb(theme.accent_text))
-                    .focus_stop(theme)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.load_pr_files(id, window, cx);
-                    }));
-                Some(note_line(text, Some(retry), theme))
-            }
-            None => (ui.model.files_stale())
-                .then(|| meta_line(theme, format!("Loading… {old}").into()).px(px(space::M))),
-        });
-        let body = match ui.model.files() {
-            None => match ui.model.files_error() {
-                Some(error) => empty_state(theme, None, None, error.to_owned().into(), None)
-                    .flex_1()
-                    .child(
-                        secondary_button("pr-files-retry", "Try again", theme)
-                            .mt(px(space::XS))
-                            .focusable_bordered(theme)
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.load_pr_files(id, window, cx);
-                            })),
-                    )
-                    .into_any_element(),
-                None => message(theme, None, "Loading…".into(), None)
-                    .flex_1()
-                    .into_any_element(),
-            },
-            Some([]) => message(theme, None, "No changed files.".into(), None)
-                .flex_1()
-                .into_any_element(),
-            Some(files) => uniform_list(
-                "pr-files",
-                files.len(),
-                cx.processor(move |shell, range: std::ops::Range<usize>, _, cx| {
-                    let theme = cx.theme();
-                    let Some(ui) = shell.pr_panes.get(&id) else {
-                        return Vec::new();
-                    };
-                    let selected = ui.model.selected();
-                    (ui.model.files().unwrap_or_default().iter())
-                        .enumerate()
-                        .skip(range.start)
-                        .take(range.len())
-                        .map(|(at, file)| {
-                            let path = file.path.clone();
-                            let picked = selected == Some(file.path.as_str());
-                            let count = |sign: &str, n: Option<u32>, color: u32| {
-                                n.filter(|n| *n > 0).map(|n| {
-                                    div()
-                                        .flex_none()
-                                        .text_size(font_size::META)
-                                        .text_color(rgb(color))
-                                        .child(format!("{sign}{n}"))
-                                })
-                            };
-                            let row = list_row(("pr-file", at), picked, theme)
-                                .size_full()
-                                .focus_stop(theme)
-                                .child(div().flex_1().min_w_0().truncate().child(file.path.clone()))
-                                .children(count("+", file.added, theme.success_text))
-                                .children(count("−", file.removed, theme.danger_text))
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    if let Some(ui) = shell.pr_panes.get_mut(&id) {
-                                        ui.model.select(&path);
-                                        cx.notify();
-                                    }
-                                }));
-                            div()
-                                .w_full()
-                                .h(theme::rems_px(theme::GIT_FILE_ROW_HEIGHT))
-                                .px(px(space::XS))
-                                .child(row)
-                        })
-                        .collect()
-                }),
-            )
-            .track_scroll(&ui.files)
-            .flex_1()
-            .min_h_0()
-            .mt(px(space::S))
-            .into_any_element(),
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .children(toolbar)
-            .children(outdated.map(|note| note.pt(px(space::S))))
-            .child(body)
-            .into_any_element()
     }
 
     fn pr_commits(

@@ -1061,6 +1061,15 @@ pub const PR_ROW_HEIGHT: f32 = 44.0;
 /// buttons are icons.
 pub const PR_TEXT_WIDTH: f32 = 760.0;
 pub const PR_NARROW_WIDTH: f32 = 600.0;
+/// The file tree of a pull request beside its diff: at first, and the limits of its resize.
+pub const PR_TREE_WIDTH: f32 = 260.0;
+pub const PR_TREE_MIN_WIDTH: f32 = 180.0;
+pub const PR_TREE_MAX_WIDTH: f32 = 520.0;
+/// The menu of files of a narrow pull request pane.
+pub const PR_FILE_MENU_WIDTH: f32 = 360.0;
+pub const PR_FILE_MENU_HEIGHT: f32 = 400.0;
+/// A load of files or of a diff says so after this long.
+pub const PR_SLOW_LOAD: std::time::Duration = std::time::Duration::from_millis(300);
 /// The Finding pane's column, the names of its facts and its line numbers.
 pub const FINDING_MAX_WIDTH: f32 = 760.0;
 pub const FINDING_FACT_WIDTH: f32 = 128.0;

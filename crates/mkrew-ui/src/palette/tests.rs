@@ -30,6 +30,7 @@ fn context(view: View) -> Context {
         discard: false,
         git: false,
         diff_pane: false,
+        pr_files: false,
         task_changes: false,
         worktree_task: false,
         fan_out: false,

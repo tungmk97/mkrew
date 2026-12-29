@@ -381,6 +381,7 @@ impl Shell {
             discard,
             git: self.git_shown(self.space_host(window)),
             diff_pane: self.focused_diff(window).is_some(),
+            pr_files: self.focused_pr_files(window).is_some(),
             worktree_task,
             task_changes,
             fan_out,

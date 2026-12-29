@@ -207,6 +207,7 @@ impl Shell {
                     let scan_due = now / 1_000 != last / 1_000 && shell.scan_on_screen();
                     // The live meeting's running time, in the pane and the title bar.
                     let meeting_due = now / 1_000 != last / 1_000 && shell.live.live().is_some();
+                    let pr_busy = shell.pr_loading_on_screen();
                     let due = board_due
                         || shell.tab_runs()
                         || meeting_due
@@ -216,7 +217,8 @@ impl Shell {
                         || transcribing
                         || jira_busy
                         || db_busy
-                        || e2e_busy;
+                        || e2e_busy
+                        || pr_busy;
                     if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
                         cx.notify();
                     } else {
@@ -607,6 +609,7 @@ impl Shell {
             prs: Default::default(),
             pr_focus: cx.focus_handle(),
             pr_menu: None,
+            pr_file_menu: None,
             pr_connect: None,
             scan_after_install: None,
             findings: HashMap::new(),

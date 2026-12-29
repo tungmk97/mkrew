@@ -75,6 +75,8 @@ pub struct Context {
     pub git: bool,
     /// The focused pane is the diff: the diff comments and Send selection act on it.
     pub diff_pane: bool,
+    /// The focused pane is a pull request showing its files.
+    pub pr_files: bool,
     /// The selected board card offers "View changes".
     pub task_changes: bool,
     /// The selected board card offers "Merge back…" and "Remove worktree…".
@@ -790,6 +792,11 @@ pub fn title(command: Command) -> String {
         Command::GitFocusCommit => "Git: Focus commit message".into(),
         Command::GitToggleDiffMode => "Git: Toggle Unified / Split diff".into(),
         Command::GitToggleWrap => "Git: Toggle Wrap of the diff".into(),
+        Command::PrNextHunk => "Pull request: Next hunk".into(),
+        Command::PrPreviousHunk => "Pull request: Previous hunk".into(),
+        Command::PrToggleViewed => "Pull request: Mark file as viewed".into(),
+        Command::PrToggleDiffMode => "Pull request: Toggle Unified / Split diff".into(),
+        Command::PrToggleWrap => "Pull request: Toggle Wrap of the diff".into(),
         Command::GitToggleViewed => "Git: Mark file as viewed / not viewed".into(),
         Command::GitStageAll => "Git: Stage all (selected group, else every change)".into(),
         Command::GitUnstageAll => "Git: Unstage all".into(),
@@ -987,6 +994,11 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::GitPush
         | Command::GitFocusCommit => context.workspace && context.git,
         Command::GitDiscard => context.workspace && context.git && context.discard,
+        Command::PrNextHunk
+        | Command::PrPreviousHunk
+        | Command::PrToggleViewed
+        | Command::PrToggleDiffMode
+        | Command::PrToggleWrap => context.pr_files,
         Command::Card(_) => in_view(View::Board),
     }
 }

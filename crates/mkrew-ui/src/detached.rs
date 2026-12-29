@@ -346,6 +346,11 @@ pub fn handles(command: Command) -> bool {
             | Command::DbRefresh
             | Command::DbShowBrowse
             | Command::DbShowExecute
+            | Command::PrNextHunk
+            | Command::PrPreviousHunk
+            | Command::PrToggleViewed
+            | Command::PrToggleDiffMode
+            | Command::PrToggleWrap
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

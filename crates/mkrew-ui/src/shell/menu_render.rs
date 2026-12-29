@@ -338,6 +338,7 @@ impl Shell {
             || self.card_menu.is_some()
             || self.db_picker.is_some()
             || self.pr_menu.is_some()
+            || self.pr_file_menu.is_some()
             || self.git_menu.is_some()
             || self.db_menu.is_some()
             || self.meeting_menu.is_some()
@@ -361,6 +362,11 @@ impl Shell {
         }
         if let Some(menu) = &self.pane_menu {
             return self.pane_menu_rows(menu);
+        }
+        // The narrow pane's menu of files draws its own list and reads its own keys; it closes
+        // once the pane is off the screen.
+        if let Some(id) = self.pr_file_menu {
+            return self.prs_on_screen().contains(&id).then(Vec::new);
         }
         if let Some(menu) = &self.share_menu {
             return Some(self.share_menu_rows(menu));

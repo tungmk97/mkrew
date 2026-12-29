@@ -625,6 +625,11 @@ impl Shell {
             Command::GitToggleDiffMode => self.set_diff_mode(self.diff_mode.other(), cx),
             Command::GitToggleWrap => self.set_diff_wrap(!self.diff_wrap, cx),
             Command::GitToggleViewed => self.toggle_selected_viewed(window, cx),
+            Command::PrNextHunk
+            | Command::PrPreviousHunk
+            | Command::PrToggleViewed
+            | Command::PrToggleDiffMode
+            | Command::PrToggleWrap => self.pr_command(*command, window, cx),
             Command::GitStageAll => self.git_stage_all(git_view::Stage::Stage, window, cx),
             Command::GitUnstageAll => self.git_stage_all(git_view::Stage::Unstage, window, cx),
             Command::GitDiscard => self.git_discard_selected(window, cx),

@@ -181,6 +181,7 @@ impl Shell {
         self.db_cell_menu = None;
         self.db_picker = None;
         self.pr_menu = None;
+        self.pr_file_menu = None;
         self.menu_return = None;
         self.menu_selected = None;
         self.menu_swatch = 0;

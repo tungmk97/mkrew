@@ -333,6 +333,16 @@ pub enum Command {
     GitToggleWrap,
     /// Tree only: open the tree's cursor file in a kept tab (Enter opens a transient one).
     OpenKept,
+    /// Pull request only: next hunk, then the next file that is not viewed.
+    PrNextHunk,
+    /// Pull request only: previous hunk, then the previous file that is not viewed.
+    PrPreviousHunk,
+    /// Pull request only: mark the file as viewed and go on to the next one.
+    PrToggleViewed,
+    /// Pull request only: Unified or Split.
+    PrToggleDiffMode,
+    /// Pull request only: wrap long diff lines or cut them at the edge.
+    PrToggleWrap,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -364,6 +374,9 @@ pub const FILE_TREE_CONTEXT: &str = "FileTree";
 /// Key context of the Git list (right panel) while it has focus, or of the diff card while
 /// the list is hidden (so its single-key shortcuts never reach a text field).
 pub const GIT_CONTEXT: &str = "Git";
+
+/// Key context of a focused pull request pane: its single keys act on the Files section.
+pub const PR_CONTEXT: &str = "PullRequest";
 
 /// Comment commands work in the Docs view and with the Git keyboard (diff comments).
 pub const COMMENTS_CONTEXT: &str = "Docs || Git";
@@ -514,6 +527,11 @@ impl Command {
             Command::SplitWindows,
             Command::CombineWindows,
             Command::GitToggleWrap,
+            Command::PrNextHunk,
+            Command::PrPreviousHunk,
+            Command::PrToggleViewed,
+            Command::PrToggleDiffMode,
+            Command::PrToggleWrap,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -705,6 +723,11 @@ impl Command {
             Command::SplitWindows => "split_windows".into(),
             Command::CombineWindows => "combine_windows".into(),
             Command::GitToggleWrap => "git_toggle_wrap".into(),
+            Command::PrNextHunk => "pr_next_hunk".into(),
+            Command::PrPreviousHunk => "pr_previous_hunk".into(),
+            Command::PrToggleViewed => "pr_toggle_viewed".into(),
+            Command::PrToggleDiffMode => "pr_toggle_diff_mode".into(),
+            Command::PrToggleWrap => "pr_toggle_wrap".into(),
             Command::OpenKept => "open_kept".into(),
         }
     }
@@ -1008,6 +1031,11 @@ impl Command {
             Command::MoveTabRight => "ctrl-shift-pagedown".into(),
             Command::MoveTabToNewWindow => "shift-f4".into(),
             Command::GitToggleWrap => "w".into(),
+            Command::PrNextHunk => "n".into(),
+            Command::PrPreviousHunk => "p".into(),
+            Command::PrToggleViewed => "v".into(),
+            Command::PrToggleDiffMode => "d".into(),
+            Command::PrToggleWrap => "w".into(),
             Command::OpenKept => "alt-enter".into(),
         }
     }
@@ -1073,6 +1101,11 @@ impl Command {
             | Command::GitFetch
             | Command::GitPush
             | Command::GitFocusCommit => Some(GIT_CONTEXT),
+            Command::PrNextHunk
+            | Command::PrPreviousHunk
+            | Command::PrToggleViewed
+            | Command::PrToggleDiffMode
+            | Command::PrToggleWrap => Some(PR_CONTEXT),
             _ => None,
         }
     }
@@ -1085,7 +1118,8 @@ impl Command {
         // Two database commands still share it.
         if let (Some(a), Some(b)) = (self.context(), other.context())
             && ((a == DB_CONTEXT) != (b == DB_CONTEXT)
-                || (a == MEETING_CONTEXT) != (b == MEETING_CONTEXT))
+                || (a == MEETING_CONTEXT) != (b == MEETING_CONTEXT)
+                || (a == PR_CONTEXT) != (b == PR_CONTEXT))
         {
             return false;
         }
@@ -2076,6 +2110,16 @@ mod tests {
             assert_eq!(command.context(), Some(GIT_CONTEXT), "{command:?}");
         }
         assert_eq!(keymap.label(Command::GitNextHunk), "N");
+        for (keys, command) in [
+            ("n", Command::PrNextHunk),
+            ("p", Command::PrPreviousHunk),
+            ("v", Command::PrToggleViewed),
+            ("d", Command::PrToggleDiffMode),
+            ("w", Command::PrToggleWrap),
+        ] {
+            assert_eq!(command.context(), Some(PR_CONTEXT), "{command:?}");
+            assert_eq!(keymap.label(command), keys.to_uppercase(), "{command:?}");
+        }
         // SPEC §13 Board single keys, only while a board is shown.
         for (keys, key) in [
             ("up", CardKey::Up),

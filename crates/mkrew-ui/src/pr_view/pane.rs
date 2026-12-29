@@ -1,7 +1,7 @@
 //! What one pull request pane shows, without drawing or asking: the shell sends the requests and
 //! hands the answers in.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use mkrew_protocol::files::ChangedFile;
@@ -9,6 +9,7 @@ use mkrew_protocol::{PrDetail, PrFiles, PrRef, PrReview, PrThread, RepoRef};
 use ulid::Ulid;
 
 use crate::docs::Shown;
+use crate::git_view;
 use crate::markdown::{Block, BlockKind, Run};
 
 /// The daemon's words for a `since` commit that is not an ancestor of the head
@@ -143,6 +144,158 @@ pub fn parse(page: &str, body: &str) -> Shown {
     shown
 }
 
+/// One row of the file tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeRow {
+    /// A folder; `name` joins the folders that hold nothing but the next one.
+    Folder {
+        path: String,
+        name: String,
+        depth: usize,
+        open: bool,
+    },
+    /// The file `index` of the list.
+    File {
+        index: usize,
+        name: String,
+        depth: usize,
+    },
+}
+
+impl TreeRow {
+    /// What the row says, and how deep it is.
+    pub fn label(&self) -> (String, usize) {
+        match self {
+            TreeRow::Folder { name, depth, .. } | TreeRow::File { name, depth, .. } => {
+                (name.clone(), *depth)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Folder<'a> {
+    folders: BTreeMap<&'a str, Folder<'a>>,
+    files: BTreeMap<&'a str, usize>,
+}
+
+impl Folder<'_> {
+    fn rows(&self, at: &str, depth: usize, closed: &HashSet<String>, rows: &mut Vec<TreeRow>) {
+        for (name, mut folder) in &self.folders {
+            let mut name = (*name).to_owned();
+            while folder.files.is_empty() && folder.folders.len() == 1 {
+                for (next, inner) in &folder.folders {
+                    name.push('/');
+                    name.push_str(next);
+                    folder = inner;
+                }
+            }
+            let path = format!("{at}{name}");
+            let open = !closed.contains(&path);
+            let inside = open.then(|| format!("{path}/"));
+            rows.push(TreeRow::Folder {
+                path,
+                name,
+                depth,
+                open,
+            });
+            if let Some(inside) = inside {
+                folder.rows(&inside, depth + 1, closed, rows);
+            }
+        }
+        rows.extend(self.files.iter().map(|(name, &index)| TreeRow::File {
+            index,
+            name: (*name).to_owned(),
+            depth,
+        }));
+    }
+}
+
+/// The changed files as a tree: folders first, each level by name. `closed` holds the paths of
+/// the folders that hide what is in them.
+pub fn tree(files: &[ChangedFile], closed: &HashSet<String>) -> Vec<TreeRow> {
+    let mut root = Folder::default();
+    for (index, file) in files.iter().enumerate() {
+        let mut folder = &mut root;
+        let mut rest = file.path.as_str();
+        while let Some((name, inside)) = rest.split_once('/') {
+            folder = folder.folders.entry(name).or_default();
+            rest = inside;
+        }
+        folder.files.insert(rest, index);
+    }
+    let mut rows = Vec::new();
+    root.rows("", 0, closed, &mut rows);
+    rows
+}
+
+/// Viewed marks on their way: one request per file at a time, because the daemon may finish two
+/// quick ones in the wrong order. Only the last wish is sent after the running one.
+#[derive(Debug, Default)]
+pub struct ViewedQueue(HashMap<String, (bool, bool)>);
+
+impl ViewedQueue {
+    /// The user wants `path` marked or not; what to send now.
+    pub fn toggle(&mut self, path: &str, on: bool) -> Option<(String, bool)> {
+        if let Some((_, wanted)) = self.0.get_mut(path) {
+            *wanted = on;
+            return None;
+        }
+        self.0.insert(path.to_owned(), (on, on));
+        Some((path.to_owned(), on))
+    }
+
+    /// What the box of `path` shows, when the daemon last said `known`.
+    pub fn shown(&self, path: &str, known: bool) -> bool {
+        self.0.get(path).map_or(known, |(_, wanted)| *wanted)
+    }
+
+    /// What the running request of `path` asks for.
+    fn sent(&self, path: &str) -> Option<bool> {
+        self.0.get(path).map(|(sent, _)| *sent)
+    }
+
+    /// The running request of `path` ended; what to send next. A refusal drops every wish.
+    pub fn answered(&mut self, path: &str, got: Result<(), ()>) -> Option<(String, bool)> {
+        let (sent, wanted) = self.0.get_mut(path)?;
+        if got.is_ok() && sent != wanted {
+            *sent = *wanted;
+            return Some((path.to_owned(), *wanted));
+        }
+        self.0.remove(path);
+        None
+    }
+}
+
+/// The diffs a pane keeps.
+pub const DIFFS_KEPT: usize = 8;
+
+/// What a diff answer is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffKey {
+    pub target: Target,
+    pub head: String,
+    pub path: String,
+}
+
+/// The diff of the selected file.
+pub enum DiffState<'a> {
+    Shown(&'a Rc<git_view::Shown>),
+    Failed(&'a str),
+    /// Not there yet.
+    Waiting,
+}
+
+/// Where `n` or `p` went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Stay,
+    /// To another hunk of the shown diff.
+    Hunk,
+    /// To another file; [`PrPane::settle_hunk`] finds the hunk once its diff is there.
+    File,
+}
+
 struct Text {
     body: String,
     shown: Option<Rc<Shown>>,
@@ -162,6 +315,21 @@ pub struct PrPane {
     /// The number of files of the whole PR, once they were read.
     file_count: Option<usize>,
     selected: Option<String>,
+    /// The rows of the file tree, and the files in the order of the tree with all folders open.
+    tree: Vec<TreeRow>,
+    order: Vec<usize>,
+    closed: HashSet<String>,
+    /// The selected file is viewed and its diff was opened all the same.
+    unfolded: bool,
+    viewed_queue: ViewedQueue,
+    /// The last [`DIFFS_KEPT`] diffs.
+    diffs: Vec<(DiffKey, Rc<git_view::Shown>)>,
+    diff_asked: Option<DiffKey>,
+    diff_error: Option<(DiffKey, String)>,
+    /// The current hunk of the shown diff.
+    hunk: Option<usize>,
+    /// `n` (`true`) or `p` went to a file whose diff is not there yet.
+    pending_hunk: Option<bool>,
     /// Counts the reconnects: a `forge.pr` answer of an earlier one is dropped.
     epoch: u64,
     files_serial: u64,
@@ -192,6 +360,16 @@ impl PrPane {
             files_error: None,
             file_count: None,
             selected: None,
+            tree: Vec::new(),
+            order: Vec::new(),
+            closed: HashSet::new(),
+            unfolded: false,
+            viewed_queue: ViewedQueue::default(),
+            diffs: Vec::new(),
+            diff_asked: None,
+            diff_error: None,
+            hunk: None,
+            pending_hunk: None,
             epoch: 0,
             files_serial: 0,
             review_serial: 0,
@@ -265,6 +443,9 @@ impl PrPane {
         self.files_serial += 1;
         self.review_serial += 1;
         self.files_asked = None;
+        self.viewed_queue = ViewedQueue::default();
+        self.diff_asked = None;
+        self.diff_error = None;
     }
 
     /// The answer of `forge.pr`; returns whether something drawn changed. A failure keeps what
@@ -316,6 +497,9 @@ impl PrPane {
         self.files_error = None;
         self.files_asked = None;
         self.files_serial += 1;
+        self.tree.clear();
+        self.order.clear();
+        self.leave_file();
     }
 
     /// Whether the files were not asked for this target at this head.
@@ -349,13 +533,15 @@ impl PrPane {
                 if self.target == Target::Whole {
                     self.file_count = Some(files.files.len());
                 }
-                let listed = |path: &String| files.files.iter().any(|f| f.path == *path);
-                if !self.selected.as_ref().is_some_and(listed) {
-                    self.selected = files.files.first().map(|f| f.path.clone());
-                }
                 let same = self.files.as_ref() == Some(&files);
                 let cleared = self.files_error.take().is_some();
-                self.files = Some(files);
+                if !same {
+                    if (self.files.as_ref()).is_some_and(|old| old.head != files.head) {
+                        self.leave_file();
+                    }
+                    self.files = Some(files);
+                    self.lay_out();
+                }
                 cleared || !same
             }
             Err(error) if error == REWRITTEN && matches!(self.target, Target::Since(_)) => {
@@ -387,9 +573,276 @@ impl PrPane {
 
     pub fn select(&mut self, path: &str) {
         let listed = (self.files()).is_none_or(|files| files.iter().any(|f| f.path == path));
-        if listed {
-            self.selected = Some(path.to_owned());
+        if !listed || self.selected.as_deref() == Some(path) {
+            return;
         }
+        self.selected = Some(path.to_owned());
+        self.leave_file();
+        // The row of the selected file is never hidden.
+        let folders = self.closed.len();
+        self.closed.retain(|folder| {
+            !(path.strip_prefix(folder.as_str())).is_some_and(|rest| rest.starts_with('/'))
+        });
+        if self.closed.len() != folders {
+            self.lay_out();
+        }
+    }
+
+    /// What belongs to the diff on screen is forgotten.
+    fn leave_file(&mut self) {
+        self.unfolded = false;
+        self.hunk = None;
+        self.pending_hunk = None;
+    }
+
+    /// The tree and the order of the files; the first file is selected when the selected one is
+    /// not listed.
+    fn lay_out(&mut self) {
+        let Some(files) = &self.files else {
+            return;
+        };
+        self.order = (tree(&files.files, &HashSet::new()).iter())
+            .filter_map(|row| match row {
+                TreeRow::File { index, .. } => Some(*index),
+                TreeRow::Folder { .. } => None,
+            })
+            .collect();
+        self.tree = tree(&files.files, &self.closed);
+        let listed = |path: &String| files.files.iter().any(|f| f.path == *path);
+        if !self.selected.as_ref().is_some_and(listed) {
+            self.selected = (self.order.first()).map(|&at| files.files[at].path.clone());
+            self.leave_file();
+        }
+    }
+
+    pub fn tree_rows(&self) -> &[TreeRow] {
+        &self.tree
+    }
+
+    /// Opens or closes the folder `path`.
+    pub fn toggle_folder(&mut self, path: &str) {
+        if !self.closed.remove(path) {
+            self.closed.insert(path.to_owned());
+        }
+        self.lay_out();
+    }
+
+    /// The selected file, and its place in the order of the tree.
+    pub fn selected_file(&self) -> Option<(usize, &ChangedFile)> {
+        let files = self.files()?;
+        let path = self.selected.as_deref()?;
+        (self.order.iter().enumerate())
+            .map(|(at, &index)| (at, &files[index]))
+            .find(|(_, file)| file.path == path)
+    }
+
+    /// The path at `at` in the order of the tree.
+    fn path_at(&self, at: usize) -> Option<&str> {
+        let index = *self.order.get(at)?;
+        Some(self.files()?.get(index)?.path.as_str())
+    }
+
+    /// The previous or next file of the tree; `false` at its ends.
+    pub fn step_file(&mut self, forward: bool) -> bool {
+        let next = match self.selected_file() {
+            Some((at, _)) if forward => Some(at + 1),
+            Some((at, _)) => at.checked_sub(1),
+            None => Some(0),
+        };
+        let Some(path) = next.and_then(|at| self.path_at(at)).map(str::to_owned) else {
+            return false;
+        };
+        self.select(&path);
+        true
+    }
+
+    pub fn hunk(&self) -> Option<usize> {
+        self.hunk
+    }
+
+    /// `n` / `p`: the next or previous hunk; past the last one the next file that is not
+    /// viewed, without wrapping at the ends. A viewed file's hidden diff and a failed one are
+    /// passed; a diff on its way waits.
+    pub fn step_hunk(&mut self, forward: bool) -> Step {
+        if !self.collapsed() {
+            let count = match self.diff() {
+                DiffState::Shown(shown) => shown.diff.hunks.len(),
+                DiffState::Failed(_) => 0,
+                DiffState::Waiting => return Step::Stay,
+            };
+            let next = match (self.hunk, forward) {
+                (None, true) => Some(0),
+                (None, false) => count.checked_sub(1),
+                (Some(hunk), true) => Some(hunk + 1),
+                (Some(hunk), false) => hunk.checked_sub(1),
+            };
+            if let Some(next) = next.filter(|next| *next < count) {
+                self.hunk = Some(next);
+                return Step::Hunk;
+            }
+        }
+        let Some((at, _)) = self.selected_file() else {
+            return Step::Stay;
+        };
+        let unviewed = |at: &usize| self.path_at(*at).is_some_and(|path| !self.viewed(path));
+        let next = if forward {
+            (at + 1..self.order.len()).find(unviewed)
+        } else {
+            (0..at).rev().find(unviewed)
+        };
+        let Some(path) = next.and_then(|at| self.path_at(at)).map(str::to_owned) else {
+            return Step::Stay;
+        };
+        self.select(&path);
+        self.pending_hunk = Some(forward);
+        Step::File
+    }
+
+    /// The hunk to scroll to, once, after `n` or `p` went to a file and its diff is there.
+    pub fn settle_hunk(&mut self) -> Option<usize> {
+        let forward = self.pending_hunk?;
+        let DiffState::Shown(shown) = self.diff() else {
+            return None;
+        };
+        let count = shown.diff.hunks.len();
+        self.pending_hunk = None;
+        self.hunk = match forward {
+            true => (count > 0).then_some(0),
+            false => count.checked_sub(1),
+        };
+        self.hunk
+    }
+
+    /// Whether `path` is marked as viewed, as the box shows it.
+    pub fn viewed(&self, path: &str) -> bool {
+        let known = (self.files.as_ref()).is_some_and(|f| f.viewed.iter().any(|v| v == path));
+        self.target.takes_comments() && self.viewed_queue.shown(path, known)
+    }
+
+    /// The number of files of the list that are marked as viewed.
+    pub fn viewed_count(&self) -> usize {
+        let files = self.files().unwrap_or_default();
+        files.iter().filter(|f| self.viewed(&f.path)).count()
+    }
+
+    /// The user marks `path` or takes the mark away; what to send now. Only the whole pull
+    /// request has marks.
+    pub fn toggle_viewed(&mut self, path: &str) -> Option<(String, bool)> {
+        if !self.target.takes_comments() {
+            return None;
+        }
+        let on = !self.viewed(path);
+        if self.selected.as_deref() == Some(path) {
+            self.unfolded = false;
+            // The hunk belongs to the diff that is about to collapse.
+            if on {
+                self.hunk = None;
+            }
+        }
+        self.viewed_queue.toggle(path, on)
+    }
+
+    /// `forge.set_viewed` of `path` ended; what to send next.
+    pub fn viewed_answered(&mut self, path: &str, got: Result<(), ()>) -> Option<(String, bool)> {
+        if let (Ok(()), Some(on), Some(files)) =
+            (got, self.viewed_queue.sent(path), &mut self.files)
+        {
+            files.viewed.retain(|v| v != path);
+            if on {
+                files.viewed.push(path.to_owned());
+            }
+        }
+        self.viewed_queue.answered(path, got)
+    }
+
+    /// After `v` marked the selected file `path`: the next file that is not viewed, wrapping.
+    pub fn next_unviewed(&mut self, path: &str) {
+        if self.selected.as_deref() != Some(path) || !self.viewed(path) {
+            return;
+        }
+        let Some((at, _)) = self.selected_file() else {
+            return;
+        };
+        let next = (1..self.order.len())
+            .filter_map(|by| self.path_at((at + by) % self.order.len()))
+            .find(|path| !self.viewed(path))
+            .map(str::to_owned);
+        if let Some(next) = next {
+            self.select(&next);
+        }
+    }
+
+    /// The selected file is viewed and its diff is closed.
+    pub fn collapsed(&self) -> bool {
+        !self.unfolded && self.selected.as_deref().is_some_and(|p| self.viewed(p))
+    }
+
+    /// "Show diff": opens the selected viewed file until another one is selected.
+    pub fn unfold(&mut self) {
+        self.unfolded = true;
+    }
+
+    fn is_current(&self, key: &DiffKey) -> bool {
+        self.selected.as_deref() == Some(key.path.as_str())
+            && self.target == key.target
+            && (self.files.as_ref()).is_some_and(|files| files.head == key.head)
+    }
+
+    pub fn diff(&self) -> DiffState<'_> {
+        if let Some((_, shown)) = self.diffs.iter().find(|(key, _)| self.is_current(key)) {
+            return DiffState::Shown(shown);
+        }
+        match &self.diff_error {
+            Some((key, error)) if self.is_current(key) => DiffState::Failed(error),
+            _ => DiffState::Waiting,
+        }
+    }
+
+    /// The diff to ask for. A list of an older head asks nothing: the daemon would answer with
+    /// the diff of the new one.
+    pub fn diff_due(&self) -> Option<DiffKey> {
+        let head = &self.files.as_ref()?.head;
+        let path = self.selected.as_ref()?;
+        let known = self.diff_asked.as_ref().is_some_and(|k| self.is_current(k));
+        if known || self.files_stale() || !matches!(self.diff(), DiffState::Waiting) {
+            return None;
+        }
+        Some(DiffKey {
+            target: self.target.clone(),
+            head: head.clone(),
+            path: path.clone(),
+        })
+    }
+
+    /// A `forge.diff` request goes out.
+    pub fn ask_diff(&mut self, key: DiffKey) {
+        self.diff_asked = Some(key);
+    }
+
+    /// A failed diff becomes due again.
+    pub fn retry_diff(&mut self) {
+        self.diff_error = None;
+    }
+
+    /// The answer of `forge.diff`; returns whether something drawn changed. One for another
+    /// file, target or head is at most kept.
+    pub fn diff_loaded(&mut self, key: DiffKey, got: Result<Rc<git_view::Shown>, String>) -> bool {
+        if self.diff_asked.as_ref() == Some(&key) {
+            self.diff_asked = None;
+        }
+        let current = self.is_current(&key);
+        match got {
+            Ok(shown) => {
+                self.diffs.retain(|(kept, _)| *kept != key);
+                if self.diffs.len() == DIFFS_KEPT {
+                    self.diffs.remove(0);
+                }
+                self.diffs.push((key, shown));
+            }
+            Err(error) if current => self.diff_error = Some((key, error)),
+            Err(_) => {}
+        }
+        current
     }
 
     /// Shows thread `id`: Files and its file for one on a line, else the Overview.
@@ -546,7 +999,7 @@ impl Viewing {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::files::{ChangeKind, ChangedFile};
+    use mkrew_protocol::files::{ChangeKind, ChangedFile, DiffLine, DiffLineKind, FileDiff, Hunk};
     use mkrew_protocol::{
         CiState, PrAnchor, PrComment, PrCommit, PrDetail, PrFiles, PrLimits, PrRef, PrReview,
         PrState, PrSummary, PrThread, RepoRef,
@@ -934,5 +1387,200 @@ mod tests {
         assert_eq!(viewing.update(2, false, Some(&pr(13))), None);
         assert_eq!(viewing.update(1, false, Some(&pr(12))), Some(None));
         assert_eq!(viewing.update(2, true, Some(&pr(13))), Some(Some(pr(13))));
+    }
+
+    fn changed(paths: &[&str]) -> Vec<ChangedFile> {
+        files(paths).files
+    }
+
+    fn pane_with(paths: &[&str]) -> PrPane {
+        let mut pane = loaded_pane();
+        let serial = pane.ask_files();
+        pane.files_loaded(serial, Ok(files(paths)));
+        pane
+    }
+
+    fn diff(path: &str, hunks: u32) -> Rc<git_view::Shown> {
+        let hunk = |at: u32| Hunk {
+            old_start: at * 10 + 1,
+            old_lines: 1,
+            new_start: at * 10 + 1,
+            new_lines: 1,
+            header: String::new(),
+            lines: vec![DiffLine {
+                kind: DiffLineKind::Context,
+                text: "x".into(),
+                old_line: Some(at * 10 + 1),
+                new_line: Some(at * 10 + 1),
+                no_newline: false,
+                crlf: false,
+            }],
+        };
+        Rc::new(git_view::Shown::new(FileDiff {
+            path: path.into(),
+            old_path: None,
+            binary: false,
+            too_large: false,
+            added: 0,
+            removed: 0,
+            hunks: (0..hunks).map(hunk).collect(),
+        }))
+    }
+
+    /// The daemon answers the diff that is due with `hunks` hunks.
+    fn answer(pane: &mut PrPane, hunks: u32) {
+        let key = pane.diff_due().expect("a diff is due");
+        pane.ask_diff(key.clone());
+        let shown = diff(&key.path, hunks);
+        assert!(pane.diff_loaded(key, Ok(shown)));
+    }
+
+    #[test]
+    fn folders_with_one_child_are_one_row() {
+        let files = changed(&["src/db/a.rs", "src/db/b.rs", "docs/x/y/z.md", "Cargo.toml"]);
+        let names: Vec<(String, usize)> = tree(&files, &HashSet::new())
+            .iter()
+            .map(TreeRow::label)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("docs/x/y".into(), 0),
+                ("z.md".into(), 1),
+                ("src/db".into(), 0),
+                ("a.rs".into(), 1),
+                ("b.rs".into(), 1),
+                ("Cargo.toml".into(), 0)
+            ]
+        );
+        let closed = HashSet::from(["src/db".to_owned()]);
+        assert_eq!(tree(&files, &closed).len(), 4);
+    }
+
+    #[test]
+    fn quick_viewed_toggles_are_sent_one_after_another() {
+        let mut queue = ViewedQueue::default();
+        assert_eq!(queue.toggle("a.rs", true), Some(("a.rs".into(), true)));
+        assert_eq!(queue.toggle("a.rs", false), None);
+        assert_eq!(queue.toggle("a.rs", true), None);
+        assert_eq!(queue.toggle("a.rs", false), None);
+        // Only the last wish follows, and the box shows it at once.
+        assert!(!queue.shown("a.rs", true));
+        assert_eq!(queue.answered("a.rs", Ok(())), Some(("a.rs".into(), false)));
+        assert_eq!(queue.answered("a.rs", Ok(())), None);
+    }
+
+    #[test]
+    fn a_refused_toggle_goes_back() {
+        let mut queue = ViewedQueue::default();
+        queue.toggle("a.rs", true);
+        assert_eq!(queue.answered("a.rs", Err(())), None);
+        assert!(!queue.shown("a.rs", false));
+    }
+
+    #[test]
+    fn a_marked_file_stays_marked_after_the_answer_and_v_goes_on() {
+        let mut pane = pane_with(&["a.rs", "b.rs", "c.rs"]);
+        assert_eq!(pane.toggle_viewed("a.rs"), Some(("a.rs".into(), true)));
+        pane.next_unviewed("a.rs");
+        assert_eq!(pane.selected(), Some("b.rs"));
+        assert_eq!(pane.viewed_answered("a.rs", Ok(())), None);
+        assert!(pane.viewed("a.rs"));
+        pane.select("a.rs");
+        assert!(pane.collapsed());
+        pane.unfold();
+        assert!(!pane.collapsed());
+        // A commit has no viewed marks.
+        pane.show(Target::Commit("c1".into()));
+        assert_eq!(pane.toggle_viewed("b.rs"), None);
+    }
+
+    #[test]
+    fn step_file_follows_the_tree_and_stops_at_both_ends() {
+        let mut pane = pane_with(&["z.rs", "src/a.rs"]);
+        pane.select("src/a.rs");
+        assert!(!pane.step_file(false));
+        assert!(pane.step_file(true));
+        assert_eq!(pane.selected(), Some("z.rs"));
+        assert!(!pane.step_file(true));
+        assert_eq!(pane.selected(), Some("z.rs"));
+    }
+
+    #[test]
+    fn stepping_an_empty_list_does_nothing() {
+        let mut pane = pane_with(&[]);
+        assert!(!pane.step_file(true));
+        assert!(!pane.step_file(false));
+        assert_eq!(pane.step_hunk(true), Step::Stay);
+        assert_eq!(pane.step_hunk(false), Step::Stay);
+        assert_eq!(pane.selected(), None);
+    }
+
+    #[test]
+    fn step_hunk_goes_through_the_hunks_then_the_files() {
+        let mut pane = pane_with(&["a.rs", "b.rs"]);
+        pane.select("a.rs");
+        // Still loading: the key waits.
+        assert_eq!(pane.step_hunk(true), Step::Stay);
+        answer(&mut pane, 2);
+        assert_eq!(pane.step_hunk(true), Step::Hunk);
+        assert_eq!(pane.hunk(), Some(0));
+        assert_eq!(pane.step_hunk(true), Step::Hunk);
+        assert_eq!(pane.step_hunk(true), Step::File);
+        assert_eq!(pane.settle_hunk(), None);
+        assert_eq!(pane.selected(), Some("b.rs"));
+        answer(&mut pane, 1);
+        assert_eq!(pane.settle_hunk(), Some(0));
+        // The last hunk of the last file.
+        assert_eq!(pane.step_hunk(true), Step::Stay);
+        assert_eq!(pane.step_hunk(false), Step::File);
+        // Its diff is kept, so the last hunk is there at once.
+        assert_eq!(pane.settle_hunk(), Some(1));
+        assert_eq!(pane.step_hunk(false), Step::Hunk);
+        // The first hunk of the first file.
+        assert_eq!(pane.step_hunk(false), Step::Stay);
+        assert_eq!((pane.selected(), pane.hunk()), (Some("a.rs"), Some(0)));
+    }
+
+    #[test]
+    fn a_diff_of_another_file_or_head_is_kept_but_never_shown() {
+        let mut pane = pane_with(&["a.rs", "b.rs"]);
+        let a = pane.diff_due().unwrap();
+        pane.ask_diff(a.clone());
+        assert_eq!(pane.diff_due(), None);
+        pane.select("b.rs");
+        assert!(!pane.diff_loaded(a, Ok(diff("a.rs", 1))));
+        assert!(matches!(pane.diff(), DiffState::Waiting));
+        pane.select("a.rs");
+        assert!(matches!(pane.diff(), DiffState::Shown(_)));
+        // New commits: the list is of an older head, so nothing is asked until it is read.
+        let mut new = detail(12);
+        new.summary.head = "h2".into();
+        new.loaded_at = 20;
+        pane.detail_loaded(Ok(new));
+        pane.select("b.rs");
+        assert_eq!(pane.diff_due(), None);
+        let serial = pane.ask_files();
+        let mut list = files(&["a.rs", "b.rs"]);
+        list.head = "h2".into();
+        pane.files_loaded(serial, Ok(list));
+        pane.select("a.rs");
+        assert!(matches!(pane.diff(), DiffState::Waiting));
+        assert_eq!(pane.diff_due().unwrap().head, "h2");
+    }
+
+    #[test]
+    fn only_the_last_diffs_are_kept() {
+        let paths: Vec<String> = (0..=DIFFS_KEPT).map(|at| format!("{at}.rs")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut pane = pane_with(&paths);
+        for path in &paths {
+            pane.select(path);
+            answer(&mut pane, 1);
+        }
+        pane.select(paths[1]);
+        assert_eq!(pane.diff_due(), None);
+        pane.select(paths[0]);
+        assert!(pane.diff_due().is_some());
     }
 }

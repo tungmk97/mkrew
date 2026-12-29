@@ -760,7 +760,7 @@ impl Shell {
 
 /// The width the diff rows take with Wrap off: the longest line (tabs expanded) in the diff
 /// font, plus the gutters, sign and padding of a half (two halves in Split).
-fn unwrapped_width(
+pub(crate) fn unwrapped_width(
     shown: &git_view::Shown,
     mode: DiffMode,
     theme: &Theme,
@@ -924,7 +924,7 @@ fn diff_frame(wrap: bool, theme: &Theme) -> gpui::Div {
 /// `accent_text`, its section in `text_dim`, a Stage hunk chip on the right and a Discard hunk
 /// chip after it on unstaged modified files).
 #[allow(clippy::too_many_arguments)]
-fn span_row(
+pub(crate) fn span_row(
     shown: &git_view::Shown,
     index: usize,
     current: Option<usize>,
@@ -1102,7 +1102,7 @@ fn gutter(fill: Option<u32>, picked: bool, theme: &Theme) -> gpui::Div {
 
 /// One Unified line: old and new numbers and the sign in the gutter, then the text. Picked
 /// lines get the accent bar and gutter.
-fn unified_line(
+pub(crate) fn unified_line(
     shown: &git_view::Shown,
     index: usize,
     line: &mkrew_protocol::DiffLine,
@@ -1242,7 +1242,7 @@ pub(crate) enum DiffSide {
 /// One half of a Split row: the old (left) or new (right) line `index` of `shown.rows`, or a
 /// hatched cell where that side has no line. Removed lines are red on the old side, added
 /// ones green on the new side. Only the new side shows the picked bar.
-fn split_half(
+pub(crate) fn split_half(
     shown: &git_view::Shown,
     index: Option<usize>,
     side: DiffSide,

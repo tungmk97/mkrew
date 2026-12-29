@@ -782,7 +782,7 @@ impl Shell {
             PaneKey::Review => self.render_review_pane(width, theme, window, cx),
             PaneKey::E2e(id) => self.render_e2e_pane(*id, width, theme, window, cx),
             PaneKey::Finding => self.render_finding_pane(project_id, theme, window, cx),
-            PaneKey::Pr(id) => self.render_pr_pane(*id, width, theme, cx),
+            PaneKey::Pr(id) => self.render_pr_pane(*id, width, theme, window, cx),
         };
         // Reading width caps the terminal grid (and the Chat list); a surface lays out its own
         // columns (`page_column`), so the cap would only narrow its scroll area.

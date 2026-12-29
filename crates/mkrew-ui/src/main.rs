@@ -85,7 +85,7 @@ use mkrew_ui::jira_board::{JiraView, Load, Source};
 use mkrew_ui::keymap::{
     self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DB_CONTEXT,
     DOCS_CONTEXT, EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError,
-    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, Run,
+    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, PR_CONTEXT, Run,
 };
 use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;
@@ -1086,6 +1086,8 @@ struct Shell {
     prs: mkrew_ui::pr_view::data::PrData,
     pr_focus: FocusHandle,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
+    /// The pull request pane whose menu of files is open (a narrow pane).
+    pr_file_menu: Option<Ulid>,
     pr_connect: Option<shell::pr_connect::PrConnect>,
     /// "Download and scan": the workspace to scan when the download ends.
     scan_after_install: Option<Ulid>,
