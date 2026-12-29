@@ -34,7 +34,7 @@ use crate::forge::{
     ForgeConnectParams, ForgeDiffTarget, ForgeDraftRemoveParams, ForgeDraftSaveParams,
     ForgeFileParams, ForgeLinkParams, ForgeListParams, ForgeMergeParams, ForgePrParams,
     ForgeRemoveParams, ForgeReplyParams, ForgeResolveParams, ForgeReviewSetParams,
-    ForgeSetViewedParams, ForgeSubmitParams, PrRef,
+    ForgeSetViewedParams, ForgeSubmitParams, ForgeViewingParams, PrRef,
 };
 use crate::meeting::{
     GlossaryRef, GlossarySaveParams, MeetingInfoParams, MeetingLevel, MeetingListParams,
@@ -619,6 +619,9 @@ pub enum Request {
     /// Puts the PR's branch in a worktree; returns its [`Task`].
     #[serde(rename = "forge.checkout")]
     ForgeCheckout(ForgeCheckoutParams),
+    /// What this client looks at; returns `null`. It ends with the connection.
+    #[serde(rename = "forge.viewing")]
+    ForgeViewing(ForgeViewingParams),
 }
 
 impl Request {
@@ -737,6 +740,7 @@ impl Request {
                 | Request::ForgeResolve(_)
                 | Request::ForgeMerge(_)
                 | Request::ForgeCheckout(_)
+                | Request::ForgeViewing(_)
         )
     }
 }

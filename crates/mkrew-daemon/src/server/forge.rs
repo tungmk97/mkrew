@@ -70,7 +70,10 @@ async fn blocking(job: impl FnOnce() -> Outcome + Send + 'static) -> Outcome {
 fn in_order(request: &Request) -> bool {
     matches!(
         request,
-        Request::ForgeReviewSet(_) | Request::ForgeDraftSave(_) | Request::ForgeDraftRemove(_)
+        Request::ForgeReviewSet(_)
+            | Request::ForgeDraftSave(_)
+            | Request::ForgeDraftRemove(_)
+            | Request::ForgeViewing(_)
     )
 }
 
@@ -842,7 +845,9 @@ fn link(accounts: &Accounts, params: mkrew_protocol::ForgeLinkParams) -> Outcome
     if let Err(e) = saved {
         return store_outcome::<()>(Err(e));
     }
-    match sync::repo(accounts, &project, params.at) {
+    accounts.forget_links();
+    // All of them: what is found is kept for the whole workspace.
+    match sync::repos(accounts, &project).map(|all| all.into_iter().find(|r| r.at == params.at)) {
         Ok(Some(repo)) => ok(&repo),
         Ok(None) => no_repo(),
         Err(e) => outcome::<()>(Err(e)),

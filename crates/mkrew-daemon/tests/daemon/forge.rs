@@ -1,6 +1,6 @@
 //! `forge.*` against a scripted GitLab on loopback; secrets are in memory.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,9 +9,9 @@ use mkrew_protocol::{
     ForgeCommentParams, ForgeConnectParams, ForgeDiffTarget, ForgeDraftRemoveParams,
     ForgeDraftSaveParams, ForgeFileParams, ForgeKind, ForgeLinkParams, ForgeListParams,
     ForgeMergeParams, ForgePrParams, ForgeRemoveParams, ForgeReplyParams, ForgeRepo,
-    ForgeResolveParams, ForgeReviewSetParams, ForgeSetViewedParams, ForgeSubmitParams, LineRef,
-    MergeMethod, PrAnchor, PrDetail, PrDraft, PrFiles, PrList, PrRef, PrReview, RepoRef, Secret,
-    SendState, TokenSource, Verdict,
+    ForgeResolveParams, ForgeReviewSetParams, ForgeSetViewedParams, ForgeSubmitParams,
+    ForgeViewingParams, LineRef, MergeMethod, PrAnchor, PrDetail, PrDraft, PrFiles, PrList, PrRef,
+    PrReview, RepoRef, Secret, SendState, TokenSource, Verdict,
 };
 
 use super::*;
@@ -1406,4 +1406,100 @@ fn a_new_review_request_notifies_once() {
             assert_eq!(notice["pr"]["pr"]["number"], 13);
         }
     }
+}
+
+/// `acme/shop` whose review requests for `lan` grow with `stage`: 12, then 13, then 14.
+fn asking_gitlab() -> (fake::Host, Arc<AtomicU64>) {
+    let stage = Arc::new(AtomicU64::new(0));
+    let now = Arc::clone(&stage);
+    let host = fake::Host::start(move |asked| {
+        let stage = now.load(Ordering::SeqCst);
+        let asked_of_lan = asked.path.contains("reviewer_username=lan");
+        let path = asked.path.split('?').next().unwrap();
+        if path == MRS && (stage == 2 || (stage == 1 && asked_of_lan)) {
+            let all: Vec<Value> = (12..=13 + stage.saturating_sub(1)).map(mr).collect();
+            fake::Say::Json(200, json!(all))
+        } else if [13, 14]
+            .iter()
+            .any(|n| path == format!("{MRS}/{n}/reviewers"))
+        {
+            fake::Say::Json(
+                200,
+                json!([{"user": {"username": "lan"}, "state": "unreviewed"}]),
+            )
+        } else {
+            gitlab(asked)
+        }
+    });
+    (host, stage)
+}
+
+fn view(client: &mut Client, pr: Option<PrRef>) {
+    let request = Request::ForgeViewing(ForgeViewingParams { pr });
+    client.call(request).into_result::<()>().unwrap();
+}
+
+/// The titles of the notices, after at least `count` came and no more did.
+fn notices(env: &Env, count: usize) -> Vec<String> {
+    let lines = || std::fs::read_to_string(env.notifications()).unwrap_or_default();
+    let deadline = Instant::now() + TIMEOUT;
+    while lines().lines().count() < count {
+        assert!(Instant::now() < deadline, "no notification");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Long enough for one more notice to show up.
+    std::thread::sleep(Duration::from_millis(500));
+    let title = |line| serde_json::from_str::<Value>(line).unwrap()["title"].clone();
+    let text = lines();
+    text.lines()
+        .map(|line| title(line).as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pr_on_screen_gives_no_notice() {
+    let env = Env::new();
+    let (host, stage) = asking_gitlab();
+    let (_daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
+    client.add_project(&repo_on(&env, &host.url));
+    let account = connect(&mut client, &host.url);
+    list(&mut client, true);
+
+    let thirteen = PrRef {
+        number: 13,
+        ..pr_12(&account)
+    };
+    view(&mut client, Some(thirteen));
+    stage.store(1, Ordering::SeqCst);
+    assert_eq!(list(&mut client, true)[0].prs.len(), 2);
+    assert_eq!(notices(&env, 0), [""; 0]);
+
+    view(&mut client, None);
+    stage.store(2, Ordering::SeqCst);
+    list(&mut client, true);
+    assert_eq!(notices(&env, 1), ["!14 Add retry"]);
+}
+
+#[test]
+fn a_closed_connection_views_nothing() {
+    let env = Env::new();
+    let (host, stage) = asking_gitlab();
+    let (_daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
+    client.add_project(&repo_on(&env, &host.url));
+    let account = connect(&mut client, &host.url);
+    list(&mut client, true);
+
+    let mut second = Client::connect(&env.socket).unwrap();
+    second.hello().unwrap();
+    let thirteen = PrRef {
+        number: 13,
+        ..pr_12(&account)
+    };
+    view(&mut second, Some(thirteen));
+    drop(second);
+    // The daemon reads the end of the connection beside the requests of the first one.
+    std::thread::sleep(Duration::from_millis(500));
+    stage.store(1, Ordering::SeqCst);
+    list(&mut client, true);
+    assert_eq!(notices(&env, 1), ["!13 Add retry"]);
 }

@@ -22,6 +22,38 @@ const ROUND: Duration = Duration::from_secs(30);
 /// The age at which the background task loads a list again.
 const STALE_MS: i64 = 5 * 60 * 1000;
 
+/// What [`links`] found per project, so that a round or a list from the cache runs no git.
+#[derive(Default)]
+pub struct KnownLinks {
+    at: HashMap<Ulid, (i64, Found)>,
+    epoch: u64,
+}
+
+type Found = Vec<(ForgeRepo, Option<String>)>;
+
+impl KnownLinks {
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn get(&self, project: Ulid, now: i64) -> Option<Found> {
+        let (at, found) = self.at.get(&project)?;
+        (now.abs_diff(*at) < STALE_MS.unsigned_abs()).then(|| found.clone())
+    }
+
+    /// Keeps `found`, unless something changed since `epoch` was read.
+    pub fn keep(&mut self, project: Ulid, now: i64, epoch: u64, found: Found) {
+        if epoch == self.epoch {
+            self.at.insert(project, (now, found));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.at.clear();
+        self.epoch += 1;
+    }
+}
+
 /// The folder of the repository `repo` of `project`; `None` when it has none by that name.
 pub fn folder(git: &dyn GitBackend, project: &Project, repo: &str) -> Option<PathBuf> {
     let root = Path::new(&project.path);
@@ -147,11 +179,34 @@ fn links<'a>(
         })
 }
 
+/// [`links`], kept for [`STALE_MS`]. `again` looks in any case. `epoch` was read before `all`.
+fn known_links(
+    accounts: &Accounts,
+    all: &[ForgeAccount],
+    project: &Project,
+    may_ask: impl Fn(Ulid) -> bool + Copy,
+    again: bool,
+    epoch: u64,
+) -> Found {
+    if !again && let Some(found) = lock(&accounts.known).get(project.id, now_ms()) {
+        return found;
+    }
+    let found: Found = links(accounts, all, project, may_ask).collect();
+    // A repository left without an account because one does not answer is looked up again.
+    let settled = found.iter().all(|(repo, _)| {
+        repo.account_id.is_some() || repo.accounts.iter().all(|&a| accounts.answers(a))
+    });
+    if settled {
+        lock(&accounts.known).keep(project.id, now_ms(), epoch, found.clone());
+    }
+    found
+}
+
 pub fn repos(accounts: &Accounts, project: &Project) -> Result<Vec<ForgeRepo>> {
+    let epoch = lock(&accounts.known).epoch();
     let all = stored(accounts.hub.store().forge_accounts())?;
-    Ok(links(accounts, &all, project, |_| true)
-        .map(|(repo, _)| repo)
-        .collect())
+    let found = known_links(accounts, &all, project, |_| true, true, epoch);
+    Ok(found.into_iter().map(|(repo, _)| repo).collect())
 }
 
 /// The repository `at` of `project`; `None` when the project has no such repository.
@@ -169,6 +224,7 @@ pub fn repo(accounts: &Accounts, project: &Project, at: RepoRef) -> Result<Optio
 /// error is the answer only when there is no list at all.
 // ponytail: one repository after another; a thread per host if many of them make this slow.
 pub fn list(accounts: &Accounts, projects: &[Project], refresh: bool) -> Result<Vec<PrList>> {
+    let epoch = lock(&accounts.known).epoch();
     let all = stored(accounts.hub.store().forge_accounts())?;
     let mut lists = Vec::new();
     let mut failure = None;
@@ -178,7 +234,8 @@ pub fn list(accounts: &Accounts, projects: &[Project], refresh: bool) -> Result<
     let may_ask = |account| !accounts.stopping() && accounts.down(account, mark).is_none();
     if !all.is_empty() {
         'projects: for project in projects {
-            for (repo, path) in links(accounts, &all, project, may_ask) {
+            let found = known_links(accounts, &all, project, may_ask, refresh, epoch);
+            for (repo, path) in found {
                 if accounts.stopping() {
                     break 'projects;
                 }
@@ -242,6 +299,10 @@ fn refresh_list(
             let old = cached.as_ref().map(|(prs, _)| prs.as_slice());
             let now = now_ms();
             stored(accounts.hub.store().save_pr_list(account, &path, &prs, now))?;
+            // An account with a cached list is linked without being asked.
+            if cached.is_none() {
+                accounts.forget_links();
+            }
             // Only what was saved is news, else the next load would report it again.
             news.extend(list_news(old, &prs));
             if old != Some(prs.as_slice()) {
@@ -348,7 +409,9 @@ pub fn changed(accounts: &Accounts, account_id: Ulid, pr: Option<PrRef>) {
 
 /// What one round, or one request, found new for the user of `account`. Notifications start
 /// here.
-fn announce(accounts: &Accounts, account: Ulid, news: Vec<News>) {
+fn announce(accounts: &Accounts, account: Ulid, mut news: Vec<News>) {
+    // The user sees it already.
+    news.retain(|n| !accounts.viewed.has(&n.pr));
     if news.is_empty() {
         return;
     }
@@ -407,6 +470,7 @@ fn placed(accounts: &Accounts, account: Ulid, news: Vec<News>) -> Vec<(Ulid, New
 /// user; returns the news per account.
 fn round(accounts: &Accounts) -> HashMap<Ulid, Vec<News>> {
     let mut news: HashMap<Ulid, Vec<News>> = HashMap::new();
+    let epoch = lock(&accounts.known).epoch();
     let found = {
         let store = accounts.hub.store();
         (store.forge_accounts()).and_then(|all| Ok((all, store.list_projects()?)))
@@ -428,7 +492,7 @@ fn round(accounts: &Accounts) -> HashMap<Ulid, Vec<News>> {
         |account| accounts.due(account, now_ms()) && accounts.down(account, mark).is_none();
     let mut seen = HashSet::new();
     for project in projects.iter().filter(|p| !p.archived) {
-        for (repo, path) in links(accounts, &all, project, may_ask) {
+        for (repo, path) in known_links(accounts, &all, project, may_ask, false, epoch) {
             if accounts.stopping() {
                 return news;
             }

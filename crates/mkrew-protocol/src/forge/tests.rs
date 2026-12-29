@@ -38,6 +38,10 @@ fn requests_have_their_wire_names_and_are_forge_requests() {
         ),
         ("forge.unlock", Request::ForgeUnlock(pr())),
         (
+            "forge.viewing",
+            Request::ForgeViewing(ForgeViewingParams { pr: Some(pr()) }),
+        ),
+        (
             "forge.comment",
             Request::ForgeComment(ForgeCommentParams {
                 at: RepoRef {

@@ -692,3 +692,59 @@ fn a_forced_load_is_forced_also_when_the_clock_was_set_back() {
     let kept = store.pr_detail(&thirteen).unwrap().unwrap();
     assert_eq!(kept.threads[0].comments.len(), 1);
 }
+
+#[test]
+fn links_are_looked_up_again_after_five_minutes_or_a_change() {
+    let mut known = KnownLinks::default();
+    let project = Ulid::from_parts(1, 1);
+    assert_eq!(known.get(project, 1_000), None);
+    let epoch = known.epoch();
+    known.keep(project, 1_000, epoch, Vec::new());
+    assert_eq!(known.get(project, 1_000 + STALE_MS - 1), Some(Vec::new()));
+    assert_eq!(known.get(project, 1_000 + STALE_MS), None);
+    // A clock that was set back does not keep them for hours.
+    assert_eq!(known.get(project, 1_000 - STALE_MS), None);
+    known.keep(project, 1_000, epoch, Vec::new());
+    known.clear();
+    assert_eq!(known.get(project, 1_001), None);
+    // A lookup that began before the change is not kept.
+    known.keep(project, 1_000, epoch, Vec::new());
+    assert_eq!(known.get(project, 1_001), None);
+}
+
+#[test]
+fn a_cached_list_runs_no_git_and_a_refresh_looks_again() {
+    let (host, _) = host(Mr::default());
+    let fixture = Fixture::new();
+    fixture.account(&host.url);
+    fixture.repo("repo", &format!("{}/acme/shop.git", host.url));
+    // The first load stores the first list, which forgets what was looked up before it.
+    fixture.lists(false).unwrap();
+    assert_eq!(fixture.lists(false).unwrap().len(), 1);
+    let repo = fixture.dir.path().join("repo");
+    std::fs::rename(repo.join(".git"), repo.join("gone")).unwrap();
+    assert_eq!(fixture.lists(false).unwrap().len(), 1);
+    assert_eq!(fixture.lists(true).unwrap(), []);
+    assert_eq!(fixture.lists(false).unwrap(), []);
+}
+
+#[test]
+fn a_repository_of_a_host_that_was_down_is_linked_once_it_is_back() {
+    let cut = Arc::new(AtomicBool::new(true));
+    let switch = Arc::clone(&cut);
+    let host = Host::start(move |asked| {
+        if switch.load(Ordering::SeqCst) {
+            Say::Cut(Value::Null)
+        } else {
+            gitlab(&Mr::default(), asked)
+        }
+    });
+    let fixture = Fixture::new();
+    fixture.account(&host.url);
+    fixture.repo("repo", &format!("{}/acme/shop.git", host.url));
+    // The second time the state of the account does not change, so nothing is forgotten.
+    assert!(fixture.lists(false).is_err());
+    assert!(fixture.lists(false).is_err());
+    cut.store(false, Ordering::SeqCst);
+    assert_eq!(fixture.lists(false).unwrap().len(), 1);
+}

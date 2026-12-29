@@ -678,6 +678,11 @@ impl Daemon {
             },
             Request::TspSnapshot(params) => (self.tsp_snapshot(params).await, After::Continue),
             Request::TspEvent(params) => (self.tsp_event(params).await, After::Continue),
+            Request::ForgeViewing(params) => {
+                let viewing = conn.viewing.get_or_insert_with(|| self.forge.viewing());
+                viewing.set(params.pr);
+                (ok(&()), After::Continue)
+            }
             request if request.is_forge() => (self.forge_now(request), After::Continue),
             other => {
                 let message = format!("{} is not implemented yet", method_name(&other));
@@ -1965,6 +1970,8 @@ struct Conn {
     /// Number of the latest `fs.search` read on this connection: a newer one makes the walks
     /// of older ones stop before they open their next file.
     search_generation: Arc<AtomicU64>,
+    /// The PR this client has on screen, from its first `forge.viewing` on.
+    viewing: Option<crate::forge::Viewing>,
 }
 
 impl Drop for Conn {

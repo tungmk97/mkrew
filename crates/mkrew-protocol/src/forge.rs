@@ -447,6 +447,14 @@ pub struct ForgeDraftRemoveParams {
     pub id: Ulid,
 }
 
+/// The PR this connection has on screen and focused, `None` when it has none. It gets no notice
+/// while it is there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeViewingParams {
+    #[serde(default)]
+    pub pr: Option<PrRef>,
+}
+
 /// `head` is the commit on screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeSubmitParams {

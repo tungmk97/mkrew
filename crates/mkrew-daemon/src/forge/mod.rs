@@ -291,6 +291,38 @@ fn build(
     })
 }
 
+/// What the clients have on screen and focused.
+#[derive(Clone, Default)]
+struct Viewed(Arc<Mutex<HashMap<u64, PrRef>>>);
+
+impl Viewed {
+    fn has(&self, pr: &PrRef) -> bool {
+        lock(&self.0).values().any(|seen| seen == pr)
+    }
+}
+
+/// The entry of one connection in what is on screen; see [`Accounts::viewing`].
+pub struct Viewing {
+    all: Viewed,
+    id: u64,
+}
+
+impl Viewing {
+    pub fn set(&self, pr: Option<PrRef>) {
+        let mut all = lock(&self.all.0);
+        match pr {
+            Some(pr) => all.insert(self.id, pr),
+            None => all.remove(&self.id),
+        };
+    }
+}
+
+impl Drop for Viewing {
+    fn drop(&mut self) {
+        self.set(None);
+    }
+}
+
 /// The connected accounts, their clients and states. Blocking: call it in `spawn_blocking`.
 ///
 /// Lock order: a `loading` lock, then `connecting`, then `live`, then `status`. The store and
@@ -303,6 +335,10 @@ pub struct Accounts {
     pub aliases: remotes::Aliases,
     /// The repository paths an account was found to read. A "no" is asked again.
     readable: Mutex<HashSet<(Ulid, String)>>,
+    /// Never held over git, a request or the store.
+    known: Mutex<sync::KnownLinks>,
+    /// The PRs the clients have on screen; they get no notice.
+    viewed: Viewed,
     loading: Mutex<Loading>,
     /// One at a time: sign-ins, removals and the making of clients, so none sees an account
     /// half made or half removed.
@@ -332,6 +368,8 @@ impl Accounts {
             status: Mutex::default(),
             aliases: remotes::Aliases::default(),
             readable: Mutex::default(),
+            known: Mutex::default(),
+            viewed: Viewed::default(),
             loading: Mutex::default(),
             connecting: Mutex::default(),
             failures_seen: AtomicU64::new(0),
@@ -408,6 +446,7 @@ impl Accounts {
             before != status.state
         };
         if changed {
+            self.forget_links();
             self.changed(account);
         }
     }
@@ -526,6 +565,7 @@ impl Accounts {
         let can = self.run(account, |c| c.can_read(path))?;
         if can {
             lock(&self.readable).insert(key);
+            self.forget_links();
         }
         Ok(can)
     }
@@ -648,6 +688,21 @@ impl Accounts {
         // A lock in use stays, so a load that runs now is not doubled.
         lock(&self.loading)
             .retain(|(account, ..), one| *account != id || Arc::strong_count(one) > 1);
+        self.forget_links();
+    }
+
+    /// The repositories of every project are looked up again when they are next needed.
+    pub fn forget_links(&self) {
+        lock(&self.known).clear();
+    }
+
+    /// For one connection: what it has on screen, until it is dropped.
+    pub fn viewing(&self) -> Viewing {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Viewing {
+            all: self.viewed.clone(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     fn forget_secret(&self, id: Ulid) {

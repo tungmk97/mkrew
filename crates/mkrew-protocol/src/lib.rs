@@ -25,7 +25,8 @@ pub use message::*;
 pub use schedule::*;
 
 /// Bumped on any incompatible change; `hello` with another value gets `version_mismatch`.
-pub const PROTOCOL_VERSION: u32 = 77;
+/// 78: `forge.viewing`.
+pub const PROTOCOL_VERSION: u32 = 78;
 
 /// Errors from encoding or decoding frames.
 #[derive(Debug, thiserror::Error)]
