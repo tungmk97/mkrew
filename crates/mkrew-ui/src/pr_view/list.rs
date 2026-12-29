@@ -168,7 +168,7 @@ mod tests {
             url: "https://git.example.com/acme/shop/-/merge_requests/12".into(),
             state: PrState::Open,
             draft: false,
-            source_branch: "retry".into(),
+            source_branch: "fix/backoff".into(),
             target_branch: "main".into(),
             head: "h1".into(),
             updated_at: 0,
@@ -200,12 +200,21 @@ mod tests {
             Group::Mine
         );
         assert_eq!(group(&pr(1, |_| ())), Group::Others);
+        for state in [PrState::Merged, PrState::Closed] {
+            let done = pr(1, |p| {
+                p.needs_me = true;
+                p.state = state
+            });
+            assert_eq!(group(&done), Group::Others, "{state:?}");
+        }
     }
 
     #[test]
     fn the_filter_finds_number_title_author_and_branch() {
         let pr = pr(12, |_| ());
-        for text in ["", " ", "12", "#12", "!12", "RETRY", "minh", "add min"] {
+        for text in [
+            "", " ", "12", "#12", "!12", "RETRY", "minh", "add min", "backoff",
+        ] {
             assert!(matches(&pr, text), "{text:?}");
         }
         for text in ["13", "lan", "add lan"] {
@@ -233,6 +242,24 @@ mod tests {
             .collect();
         assert_eq!(numbers, [vec![2, 1], vec![], vec![3]]);
         assert_eq!(needs_me(&prs), 2);
+    }
+
+    #[test]
+    fn groups_keep_only_what_the_filter_matches() {
+        let prs = vec![
+            pr(1, |p| p.needs_me = true),
+            pr(2, |p| {
+                p.needs_me = true;
+                p.author = Some("lan".into())
+            }),
+            pr(3, |p| p.mine = true),
+            pr(4, |p| p.author = Some("lan".into())),
+        ];
+        let numbers: Vec<Vec<u64>> = grouped(&prs, "lan")
+            .iter()
+            .map(|(_, prs)| prs.iter().map(|p| p.pr.number).collect())
+            .collect();
+        assert_eq!(numbers, [vec![2], vec![], vec![4]]);
     }
 
     #[test]
@@ -269,6 +296,20 @@ mod tests {
                 .unwrap()
                 .action,
             Some(NoteAction::SignIn)
+        );
+        assert_eq!(
+            note(&account(AccountState::Limited, None), time),
+            Some(Note {
+                text: "git.example.com asks to wait before the next request.".into(),
+                action: None,
+            })
+        );
+        assert_eq!(
+            note(&account(AccountState::Untrusted, None), time),
+            Some(Note {
+                text: "This computer does not trust the certificate of git.example.com.".into(),
+                action: Some(NoteAction::Retry),
+            })
         );
     }
 

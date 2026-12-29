@@ -16,3 +16,16 @@ pub fn noun(kind: ForgeKind) -> &'static str {
         ForgeKind::Gitlab => "MR",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_host_has_its_own_names() {
+        assert_eq!(number(ForgeKind::Github, 12), "#12");
+        assert_eq!(number(ForgeKind::Gitlab, 12), "!12");
+        assert_eq!(noun(ForgeKind::Github), "PR");
+        assert_eq!(noun(ForgeKind::Gitlab), "MR");
+    }
+}
