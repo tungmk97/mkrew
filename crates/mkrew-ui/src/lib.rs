@@ -94,6 +94,7 @@ pub mod plan;
 pub mod plan_dialog;
 pub mod plus_row;
 pub mod ports;
+pub mod pr_view;
 pub mod pressable;
 pub mod preview;
 pub mod preview_select;
