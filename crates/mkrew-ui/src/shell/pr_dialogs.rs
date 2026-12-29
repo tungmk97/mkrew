@@ -1,9 +1,9 @@
 //! The Submit dialog of a pull request review: opening it, its keys and what it shows. The
 //! requests it sends are in `shell::pr_submit`, what decides them in `mkrew_ui::pr_view::submit`.
 
-use mkrew_protocol::{PrDraft, SendState, Verdict};
+use mkrew_protocol::{SendState, Verdict};
 use mkrew_ui::pr_view::draft::SENDING;
-use mkrew_ui::pr_view::submit::{self, ReviewBox, SubmitDialog};
+use mkrew_ui::pr_view::submit::{self, ReviewBox, SubmitDialog, Tally};
 
 use super::pr_list::note_line;
 use super::pr_threads::{Around, follow_caret};
@@ -60,7 +60,7 @@ impl Shell {
         self.pr_submit = Some(dialog);
         self.dialog_serial += 1;
         window.focus(&self.dialog_focus, cx);
-        self.ask_pr_submit_review(window, cx);
+        self.ask_pr_submit_review(true, window, cx);
         cx.notify();
     }
 
@@ -73,9 +73,10 @@ impl Shell {
         }
     }
 
-    /// Whether the summary takes keys: not while the review is on its way or locked.
+    /// Whether the summary and the verdicts are off: while the review is asked, on its way or
+    /// locked.
     fn pr_summary_off(&self, dialog: &SubmitDialog) -> bool {
-        (self.pr_panes.get(&dialog.pane)).is_none_or(|ui| ui.model.locked())
+        dialog.waits || (self.pr_panes.get(&dialog.pane)).is_none_or(|ui| ui.model.locked())
     }
 
     /// Keys of the dialog: typing edits the summary, Tab moves to the verdicts and buttons,
@@ -86,6 +87,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // A held Ctrl+Enter that opened the dialog must not go on to submit.
+        if event.is_held && task_dialog::dialog_key(&event.keystroke) == Some(DialogKey::Save) {
+            cx.stop_propagation();
+            return;
+        }
         if self.dialog_nav(event, true, window, cx, |_, _| {}) {
             return;
         }
@@ -136,13 +142,14 @@ impl Shell {
         let ui = self.pr_panes.get(&dialog.pane)?;
         let limits = &ui.model.detail()?.limits;
         let daemon = ui.model.review();
-        let shown = self.prs.shown_review(&dialog.pr, daemon);
+        let state = self.prs.send_state(&dialog.pr, daemon);
+        let tally = self.prs.tally(&dialog.pr);
         let empty = ReviewBox::default();
         let review = self.prs.review_box(&dialog.pr).unwrap_or(&empty);
         let sending = review.sending();
         let off = self.pr_summary_off(dialog);
         let unknown = daemon.is_some_and(|r| r.state == SendState::Unknown) && !sending;
-        let partial = shown.state == SendState::Partial;
+        let partial = state == SendState::Partial;
 
         let mut content: Vec<gpui::AnyElement> = Vec::new();
         // What the daemon last said of the review, then what happened in this dialog.
@@ -160,11 +167,10 @@ impl Shell {
         let said = said.map(|said| error_note(said.to_owned(), theme).into_any_element());
         content.extend(note.map(|note| error_note(note, theme).into_any_element()));
         content.extend(said);
+        let failed = (dialog.failed.clone()).map(|why| error_note(why, theme).into_any_element());
+        content.extend(failed);
 
-        content.push(
-            self.pr_submit_comments(&shown.drafts, theme)
-                .into_any_element(),
-        );
+        content.push(self.pr_submit_comments(&tally, theme).into_any_element());
 
         if !unknown {
             content.push(
@@ -194,15 +200,20 @@ impl Shell {
                     .into_any_element(),
             );
             let web = daemon
-                .filter(|_| dialog.waits.is_none())
+                .filter(|_| !dialog.waits)
                 .and_then(|r| submit::web_drafts(r.other_drafts));
-            content
-                .extend(web.map(|web| note_line(web, None, theme).px(px(0.0)).into_any_element()));
+            content.extend(web.map(|web| note_line(web, None, theme).px_0().into_any_element()));
         }
 
         let why = self.pr_submit_blocked(dialog);
-        let hint = why.clone().filter(|_| !sending).unwrap_or_default();
-        let label = if unknown {
+        let retry = dialog.failed.is_some();
+        let hint = why
+            .clone()
+            .filter(|_| !sending && !retry)
+            .unwrap_or_default();
+        let label = if retry {
+            "Retry"
+        } else if unknown {
             "Check and finish"
         } else if partial {
             "Retry"
@@ -223,7 +234,7 @@ impl Shell {
         }
         let foot = foot.child(if sending {
             disabled_button("pr-submit-send", SENDING, theme, true)
-        } else if why.is_some() {
+        } else if why.is_some() && !retry {
             disabled_button("pr-submit-send", label, theme, true)
         } else {
             let keys = keymap::keys_label("secondary-enter");
@@ -276,13 +287,13 @@ impl Shell {
     }
 
     /// The number of comments, and the files they are on.
-    fn pr_submit_comments(&self, drafts: &[PrDraft], theme: &Theme) -> gpui::Div {
-        let count = match drafts.len() {
+    fn pr_submit_comments(&self, tally: &Tally, theme: &Theme) -> gpui::Div {
+        let count = match tally.total {
             0 => "No comments".to_owned(),
             1 => "1 comment".to_owned(),
             n => format!("{n} comments"),
         };
-        let rows = submit::files(drafts.iter()).into_iter().map(|(path, n)| {
+        let rows = tally.files.iter().map(|(path, n)| {
             div()
                 .flex()
                 .items_center()
@@ -291,7 +302,7 @@ impl Shell {
                     div()
                         .min_w_0()
                         .truncate()
-                        .child(path.unwrap_or("General comments").to_owned()),
+                        .child(path.as_deref().unwrap_or("General comments").to_owned()),
                 )
                 .child(
                     div()
@@ -305,7 +316,7 @@ impl Shell {
             .flex_col()
             .gap(px(space::XS))
             .child(overline(&count, theme))
-            .children((!drafts.is_empty()).then(|| {
+            .children((tally.total > 0).then(|| {
                 div()
                     .id("pr-submit-files")
                     .max_h(px(theme::PR_SUBMIT_FILES_HEIGHT))
@@ -406,7 +417,10 @@ fn pr_verdict_row(
         theme::ICON_SIZE_SMALL,
         if dead { theme.text_disabled } else { mark.1 },
     );
-    let mark = div().flex_none().pt(px(space::XS / 2.0)).child(glyph);
+    let mark = div()
+        .flex_none()
+        .pt(px(theme::PR_VERDICT_MARK_TOP))
+        .child(glyph);
     // A dead row has no hover and takes no press; its reason stays readable.
     if dead {
         return div()

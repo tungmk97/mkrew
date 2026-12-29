@@ -1,7 +1,9 @@
 //! What the daemon said about accounts, repositories and lists, and what each workspace's tab
 //! shows of it. Nothing is asked here: the shell sends the requests and hands the answers in.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui::UniformListScrollHandle;
 use mkrew_protocol::{
@@ -12,7 +14,7 @@ use ulid::Ulid;
 use super::draft::{DraftBox, Save};
 use super::list::{self, Pick, Row};
 use super::reply::{ReplyBox, SavedDraft, SavedReply, SavedSummary, Texts};
-use super::submit::{Drafts, ReviewBox};
+use super::submit::{Drafts, ReviewBox, Tally};
 use crate::text_box::Input;
 
 /// One workspace's tab; what the user did in it is kept over a reconnect.
@@ -139,6 +141,8 @@ pub struct PrData {
     drafts: HashMap<PrRef, Vec<DraftBox>>,
     /// The summary and verdict of each pull request, and the submit that runs.
     reviews_of: HashMap<PrRef, ReviewBox>,
+    /// What the footer and the dialog need of the drafts, made again after a change.
+    tallies: RefCell<HashMap<PrRef, Rc<Tally>>>,
     /// The ids that were removed: a review asked for before cannot bring one back.
     removed_drafts: HashSet<Ulid>,
     /// When the last merged review of each pull request was asked for.
@@ -291,6 +295,21 @@ impl PrData {
         saved
     }
 
+    /// Those of [`Self::unsent_summaries`] a quit sends: not of a box that never saw the
+    /// daemon's review. The file keeps them all.
+    pub fn quit_summaries(&self) -> Vec<SavedSummary> {
+        let mut saved = self.unsent_summaries();
+        saved.retain(|saved| {
+            let pr = PrRef {
+                account_id: saved.account_id,
+                path: saved.path.clone(),
+                number: saved.number,
+            };
+            self.review_box(&pr).is_some_and(ReviewBox::adopted)
+        });
+        saved
+    }
+
     pub fn review_box(&self, pr: &PrRef) -> Option<&ReviewBox> {
         self.reviews_of.get(pr)
     }
@@ -332,39 +351,26 @@ impl PrData {
         self.drafts_mut(pr).for_each(DraftBox::retry);
     }
 
-    /// The review as this window shows it: the drafts it has, also those the daemon does not
-    /// know yet, without their texts and places; `daemon` gives the state and the message.
-    pub fn shown_review(&self, pr: &PrRef, daemon: Option<&PrReview>) -> PrReview {
-        let state = if self.submitting(pr) {
+    /// Where the review is: a submit of this window wins over what the daemon last said.
+    pub fn send_state(&self, pr: &PrRef, daemon: Option<&PrReview>) -> SendState {
+        if self.submitting(pr) {
             SendState::Sending
         } else {
             daemon.map_or_else(SendState::default, |review| review.state)
-        };
-        PrReview {
-            pr: pr.clone(),
-            summary: String::new(),
-            verdict: daemon.map_or_else(Verdict::default, |review| review.verdict),
-            state,
-            message: daemon.and_then(|review| review.message.clone()),
-            drafts: (self.drafts(pr))
-                .filter(|draft| !draft.field().is_blank())
-                .map(|draft| {
-                    let draft = draft.draft();
-                    PrDraft {
-                        id: draft.id,
-                        author: String::new(),
-                        body: String::new(),
-                        finished: draft.finished,
-                        anchor: draft.anchor.clone(),
-                        quote: String::new(),
-                        head: String::new(),
-                        diff_hash: None,
-                        outdated: draft.outdated,
-                    }
-                })
-                .collect(),
-            other_drafts: daemon.and_then(|review| review.other_drafts),
         }
+    }
+
+    /// The drafts of `pr` that say something, counted; also those the daemon does not know
+    /// yet.
+    pub fn tally(&self, pr: &PrRef) -> Rc<Tally> {
+        let mut tallies = self.tallies.borrow_mut();
+        if let Some(tally) = tallies.get(pr) {
+            return Rc::clone(tally);
+        }
+        let drafts = self.drafts(pr).filter(|draft| !draft.field().is_blank());
+        let tally = Rc::new(Tally::of(drafts.map(DraftBox::draft)));
+        tallies.insert(pr.clone(), Rc::clone(&tally));
+        tally
     }
 
     /// The drafts of `pr` that are not discarded or sent, oldest first.
@@ -377,15 +383,18 @@ impl PrData {
     }
 
     pub fn draft_mut(&mut self, pr: &PrRef, id: Ulid) -> Option<&mut DraftBox> {
+        self.tallies.get_mut().remove(pr);
         (self.drafts.get_mut(pr)?.iter_mut()).find(|draft| draft.id() == id)
     }
 
     /// The drafts of `pr`, the discarded ones too.
     pub fn drafts_mut(&mut self, pr: &PrRef) -> impl Iterator<Item = &mut DraftBox> {
+        self.tallies.get_mut().remove(pr);
         self.drafts.get_mut(pr).into_iter().flatten()
     }
 
     pub fn add_draft(&mut self, pr: &PrRef, draft: DraftBox) {
+        self.tallies.get_mut().remove(pr);
         self.drafts.entry(pr.clone()).or_default().push(draft);
     }
 
@@ -409,6 +418,7 @@ impl PrData {
 
     /// Forgets the drafts with nothing left to keep or send.
     pub fn drop_done_drafts(&mut self) {
+        self.tallies.get_mut().clear();
         let removed = &mut self.removed_drafts;
         for drafts in self.drafts.values_mut() {
             drafts.retain(|draft| {
@@ -434,6 +444,7 @@ impl PrData {
             return;
         }
         *last = asked;
+        self.tallies.get_mut().remove(pr);
         let drafts = self.drafts.entry(pr.clone()).or_default();
         drafts.retain(|draft| {
             daemon.iter().any(|d| d.id == draft.id()) || !draft.gone_from_daemon(asked)
@@ -475,6 +486,7 @@ impl PrData {
     pub fn forget_account_replies(&mut self, id: Ulid) {
         self.replies.retain(|pr, _| pr.account_id != id);
         self.drafts.retain(|pr, _| pr.account_id != id);
+        self.tallies.get_mut().clear();
         self.reviews_of.retain(|pr, _| pr.account_id != id);
     }
 
@@ -1153,8 +1165,8 @@ mod tests {
         data.add_draft(&pr, typed);
         // Not saved yet: a save is due, and the footer counts it all the same.
         assert_eq!(data.drafts_state(&pr), Drafts::Pending);
-        let shown = data.shown_review(&pr, None);
-        assert_eq!((shown.drafts.len(), shown.drafts[0].finished), (1, false));
+        let tally = data.tally(&pr);
+        assert_eq!((tally.total, tally.unfinished), (1, 1));
         assert_eq!(data.due_drafts().len(), 1);
         assert_eq!(data.drafts_state(&pr), Drafts::Pending);
         let found = data.draft_mut(&pr, id).unwrap();
@@ -1167,7 +1179,10 @@ mod tests {
         assert_eq!(data.drafts_state(&pr), Drafts::Settled);
         // While a submit runs the review is on its way, whatever the daemon last said.
         data.review_box_mut(&pr).press(false);
-        assert_eq!(data.shown_review(&pr, None).state, SendState::Sending);
+        assert_eq!(data.send_state(&pr, None), SendState::Sending);
+        // The count follows the text.
+        data.draft_mut(&pr, id).unwrap().set("");
+        assert_eq!(data.tally(&pr).total, 0);
     }
 
     #[test]
@@ -1178,6 +1193,8 @@ mod tests {
         review.edit(|field| field.insert("Looks good."));
         review.set_verdict(Verdict::Approve);
         assert_eq!(data.unsent_of_account(pr.account_id), (0, 1));
+        // Not sent before this window saw the daemon's review.
+        assert!(data.due_summaries().is_empty() && data.quit_summaries().is_empty());
         // A reconnect keeps it.
         data.reset();
         let mut back = PrData::default();
@@ -1185,6 +1202,17 @@ mod tests {
             summaries: data.unsent_summaries(),
             ..Texts::default()
         });
+        assert!(back.due_summaries().is_empty());
+        let daemon = PrReview {
+            pr: pr.clone(),
+            summary: String::new(),
+            verdict: Verdict::Comment,
+            state: SendState::Draft,
+            message: None,
+            drafts: Vec::new(),
+            other_drafts: Some(0),
+        };
+        back.review_box_mut(&pr).adopt(&daemon, 1);
         assert_eq!(
             back.due_summaries(),
             [(pr.clone(), "Looks good.".to_owned(), Verdict::Approve)]

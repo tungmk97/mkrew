@@ -27,6 +27,10 @@ pub const NEW_COMMITS: &str = "New commits arrived. Your comments were placed ag
 pub const LOST: &str = "The connection to the daemon was lost. Nothing is sent again; the state \
                         of the review shows once it is back.";
 
+/// What the dialog says when the connection was lost before `forge.submit` went out.
+pub const NOT_SENT: &str = "The connection to the daemon was lost before the review went out. \
+                            Nothing was sent.";
+
 pub const SENT: &str = "Review sent";
 pub const NOT_SURE: &str = "Mkrew does not know whether everything arrived.";
 
@@ -46,17 +50,29 @@ pub fn blocked(
     summary: &str,
     down: Option<&str>,
 ) -> Option<String> {
+    let tally = Tally::of(review.drafts.iter());
+    blocked_by(review.state, &tally, limits, verdict, summary, down)
+}
+
+/// [`blocked`] for comments that are counted already.
+pub fn blocked_by(
+    state: SendState,
+    tally: &Tally,
+    limits: &PrLimits,
+    verdict: Verdict,
+    summary: &str,
+    down: Option<&str>,
+) -> Option<String> {
     if let Some(down) = down {
         return Some(down.to_owned());
     }
-    match review.state {
+    match state {
         SendState::Sending => return Some("This review is being sent.".into()),
         // The daemon first asks the host what arrived.
         SendState::Unknown => return None,
         SendState::Draft | SendState::Partial => {}
     }
-    let count = |test: fn(&PrDraft) -> bool| review.drafts.iter().filter(|d| test(d)).count();
-    match count(|d| !d.finished) {
+    match tally.unfinished {
         0 => {}
         1 => return Some("1 comment is not finished. Add it to the review or discard it.".into()),
         n => {
@@ -65,7 +81,7 @@ pub fn blocked(
             ));
         }
     }
-    match count(|d| d.outdated) {
+    match tally.outdated {
         0 => {}
         1 => return Some("The lines of 1 comment moved away. Move, change or discard it.".into()),
         n => {
@@ -77,9 +93,7 @@ pub fn blocked(
     if let Some(reason) = refused(limits, verdict) {
         return Some(reason.to_owned());
     }
-    let nothing = verdict == Verdict::Comment
-        && review.drafts.is_empty()
-        && review.state != SendState::Partial;
+    let nothing = verdict == Verdict::Comment && tally.total == 0 && state != SendState::Partial;
     (summary.trim().is_empty() && (nothing || limits.summary_for.contains(&verdict)))
         .then(|| "Write a summary first.".into())
 }
@@ -111,11 +125,16 @@ pub fn web_drafts(count: Option<u32>) -> Option<String> {
 
 /// The line beside the Submit button of a pane.
 pub fn footer(review: &PrReview) -> String {
-    match review.state {
+    footer_of(review.state, review.drafts.len())
+}
+
+/// [`footer`] for `comments` that are counted already.
+pub fn footer_of(state: SendState, comments: usize) -> String {
+    match state {
         SendState::Sending => "Sending...".into(),
         SendState::Unknown => "Not sure what arrived".into(),
         SendState::Partial => "Comments sent, verdict missing".into(),
-        SendState::Draft => match review.drafts.len() {
+        SendState::Draft => match comments {
             0 => "No comments yet".into(),
             1 => "1 comment, not sent".into(),
             n => format!("{n} comments, not sent"),
@@ -132,19 +151,38 @@ pub fn partial_note(review: &PrReview) -> String {
     }
 }
 
-/// The files the comments are on with how many each has, by path; `None` last: those on no line.
-pub fn files<'a>(drafts: impl Iterator<Item = &'a PrDraft>) -> Vec<(Option<&'a str>, usize)> {
-    let mut files = BTreeMap::<&str, usize>::new();
-    let mut general = 0;
-    for draft in drafts {
-        match &draft.anchor {
-            Some(anchor) => *files.entry(&anchor.new_path).or_default() += 1,
-            None => general += 1,
+/// What the footer and the dialog need of the comments: made when they change, not on each
+/// draw.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub total: usize,
+    pub unfinished: usize,
+    pub outdated: usize,
+    /// The files the comments are on with how many each has, by path; `None` last: those on no
+    /// line.
+    pub files: Vec<(Option<String>, usize)>,
+}
+
+impl Tally {
+    pub fn of<'a>(drafts: impl Iterator<Item = &'a PrDraft>) -> Tally {
+        let mut tally = Tally::default();
+        let mut files = BTreeMap::<&str, usize>::new();
+        let mut general = 0;
+        for draft in drafts {
+            tally.total += 1;
+            tally.unfinished += usize::from(!draft.finished);
+            tally.outdated += usize::from(draft.outdated);
+            match &draft.anchor {
+                Some(anchor) => *files.entry(&anchor.new_path).or_default() += 1,
+                None => general += 1,
+            }
         }
+        tally.files = (files.into_iter())
+            .map(|(path, n)| (Some(path.to_owned()), n))
+            .chain((general > 0).then_some((None, general)))
+            .collect();
+        tally
     }
-    (files.into_iter().map(|(path, n)| (Some(path), n)))
-        .chain((general > 0).then_some((None, general)))
-        .collect()
 }
 
 /// What the drafts of the pull request wait for before a submit.
@@ -197,6 +235,11 @@ pub struct ReviewBox {
     answered_at: u64,
     phase: Phase,
     error: Option<String>,
+    /// It saw a review of the daemon: before that it may not know what the daemon holds, so
+    /// it sends nothing.
+    adopted: bool,
+    /// The summary of the last submit, until the daemon says what became of it.
+    sent_text: Option<String>,
     /// What the running submit sends: taken from the screen at the press.
     pub params: Option<ForgeSubmitParams>,
 }
@@ -215,6 +258,10 @@ impl ReviewBox {
     /// What the file keeps; `None` when the daemon has it.
     pub fn saved(&self) -> Option<(String, Verdict)> {
         (self.version != self.saved).then(|| (self.field.text().to_owned(), self.verdict))
+    }
+
+    pub fn adopted(&self) -> bool {
+        self.adopted
     }
 
     /// The daemon never took it, and it says something.
@@ -268,7 +315,7 @@ impl ReviewBox {
 
     /// The `forge.review_set` of the typing that rested; it counts as on its way.
     pub fn due(&mut self) -> Option<(String, Verdict)> {
-        let idle = self.phase == Phase::Idle && self.in_flight.is_none();
+        let idle = self.adopted && self.phase == Phase::Idle && self.in_flight.is_none();
         if !idle || self.version == self.saved || self.refused == Some(self.version) {
             return None;
         }
@@ -309,6 +356,9 @@ impl ReviewBox {
         }
         self.error = None;
         self.refused = None;
+        if !resume {
+            self.sent_text = Some(self.field.text().to_owned());
+        }
         self.phase = if resume { Phase::Resume } else { Phase::Drafts };
         true
     }
@@ -340,19 +390,32 @@ impl ReviewBox {
 
     /// A save before the submit was refused. A running `forge.submit` is not stopped by it.
     fn stop(&mut self, error: String) {
+        let lost = self.sending() && self.phase != Phase::Submit && answer_lost(&error);
         if self.phase != Phase::Submit {
             self.phase = Phase::Idle;
         }
-        self.error = Some(shown(error));
+        self.error = Some(if lost {
+            NOT_SENT.to_owned()
+        } else {
+            shown(error)
+        });
     }
 
-    /// Everything arrived: nothing of the review is left.
+    /// Everything arrived. Text the daemon never had stays, as the start of the next review.
     pub fn sent(&mut self) {
-        self.field = TextBox::default();
-        self.verdict = Verdict::Comment;
-        self.saved = self.version;
+        let had = self.version == self.saved || self.holds_sent();
+        self.sent_text = None;
+        if had {
+            self.field = TextBox::default();
+            self.verdict = Verdict::Comment;
+            self.saved = self.version;
+        }
         self.phase = Phase::Idle;
         self.error = None;
+    }
+
+    fn holds_sent(&self) -> bool {
+        self.sent_text.as_deref() == Some(self.field.text())
     }
 
     /// The submit did not finish; the text stays.
@@ -376,14 +439,35 @@ impl ReviewBox {
         self.in_flight = None;
         self.refused = None;
         if self.sending() {
+            self.error = Some(match self.phase {
+                Phase::Submit => LOST.to_owned(),
+                _ => NOT_SENT.to_owned(),
+            });
             self.phase = Phase::Idle;
-            self.error = Some(LOST.to_owned());
         }
     }
 
     /// The daemon's summary and verdict in a review asked for at `asked`: they replace what it
     /// has, never what it has not.
     pub fn adopt(&mut self, review: &PrReview, asked: u64) {
+        self.adopted = true;
+        if !self.sending() {
+            match review.state {
+                // The sent summary is on the host: it must not be posted again.
+                SendState::Partial => {
+                    if self.holds_sent() {
+                        self.field = TextBox::default();
+                        // The daemon dropped it too; only a changed verdict is left to save.
+                        if self.verdict == review.verdict {
+                            self.saved = self.version;
+                        }
+                    }
+                    self.sent_text = None;
+                }
+                SendState::Draft => self.sent_text = None,
+                SendState::Sending | SendState::Unknown => {}
+            }
+        }
         let clean = self.version == self.saved && self.in_flight.is_none();
         if !clean || self.sending() || self.answered_at > asked {
             return;
@@ -401,7 +485,12 @@ pub struct SubmitDialog {
     pub pane: Ulid,
     pub pr: PrRef,
     /// The `forge.review` whose answer is waited for; Submit is off until it came.
-    pub waits: Option<u64>,
+    pub waits: bool,
+    /// Why it did not come; asking again is offered.
+    pub failed: Option<String>,
+    /// The host has new commits: the files of the whole pull request are listed before the
+    /// review is asked.
+    pub relist: bool,
     /// `forge.unlock` is on its way.
     pub unlocking: bool,
     /// Of the summary field.
@@ -414,17 +503,35 @@ impl SubmitDialog {
         SubmitDialog {
             pane,
             pr,
-            waits: Some(0),
+            waits: true,
+            failed: None,
+            relist: false,
             unlocking: false,
             scroll: ScrollHandle::new(),
             reveal: Rc::default(),
         }
     }
 
-    /// The answer of the review request `serial` came.
-    pub fn answered(&mut self, serial: u64) {
-        if self.waits.is_some_and(|since| serial >= since) {
-            self.waits = None;
+    /// The review is asked again: Submit, the summary and the verdicts are locked until it
+    /// is here.
+    pub fn ask(&mut self) {
+        self.waits = true;
+        self.failed = None;
+    }
+
+    /// The answer to it. A failed one keeps the lock; asking again is offered. Not yet while
+    /// Unlock runs or the files of new commits are not listed: what is known is old.
+    pub fn answered(&mut self, got: Result<(), String>) {
+        if !self.waits {
+            return;
+        }
+        match got {
+            Ok(()) if !self.relist && !self.unlocking => {
+                self.waits = false;
+                self.failed = None;
+            }
+            Ok(()) => {}
+            Err(error) => self.failed = Some(shown(error)),
         }
     }
 }
@@ -628,8 +735,126 @@ mod tests {
 
     fn typed(text: &str) -> ReviewBox {
         let mut review = ReviewBox::default();
+        review.adopt(&review_with(0), 0);
         review.edit(|field| field.insert(text));
         review
+    }
+
+    fn partial(summary: &str) -> PrReview {
+        let mut review = review_with(0);
+        review.summary = summary.into();
+        review.state = SendState::Partial;
+        review
+    }
+
+    /// A box whose submit of "Good." went out.
+    fn submitted() -> ReviewBox {
+        let mut review = typed("Good.");
+        review.press(false);
+        review.advance(Drafts::Settled);
+        review.answered(Ok(()));
+        review
+    }
+
+    #[test]
+    fn a_published_summary_is_not_kept_to_be_posted_again() {
+        let mut review = submitted();
+        review.failed("Comments sent. Approve failed: no.".into());
+        review.adopt(&partial(""), 1);
+        assert_eq!((review.text(), review.saved()), ("", None));
+        // Also when the verdict was changed before the daemon's review came.
+        let mut review = submitted();
+        review.failed("no".into());
+        review.set_verdict(Verdict::Approve);
+        review.adopt(&partial(""), 1);
+        assert_eq!(review.text(), "");
+        assert_eq!(review.saved(), Some((String::new(), Verdict::Approve)));
+        // Text written after the send is a new summary.
+        let mut review = submitted();
+        review.failed("no".into());
+        review.edit(|field| field.insert(" More."));
+        review.adopt(&partial(""), 1);
+        assert_eq!(review.text(), "Good. More.");
+        // A refusal that published nothing keeps the text.
+        let mut review = submitted();
+        review.failed("no".into());
+        let mut draft = review_with(0);
+        draft.summary = "Good.".into();
+        review.adopt(&draft, 1);
+        assert_eq!(review.text(), "Good.");
+    }
+
+    #[test]
+    fn a_box_that_never_saw_the_daemons_review_sends_nothing() {
+        let mut review = ReviewBox::restored("From the file", Verdict::Comment);
+        assert_eq!(review.due(), None);
+        let mut daemon = review_with(0);
+        daemon.summary = "Older".into();
+        review.adopt(&daemon, 1);
+        assert_eq!(review.text(), "From the file");
+        assert_eq!(
+            review.due(),
+            Some(("From the file".to_owned(), Verdict::Comment))
+        );
+    }
+
+    #[test]
+    fn a_sent_review_clears_only_what_the_daemon_had() {
+        // A review that was only checked and finished: what was typed never reached it.
+        let mut review = typed("Not saved yet.");
+        review.press(true);
+        review.advance(Drafts::Settled);
+        review.sent();
+        assert_eq!(review.text(), "Not saved yet.");
+        assert!(review.saved().is_some());
+    }
+
+    #[test]
+    fn a_connection_lost_before_the_submit_says_nothing_was_sent() {
+        for at in 0..3 {
+            let mut review = typed("Good.");
+            review.press(at == 2);
+            if at == 1 {
+                review.advance(Drafts::Settled);
+            }
+            review.reconnected();
+            assert_eq!(review.error(), Some(NOT_SENT), "{at}");
+        }
+        // The same when the save before it lost its answer.
+        let mut review = typed("Good.");
+        review.press(false);
+        review.advance(Drafts::Settled);
+        review.answered(Err(crate::client::CLOSED_BEFORE_REPLY.into()));
+        assert_eq!(review.error(), Some(NOT_SENT));
+    }
+
+    #[test]
+    fn the_dialog_stays_locked_until_the_review_it_asked_for() {
+        let mut dialog = SubmitDialog::new(Ulid::from_parts(9, 9), review_with(0).pr);
+        assert!(dialog.waits);
+        // A failure keeps the lock and says why; asking again forgets it.
+        dialog.answered(Err("git.example.com is offline".into()));
+        assert!(dialog.waits);
+        assert_eq!(dialog.failed.as_deref(), Some("git.example.com is offline"));
+        dialog.ask();
+        assert_eq!(dialog.failed, None);
+        dialog.answered(Ok(()));
+        assert!(!dialog.waits);
+        // A failed reload of the open dialog locks nothing.
+        dialog.answered(Err("late".into()));
+        assert!(!dialog.waits && dialog.failed.is_none());
+        // Not before the files are listed again, nor while Unlock runs.
+        dialog.ask();
+        dialog.relist = true;
+        dialog.answered(Ok(()));
+        assert!(dialog.waits);
+        dialog.relist = false;
+        dialog.unlocking = true;
+        dialog.answered(Ok(()));
+        assert!(dialog.waits);
+        dialog.unlocking = false;
+        dialog.answered(Ok(()));
+        assert!(!dialog.waits);
     }
 
     #[test]
@@ -749,6 +974,7 @@ mod tests {
         review.set_verdict(Verdict::RequestChanges);
         let (text, verdict) = review.saved().unwrap();
         let mut back = ReviewBox::restored(&text, verdict);
+        back.adopt(&review_with(0), 1);
         assert_eq!(
             back.due(),
             Some(("Good.".to_owned(), Verdict::RequestChanges))
@@ -761,9 +987,8 @@ mod tests {
     fn the_dialog_lists_the_files_of_the_comments() {
         let mut review = review_with(3);
         review.drafts[2].anchor = None;
-        assert_eq!(
-            files(review.drafts.iter()),
-            [(Some("src/a.rs"), 2), (None, 1)]
-        );
+        let tally = Tally::of(review.drafts.iter());
+        assert_eq!((tally.total, tally.unfinished, tally.outdated), (3, 0, 0));
+        assert_eq!(tally.files, [(Some("src/a.rs".to_owned()), 2), (None, 1)]);
     }
 }

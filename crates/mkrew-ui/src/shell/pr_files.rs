@@ -71,7 +71,7 @@ fn waiting(asked: Option<Instant>, text: &'static str, theme: &Theme) -> gpui::A
         .into_any_element()
 }
 
-fn diff_target(model: &pane::PrPane, target: &Target) -> ForgeDiffTarget {
+pub(super) fn diff_target(model: &pane::PrPane, target: &Target) -> ForgeDiffTarget {
     let (since, commit) = match target {
         Target::Whole => (None, None),
         Target::Since(sha) => (Some(sha.clone()), None),

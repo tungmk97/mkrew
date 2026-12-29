@@ -3,13 +3,14 @@
 //! `mkrew_ui::pr_view::submit`; the dialog is drawn in `shell::pr_dialogs`.
 
 use mkrew_protocol::{
-    ForgeReviewSetParams, ForgeSubmitParams, PrRef, PrReview, SendState, Verdict,
+    ForgeReviewSetParams, ForgeSubmitParams, PrFiles, PrRef, PrReview, SendState, Verdict,
 };
 use mkrew_ui::pr_view::draft::DraftBox;
-use mkrew_ui::pr_view::pane::HEAD_MOVED;
+use mkrew_ui::pr_view::pane::{HEAD_MOVED, Target};
 use mkrew_ui::pr_view::submit::{self, Next, ReviewBox, SubmitDialog};
 use serde::de::IgnoredAny;
 
+use super::pr_files::diff_target;
 use crate::*;
 
 const SENDING_COMMENT: &str = "A comment is being sent.";
@@ -20,36 +21,114 @@ const UNLOCK_DETAIL: &str = "Look at the page first. Comments that arrived will 
 const UNLOCK_ANSWERS: [&str; 2] = ["Unlock", "Cancel"];
 
 impl Shell {
-    /// Submit stays off until the review asked for here is answered.
-    pub(crate) fn ask_pr_submit_review(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(id) = self.pr_submit.as_ref().map(|d| d.pane) else {
+    /// The open dialog asks for the pull request and then its review, and is locked until the
+    /// review is here. `refresh`: the host is asked, so that an account that went offline is
+    /// known.
+    pub(crate) fn ask_pr_submit_review(
+        &mut self,
+        refresh: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // Set first: with no daemon the answers come within the calls.
+        let Some(dialog) = self.pr_submit.as_mut() else {
             return;
         };
-        // Set first: with no daemon the answer comes within the call.
-        if let Some(dialog) = self.pr_submit.as_mut() {
-            dialog.waits = Some(0);
+        dialog.ask();
+        let (pane, relist) = (dialog.pane, dialog.relist);
+        // One asked for before does not unlock.
+        if let Some(ui) = self.pr_panes.get_mut(&pane) {
+            ui.model.ask_review();
         }
-        self.load_pr_review(id, window, cx);
+        if relist {
+            return self.relist_pr(pane, window, cx);
+        }
+        self.ask_pr_detail(
+            pane,
+            refresh,
+            move |shell, window, cx| shell.load_pr_review(pane, window, cx),
+            window,
+            cx,
+        );
     }
 
-    /// The answer of the review request `serial` of the pane `id`.
+    /// The answer of a request the dialog of the pane `id` waits for.
     pub(super) fn pr_submit_heard(
         &mut self,
         id: Ulid,
-        serial: u64,
-        error: Option<String>,
+        got: Result<(), String>,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(dialog) = self.pr_submit.as_mut().filter(|d| d.pane == id) else {
-            return;
-        };
-        // Only the answer the dialog waits for says why in it.
-        let waited = dialog.waits.is_some();
-        dialog.answered(serial);
-        if let Some(error) = error.filter(|_| waited) {
-            self.prs.review_box_mut(&dialog.pr).show_error(error);
+        if let Some(dialog) = self.pr_submit.as_mut().filter(|d| d.pane == id) {
+            dialog.answered(got);
+            cx.notify();
         }
-        cx.notify();
+    }
+
+    /// After new commits: the pull request, the files of the whole of it, whatever the pane
+    /// shows, which places the comments, then the review.
+    fn relist_pr(&mut self, pane: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // An answer asked for before the files are listed is old.
+        if let Some(ui) = self.pr_panes.get_mut(&pane) {
+            ui.model.ask_review();
+        }
+        self.ask_pr_detail(
+            pane,
+            false,
+            move |shell, window, cx| {
+                let Some(ui) = shell.pr_panes.get(&pane) else {
+                    return;
+                };
+                let (target, epoch) = (diff_target(&ui.model, &Target::Whole), ui.model.epoch());
+                shell.forge_request::<PrFiles>(
+                    Request::ForgeFiles(target),
+                    move |shell, got, window, cx| {
+                        let Some(ui) =
+                            (shell.pr_panes.get_mut(&pane)).filter(|ui| ui.model.epoch() == epoch)
+                        else {
+                            return;
+                        };
+                        match got {
+                            Ok(files) => {
+                                ui.model.whole_loaded(files);
+                                if let Some(dialog) =
+                                    shell.pr_submit.as_mut().filter(|d| d.pane == pane)
+                                {
+                                    dialog.relist = false;
+                                }
+                                shell.load_pr_review(pane, window, cx);
+                            }
+                            Err(error) => {
+                                tracing::warn!("forge.files failed: {error}");
+                                shell.pr_submit_heard(pane, Err(error), cx);
+                            }
+                        }
+                        cx.notify();
+                    },
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The review a submit or Unlock returned: everything shows it at once.
+    fn apply_pr_review(
+        &mut self,
+        pr: &PrRef,
+        review: &PrReview,
+        asked: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.prs.merge_review(pr, &review.drafts, asked);
+        self.prs.review_box_mut(pr).adopt(review, asked);
+        for ui in self.pr_panes.values_mut().filter(|ui| ui.model.pr == *pr) {
+            if ui.model.apply_review(review.clone()) {
+                cx.notify();
+            }
+        }
     }
 
     /// Why nothing of the review of `pr` can be sent now.
@@ -63,13 +142,13 @@ impl Shell {
     pub(super) fn pr_submit_blocked(&self, dialog: &SubmitDialog) -> Option<String> {
         let ui = self.pr_panes.get(&dialog.pane)?;
         let limits = &ui.model.detail()?.limits;
-        if dialog.waits.is_some() {
+        if dialog.waits {
             return Some(ASKING.to_owned());
         }
-        let shown = self.prs.shown_review(&dialog.pr, ui.model.review());
         let review = self.prs.review_box(&dialog.pr);
-        submit::blocked(
-            &shown,
+        submit::blocked_by(
+            self.prs.send_state(&dialog.pr, ui.model.review()),
+            &self.prs.tally(&dialog.pr),
             limits,
             review.map_or(Verdict::Comment, ReviewBox::verdict),
             review.map_or("", ReviewBox::text),
@@ -82,6 +161,10 @@ impl Shell {
         let Some(dialog) = self.pr_submit.as_ref() else {
             return;
         };
+        // The one button is Retry then.
+        if dialog.failed.is_some() {
+            return self.ask_pr_submit_review(true, window, cx);
+        }
         if self.pr_submit_blocked(dialog).is_some() {
             return;
         }
@@ -214,14 +297,16 @@ impl Shell {
                 }
                 let open = (shell.pr_submit.as_ref()).is_some_and(|d| d.pr == pr);
                 let moved = matches!(&got, Err(e) if e == HEAD_MOVED || e == submit::FILES_CHANGED);
+                let mut left_over = None;
                 let failed = match got {
                     // What is left over was not sent.
                     Ok(left) => {
-                        shell.prs.merge_review(&pr, &left.drafts, asked);
-                        match left.message {
+                        let failed = match &left.message {
                             None if left.state == SendState::Draft => None,
-                            message => Some(message.unwrap_or_default()),
-                        }
+                            message => Some(message.clone().unwrap_or_default()),
+                        };
+                        left_over = Some(left);
+                        failed
                     }
                     Err(error) => {
                         tracing::warn!("forge.submit failed: {error}");
@@ -245,6 +330,9 @@ impl Shell {
                         }
                     }
                 }
+                if let Some(left) = left_over {
+                    shell.apply_pr_review(&pr, &left, asked, cx);
+                }
                 shell.save_replies_now();
                 shell.sync_pr_drafts(&pr, window, cx);
                 shell.send_pr_drafts(window, cx);
@@ -256,8 +344,9 @@ impl Shell {
         );
     }
 
-    /// The panes of `pr` ask for the state of the review; after new commits (`moved` = the head
-    /// that was refused) also for the pull request and its files, which places the comments.
+    /// The panes of `pr` ask for the state of the review, and the open dialog is locked until
+    /// it is here; after new commits (`moved` = the head that was refused) the pull request and
+    /// its files come first.
     fn reload_pr_after_submit(
         &mut self,
         pr: &PrRef,
@@ -265,6 +354,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(open) = self.pr_submit.as_mut().filter(|d| d.pr == *pr) {
+            open.ask();
+            open.relist |= moved.is_some();
+        }
+        // With no daemon the reconnect asks.
         if self.connection.is_none() {
             return;
         }
@@ -272,7 +366,6 @@ impl Shell {
             .filter(|(_, ui)| ui.model.pr == *pr)
             .map(|(pane, _)| *pane)
             .collect();
-        let dialog = self.pr_submit.as_ref().map(|d| d.pane);
         for pane in panes {
             let Some(head) = moved else {
                 self.load_pr_review(pane, window, cx);
@@ -281,19 +374,7 @@ impl Shell {
             if let Some(ui) = self.pr_panes.get_mut(&pane) {
                 ui.model.head_moved(head);
             }
-            let in_dialog = dialog == Some(pane);
-            if in_dialog && let Some(dialog) = self.pr_submit.as_mut() {
-                dialog.waits = Some(0);
-            }
-            self.ask_pr_detail(
-                pane,
-                false,
-                move |shell, window, cx| {
-                    shell.load_pr_review(pane, window, cx);
-                },
-                window,
-                cx,
-            );
+            self.relist_pr(pane, window, cx);
         }
     }
 
@@ -333,6 +414,7 @@ impl Shell {
             return;
         };
         dialog.unlocking = true;
+        dialog.ask();
         cx.notify();
         let asked = self.prs.tick();
         self.forge_request::<PrReview>(
@@ -343,8 +425,10 @@ impl Shell {
                 }
                 match got {
                     Ok(review) => {
-                        shell.prs.merge_review(&pr, &review.drafts, asked);
                         shell.prs.review_box_mut(&pr).retry();
+                        shell.apply_pr_review(&pr, &review, asked, cx);
+                        shell.save_replies_now();
+                        shell.sync_pr_drafts(&pr, window, cx);
                         shell.reload_pr_after_submit(&pr, None, window, cx);
                         shell.send_pr_drafts(window, cx);
                     }
@@ -354,6 +438,8 @@ impl Shell {
                             shell.toast_error(format!("Cannot unlock the review: {error}"), cx);
                         }
                         shell.prs.review_box_mut(&pr).show_error(error);
+                        // The review stays as it was; it is asked so that the lock opens.
+                        shell.reload_pr_after_submit(&pr, None, window, cx);
                     }
                 }
                 cx.notify();

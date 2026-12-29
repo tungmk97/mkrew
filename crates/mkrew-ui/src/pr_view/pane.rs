@@ -1087,6 +1087,19 @@ impl PrPane {
         !same
     }
 
+    /// The review a submit or Unlock returned: newer than every one asked for before.
+    pub fn apply_review(&mut self, review: PrReview) -> bool {
+        let serial = self.ask_review();
+        self.review_loaded(serial, review)
+    }
+
+    /// The files of the whole pull request, asked for beside what the pane shows: the comments
+    /// are sent against their head.
+    pub fn whole_loaded(&mut self, files: PrFiles) {
+        self.file_count = Some(files.files.len());
+        self.whole = Some((files.head, files.files));
+    }
+
     /// Whether `serial` is of the last review asked for.
     pub fn review_current(&self, serial: u64) -> bool {
         serial == self.review_serial
@@ -2004,6 +2017,41 @@ mod tests {
         let serial = pane.ask_files();
         pane.files_loaded(serial, Ok(files(&["a.rs"])));
         assert!(!pane.files_stale());
+    }
+
+    #[test]
+    fn the_whole_pull_request_is_listed_again_without_changing_the_screen() {
+        let mut pane = loaded_pane();
+        pane.show(Target::Commit("c1".into()));
+        let serial = pane.ask_files();
+        pane.files_loaded(serial, Ok(files(&["a.rs"])));
+        let shown = pane.files().map(<[_]>::len);
+        let mut whole = files(&["a.rs", "b.rs", "c.rs"]);
+        whole.head = "h2".into();
+        pane.whole_loaded(whole);
+        assert_eq!(pane.whole_head(), Some("h2"));
+        assert_eq!(pane.file_count(), Some(3));
+        assert_eq!(pane.files().map(<[_]>::len), shown);
+        assert_eq!(*pane.target(), Target::Commit("c1".into()));
+    }
+
+    #[test]
+    fn the_review_of_a_submit_answer_wins_over_one_asked_before() {
+        let mut pane = loaded_pane();
+        let asked = pane.ask_review();
+        let mut review = PrReview {
+            pr: pr(12),
+            summary: String::new(),
+            verdict: Default::default(),
+            state: SendState::Partial,
+            message: None,
+            drafts: Vec::new(),
+            other_drafts: None,
+        };
+        assert!(pane.apply_review(review.clone()));
+        review.state = SendState::Draft;
+        assert!(!pane.review_loaded(asked, review));
+        assert_eq!(pane.review().map(|r| r.state), Some(SendState::Partial));
     }
 
     #[test]

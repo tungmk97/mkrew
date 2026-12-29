@@ -1044,7 +1044,7 @@ impl Shell {
         self.pr_opening.clear();
         // Its review is asked again once the new connection's lists are there.
         if let Some(dialog) = self.pr_submit.as_mut() {
-            dialog.waits = Some(0);
+            dialog.ask();
             dialog.unlocking = false;
         }
         // The new connection has not been told.
@@ -1170,7 +1170,7 @@ impl Shell {
                         shell.refresh_db_connections(window, cx);
                         shell.reload_prs(window, cx);
                         shell.send_pr_drafts(window, cx);
-                        shell.ask_pr_submit_review(window, cx);
+                        shell.ask_pr_submit_review(true, window, cx);
                         shell.refresh_meeting_status(window, cx);
                         shell.resend_meeting_notes(cx);
                         shell.load_usage(window, cx);

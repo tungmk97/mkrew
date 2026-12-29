@@ -224,9 +224,7 @@ impl Shell {
                 shell.ask_pr_detail(
                     id,
                     true,
-                    move |shell, window, cx| {
-                        shell.load_pr_review(id, window, cx);
-                    },
+                    move |shell, window, cx| shell.load_pr_review(id, window, cx),
                     window,
                     cx,
                 );
@@ -340,14 +338,15 @@ impl Shell {
         self.pr_settle(id);
     }
 
-    /// Asks `forge.review`; the serial of the answer.
     pub(super) fn load_pr_review(
         &mut self,
         id: Ulid,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Option<u64> {
-        let ui = self.pr_panes.get_mut(&id)?;
+    ) {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
         let (pr, serial) = (ui.model.pr.clone(), ui.model.ask_review());
         let asked = self.prs.tick();
         self.forge_request::<PrReview>(
@@ -361,7 +360,7 @@ impl Shell {
                     }
                     shell.prs.merge_review(&pr, &review.drafts, asked);
                     shell.prs.review_box_mut(&pr).adopt(&review, asked);
-                    shell.pr_submit_heard(id, serial, None, cx);
+                    shell.pr_submit_heard(id, Ok(()), cx);
                     if (shell.pr_panes.get_mut(&id))
                         .is_some_and(|ui| ui.model.review_loaded(serial, review))
                     {
@@ -379,13 +378,12 @@ impl Shell {
                     {
                         return;
                     }
-                    shell.pr_submit_heard(id, serial, Some(error), cx);
+                    shell.pr_submit_heard(id, Err(error), cx);
                 }
             },
             window,
             cx,
         );
-        Some(serial)
     }
 
     /// `forge.changed`: a PR on screen is asked from the daemon's cache (another one is asked
@@ -421,9 +419,7 @@ impl Shell {
                 self.ask_pr_detail(
                     id,
                     false,
-                    move |shell, window, cx| {
-                        shell.load_pr_review(id, window, cx);
-                    },
+                    move |shell, window, cx| shell.load_pr_review(id, window, cx),
                     window,
                     cx,
                 );
@@ -1063,7 +1059,8 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        let shown = self.prs.shown_review(&ui.model.pr, ui.model.review());
+        let state = self.prs.send_state(&ui.model.pr, ui.model.review());
+        let comments = self.prs.tally(&ui.model.pr).total;
         let keys = self.keymap.label(Command::PrSubmit);
         div()
             .flex_none()
@@ -1080,7 +1077,7 @@ impl Shell {
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(theme.text_muted))
-                    .child(submit::footer(&shown)),
+                    .child(submit::footer_of(state, comments)),
             )
             .child(
                 primary_button("pr-submit", "Submit review", None, theme)

@@ -265,7 +265,7 @@ impl Shell {
         });
         let drafts: Vec<Request> = drafts.collect();
         // Also what is newer than a save on its way; a refused one is tried once more.
-        let summaries = (self.prs.unsent_summaries().into_iter()).map(|saved| {
+        let summaries = (self.prs.quit_summaries().into_iter()).map(|saved| {
             Request::ForgeReviewSet(ForgeReviewSetParams {
                 pr: PrRef {
                     account_id: saved.account_id,
