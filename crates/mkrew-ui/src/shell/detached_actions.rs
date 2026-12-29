@@ -137,8 +137,7 @@ impl Shell {
         }
     }
 
-    /// The attached panes of `tab` moved to `window`: they draw there, and their link clicks
-    /// answer from there.
+    /// The attached panes of `tab` moved to `window`: they draw there.
     pub(crate) fn rehost_tab(
         &mut self,
         tab: DockTab,
@@ -155,14 +154,6 @@ impl Shell {
                 continue;
             };
             pane.update(cx, |pane, cx| pane.rehost(window, cx));
-            let link = cx.subscribe_in(
-                &pane,
-                window,
-                move |shell, _, link: &OpenLink, window, cx| {
-                    shell.open_terminal_link(session, link, window, cx);
-                },
-            );
-            self.link_subscriptions.insert(session, link);
         }
     }
 

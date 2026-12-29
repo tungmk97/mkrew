@@ -1116,8 +1116,6 @@ struct Shell {
     /// A `DraggedItem` drag moved over a window (the tear-off catcher saw its payload): only
     /// then may a release tear the dragged tab off.
     tab_drag: bool,
-    /// `OpenLink` of each attached pane, kept so a move to another window subscribes again.
-    link_subscriptions: HashMap<Ulid, gpui::Subscription>,
     /// A detached window moved, resized or changed tabs: saved on the next status tick.
     windows_dirty: bool,
     /// Saved windows waiting for their workspaces' tabs (startup).

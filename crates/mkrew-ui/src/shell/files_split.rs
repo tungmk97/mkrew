@@ -316,14 +316,29 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(project_id) = self.workspace_in(window) else {
+        // The workspace the link is in: its session's, else its tab's. `workspace_in` alone is
+        // another workspace for a detached tab whose own one has no Space window (ADR 0115).
+        let scope = action.session.and_then(|session| self.link_scope(session));
+        let Some(project_id) = (scope.as_ref().map(|(project, ..)| *project))
+            .or_else(|| self.tab_scope(window).map(|(project, _)| project))
+            .or(self.workspace_in(window))
+        else {
             return;
         };
-        let shown_target = self.files.get(&project_id).and_then(|v| v.worktree_task_id);
+        let shown_target = match &scope {
+            Some((_, target, _)) => *target,
+            None => self.files.get(&project_id).and_then(|v| v.worktree_task_id),
+        };
+        // A detached window shows terminal tabs only, whatever its Space window shows.
+        let shown_view = if self.detached_key(window).is_some() {
+            View::Terminals
+        } else {
+            self.view(self.space_host(window))
+        };
         // The file a page's link is in (the focused file pane or the Docs file), the folder it is
         // in, its page and blocks.
         let file = self.focused_doc(window).map(|(_, file)| file);
-        let (from, target, page) = match (action.on_page, self.view(self.space_host(window))) {
+        let (from, target, page) = match (action.on_page, shown_view) {
             (true, View::Terminals) if file.is_some() => {
                 let doc = file.as_ref().and_then(|file| self.doc(project_id, file));
                 let view = file
@@ -367,16 +382,12 @@ impl Shell {
                     None => self.toast_info(format!("No heading #{anchor} here"), cx),
                 }
             }
-            // A file opens as a tab of its workspace's Space window.
-            Some(LinkTarget::File { .. }) if !self.acts_here(project_id, window) => {
-                let action = action.clone();
-                self.in_workspace(project_id, window, cx, move |shell, window, cx| {
-                    shell.open_preview_link(&action, window, cx);
-                });
-            }
-            // The linked file is of the folder the link is in.
+            // The linked file is of the folder the link is in, and opens as a tab of its
+            // workspace's Space window. Resolved here: that window has another focused file.
             Some(LinkTarget::File { path, line }) => {
-                self.open_file_at(project_id, target, path, line, window, cx);
+                self.in_workspace(project_id, window, cx, move |shell, window, cx| {
+                    shell.open_file_at(project_id, target, path, line, window, cx);
+                });
             }
             None => {
                 let dest = &action.dest;

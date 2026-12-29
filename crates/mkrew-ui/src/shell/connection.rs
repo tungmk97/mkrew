@@ -607,7 +607,6 @@ impl Shell {
             activation: vec![first],
             drop_hint: None,
             tab_drag: false,
-            link_subscriptions: HashMap::new(),
             windows_dirty: false,
             restore: None,
             restored_once: false,
@@ -944,7 +943,6 @@ impl Shell {
         self.running_warned.clear();
         self.router.clear();
         self.panes.clear();
-        self.link_subscriptions.clear();
         self.attach_errors.clear();
         self.renaming = None;
         self.run_setup = None;

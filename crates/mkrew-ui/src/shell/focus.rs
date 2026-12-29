@@ -431,7 +431,6 @@ impl Shell {
                 detach(connection, session, cx);
             }
             self.panes.remove(&session);
-            self.link_subscriptions.remove(&session);
         }
         self.attach_errors.retain(|id, _| visible.contains(id));
         for &session in &visible {
