@@ -391,6 +391,10 @@ pub struct PrPane {
     goal: Option<Goal>,
     /// The resolved threads the user opened.
     opened: HashSet<String>,
+    /// The ones the user folded: a kept reply does not open them.
+    folded: HashSet<String>,
+    /// The head and the files of the whole PR as they were listed last.
+    whole: Option<(String, Vec<ChangedFile>)>,
     revision: u64,
     texts: HashMap<String, Text>,
     shown: bool,
@@ -433,6 +437,8 @@ impl PrPane {
             at_thread: None,
             goal: None,
             opened: HashSet::new(),
+            folded: HashSet::new(),
+            whole: None,
             revision: 0,
             texts: HashMap::new(),
             shown: false,
@@ -607,6 +613,10 @@ impl PrPane {
                 let moved = std::mem::replace(&mut self.moved, false);
                 if self.target == Target::Whole {
                     self.file_count = Some(files.files.len());
+                    let new = (&files.head, &files.files);
+                    if self.whole.as_ref().map(|(head, list)| (head, list)) != Some(new) {
+                        self.whole = Some((files.head.clone(), files.files.clone()));
+                    }
                 }
                 let same = self.files.as_ref() == Some(&files) && self.marks == marks;
                 self.marks = marks;
@@ -616,6 +626,7 @@ impl PrPane {
                         self.leave_file();
                     }
                     self.files = Some(files);
+                    self.aim();
                     self.lay_out();
                     self.touch_diff();
                 }
@@ -1027,7 +1038,8 @@ impl PrPane {
     /// changes since a review are not the lines the threads are on.
     pub fn thread_rows(&self, shown: &git_view::Shown, mode: DiffMode) -> Vec<Row> {
         let path = self.selected.as_deref().unwrap_or_default();
-        rows::layout(shown, mode, path, self.threads(), &[], None)
+        let files = self.files().unwrap_or_default();
+        rows::layout(shown, mode, files, path, self.threads(), &[], None)
     }
 
     fn threads(&self) -> &[PrThread] {
@@ -1037,9 +1049,14 @@ impl PrPane {
         }
     }
 
-    fn has_open(&self, path: &str) -> bool {
+    /// The open threads of the listed file `path`.
+    pub fn open_threads(&self, path: &str) -> usize {
+        let files = self.files().unwrap_or_default();
         (self.threads().iter())
-            .any(|t| !t.resolved && t.anchor.as_ref().is_some_and(|a| rows::on_path(a, path)))
+            .filter(|t| !t.resolved)
+            .filter_map(|t| rows::file_of(t.anchor.as_ref()?, files))
+            .filter(|listed| *listed == path)
+            .count()
     }
 
     /// `]` / `[`: the next or previous open thread, over the files in the order of the tree,
@@ -1070,7 +1087,10 @@ impl PrPane {
             DiffState::Waiting => return Jump::Stay,
             DiffState::Failed(_) => {}
         }
-        let open = |at: &usize| self.path_at(*at).is_some_and(|path| self.has_open(path));
+        let open = |at: &usize| {
+            self.path_at(*at)
+                .is_some_and(|path| self.open_threads(path) > 0)
+        };
         let next = if forward {
             (at + 1..self.order.len()).find(open)
         } else {
@@ -1109,19 +1129,76 @@ impl PrPane {
         self.at_thread.as_deref()
     }
 
-    /// Whether the card of `thread` shows everything: a resolved one is one line until opened.
-    pub fn thread_open(&self, thread: &PrThread) -> bool {
-        !thread.resolved || self.opened.contains(&thread.id)
+    /// The threads on lines of files that are not in the pull request's diff (a push dropped or
+    /// reverted them). Nothing is said before the list of the whole PR is known for its head.
+    pub fn orphans(&self) -> Vec<&PrThread> {
+        let Some(detail) = &self.detail else {
+            return Vec::new();
+        };
+        (detail.threads.iter())
+            .filter(|t| !t.comments.is_empty() && self.is_orphan(t))
+            .collect()
+    }
+
+    fn is_orphan(&self, thread: &PrThread) -> bool {
+        let known = (self.whole.as_ref()).filter(|(head, _)| {
+            !self.moved && (self.detail.as_ref()).is_some_and(|d| d.summary.head == *head)
+        });
+        (thread.anchor.as_ref().zip(known))
+            .is_some_and(|(anchor, (_, files))| rows::file_of(anchor, files).is_none())
+    }
+
+    /// The thread asked for goes to its file, or to the Overview when the diff has none.
+    fn aim(&mut self) {
+        let Some(Goal::Thread(id)) = &self.goal else {
+            return;
+        };
+        let thread = (self.detail.as_ref()).and_then(|d| d.threads.iter().find(|t| t.id == *id));
+        let Some(thread) = thread else {
+            return;
+        };
+        if self.is_orphan(thread) {
+            self.reveal = Some(id.clone());
+            self.section = Section::Overview;
+            self.goal = None;
+            return;
+        }
+        let files = (self.files.as_ref()).map_or(&[][..], |f| f.files.as_slice());
+        let path = (thread.anchor.as_ref())
+            .and_then(|anchor| rows::file_of(anchor, files))
+            .map(str::to_owned);
+        if let Some(path) = path
+            && self.selected.as_ref() != Some(&path)
+        {
+            // Not through `select`, which forgets where it was going.
+            open_to(&mut self.closed, &path);
+            self.selected = Some(path);
+            self.unfolded = false;
+            self.hunk = None;
+            self.pending_hunk = None;
+        }
     }
 
     /// A thread that gets resolved is one line again.
     pub fn fold_thread(&mut self, id: &str) {
         self.opened.remove(id);
+        self.folded.insert(id.to_owned());
     }
 
-    /// Opens or folds a resolved thread.
-    pub fn toggle_thread(&mut self, id: &str) {
-        if !self.opened.remove(id) {
+    /// Whether the card of `thread` shows everything: a resolved one is one line until opened,
+    /// unless it `keeps` something of the user and was not hidden since.
+    pub fn thread_open(&self, thread: &PrThread, keeps: bool) -> bool {
+        !thread.resolved
+            || self.opened.contains(&thread.id)
+            || keeps && !self.folded.contains(&thread.id)
+    }
+
+    /// Opens or folds a resolved thread; `open` is how it is drawn now.
+    pub fn toggle_thread(&mut self, id: &str, open: bool) {
+        if open {
+            self.fold_thread(id);
+        } else {
+            self.folded.remove(id);
             self.opened.insert(id.to_owned());
         }
     }
@@ -1153,12 +1230,14 @@ impl PrPane {
                 self.select(&path);
                 self.goal = self.wanted.clone().map(Goal::Thread);
                 if resolved && let Some(id) = &self.wanted {
+                    self.folded.remove(id);
                     self.opened.insert(id.clone());
                 }
             }
             None => self.section = Section::Overview,
         }
         self.reveal = self.wanted.take();
+        self.aim();
     }
 
     /// The thread to scroll to, once.
@@ -1600,10 +1679,10 @@ mod tests {
         assert_eq!(pane.settle_thread(mode), Some(card("done")));
         assert!(!pane.collapsed());
         let done = on_line("done", "b.rs", true);
-        assert!(pane.thread_open(&done));
-        pane.toggle_thread("done");
-        assert!(!pane.thread_open(&done));
-        assert!(pane.thread_open(&on_line("t1", "a.rs", false)));
+        assert!(pane.thread_open(&done, false));
+        pane.toggle_thread("done", true);
+        assert!(!pane.thread_open(&done, false));
+        assert!(pane.thread_open(&on_line("t1", "a.rs", false), false));
     }
 
     #[test]
@@ -1620,6 +1699,73 @@ mod tests {
     fn the_comments_on_lines_are_parsed_too() {
         let mut pane = with_threads(&["a.rs"], vec![on_line("t1", "a.rs", false)]);
         assert!(pane.unparsed().iter().any(|(id, _)| id == "c-t1"));
+    }
+
+    #[test]
+    fn a_resolved_thread_stays_open_while_its_reply_is_kept_until_hidden() {
+        let mut pane = loaded_pane();
+        let done = on_line("done", "a.rs", true);
+        assert!(!pane.thread_open(&done, false));
+        assert!(pane.thread_open(&done, true));
+        // Hidden by the user, then opened again.
+        pane.toggle_thread("done", true);
+        assert!(!pane.thread_open(&done, true));
+        pane.toggle_thread("done", false);
+        assert!(pane.thread_open(&done, false));
+        pane.fold_thread("done");
+        assert!(!pane.thread_open(&done, true));
+    }
+
+    #[test]
+    fn threads_on_files_outside_the_diff_are_named_once_the_list_is_known() {
+        let gone = on_line("gone", "z.rs", false);
+        let here = on_line("here", "a.rs", false);
+        let at = RepoRef {
+            project_id: Ulid::from_parts(1, 1),
+            repo: String::new(),
+        };
+        let mut pane = PrPane::new(pr(12), at);
+        let mut with = detail(12);
+        with.threads = vec![here, gone];
+        pane.detail_loaded(Ok(with.clone()));
+        let serial = pane.ask_files();
+        assert!(pane.orphans().is_empty());
+        pane.files_loaded(serial, Ok(files(&["a.rs"])));
+        let ids = |pane: &PrPane| -> Vec<String> {
+            pane.orphans().iter().map(|t| t.id.clone()).collect()
+        };
+        assert_eq!(ids(&pane), ["gone"]);
+        // Another target does not take them away.
+        pane.show(Target::Commit("c1".into()));
+        assert_eq!(ids(&pane), ["gone"]);
+        // A list of an older head says nothing.
+        with.loaded_at = 20;
+        with.summary.head = "h2".into();
+        pane.detail_loaded(Ok(with));
+        assert!(pane.orphans().is_empty());
+    }
+
+    #[test]
+    fn a_thread_outside_the_diff_opens_the_overview() {
+        let at = RepoRef {
+            project_id: Ulid::from_parts(1, 1),
+            repo: String::new(),
+        };
+        let mut with = detail(12);
+        with.threads = vec![on_line("gone", "z.rs", false)];
+        // Asked before the files are known, and after.
+        let mut pane = PrPane::new(pr(12), at);
+        pane.open_thread("gone".into());
+        pane.detail_loaded(Ok(with));
+        pane.take_reveal();
+        let serial = pane.ask_files();
+        pane.files_loaded(serial, Ok(files(&["a.rs"])));
+        assert_eq!(pane.section, Section::Overview);
+        assert_eq!(pane.take_reveal().as_deref(), Some("gone"));
+        pane.section = Section::Files;
+        pane.open_thread("gone".into());
+        assert_eq!(pane.section, Section::Overview);
+        assert_eq!(pane.take_reveal().as_deref(), Some("gone"));
     }
 
     #[test]

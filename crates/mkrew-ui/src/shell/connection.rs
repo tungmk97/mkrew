@@ -5,6 +5,7 @@ use std::io::Write;
 use mkrew_ui::connect::MachineError;
 
 use crate::*;
+use mkrew_ui::pr_view::reply;
 
 impl Shell {
     pub(crate) fn new(
@@ -295,6 +296,11 @@ impl Shell {
         let windows_path = paths
             .data_dir
             .join(detached::windows_file((!local).then_some(id.as_str())));
+        let replies_path = paths
+            .data_dir
+            .join(reply::file_name((!local).then_some(id.as_str())));
+        let mut prs = mkrew_ui::pr_view::data::PrData::default();
+        prs.restore(reply::load(&replies_path));
         let legacy_main_path = paths
             .data_dir
             .join(detached::main_file((!local).then_some(id.as_str())));
@@ -606,7 +612,10 @@ impl Shell {
             security: HashMap::new(),
             security_status: None,
             security_focus: cx.focus_handle(),
-            prs: Default::default(),
+            prs,
+            replies_path,
+            replies_dirty: false,
+            replies_timer: false,
             pr_focus: cx.focus_handle(),
             pr_menu: None,
             pr_file_menu: None,

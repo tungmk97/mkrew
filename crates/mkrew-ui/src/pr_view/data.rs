@@ -8,7 +8,7 @@ use mkrew_protocol::{AccountState, ForgeAccount, ForgeRepo, PrList, PrRef};
 use ulid::Ulid;
 
 use super::list::{self, Pick, Row};
-use super::reply::ReplyBox;
+use super::reply::{ReplyBox, SavedReply};
 use crate::text_box::Input;
 
 /// One workspace's tab; what the user did in it is kept over a reconnect.
@@ -160,6 +160,67 @@ impl PrData {
 
     pub fn reply(&self, pr: &PrRef, thread: &str) -> Option<&ReplyBox> {
         self.replies.get(pr)?.get(thread)
+    }
+
+    /// What is typed and not sent, for the file.
+    pub fn unsent(&self) -> Vec<SavedReply> {
+        (self.replies.iter())
+            .flat_map(|(pr, threads)| {
+                (threads.iter()).filter_map(|(thread, reply)| {
+                    let (text, maybe) = reply.saved()?;
+                    Some(SavedReply {
+                        account_id: pr.account_id,
+                        path: pr.path.clone(),
+                        number: pr.number,
+                        thread: thread.clone(),
+                        text,
+                        maybe,
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The replies of the file, at the start.
+    pub fn restore(&mut self, saved: Vec<SavedReply>) {
+        for reply in saved {
+            let pr = PrRef {
+                account_id: reply.account_id,
+                path: reply.path,
+                number: reply.number,
+            };
+            let restored = ReplyBox::restored(&reply.text, reply.maybe);
+            (self.replies.entry(pr).or_default()).insert(reply.thread, restored);
+        }
+    }
+
+    /// The typed replies that removing the account would delete.
+    pub fn unsent_of_account(&self, id: Ulid) -> usize {
+        (self.replies.iter())
+            .filter(|(pr, _)| pr.account_id == id)
+            .flat_map(|(_, threads)| threads.values())
+            .filter(|reply| !reply.text.is_blank())
+            .count()
+    }
+
+    pub fn forget_account_replies(&mut self, id: Ulid) {
+        self.replies.retain(|pr, _| pr.account_id != id);
+    }
+
+    /// The threads of `pr` with a typed reply, by id.
+    pub fn replies_of(&self, pr: &PrRef) -> Vec<(&str, &ReplyBox)> {
+        let mut typed: Vec<(&str, &ReplyBox)> = (self.replies.get(pr).into_iter().flatten())
+            .filter(|(_, reply)| !reply.text.is_blank())
+            .map(|(thread, reply)| (thread.as_str(), reply))
+            .collect();
+        typed.sort_by_key(|(thread, _)| *thread);
+        typed
+    }
+
+    pub fn discard_reply(&mut self, pr: &PrRef, thread: &str) {
+        if let Some(threads) = self.replies.get_mut(pr) {
+            threads.remove(thread);
+        }
     }
 
     pub fn reply_mut(&mut self, pr: &PrRef, thread: &str) -> &mut ReplyBox {
@@ -822,5 +883,55 @@ mod tests {
         data.reset();
         assert_eq!(data.reply(&pr, "t1").map(|r| r.text.text()), Some("Done."));
         assert!(data.reply(&pr, "t2").is_none());
+    }
+
+    fn shop(account_id: Ulid) -> PrRef {
+        PrRef {
+            account_id,
+            path: "acme/shop".into(),
+            number: 12,
+        }
+    }
+
+    #[test]
+    fn unsent_replies_go_to_the_file_and_come_back() {
+        let pr = shop(ACCOUNT);
+        let mut data = PrData::default();
+        data.reply_mut(&pr, "typed").text.insert("Done.");
+        data.reply_mut(&pr, "opened").open = true;
+        let sending = data.reply_mut(&pr, "sending");
+        sending.text.insert("On its way.");
+        sending.begin();
+        let sent = data.reply_mut(&pr, "sent");
+        sent.text.insert("Arrived.");
+        sent.begin();
+        sent.sent();
+        let mut back = PrData::default();
+        back.restore(data.unsent());
+        let ids: Vec<&str> = back.replies_of(&pr).iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["sending", "typed"]);
+        // One on its way at the quit may be on the host.
+        let again = |id| {
+            back.reply(&pr, id)
+                .map(|r| (r.text.text(), r.again(), r.open))
+        };
+        assert_eq!(again("sending"), Some(("On its way.", true, true)));
+        assert_eq!(again("typed"), Some(("Done.", false, true)));
+    }
+
+    #[test]
+    fn a_removed_account_takes_its_replies_and_a_discard_one() {
+        let (mine, other) = (shop(ACCOUNT), shop(Ulid::from_parts(1, 7)));
+        let mut data = PrData::default();
+        for (pr, id) in [(&mine, "a"), (&mine, "b"), (&other, "c")] {
+            data.reply_mut(pr, id).text.insert("Done.");
+        }
+        data.reply_mut(&mine, "blank").text.insert("  ");
+        assert_eq!(data.unsent_of_account(ACCOUNT), 2);
+        data.discard_reply(&mine, "a");
+        assert_eq!(data.unsent_of_account(ACCOUNT), 1);
+        data.forget_account_replies(ACCOUNT);
+        assert_eq!(data.unsent_of_account(ACCOUNT), 0);
+        assert_eq!(data.replies_of(&other).len(), 1);
     }
 }

@@ -1,11 +1,15 @@
 //! The reply field of a thread and what runs for that thread.
 
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use ulid::Ulid;
+
+use crate::client::CLOSED_BEFORE_REPLY;
 use crate::text_box::TextBox;
 
 /// The daemon's words for a write whose answer was lost (`server/forge.rs`).
 pub const CUT: &str = "The connection was cut. Check on the page whether it arrived.";
-/// The words of a request that went to the daemon and was not answered (`client.rs`).
-pub const DAEMON_LOST: &str = "the daemon connection closed before replying";
 
 /// What the user typed for one thread, and the write that runs for it.
 #[derive(Debug, Default)]
@@ -15,9 +19,10 @@ pub struct ReplyBox {
     pub open: bool,
     sending: bool,
     resolving: bool,
-    /// A reply may be on the host already: the next one is asked about first.
-    again: bool,
-    error: Option<String>,
+    /// The texts whose answer was lost: one of them is asked about before it is sent again.
+    maybe: Vec<String>,
+    reply_error: Option<String>,
+    resolve_error: Option<String>,
 }
 
 impl ReplyBox {
@@ -27,7 +32,7 @@ impl ReplyBox {
             return false;
         }
         self.sending = true;
-        self.error = None;
+        self.reply_error = None;
         true
     }
 
@@ -36,21 +41,17 @@ impl ReplyBox {
         self.text.clear();
         self.open = false;
         self.sending = false;
-        self.again = false;
-        self.error = None;
+        self.maybe.clear();
+        self.reply_error = None;
     }
 
     /// The reply was not confirmed; the text stays.
     pub fn failed(&mut self, error: String) {
         self.sending = false;
-        if error == CUT {
-            self.again = true;
-        } else if error == DAEMON_LOST {
-            self.again = true;
-            self.error = Some(CUT.to_owned());
-            return;
+        if answer_lost(&error) && !self.again() {
+            self.maybe.push(self.text.text().to_owned());
         }
-        self.error = Some(error);
+        self.reply_error = Some(shown(error));
     }
 
     /// A press on Resolve or Reopen; `false` while one is on its way.
@@ -59,16 +60,13 @@ impl ReplyBox {
             return false;
         }
         self.resolving = true;
-        self.error = None;
+        self.resolve_error = None;
         true
     }
 
     pub fn resolved(&mut self, got: Result<(), String>) {
         self.resolving = false;
-        self.error = got.err().map(|error| match error.as_str() {
-            DAEMON_LOST => CUT.to_owned(),
-            _ => error,
-        });
+        self.resolve_error = got.err().map(shown);
     }
 
     pub fn sending(&self) -> bool {
@@ -79,12 +77,132 @@ impl ReplyBox {
         self.resolving
     }
 
+    /// Whether the text in the field may be on the host already.
     pub fn again(&self) -> bool {
-        self.again
+        let text = self.text.text().trim();
+        !text.is_empty() && self.maybe.iter().any(|sent| sent.trim() == text)
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub fn reply_error(&self) -> Option<&str> {
+        self.reply_error.as_deref()
+    }
+
+    pub fn resolve_error(&self) -> Option<&str> {
+        self.resolve_error.as_deref()
+    }
+
+    /// The field or the card holds something of the user.
+    pub fn keeps(&self) -> bool {
+        self.open || !self.text.is_blank()
+    }
+
+    /// What the file keeps of it; `None` when there is nothing to lose. One on its way counts
+    /// as one that may have arrived.
+    pub(super) fn saved(&self) -> Option<(String, Vec<String>)> {
+        if self.text.is_blank() && self.maybe.is_empty() {
+            return None;
+        }
+        let mut maybe = self.maybe.clone();
+        if self.sending && !self.again() {
+            maybe.push(self.text.text().to_owned());
+        }
+        Some((self.text.text().to_owned(), maybe))
+    }
+
+    pub(super) fn restored(text: &str, maybe: Vec<String>) -> ReplyBox {
+        let mut reply = ReplyBox {
+            text: TextBox::from(text),
+            maybe,
+            ..ReplyBox::default()
+        };
+        reply.open = !reply.text.is_blank();
+        reply.reply_error = reply.again().then(|| CUT.to_owned());
+        reply
+    }
+}
+
+/// Whether the refusal `error` leaves open that the write arrived: the daemon lost the host's
+/// answer, or the UI the daemon's.
+pub fn answer_lost(error: &str) -> bool {
+    error == CUT || error == CLOSED_BEFORE_REPLY
+}
+
+/// What a refusal says in a card.
+fn shown(error: String) -> String {
+    if answer_lost(&error) {
+        CUT.to_owned()
+    } else {
+        error
+    }
+}
+
+/// One unsent reply, as it is kept over a restart. No `Debug`: the text goes to no log.
+#[derive(Serialize, Deserialize)]
+pub struct SavedReply {
+    pub account_id: Ulid,
+    pub path: String,
+    pub number: u64,
+    pub thread: String,
+    pub text: String,
+    /// The texts that may be on the host already.
+    #[serde(default)]
+    pub maybe: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    version: u32,
+    replies: Vec<SavedReply>,
+}
+
+const VERSION: u32 = 1;
+
+/// The file of the unsent replies, beside `windows.json`: one for this computer's window
+/// (`None`), one of its own for each machine window.
+pub fn file_name(instance: Option<&str>) -> String {
+    instance.map_or_else(
+        || "replies.json".to_owned(),
+        |id| format!("replies-{}.json", crate::desktop::instance_key("", id)),
+    )
+}
+
+pub fn save(file: &Path, replies: Vec<SavedReply>) -> std::io::Result<()> {
+    let saved = Saved {
+        version: VERSION,
+        replies,
+    };
+    let text = serde_json::to_string(&saved)?;
+    crate::detached::write_atomic(file, &text)
+}
+
+/// What [`save`] wrote; nothing for no file. A broken one is set aside, so that the next save
+/// does not write over it, and is logged without what it holds.
+pub fn load(file: &Path) -> Vec<SavedReply> {
+    let text = match std::fs::read(file) {
+        Ok(text) => text,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("cannot read the unsent replies: {error}");
+            }
+            return Vec::new();
+        }
+    };
+    match serde_json::from_slice::<Saved>(&text) {
+        Ok(saved) if saved.version == VERSION => saved.replies,
+        broken => {
+            // The words of a parse error can quote the file.
+            let at = broken.err().map(|e| (e.line(), e.column()));
+            tracing::warn!(
+                ?at,
+                "the unsent replies cannot be read; the file is set aside"
+            );
+            let mut aside = file.as_os_str().to_owned();
+            aside.push(".bad");
+            if let Err(error) = std::fs::rename(file, aside) {
+                tracing::warn!("cannot set the unsent replies aside: {error}");
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -115,10 +233,13 @@ mod tests {
         reply.begin();
         reply.failed("git.example.com cannot be reached".into());
         assert_eq!(reply.text.text(), "Done.");
-        assert_eq!(reply.error(), Some("git.example.com cannot be reached"));
+        assert_eq!(
+            reply.reply_error(),
+            Some("git.example.com cannot be reached")
+        );
         assert!(!reply.sending() && !reply.again() && reply.open);
         assert!(reply.begin());
-        assert_eq!(reply.error(), None);
+        assert_eq!(reply.reply_error(), None);
         reply.sent();
         assert_eq!(reply.text.text(), "");
         assert!(!reply.open && !reply.sending());
@@ -126,7 +247,7 @@ mod tests {
 
     #[test]
     fn a_cut_answer_asks_before_it_is_sent_again() {
-        for lost in [CUT, DAEMON_LOST] {
+        for lost in [CUT, CLOSED_BEFORE_REPLY] {
             let mut reply = typed("Done.");
             reply.begin();
             reply.failed(lost.into());
@@ -148,10 +269,83 @@ mod tests {
         assert!(reply.begin_resolve());
         assert!(!reply.begin_resolve());
         reply.resolved(Err("sign in to git.example.com again".into()));
-        assert_eq!(reply.error(), Some("sign in to git.example.com again"));
+        assert_eq!(
+            reply.resolve_error(),
+            Some("sign in to git.example.com again")
+        );
         assert_eq!(reply.text.text(), "Done.");
         assert!(reply.begin_resolve());
         reply.resolved(Ok(()));
-        assert_eq!((reply.resolving(), reply.error()), (false, None));
+        assert_eq!((reply.resolving(), reply.resolve_error()), (false, None));
+    }
+
+    #[test]
+    fn a_failed_resolve_and_a_failed_reply_say_so_apart() {
+        let mut reply = typed("Done.");
+        reply.begin();
+        reply.failed("git.example.com cannot be reached".into());
+        assert!(reply.begin_resolve());
+        reply.resolved(Err("sign in to git.example.com again".into()));
+        assert_eq!(
+            reply.reply_error(),
+            Some("git.example.com cannot be reached")
+        );
+        assert_eq!(
+            reply.resolve_error(),
+            Some("sign in to git.example.com again")
+        );
+        assert!(reply.begin_resolve());
+        assert_eq!(
+            reply.reply_error(),
+            Some("git.example.com cannot be reached")
+        );
+        assert_eq!(reply.resolve_error(), None);
+    }
+
+    #[test]
+    fn only_the_text_that_may_have_arrived_is_asked_about() {
+        let mut reply = typed("Done.");
+        reply.begin();
+        reply.failed(CUT.into());
+        reply.text = TextBox::from("Done, and tested.");
+        assert!(!reply.again());
+        reply.text = TextBox::default();
+        assert!(!reply.again());
+        reply.text = TextBox::from("Done.\n");
+        assert!(reply.again());
+    }
+
+    #[test]
+    fn a_cut_answer_is_known_by_the_daemons_words() {
+        let daemon = include_str!("../../../mkrew-daemon/src/server/forge.rs");
+        assert!(daemon.contains(&format!("const CUT: &str = \"{CUT}\";")));
+        assert!(answer_lost(CUT) && answer_lost(CLOSED_BEFORE_REPLY));
+        assert!(!answer_lost("git.example.com cannot be reached"));
+    }
+
+    #[test]
+    fn unsent_replies_are_read_back_and_a_broken_file_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("mkrew-replies-{}", Ulid::new()));
+        let file = dir.join("replies.json");
+        assert!(load(&file).is_empty());
+        let reply = SavedReply {
+            account_id: Ulid::from_parts(1, 1),
+            path: "acme/shop".into(),
+            number: 12,
+            thread: "t1".into(),
+            text: "Done.\nSecond line.".into(),
+            maybe: vec!["Done.".into()],
+        };
+        save(&file, vec![reply]).unwrap();
+        let read = load(&file);
+        assert_eq!(read.len(), 1);
+        assert_eq!((read[0].number, read[0].thread.as_str()), (12, "t1"));
+        assert_eq!(read[0].text, "Done.\nSecond line.");
+        assert_eq!(read[0].maybe, ["Done."]);
+        std::fs::write(&file, "{\"version\":1,\"replies\":[{").unwrap();
+        assert!(load(&file).is_empty());
+        // Kept aside: the next save does not write over what was typed.
+        assert!(dir.join("replies.json.bad").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

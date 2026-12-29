@@ -5,8 +5,8 @@ use mkrew_protocol::{
     AccountState, ErrorCode, ForgeAccount, ForgeKind, ForgeRemoveParams, ForgeSetup, Outcome,
 };
 use mkrew_ui::db_connect::mask;
-use mkrew_ui::pr_view::asks_to_delete;
 use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn};
+use mkrew_ui::pr_view::{asks_to_delete, unsent_replies};
 use mkrew_ui::settings_dialog::Tab;
 
 use crate::*;
@@ -165,7 +165,15 @@ impl Shell {
     ) {
         if self.connected_or_toast(cx).is_some() && self.prs.begin_remove(account_id) {
             cx.notify();
-            self.send_forge_remove(account_id, false, window, cx);
+            // The daemon removes at once when it holds no drafts: the typed replies, which only
+            // this window knows, are asked about first.
+            match self.prs.unsent_of_account(account_id) {
+                0 => self.send_forge_remove(account_id, false, window, cx),
+                count => {
+                    let unsent = unsent_replies(count);
+                    self.ask_forge_remove(account_id, &unsent, false, window, cx);
+                }
+            }
         }
     }
 
@@ -191,6 +199,8 @@ impl Shell {
                 let refusal = match outcome {
                     Ok(Outcome::Result(_)) => {
                         shell.prs.end_remove(account_id);
+                        shell.prs.forget_account_replies(account_id);
+                        shell.save_replies_now();
                         let change = shell.prs.removed(account_id);
                         shell.pr_apply(change, cx);
                         return shell.reload_prs(window, cx);
@@ -200,7 +210,12 @@ impl Shell {
                             && body.code == ErrorCode::InvalidState
                             && asks_to_delete(&body.message) =>
                     {
-                        return shell.ask_forge_remove(account_id, &body.message, window, cx);
+                        let mut unsent = body.message;
+                        let replies = shell.prs.unsent_of_account(account_id);
+                        if replies > 0 {
+                            unsent = format!("{unsent}. {}.", unsent_replies(replies));
+                        }
+                        return shell.ask_forge_remove(account_id, &unsent, true, window, cx);
                     }
                     Ok(Outcome::Error(body)) => body.message,
                     Err(error) => format!("{error:#}"),
@@ -217,6 +232,7 @@ impl Shell {
         &mut self,
         account_id: Ulid,
         unsent: &str,
+        confirm: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -231,7 +247,7 @@ impl Shell {
             let delete = task_dialog::confirms_delete(answer.await.ok());
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 if delete {
-                    shell.send_forge_remove(account_id, true, window, cx);
+                    shell.send_forge_remove(account_id, confirm, window, cx);
                 } else {
                     shell.prs.end_remove(account_id);
                     cx.notify();

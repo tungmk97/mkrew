@@ -104,7 +104,6 @@ impl Shell {
                     return Vec::new();
                 };
                 let files = ui.model.files().unwrap_or_default();
-                let detail = ui.model.detail();
                 (ui.model.tree_rows().iter())
                     .enumerate()
                     .skip(range.start)
@@ -124,7 +123,7 @@ impl Shell {
                             }
                             TreeRow::File { index, name, depth } => {
                                 let file = &files[*index];
-                                let threads = detail.map_or(0, |d| open_threads(d, &file.path));
+                                let threads = ui.model.open_threads(&file.path);
                                 shell.pr_file_row(
                                     id, at, ui, file, name, *depth, threads, menu, &theme, cx,
                                 )
@@ -464,11 +463,4 @@ impl Shell {
                     .child(format!("{at} / {files}")),
             )
     }
-}
-
-/// The threads on lines of `path` that are not resolved.
-fn open_threads(detail: &PrDetail, path: &str) -> usize {
-    (detail.threads.iter())
-        .filter(|t| !t.resolved && t.anchor.as_ref().is_some_and(|a| a.new_path == path))
-        .count()
 }

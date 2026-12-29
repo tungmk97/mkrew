@@ -1070,6 +1070,8 @@ pub const PR_FILE_MENU_WIDTH: f32 = 360.0;
 pub const PR_FILE_MENU_HEIGHT: f32 = 400.0;
 /// A load of files or of a diff says so after this long.
 pub const PR_SLOW_LOAD: std::time::Duration = std::time::Duration::from_millis(300);
+/// A typed reply is on the disk this long after a key at the latest.
+pub const PR_REPLY_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 /// The Finding pane's column, the names of its facts and its line numbers.
 pub const FINDING_MAX_WIDTH: f32 = 760.0;
 pub const FINDING_FACT_WIDTH: f32 = 128.0;

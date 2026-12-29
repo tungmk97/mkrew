@@ -445,6 +445,7 @@ impl Shell {
         self.save_windows(cx);
         self.flush_db_saves(cx);
         self.flush_meeting_notes(cx);
+        self.save_replies();
         self.close_dbs(cx);
         self.close_machines();
     }

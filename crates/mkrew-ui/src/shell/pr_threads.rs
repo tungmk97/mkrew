@@ -10,7 +10,8 @@ use mkrew_protocol::{
 };
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list;
-use mkrew_ui::pr_view::reply::ReplyBox;
+use mkrew_ui::pr_view::pane;
+use mkrew_ui::pr_view::reply::{self, ReplyBox};
 use mkrew_ui::pr_view::rows::{self, Row};
 use mkrew_ui::preview::{self, Flavor};
 use mkrew_ui::text_box::TextBox;
@@ -19,7 +20,7 @@ use serde::de::IgnoredAny;
 use super::pr_files::NOT_CONNECTED;
 use super::pr_list::clock;
 use super::pr_pane::{PrPaneUi, web};
-use super::widgets::DialogControl;
+use super::widgets::{DialogControl, field_frame};
 use crate::*;
 
 const PLACEHOLDER: &str = "Reply…";
@@ -27,6 +28,76 @@ const BLANK: &str = "Write something first.";
 const MAY_BE_THERE: &str = "The reply may already be there.";
 const SEND_AGAIN: &str = "Send it again?";
 const SEND_AGAIN_ANSWERS: [&str; 2] = ["Send again", "Cancel"];
+
+/// The reply field of one thread in one pane.
+pub(super) struct CardUi {
+    pub(super) focus: FocusHandle,
+    /// A key or a click moved the caret: the next frame scrolls it into view.
+    reveal: Rc<Cell<bool>>,
+}
+
+impl CardUi {
+    pub(super) fn new(focus: FocusHandle) -> CardUi {
+        CardUi {
+            focus,
+            reveal: Rc::default(),
+        }
+    }
+}
+
+/// What the card of a reply field scrolls in: the diff list or the Overview.
+enum Around {
+    List(ListState),
+    Column(ScrollHandle),
+}
+
+/// Keeps the caret of a reply in sight: its field grows with the text, what the card is in
+/// scrolls. A layer of no size, painted once the text under it is laid out.
+fn follow_caret(
+    reveal: Rc<Cell<bool>>,
+    around: Around,
+    layout: Option<gpui::TextLayout>,
+    cursor: usize,
+) -> impl IntoElement {
+    canvas(
+        move |_, window, _| {
+            if !reveal.replace(false) {
+                return;
+            }
+            let Some((layout, at)) = layout
+                .as_ref()
+                .and_then(|layout| Some((layout, layout.position_for_index(cursor)?)))
+            else {
+                return;
+            };
+            let line = layout.line_height();
+            // On the next frame: the diff list cannot be asked while it paints its own rows.
+            window.on_next_frame(move |window, _| {
+                // How far down the content has to move for the caret to be in `view`.
+                let into = |view: gpui::Bounds<Pixels>| {
+                    let past = at.y + line - view.bottom();
+                    if past > px(0.) {
+                        -past
+                    } else {
+                        (view.top() - at.y).max(px(0.))
+                    }
+                };
+                match &around {
+                    Around::List(list) => list.scroll_by(-into(list.viewport_bounds())),
+                    Around::Column(column) => {
+                        let offset = column.offset();
+                        let by = into(column.bounds());
+                        column.set_offset(point(offset.x, offset.y + by));
+                    }
+                }
+                window.refresh();
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
 
 /// The list of a pull request's diff: the rows of the diff with the cards between them.
 pub(super) struct DiffList {
@@ -77,7 +148,10 @@ impl DiffList {
         // A card in the list keeps its field alive while it is scrolled away.
         let handles = |rows: &[Row]| -> Vec<Option<FocusHandle>> {
             (rows.iter())
-                .map(|row| rows::thread_of(row).and_then(|id| ui.cards.get(id).cloned()))
+                .map(|row| {
+                    rows::thread_of(row)
+                        .and_then(|id| ui.cards.get(id).map(|card| card.focus.clone()))
+                })
                 .collect()
         };
         let mut laid = self.laid.borrow_mut();
@@ -89,21 +163,11 @@ impl DiffList {
                 if laid.revision != revision {
                     let new = ui.model.thread_rows(shown, mode);
                     if *laid.rows != new {
-                        let old = &laid.rows;
                         let top = self.list.logical_scroll_top();
-                        let same = |(a, b): &(&Row, &Row)| a == b;
-                        let head = old.iter().zip(&new).take_while(same).count();
-                        let tail = (old[head..].iter().rev())
-                            .zip(new[head..].iter().rev())
-                            .take_while(same)
-                            .count();
-                        self.list.splice_focusable(
-                            head..old.len() - tail,
-                            handles(&new[head..new.len() - tail]),
-                        );
-                        let kept = (old.get(top.item_ix))
-                            .and_then(|row| new.iter().position(|r| r == row));
-                        if let Some(item_ix) = kept {
+                        let change = rows::splice(&laid.rows, &new, top.item_ix);
+                        self.list
+                            .splice_focusable(change.old, handles(&new[change.new]));
+                        if let Some(item_ix) = change.top {
                             self.list.scroll_to(ListOffset { item_ix, ..top });
                         }
                         laid.rows = Rc::new(new);
@@ -158,7 +222,15 @@ impl DiffList {
     }
 }
 
-/// `src/a.rs:3` or `src/a.rs:2-3`: where an outdated thread was.
+/// Where a thread without its line in the diff was, and whether the line is gone from it.
+pub(super) fn was_at(anchor: &PrAnchor, outdated: bool) -> String {
+    match outdated {
+        true => format!("Outdated · {}", place(anchor)),
+        false => place(anchor),
+    }
+}
+
+/// `src/a.rs:3` or `src/a.rs:2-3`.
 fn place(anchor: &PrAnchor) -> String {
     let side = anchor.end.side();
     let (path, old) = match side {
@@ -187,7 +259,7 @@ impl Shell {
     fn focused_pr_reply(&self, window: &Window) -> Option<(Ulid, String)> {
         self.pr_panes.iter().find_map(|(id, ui)| {
             (ui.cards.iter())
-                .find(|(_, handle)| handle.is_focused(window))
+                .find(|(_, card)| card.focus.is_focused(window))
                 .map(|(thread, _)| (*id, thread.clone()))
         })
     }
@@ -226,7 +298,11 @@ impl Shell {
         }
         match reply.text.key(key) {
             text_box::Outcome::Edited => {
+                if let Some(card) = ui.cards.get(&thread) {
+                    card.reveal.set(true);
+                }
                 ui.files.diff.remeasure_thread(&thread);
+                self.replies_edited(cx);
                 cx.notify();
             }
             text_box::Outcome::Cancel => {
@@ -283,6 +359,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // Asked here too: the host may have gone while the user was asked.
+        if self.pr_write_blocked(&pr).is_some() {
+            return;
+        }
         let reply = self.prs.reply_mut(&pr, &thread);
         if !reply.begin() {
             return;
@@ -292,6 +372,8 @@ impl Shell {
             pr: pr.clone(),
             thread: thread.clone(),
         };
+        // Saved at once: a quit from here on finds it as one that may have arrived.
+        self.save_replies_now();
         cx.notify();
         self.forge_request::<IgnoredAny>(
             Request::ForgeReply(params),
@@ -302,7 +384,8 @@ impl Shell {
                         reply.sent();
                         // The field goes away, maybe with the keyboard.
                         if let Some(ui) = shell.pr_panes.get(&id)
-                            && (ui.cards.get(&thread)).is_some_and(|h| h.is_focused(window))
+                            && (ui.cards.get(&thread))
+                                .is_some_and(|card| card.focus.is_focused(window))
                         {
                             window.focus(&ui.focus, cx);
                         }
@@ -312,6 +395,7 @@ impl Shell {
                         reply.failed(error);
                     }
                 }
+                shell.save_replies_now();
                 cx.notify();
             },
             window,
@@ -360,16 +444,50 @@ impl Shell {
         );
     }
 
+    /// A key wrote a reply: the file follows within [`theme::PR_REPLY_SAVE_DELAY`].
+    fn replies_edited(&mut self, cx: &mut Context<'_, Self>) {
+        self.replies_dirty = true;
+        if std::mem::replace(&mut self.replies_timer, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(theme::PR_REPLY_SAVE_DELAY)
+                .await;
+            let _ = this.update(cx, |shell, _| {
+                shell.replies_timer = false;
+                shell.save_replies();
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the unsent replies when a key changed them since the last write.
+    pub(crate) fn save_replies(&mut self) {
+        if std::mem::take(&mut self.replies_dirty)
+            && let Err(error) = reply::save(&self.replies_path, self.prs.unsent())
+        {
+            self.replies_dirty = true;
+            tracing::warn!("cannot save the unsent replies: {error}");
+        }
+    }
+
+    pub(crate) fn save_replies_now(&mut self) {
+        self.replies_dirty = true;
+        self.save_replies();
+    }
+
     /// Opens or folds a resolved thread.
     fn toggle_pr_thread(
         &mut self,
         id: Ulid,
         thread: &str,
+        open: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(ui) = self.pr_panes.get_mut(&id) {
-            ui.model.toggle_thread(thread);
+            ui.model.toggle_thread(thread, open);
             // What was clicked goes away with the keyboard on it.
             window.focus(&ui.focus, cx);
             cx.notify();
@@ -382,7 +500,8 @@ impl Shell {
         &self,
         id: Ulid,
         thread: &str,
-        outdated: bool,
+        lost: bool,
+        lines: bool,
         width: f32,
         theme: &Theme,
         window: &Window,
@@ -401,8 +520,61 @@ impl Shell {
             .whitespace_normal();
         row.children(found.map(|(ui, detail, thread)| {
             let now = status::now_ms();
-            self.pr_card(id, ui, detail, thread, outdated, now, theme, window, cx)
+            // Without lines in the diff a current thread is not outdated: only where it is.
+            let at = (lost.then_some(thread.anchor.as_ref()).flatten())
+                .map(|anchor| was_at(anchor, thread.outdated || lines));
+            self.pr_card(id, ui, detail, thread, at, now, theme, window, cx)
         }))
+    }
+
+    /// The typed reply of a thread the host does not have any more: its text, Copy, Discard.
+    pub(super) fn pr_gone_reply(
+        &self,
+        pr: &PrRef,
+        thread: &str,
+        text: &str,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let copy = text.to_owned();
+        let (pr, thread) = (pr.clone(), thread.to_owned());
+        let key = |name: &str| SharedString::from(format!("{name}-{thread}"));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S))
+            .p(px(space::M))
+            .rounded(px(radius::MEDIUM))
+            .border(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.border))
+            .child(meta_line(
+                theme,
+                "Unsent reply. Its thread was deleted.".into(),
+            ))
+            .child(div().min_w_0().child(text.to_owned()))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(space::S))
+                    .child(
+                        row_action(key("pr-reply-copy"), "Copy", theme)
+                            .text_color(rgb(theme.accent_text))
+                            .focus_stop(theme)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            })),
+                    )
+                    .child(
+                        row_action(key("pr-reply-discard"), "Discard", theme)
+                            .text_color(rgb(theme.danger_text))
+                            .focus_stop(theme)
+                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                shell.prs.discard_reply(&pr, &thread);
+                                shell.save_replies_now();
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     /// A thread as a card; what the host wrote as one muted line, and a resolved thread folded
@@ -414,7 +586,7 @@ impl Shell {
         ui: &PrPaneUi,
         detail: &PrDetail,
         thread: &PrThread,
-        outdated: bool,
+        at: Option<String>,
         now: i64,
         theme: &Theme,
         window: &Window,
@@ -472,16 +644,17 @@ impl Shell {
                         .bg(rgb(theme.accent)),
                 )
             });
-        let was_at = (outdated)
-            .then_some(thread.anchor.as_ref())
-            .flatten()
-            .map(|anchor| format!("Outdated · {}", place(anchor)));
-        if !ui.model.thread_open(thread) {
+        let reply = self.prs.reply(&ui.model.pr, &thread.id);
+        let open = ui
+            .model
+            .thread_open(thread, reply.is_some_and(ReplyBox::keeps));
+        if !open {
             let first = thread.comments.first();
             let words = first.map_or_else(String::new, |c| {
                 let line = c.body.lines().find(|l| !l.trim().is_empty());
                 format!("{} · {}", author(c), line.unwrap_or_default().trim())
             });
+            let kept = reply.is_some_and(|r| !r.text.is_blank());
             let line = list_row(key("pr-card-unfold"), false, theme)
                 .w_full()
                 .focus_stop(theme)
@@ -492,14 +665,21 @@ impl Shell {
                         .min_w_0()
                         .truncate()
                         .text_color(rgb(theme.text_muted))
-                        .child(match was_at {
+                        .child(match at {
                             Some(at) => format!("{words} · {at}"),
                             None => words,
                         }),
                 )
+                .children(kept.then(|| {
+                    icon_text(Icon::MessageSquare, "Reply kept", theme.accent_text)
+                        .flex_none()
+                        .text_color(rgb(theme.accent_text))
+                }))
                 .on_click(cx.listener({
                     let thread = thread.id.clone();
-                    move |shell, _, window, cx| shell.toggle_pr_thread(id, &thread, window, cx)
+                    move |shell, _, window, cx| {
+                        shell.toggle_pr_thread(id, &thread, false, window, cx);
+                    }
                 }));
             return card.child(line).into_any_element();
         }
@@ -516,7 +696,7 @@ impl Shell {
                         .on_click(cx.listener({
                             let thread = thread.id.clone();
                             move |shell, _, window, cx| {
-                                shell.toggle_pr_thread(id, &thread, window, cx);
+                                shell.toggle_pr_thread(id, &thread, true, window, cx);
                             }
                         })),
                 )
@@ -525,7 +705,7 @@ impl Shell {
             .flex_col()
             .gap(px(space::M))
             .p(px(space::M))
-            .children(was_at.map(|at| meta_line(theme, at.into()).truncate()))
+            .children(at.map(|at| meta_line(theme, at.into()).truncate()))
             .children(resolved)
             .children(comments)
             .child(self.pr_card_actions(id, ui, detail, thread, theme, window, cx))
@@ -555,28 +735,46 @@ impl Shell {
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(space::S));
         let mut field = None;
         match ui.cards.get(&thread.id) {
-            Some(handle) if open => {
+            Some(card) if open => {
+                let handle = &card.focus;
                 let sending = reply.is_some_and(ReplyBox::sending);
                 let empty = TextBox::default();
                 let text = reply.map_or(&empty, |r| &r.text);
                 let (to, at) = (pr.clone(), thread.id.clone());
                 let focused = handle.is_focused(window) && !sending;
                 let click = handle.clone();
+                let input = text.input();
+                let (shown, layout) = caret_text(
+                    input.as_str(),
+                    input.cursor(),
+                    input.selection(),
+                    PLACEHOLDER,
+                    focused,
+                    theme,
+                );
+                let around = match ui.model.section {
+                    pane::Section::Files => Around::List(ui.files.diff.list.clone()),
+                    _ => Around::Column(ui.overview.clone()),
+                };
+                let follow = follow_caret(
+                    Rc::clone(&card.reveal),
+                    around,
+                    layout.clone(),
+                    input.cursor(),
+                );
+                let reveal = Rc::clone(&card.reveal);
                 field = Some(
-                    caret_field(
-                        "pr-reply",
-                        text.input(),
-                        PLACEHOLDER,
-                        focused,
-                        theme,
-                        cx,
-                        move |shell: &mut Shell, caret: Caret| {
+                    caret_mouse(
+                        field_frame("pr-reply", focused, theme).child(shown),
+                        &cx.entity(),
+                        layout,
+                        move |shell: &mut Shell, caret| {
                             let reply = shell.prs.reply_mut(&to, &at);
                             reply.text.click(caret.at, caret.extend, caret.clicks);
+                            reveal.set(true);
                         },
                     )
-                    .max_h(px(theme::PROMPT_FIELD_HEIGHT))
-                    .overflow_y_scroll()
+                    .child(follow)
                     .when(sending, |el| el.opacity(opacity::DISABLED))
                     // Its letters and brackets are typed, not commands of the pane.
                     .key_context(keymap::PR_FIELD_CONTEXT)
@@ -621,10 +819,10 @@ impl Shell {
                         })),
                 );
             }
-            handle => {
+            card => {
                 let kept = reply.is_some_and(|r| !r.text.is_blank());
                 let label = if kept { "Continue reply" } else { "Reply…" };
-                let handle = handle.cloned();
+                let handle = card.map(|card| card.focus.clone());
                 let at = thread.id.clone();
                 buttons = buttons.child(
                     secondary_button("pr-reply-open", label, theme)
@@ -685,8 +883,9 @@ impl Shell {
             .gap(px(space::S))
             .children(field)
             .children(
-                reply
-                    .and_then(ReplyBox::error)
+                [ReplyBox::reply_error, ReplyBox::resolve_error]
+                    .into_iter()
+                    .filter_map(|of| reply.and_then(of))
                     .map(|error| error_note(error.to_owned(), theme)),
             )
             .child(buttons)

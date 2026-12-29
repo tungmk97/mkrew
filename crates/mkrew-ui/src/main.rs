@@ -1084,6 +1084,11 @@ struct Shell {
     /// Pull requests: what the daemon answered, the tab of each workspace, its keyboard, the
     /// repository menu and the connect dialog.
     prs: mkrew_ui::pr_view::data::PrData,
+    /// The file of the unsent replies, whether a key changed them since it was written, and
+    /// whether the timer of the next write runs.
+    replies_path: PathBuf,
+    replies_dirty: bool,
+    replies_timer: bool,
     pr_focus: FocusHandle,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
     /// The pull request pane whose menu of files is open (a narrow pane).

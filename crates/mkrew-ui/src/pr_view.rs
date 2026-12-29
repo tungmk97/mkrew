@@ -15,6 +15,12 @@ pub fn asks_to_delete(refusal: &str) -> bool {
     refusal.contains("unsent comment") && refusal.ends_with("of this account will be deleted")
 }
 
+/// What removing an account says about the typed replies it deletes.
+pub fn unsent_replies(count: usize) -> String {
+    let replies = if count == 1 { "reply" } else { "replies" };
+    format!("{count} unsent {replies} of this account will be deleted")
+}
+
 pub fn number(kind: ForgeKind, number: u64) -> String {
     match kind {
         ForgeKind::Github => format!("#{number}"),

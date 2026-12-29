@@ -132,6 +132,9 @@ impl Outbox {
     }
 }
 
+/// The words of a request that was sent to the daemon and got no answer.
+pub const CLOSED_BEFORE_REPLY: &str = "the daemon connection closed before replying";
+
 /// A greeted connection to the daemon. Dropping it closes the connection.
 pub struct Connection {
     requests: mpsc::UnboundedSender<Pending>,
@@ -216,9 +219,7 @@ impl Connection {
             });
         async move {
             queued?;
-            response
-                .await
-                .map_err(|_| anyhow!("the daemon connection closed before replying"))
+            response.await.map_err(|_| anyhow!(CLOSED_BEFORE_REPLY))
         }
     }
 

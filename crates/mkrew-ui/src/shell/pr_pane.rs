@@ -14,6 +14,7 @@ use mkrew_ui::preview::{self, Flavor};
 
 use super::pr_files::PrFilesUi;
 use super::pr_list::{clock, note_line};
+use super::pr_threads::{CardUi, was_at};
 use super::widgets::DialogControl;
 use crate::shell::pr_connect::ConnectTo;
 use crate::*;
@@ -24,9 +25,9 @@ pub(crate) struct PrPaneUi {
     pub(crate) project: Ulid,
     pub(crate) model: PrPane,
     pub(crate) focus: FocusHandle,
-    overview: ScrollHandle,
+    pub(super) overview: ScrollHandle,
     /// The keyboard of each thread's reply field.
-    pub(super) cards: HashMap<String, FocusHandle>,
+    pub(super) cards: HashMap<String, CardUi>,
     pub(crate) files: PrFilesUi,
     commits: UniformListScrollHandle,
     /// What the tab says: number and title.
@@ -116,6 +117,7 @@ impl Shell {
             }
         }
         let (tabs, loading) = (&self.tabs, &self.loading_tabs);
+        let open = self.pr_panes.len();
         self.pr_panes.retain(|id, ui| {
             !db_view::pane_is_gone(
                 leaves.contains(id),
@@ -123,6 +125,10 @@ impl Shell {
                 loading.contains(&ui.project),
             )
         });
+        // A pane closed: what was typed in it is on the disk.
+        if self.pr_panes.len() < open {
+            self.save_replies();
+        }
         let added = !new.is_empty();
         for (id, pr, at) in new {
             let kind = (self.prs.account(pr.account_id)).map_or(ForgeKind::Github, |a| a.kind);
@@ -261,7 +267,7 @@ impl Shell {
         for thread in &detail.threads {
             if !ui.cards.contains_key(&thread.id) {
                 let handle = cx.focus_handle().tab_stop(true);
-                ui.cards.insert(thread.id.clone(), handle);
+                ui.cards.insert(thread.id.clone(), CardUi::new(handle));
             }
         }
         let due = ui.model.unparsed();
@@ -300,8 +306,8 @@ impl Shell {
         if let Some(thread) = ui.model.take_reveal()
             && ui.model.section == Section::Overview
             && let Some(detail) = ui.model.detail()
-            && let Some(at) = pane::conversation(detail)
-                .iter()
+            && let Some(at) = (pane::conversation(detail).into_iter())
+                .chain(ui.model.orphans())
                 .position(|t| t.id == thread)
         {
             // The description, the reviewers and checks when there are any, the heading.
@@ -713,13 +719,29 @@ impl Shell {
         }
         let threads = pane::conversation(detail);
         let heading = block().child(overline("Conversation", theme));
-        column.push(if threads.is_empty() {
-            heading.child(meta_line(theme, "No comments yet.".into()))
-        } else {
-            heading
-        });
-        column.extend((threads.into_iter()).map(|thread| {
-            block().child(self.pr_card(id, ui, detail, thread, false, now, theme, window, cx))
+        // Threads on files that are not in the diff, then replies whose thread is gone.
+        let orphans = ui.model.orphans();
+        let pr = &ui.model.pr;
+        let gone: Vec<_> = (self.prs.replies_of(pr).into_iter())
+            .filter(|(thread, _)| !detail.threads.iter().any(|t| t.id == *thread))
+            .collect();
+        column.push(
+            if threads.is_empty() && orphans.is_empty() && gone.is_empty() {
+                heading.child(meta_line(theme, "No comments yet.".into()))
+            } else {
+                heading
+            },
+        );
+        let card = |thread, at: Option<String>, cx: &mut Context<'_, Self>| {
+            block().child(self.pr_card(id, ui, detail, thread, at, now, theme, window, cx))
+        };
+        column.extend((threads.into_iter()).map(|thread| card(thread, None, cx)));
+        column.extend((orphans.into_iter()).map(|thread| {
+            let at = thread.anchor.as_ref().map(|anchor| was_at(anchor, true));
+            card(thread, at, cx)
+        }));
+        column.extend((gone.into_iter()).map(|(thread, reply)| {
+            block().child(self.pr_gone_reply(pr, thread, reply.text.text(), theme, cx))
         }));
         div()
             .id("pr-overview")

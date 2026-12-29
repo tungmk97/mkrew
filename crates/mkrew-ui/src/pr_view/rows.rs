@@ -1,8 +1,10 @@
 //! The rows of a pull request's diff: the rows of the diff itself and the cards between them.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use mkrew_core::settings::DiffMode;
+use mkrew_protocol::files::{ChangeKind, ChangedFile};
 use mkrew_protocol::{DiffSide, LineRef, PrAnchor, PrDraft, PrThread};
 use ulid::Ulid;
 
@@ -49,15 +51,49 @@ fn list_row(shown: &Shown, mode: DiffMode, row: usize) -> Option<usize> {
     }
 }
 
-/// Whether a comment at `anchor` belongs to the diff of the file `path`.
-pub fn on_path(anchor: &PrAnchor, path: &str) -> bool {
-    anchor.new_path == path || anchor.old_path == path
+/// The listed file whose diff shows the comments at `anchor`: the one under its new path, else
+/// the one listed under its old path (removed, or the old name of a rename).
+pub fn file_of<'a>(anchor: &PrAnchor, files: &'a [ChangedFile]) -> Option<&'a str> {
+    let renamed = |f: &&ChangedFile| {
+        f.kind == ChangeKind::Renamed && f.old_path.as_deref() == Some(&anchor.old_path)
+    };
+    let removed = |f: &&ChangedFile| f.kind == ChangeKind::Deleted && f.path == anchor.old_path;
+    (files.iter().find(|f| f.path == anchor.new_path))
+        .or_else(|| files.iter().find(renamed))
+        .or_else(|| files.iter().find(removed))
+        .map(|f| f.path.as_str())
+}
+
+/// What changed between two lists of rows, and where the row on top went.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Splice {
+    /// The rows of the old list to replace with `new` of the new one.
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+    /// The new place of the row that was on top; `None` when it is gone.
+    pub top: Option<usize>,
+}
+
+/// The one stretch in which `new` differs from `old`, whose row `top` is on top of the list.
+pub fn splice(old: &[Row], new: &[Row], top: usize) -> Splice {
+    let same = |(a, b): &(&Row, &Row)| a == b;
+    let head = old.iter().zip(new).take_while(same).count();
+    let tail = (old[head..].iter().rev())
+        .zip(new[head..].iter().rev())
+        .take_while(same)
+        .count();
+    Splice {
+        old: head..old.len() - tail,
+        new: head..new.len() - tail,
+        top: (old.get(top)).and_then(|row| new.iter().position(|r| r == row)),
+    }
 }
 
 /// The rows of the diff with the cards of `path` under their last lines.
 pub fn layout(
     shown: &Shown,
     mode: DiffMode,
+    files: &[ChangedFile],
     path: &str,
     threads: &[PrThread],
     drafts: &[PrDraft],
@@ -70,14 +106,15 @@ pub fn layout(
         Some(at) => under.entry(at).or_default().push(card),
         None => top.push(Row::Outdated(card)),
     };
+    let here = |a: &&PrAnchor| file_of(a, files) == Some(path);
     for thread in threads {
-        if let Some(anchor) = thread.anchor.as_ref().filter(|a| on_path(a, path)) {
+        if let Some(anchor) = thread.anchor.as_ref().filter(here) {
             let at = place(anchor.end).filter(|_| !thread.outdated);
             put(Inline::Thread(thread.id.clone()), at);
         }
     }
     for draft in drafts {
-        if let Some(anchor) = draft.anchor.as_ref().filter(|a| on_path(a, path)) {
+        if let Some(anchor) = draft.anchor.as_ref().filter(here) {
             let at = place(anchor.end).filter(|_| !draft.outdated);
             put(Inline::Draft(draft.id), at);
         }
@@ -210,7 +247,15 @@ mod tests {
             thread("other", "b.rs", new(2), new(2)),
         ];
         for mode in [DiffMode::Unified, DiffMode::Split] {
-            let rows = layout(&shown, mode, "a.rs", &threads, &[], Some(new(4)));
+            let rows = layout(
+                &shown,
+                mode,
+                &[listed("a.rs", None, ChangeKind::Modified)],
+                "a.rs",
+                &threads,
+                &[],
+                Some(new(4)),
+            );
             let cards: Vec<&Row> = (rows.iter())
                 .filter(|r| !matches!(r, Row::Diff(_)))
                 .collect();
@@ -234,6 +279,7 @@ mod tests {
         let rows = layout(
             &shown(),
             DiffMode::Unified,
+            &[listed("a.rs", None, ChangeKind::Modified)],
             "a.rs",
             std::slice::from_ref(&gone),
             &[],
@@ -242,7 +288,15 @@ mod tests {
         assert_eq!(rows[0], Row::Outdated(Inline::Thread("gone".into())));
         gone.outdated = true;
         gone.anchor.as_mut().unwrap().end = new(2);
-        let rows = layout(&shown(), DiffMode::Unified, "a.rs", &[gone], &[], None);
+        let rows = layout(
+            &shown(),
+            DiffMode::Unified,
+            &[listed("a.rs", None, ChangeKind::Modified)],
+            "a.rs",
+            &[gone],
+            &[],
+            None,
+        );
         assert_eq!(rows[0], Row::Outdated(Inline::Thread("gone".into())));
     }
 
@@ -255,7 +309,15 @@ mod tests {
             done,
             thread("last", "a.rs", new(4), new(4)),
         ];
-        let rows = layout(&shown(), DiffMode::Unified, "a.rs", &threads, &[], None);
+        let rows = layout(
+            &shown(),
+            DiffMode::Unified,
+            &[listed("a.rs", None, ChangeKind::Modified)],
+            "a.rs",
+            &threads,
+            &[],
+            None,
+        );
         let at = |id: &str| {
             (rows.iter())
                 .position(|row| *row == Row::Inline(Inline::Thread(id.into())))
@@ -268,5 +330,129 @@ mod tests {
         assert_eq!(next(rows.len(), true), Some(at("last")));
         assert_eq!(next(at("last") + 1, false), None);
         assert_eq!(next(at("first"), true), None);
+    }
+
+    fn listed(path: &str, old_path: Option<&str>, kind: ChangeKind) -> ChangedFile {
+        ChangedFile {
+            path: path.into(),
+            old_path: old_path.map(Into::into),
+            kind,
+            added: Some(1),
+            removed: Some(0),
+        }
+    }
+
+    fn anchor(old: &str, new_path: &str) -> PrAnchor {
+        PrAnchor {
+            old_path: old.into(),
+            new_path: new_path.into(),
+            start: new(1),
+            end: new(1),
+            start_at: None,
+            end_at: None,
+        }
+    }
+
+    #[test]
+    fn a_thread_belongs_to_one_listed_file() {
+        use ChangeKind::{Added, Deleted, Renamed};
+        // `a.rs` became `b.rs`, and a new file took its name.
+        let files = [
+            listed("b.rs", Some("a.rs"), Renamed),
+            listed("a.rs", None, Added),
+        ];
+        assert_eq!(file_of(&anchor("a.rs", "b.rs"), &files), Some("b.rs"));
+        assert_eq!(file_of(&anchor("a.rs", "a.rs"), &files), Some("a.rs"));
+        // Written before the rename.
+        let renamed = [listed("b.rs", Some("a.rs"), Renamed)];
+        assert_eq!(file_of(&anchor("a.rs", "a.rs"), &renamed), Some("b.rs"));
+        let removed = [listed("a.rs", None, Deleted)];
+        assert_eq!(file_of(&anchor("a.rs", "a.rs"), &removed), Some("a.rs"));
+        assert_eq!(file_of(&anchor("c.rs", "c.rs"), &files), None);
+    }
+
+    #[test]
+    fn a_renamed_file_shows_its_threads_once() {
+        use ChangeKind::{Added, Renamed};
+        let files = [
+            listed("b.rs", Some("a.rs"), Renamed),
+            listed("a.rs", None, Added),
+        ];
+        let threads = [thread("moved", "b.rs", new(2), new(2))];
+        let mut threads = threads.to_vec();
+        threads[0].anchor.as_mut().unwrap().old_path = "a.rs".into();
+        let shown = shown();
+        let cards = |path: &str| {
+            layout(&shown, DiffMode::Unified, &files, path, &threads, &[], None)
+                .iter()
+                .filter(|r| !matches!(r, Row::Diff(_)))
+                .count()
+        };
+        assert_eq!((cards("b.rs"), cards("a.rs")), (1, 0));
+    }
+
+    #[test]
+    fn two_cards_on_one_line_keep_their_order() {
+        let files = [listed("a.rs", None, ChangeKind::Modified)];
+        let threads = [
+            thread("first", "a.rs", new(2), new(2)),
+            thread("second", "a.rs", new(2), new(2)),
+        ];
+        for mode in [DiffMode::Unified, DiffMode::Split] {
+            let rows = layout(&shown(), mode, &files, "a.rs", &threads, &[], None);
+            let at = (rows.iter())
+                .position(|r| thread_of(r) == Some("first"))
+                .unwrap();
+            assert_eq!(thread_of(&rows[at + 1]), Some("second"), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_diff_without_lines_has_its_cards_alone() {
+        let files = [listed("a.rs", None, ChangeKind::Modified)];
+        let empty = Shown::new(FileDiff {
+            path: "a.rs".into(),
+            old_path: None,
+            binary: true,
+            too_large: false,
+            added: 0,
+            removed: 0,
+            hunks: Vec::new(),
+        });
+        let threads = [thread("t", "a.rs", new(2), new(2))];
+        let rows = layout(&empty, DiffMode::Split, &files, "a.rs", &threads, &[], None);
+        assert_eq!(rows, [Row::Outdated(Inline::Thread("t".into()))]);
+    }
+
+    #[test]
+    fn new_and_gone_cards_are_spliced_and_the_top_row_stays() {
+        let card = |id: &str| Row::Inline(Inline::Thread(id.into()));
+        let old = [Row::Diff(0), Row::Diff(1), Row::Diff(2)];
+        let new = [Row::Diff(0), card("t"), Row::Diff(1), Row::Diff(2)];
+        let got = splice(&old, &new, 2);
+        assert_eq!(
+            got,
+            Splice {
+                old: 1..1,
+                new: 1..2,
+                top: Some(3)
+            }
+        );
+        let back = splice(&new, &old, 3);
+        assert_eq!(
+            back,
+            Splice {
+                old: 1..2,
+                new: 1..1,
+                top: Some(2)
+            }
+        );
+        // The card on top went away: the list decides.
+        assert_eq!(splice(&new, &old, 1).top, None);
+        // Equal neighbours are not counted from both ends.
+        let twice = [Row::Diff(0), card("t"), card("t"), Row::Diff(1)];
+        let once = [Row::Diff(0), card("t"), Row::Diff(1)];
+        let got = splice(&twice, &once, 0);
+        assert_eq!((got.old, got.new), (2..3, 2..2));
     }
 }

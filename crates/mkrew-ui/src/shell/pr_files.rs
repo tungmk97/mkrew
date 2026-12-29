@@ -843,6 +843,7 @@ impl Shell {
         let current = ui.model.hunk();
         let project = ui.project;
         let row_theme = theme.clone();
+        let lines = !shown.rows.is_empty();
         let list = list(
             state.list.clone(),
             cx.processor(move |shell, index: usize, window, cx| {
@@ -877,7 +878,7 @@ impl Shell {
                 };
                 match card {
                     Inline::Thread(thread) => shell
-                        .pr_card_row(id, thread, outdated, width, theme, window, cx)
+                        .pr_card_row(id, thread, outdated, lines, width, theme, window, cx)
                         .into_any_element(),
                     // No drafts and no new comment are passed to the layout yet.
                     Inline::Draft(_) | Inline::Compose => div().into_any_element(),
