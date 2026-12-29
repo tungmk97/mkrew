@@ -329,6 +329,7 @@ A rule is left out when Mkrew's own rules check the same calls, not merely becau
 
 ### 9.2 Fix
 
+- One start takes one or more findings; one agent fixes them in one task and one turn (user, 2026-12-29).
 - By default Mkrew creates a task with its own worktree and runs the agent there.
 - If the finding's file has uncommitted changes, the worktree would not hold that code. Mkrew then offers to fix it in the workspace instead.
 - For a secret, a dialog first says that the agent will read the file, and offers "Fix it myself".

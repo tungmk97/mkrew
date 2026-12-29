@@ -45,7 +45,10 @@ use crate::schedule::{
     ScheduleChangedEvent, ScheduleCreateParams, ScheduleListParams, ScheduleRef,
     ScheduleRunsParams, ScheduleUpdateParams,
 };
-use crate::security::{FindingIgnoreParams, FindingRef, SecurityChangedEvent, SecurityTarget};
+use crate::security::{
+    FindingIgnoreParams, FindingRef, FixCheckParams, FixParams, SecurityChangedEvent,
+    SecurityTarget,
+};
 
 /// One JSON frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -548,6 +551,12 @@ pub enum Request {
     SecurityIgnore(FindingIgnoreParams),
     #[serde(rename = "security.reopen")]
     SecurityReopen(FindingRef),
+    /// Returns [`crate::security::FixCheck`].
+    #[serde(rename = "security.fix_check")]
+    SecurityFixCheck(FixCheckParams),
+    /// Creates one task for all findings and runs it. Returns [`crate::security::FixStarted`].
+    #[serde(rename = "security.fix")]
+    SecurityFix(FixParams),
     #[serde(rename = "glossary.get")]
     GlossaryGet(GlossaryRef),
     #[serde(rename = "glossary.save")]
@@ -670,6 +679,8 @@ impl Request {
                 | Request::SecurityGet(_)
                 | Request::SecurityIgnore(_)
                 | Request::SecurityReopen(_)
+                | Request::SecurityFixCheck(_)
+                | Request::SecurityFix(_)
         )
     }
 

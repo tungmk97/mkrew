@@ -363,6 +363,8 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 
 `0031_agent_review.sql` adds tables `agent_review_file(path, bytes, modified, rules, format, session, agent, end_at, facts)`, one row per read transcript (`facts` = JSON of counts, times, turn numbers and file names, never text), `agent_review_scan(id, info)`, the last finished scan, `agent_review_finding(kind, scope, state, applied_at, file, answer)`, what the user or an agent did about a finding, and `agent_review_project(folder, excerpts, verify)`, the settings of a project folder (§20S, ADR 0135).
 
+`0032_security_fix.sql` adds table `security_fix(finding_id, task_id, started_at, state)`, the newest task that was asked to fix a finding; `state` is `unchecked`, `still_there` or `fixed` and only a scan changes it (§20Q, ADR 0145).
+
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
@@ -1913,7 +1915,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | View | Show the diff: opens the Diff tab after the active tab, or focuses the Diff pane where it is open (ADR 0108) | Ctrl+Shift+7 |
 | View | Show file tree (right panel, the tree gets the keyboard; ADR 0081) | Ctrl+Shift+3 |
 | Workspace | Schedules (palette "Workspace: Schedules"; right panel, the Schedules tab; ADR 0127) | Ctrl+Shift+6 |
-| Workspace | Security (palette "Workspace: Security"; right panel, the Security tab; ADR 0138); "Security: Scan" and "Security: Stop the scan" have no key | Ctrl+Shift+8 |
+| Workspace | Security (palette "Workspace: Security"; right panel, the Security tab; ADR 0138); "Security: Scan", "Security: Stop the scan" and "Security: Fix with agent" have no key | Ctrl+Shift+8 |
 | Inbox | Jump to next / previous item needing attention (sessions asking for input first, then newest first) | Ctrl+Shift+I / Ctrl+Alt+I |
 | Task | New task / run selected task | Ctrl+Shift+N / Ctrl+Enter |
 | Board | Select a card (↑/↓ in the column, ←/→ the same row of the next column with cards) / move it one column (the same `task.move`s as a drag) | ↑↓←→ / Shift+← Shift+→ |
@@ -3774,6 +3776,15 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
 10. **Finding pane.** One per workspace (`{ "finding": id }` in the layout); another finding replaces it.
    It shows severity, impact, confidence and place, then Problem with the data path, Code, Fix, Impact on functionality and History; Open file, Rescan, and Ignore with a reason or Reopen.
    The code is read from the file when it is shown; the daemon does not send it. If a finding says that the file holds a secret or a hard-coded credential, no line of it is shown: after an edit the secret is in another line than the scan found.
+11. **Fix with agent.** One or more open findings go to one agent in one turn (`security.fix`, ADR 0145).
+   They are picked with their check boxes, Space, the box of a group, or Ctrl+A for all that the filter shows; the bar under the list has the number, Clear and Fix with agent.
+   Mkrew creates one task with its own worktree and runs it.
+   When a picked file is not committed or lies in a repo of its own, a worktree would not hold its code: the agent then works in the workspace folder, and the dialog says so.
+   A finding that an agent works on is refused for a second one.
+   The prompt names place, rule and target version, never source text or a secret; texts of rules and advisories are one line each in a marked block.
+   A secret or a hard-coded credential needs the user's consent first.
+   After every turn of that agent Mkrew scans its folder: "Fixed in task" and "Still there after the fix" come from this scan, and the finding becomes Fixed only by a scan of the workspace after the merge.
+   Problems that only the task has are listed in the Finding pane.
 
 ### §20R Pull requests (outside the milestones, ADR 0139)
 

@@ -52,6 +52,7 @@ pub mod exit;
 pub mod fanout;
 pub mod field;
 pub mod files_view;
+pub mod fix_dialog;
 pub mod follow;
 pub mod follow_up;
 pub mod git_actions;

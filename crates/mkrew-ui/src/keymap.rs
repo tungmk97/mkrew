@@ -136,6 +136,8 @@ pub enum Command {
     /// Look for security problems in the shown workspace.
     SecurityScan,
     SecurityStop,
+    /// Ask an agent to fix the picked findings.
+    SecurityFix,
     /// Lay the active tab out as a preset (SPEC §10), starting the panes it lacks.
     Layout(Preset),
     /// Give every pane of the active tab an equal share.
@@ -539,6 +541,7 @@ impl Command {
             Command::E2eStop,
             Command::SecurityScan,
             Command::SecurityStop,
+            Command::SecurityFix,
         ]);
         all.extend(CardKey::ALL.map(Command::Card));
         all
@@ -599,6 +602,7 @@ impl Command {
             Command::E2eStop => "e2e_stop".into(),
             Command::SecurityScan => "security_scan".into(),
             Command::SecurityStop => "security_stop".into(),
+            Command::SecurityFix => "security_fix".into(),
             Command::Layout(preset) => format!("layout_{}", preset.name()),
             Command::EqualizePanes => "equalize_panes".into(),
             Command::Focus(Direction::Left) => "focus_left".into(),
@@ -880,6 +884,7 @@ impl Command {
             | Command::E2eStop
             | Command::SecurityScan
             | Command::SecurityStop
+            | Command::SecurityFix
             | Command::TogglePanelSide
             | Command::SplitWindows
             | Command::CombineWindows => String::new(),

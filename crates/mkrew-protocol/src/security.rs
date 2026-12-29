@@ -8,6 +8,9 @@ pub const RULES_COVER: &str = "Mkrew's code rules are for FastAPI, React, Next.j
     Code of other frameworks, such as Django, Flask or NestJS, is checked only in part, and \
     languages without a rule, such as PHP or Rust, not at all.";
 
+/// Weaknesses whose line holds a password or a key.
+const SECRET_CWES: [u32; 4] = [259, 321, 522, 798];
+
 /// How bad a problem is. The order counts: the worst is the greatest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +136,17 @@ pub enum Detail {
     },
 }
 
+impl Detail {
+    /// The file at the finding's place holds a password, a key or a token.
+    pub fn holds_secret(&self) -> bool {
+        match self {
+            Detail::Secret { .. } => true,
+            Detail::Source { cwe, .. } => cwe.is_some_and(|cwe| SECRET_CWES.contains(&cwe)),
+            Detail::Dependency { .. } => false,
+        }
+    }
+}
+
 /// One change to make. Paths are relative to the workspace folder, with `/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
@@ -154,6 +168,9 @@ pub struct Finding {
     pub new_in_branch: Option<bool>,
     pub first_seen: i64,
     pub last_seen: i64,
+    /// Only in the list of the workspace.
+    #[serde(default)]
+    pub fix: Option<Fix>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -230,6 +247,64 @@ pub struct FindingIgnoreParams {
     pub task_id: Option<Ulid>,
     /// Must not be blank.
     pub reason: String,
+}
+
+/// What the newest scan says about a fix. Never what the agent says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixState {
+    /// No scan has looked, or it could not read the place.
+    Unchecked,
+    StillThere,
+    /// Gone in the task's worktree; the workspace still has it until the merge.
+    Fixed,
+}
+
+/// The newest task that was asked to fix a finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fix {
+    pub task_id: Ulid,
+    pub state: FixState,
+    /// Problems in the task's worktree that the workspace does not have.
+    #[serde(default)]
+    pub added: Vec<Place>,
+}
+
+/// `security.fix_check`: may these findings be fixed in a worktree?
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixCheckParams {
+    pub project_id: Ulid,
+    pub finding_ids: Vec<Ulid>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixCheck {
+    /// The workspace is a Git repository with a commit.
+    pub worktree: bool,
+    /// Files whose code a new worktree would not hold: not committed, or in a repo of their own.
+    #[serde(default)]
+    pub missing: Vec<String>,
+}
+
+/// `security.fix`: one agent fixes all of them in one turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixParams {
+    pub project_id: Ulid,
+    pub finding_ids: Vec<Ulid>,
+    /// `None` = the workspace's default agent.
+    #[serde(default)]
+    pub agent_profile: Option<String>,
+    /// `false`: the agent edits the workspace folder itself.
+    pub worktree: bool,
+    /// The user agreed that the agent reads files that hold a secret.
+    #[serde(default)]
+    pub allow_secrets: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixStarted {
+    pub task_id: Ulid,
+    pub session_id: Ulid,
 }
 
 /// One scanner as `security.status` shows it.

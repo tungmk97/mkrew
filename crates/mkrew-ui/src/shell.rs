@@ -93,6 +93,7 @@ mod run;
 mod schedule_dialog;
 mod schedules;
 pub(crate) mod security;
+mod security_fix;
 mod sessions;
 mod settings;
 mod slash;

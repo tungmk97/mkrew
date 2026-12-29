@@ -123,6 +123,20 @@ Do the checks in the dark and in the light theme.
 - [ ] **Restart Mkrew:** names, colors and collapsed groups are back.
 - [ ] **Two windows:** a grouped tab torn off and moved back is in its group again.
 
+### To verify - 2026-12-29 Fix findings with an agent (ADR 0145)
+
+**Written without a build:** drive C: was full, so nothing was compiled, no test ran and no screenshot was taken.
+First run `sh scripts/verify.sh`, then the checks below.
+Restart the daemon and the UI together after installing (protocol 79).
+
+- [ ] **Look:** the Security tab in dark and light, also at 240 px: check boxes level with their rows, the bar with "3 picked", Clear and Fix with agent, and the dialog.
+- [ ] **Pick:** a click on a check box does not open the finding; Space picks the selected row, the box of a group picks the group, Ctrl+A all; a pick stays when the filter hides it.
+- [ ] **Fix one and fix three** with your real agent: one session opens with one prompt; after its turn the rows say "Fixed in task" or "Still there after the fix".
+- [ ] **Merge the task,** scan the workspace, and the findings are under "fixed".
+- [ ] **Uncommitted file:** the dialog turns the worktree off and names the file.
+- [ ] **Secret:** Start is off until you allow it.
+- [ ] **An agent that gets its prompt typed** (omp or copilot) receives the whole prompt as one message.
+
 ### To verify - 2026-12-27 Security tab (ADR 0138)
 
 Restart the daemon and the UI together after installing (protocol 74).

@@ -548,6 +548,7 @@ impl Shell {
             history: None,
             history_pane: None,
             doc_dialog: None,
+            fix_dialog: None,
             diagram_dialog: None,
             floating: None,
             palette: None,
@@ -978,6 +979,7 @@ impl Shell {
         self.history = None;
         self.history_pane = None;
         self.doc_dialog = None;
+        self.fix_dialog = None;
         self.diagram_dialog = None;
         self.slash_cache.clear();
         // Typed drafts outlive the connection too (spec §8): a card's follow-up, a Docs comment

@@ -1,7 +1,10 @@
 //! Security scans and their findings (SPEC §20Q, ADR 0137).
 
+use std::collections::HashMap;
+
 use mkrew_protocol::security::{
-    Confidence, Detail, Finding, Handling, Impact, ImpactReport, Place, Scan, Severity,
+    Confidence, Detail, Finding, Fix, FixState, Handling, Impact, ImpactReport, Place, Scan,
+    Severity,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
@@ -79,6 +82,7 @@ fn stored(row: &Row<'_>) -> Result<Stored> {
                 end_line: row.get(15)?,
             },
             new_in_branch: row.get(16)?,
+            fix: None,
         },
         code: row.get(11)?,
         ignored_advisories: from_json("security_finding.ignored_advisories", text(12)?)?,
@@ -165,6 +169,7 @@ fn first_seen(project_id: Ulid, seen: &Seen, now: i64) -> Finding {
         new_in_branch: seen.new_in_branch,
         first_seen: now,
         last_seen: now,
+        fix: None,
     }
 }
 
@@ -188,6 +193,7 @@ impl Store {
                 json(scan)
             ],
         )?;
+        let mut present = Vec::with_capacity(seen.len());
         for s in seen {
             let known = one(
                 &tx,
@@ -197,6 +203,13 @@ impl Store {
             let id = match known {
                 Some(old) if !workspace => old.finding.id,
                 Some(old) => {
+                    // It came back: the fix before says nothing about it.
+                    if old.finding.handling == Handling::Fixed {
+                        tx.execute(
+                            "DELETE FROM security_fix WHERE finding_id = ?1",
+                            [old.finding.id.to_string()],
+                        )?;
+                    }
                     let f = seen_again(old, s, now);
                     write(&tx, &f, s, true)?;
                     f.id
@@ -212,6 +225,26 @@ impl Store {
                     "INSERT OR REPLACE INTO security_occurrence
                         (scan_id, finding_id, seen) VALUES (?1, ?2, ?3)",
                     params![scan.id.to_string(), id.to_string(), json(s)],
+                )?;
+            }
+            present.push(id);
+        }
+        // A finding that is neither seen nor proven gone keeps the state of its fix.
+        let judged = (present.iter().map(|id| (id, FixState::StillThere)))
+            .chain(fixed.iter().map(|id| (id, FixState::Fixed)));
+        for (id, state) in judged {
+            let (id, state) = (id.to_string(), word(&state));
+            if let Some(task) = &task {
+                tx.execute(
+                    "UPDATE security_fix SET state = ?3 WHERE finding_id = ?1 AND task_id = ?2",
+                    params![id, task, state],
+                )?;
+            } else {
+                // The code of a task with a worktree is not in this folder yet.
+                tx.execute(
+                    "UPDATE security_fix SET state = ?2 WHERE finding_id = ?1 AND started_at < ?3
+                     AND task_id IN (SELECT id FROM task WHERE worktree_path IS NULL)",
+                    params![id, state, scan.started_at],
                 )?;
             }
         }
@@ -257,7 +290,13 @@ impl Store {
                  ORDER BY f.path, f.start_line, f.id"
             );
             let found = all(&self.conn, &sql, [project.to_string()])?;
-            return Ok(found.into_iter().map(|s| s.finding).collect());
+            let mut fixes = self.security_fixes(project)?;
+            return Ok((found.into_iter())
+                .map(|s| Finding {
+                    fix: fixes.remove(&s.finding.id),
+                    ..s.finding
+                })
+                .collect());
         };
         let Some(scan) = self.last_security_scan(project, Some(task))? else {
             return Ok(Vec::new());
@@ -280,6 +319,84 @@ impl Store {
             (a.place.path.cmp(&b.place.path)).then_with(|| key(a).cmp(&key(b)))
         });
         Ok(found)
+    }
+
+    /// Links `findings` to the task that fixes them. Replaces an older fix.
+    pub fn start_security_fix(&self, task: Ulid, findings: &[Ulid], now: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in findings {
+            tx.execute(
+                "INSERT OR REPLACE INTO security_fix (finding_id, task_id, started_at, state)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    id.to_string(),
+                    task.to_string(),
+                    now,
+                    word(&FixState::Unchecked)
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn is_security_fix(&self, task: Ulid) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM security_fix WHERE task_id = ?1)",
+            [task.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The newest fix of each finding of the workspace.
+    fn security_fixes(&self, project: Ulid) -> Result<HashMap<Ulid, Fix>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT x.finding_id, x.task_id, x.state
+             FROM security_fix x JOIN security_finding f ON f.id = x.finding_id
+             WHERE f.project_id = ?1",
+        )?;
+        let mut rows = stmt.query([project.to_string()])?;
+        // One task often fixes several findings.
+        let mut added: HashMap<Ulid, Vec<Place>> = HashMap::new();
+        let mut fixes = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let finding = parse_ulid("security_fix.finding_id", row.get(0)?)?;
+            let task_id = parse_ulid("security_fix.task_id", row.get(1)?)?;
+            let state = from_word("security_fix.state", row.get(2)?)?;
+            let places = match added.get(&task_id) {
+                Some(places) => places.clone(),
+                None => {
+                    let places = self.added_in(task_id)?;
+                    added.insert(task_id, places.clone());
+                    places
+                }
+            };
+            let fix = Fix {
+                task_id,
+                state,
+                added: places,
+            };
+            fixes.insert(finding, fix);
+        }
+        Ok(fixes)
+    }
+
+    /// Problems of the task's newest scan that no scan of the workspace has seen.
+    fn added_in(&self, task: Ulid) -> Result<Vec<Place>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT o.seen FROM security_occurrence o
+             JOIN security_finding f ON f.id = o.finding_id
+             WHERE NOT f.workspace AND o.scan_id = (
+                SELECT id FROM security_scan WHERE task_id = ?1
+                ORDER BY started_at DESC, id DESC LIMIT 1)
+             ORDER BY f.path, f.start_line",
+        )?;
+        let rows = stmt.query_map([task.to_string()], |r| r.get::<_, String>(0))?;
+        rows.map(|text| {
+            let seen: Seen = from_json("security_occurrence.seen", text?)?;
+            Ok(seen.place)
+        })
+        .collect()
     }
 
     /// The open findings of the workspace with their fingerprints.
