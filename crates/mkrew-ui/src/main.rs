@@ -1086,7 +1086,7 @@ struct Shell {
     prs: mkrew_ui::pr_view::data::PrData,
     /// The file of the unsent replies, whether a key changed them since it was written, and
     /// whether the timer of the next write runs.
-    replies_path: PathBuf,
+    replies_file: mkrew_ui::pr_view::reply::Unsent,
     replies_dirty: bool,
     replies_timer: bool,
     pr_focus: FocusHandle,

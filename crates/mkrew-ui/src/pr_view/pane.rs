@@ -1171,11 +1171,14 @@ impl PrPane {
             && self.selected.as_ref() != Some(&path)
         {
             // Not through `select`, which forgets where it was going.
-            open_to(&mut self.closed, &path);
+            let opened = open_to(&mut self.closed, &path);
             self.selected = Some(path);
             self.unfolded = false;
             self.hunk = None;
             self.pending_hunk = None;
+            if opened {
+                self.lay_out();
+            }
         }
     }
 
@@ -1183,6 +1186,11 @@ impl PrPane {
     pub fn fold_thread(&mut self, id: &str) {
         self.opened.remove(id);
         self.folded.insert(id.to_owned());
+    }
+
+    /// The thread was reopened or is being answered: what folded it is over.
+    pub fn forget_fold(&mut self, id: &str) {
+        self.folded.remove(id);
     }
 
     /// Whether the card of `thread` shows everything: a resolved one is one line until opened,
@@ -1714,6 +1722,34 @@ mod tests {
         assert!(pane.thread_open(&done, false));
         pane.fold_thread("done");
         assert!(!pane.thread_open(&done, true));
+    }
+
+    #[test]
+    fn a_reopened_thread_or_one_answered_again_is_not_folded_any_more() {
+        let mut pane = loaded_pane();
+        let done = on_line("done", "a.rs", true);
+        pane.fold_thread("done");
+        assert!(!pane.thread_open(&done, true));
+        pane.forget_fold("done");
+        assert!(pane.thread_open(&done, true));
+        assert!(!pane.thread_open(&done, false));
+    }
+
+    #[test]
+    fn a_thread_of_a_renamed_file_opens_the_closed_folder_over_it() {
+        let thread = on_line("t1", "src/old.rs", false);
+        let mut pane = with_threads(&["z.rs"], vec![thread]);
+        let mut listed = files(&["src/new.rs", "z.rs"]);
+        listed.files[0].kind = mkrew_protocol::files::ChangeKind::Renamed;
+        listed.files[0].old_path = Some("src/old.rs".into());
+        let serial = pane.ask_files();
+        pane.files_loaded(serial, Ok(listed));
+        pane.select("z.rs");
+        pane.toggle_folder("src");
+        assert_eq!(pane.tree_rows().len(), 2);
+        pane.open_thread("t1".into());
+        assert_eq!(pane.selected(), Some("src/new.rs"));
+        assert_eq!(pane.selected_row(), Some(1));
     }
 
     #[test]

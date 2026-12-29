@@ -300,7 +300,7 @@ impl Shell {
             .data_dir
             .join(reply::file_name((!local).then_some(id.as_str())));
         let mut prs = mkrew_ui::pr_view::data::PrData::default();
-        prs.restore(reply::load(&replies_path));
+        let replies_file = reply::Unsent::open(replies_path, &mut prs);
         let legacy_main_path = paths
             .data_dir
             .join(detached::main_file((!local).then_some(id.as_str())));
@@ -613,7 +613,7 @@ impl Shell {
             security_status: None,
             security_focus: cx.focus_handle(),
             prs,
-            replies_path,
+            replies_file,
             replies_dirty: false,
             replies_timer: false,
             pr_focus: cx.focus_handle(),

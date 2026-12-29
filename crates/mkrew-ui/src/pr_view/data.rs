@@ -181,7 +181,7 @@ impl PrData {
             .collect()
     }
 
-    /// The replies of the file, at the start.
+    /// The replies of the file. What was typed since wins over it.
     pub fn restore(&mut self, saved: Vec<SavedReply>) {
         for reply in saved {
             let pr = PrRef {
@@ -190,7 +190,9 @@ impl PrData {
                 number: reply.number,
             };
             let restored = ReplyBox::restored(&reply.text, reply.maybe);
-            (self.replies.entry(pr).or_default()).insert(reply.thread, restored);
+            (self.replies.entry(pr).or_default())
+                .entry(reply.thread)
+                .or_insert(restored);
         }
     }
 

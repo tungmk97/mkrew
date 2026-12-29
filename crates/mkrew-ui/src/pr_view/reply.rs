@@ -1,10 +1,12 @@
 //! The reply field of a thread and what runs for that thread.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+use super::data::PrData;
 use crate::client::CLOSED_BEFORE_REPLY;
 use crate::text_box::TextBox;
 
@@ -176,19 +178,16 @@ pub fn save(file: &Path, replies: Vec<SavedReply>) -> std::io::Result<()> {
 }
 
 /// What [`save`] wrote; nothing for no file. A broken one is set aside, so that the next save
-/// does not write over it, and is logged without what it holds.
-pub fn load(file: &Path) -> Vec<SavedReply> {
+/// does not write over it, and is logged without what it holds. An error: it could be neither
+/// read nor set aside, so it must not be written.
+pub fn load(file: &Path) -> io::Result<Vec<SavedReply>> {
     let text = match std::fs::read(file) {
         Ok(text) => text,
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!("cannot read the unsent replies: {error}");
-            }
-            return Vec::new();
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
     match serde_json::from_slice::<Saved>(&text) {
-        Ok(saved) if saved.version == VERSION => saved.replies,
+        Ok(saved) if saved.version == VERSION => Ok(saved.replies),
         broken => {
             // The words of a parse error can quote the file.
             let at = broken.err().map(|e| (e.line(), e.column()));
@@ -198,16 +197,48 @@ pub fn load(file: &Path) -> Vec<SavedReply> {
             );
             let mut aside = file.as_os_str().to_owned();
             aside.push(".bad");
-            if let Err(error) = std::fs::rename(file, aside) {
-                tracing::warn!("cannot set the unsent replies aside: {error}");
-            }
-            Vec::new()
+            std::fs::rename(file, aside)?;
+            Ok(Vec::new())
         }
+    }
+}
+
+/// The file of what is typed and not sent, and whether it was read.
+pub struct Unsent {
+    path: PathBuf,
+    /// It could be neither read nor set aside: nothing is written over it.
+    unread: bool,
+}
+
+impl Unsent {
+    /// Reads what the file kept into `prs`.
+    pub fn open(path: PathBuf, prs: &mut PrData) -> Unsent {
+        let mut file = Unsent { path, unread: true };
+        if let Err(error) = file.read(prs) {
+            tracing::warn!("cannot read the unsent texts: {error}");
+        }
+        file
+    }
+
+    fn read(&mut self, prs: &mut PrData) -> io::Result<()> {
+        if self.unread {
+            prs.restore(load(&self.path)?);
+            self.unread = false;
+        }
+        Ok(())
+    }
+
+    /// Writes what `prs` holds unsent, joined with a file that could not be read before.
+    pub fn save(&mut self, prs: &mut PrData) -> io::Result<()> {
+        self.read(prs)?;
+        save(&self.path, prs.unsent())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mkrew_protocol::PrRef;
+
     use super::*;
 
     fn typed(text: &str) -> ReplyBox {
@@ -323,11 +354,64 @@ mod tests {
         assert!(!answer_lost("git.example.com cannot be reached"));
     }
 
+    fn temp() -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mkrew-replies-{}", Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("replies.json");
+        (dir, file)
+    }
+
+    fn pr() -> PrRef {
+        PrRef {
+            account_id: Ulid::from_parts(1, 1),
+            path: "acme/shop".into(),
+            number: 12,
+        }
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_not_written_over() {
+        let (dir, file) = temp();
+        // A folder under the name of the file: it cannot be read.
+        std::fs::create_dir(&file).unwrap();
+        let mut prs = PrData::default();
+        let mut unsent = Unsent::open(file.clone(), &mut prs);
+        prs.reply_mut(&pr(), "t2").text = TextBox::from("typed now");
+        assert!(unsent.save(&mut prs).is_err());
+        // Readable again: what is in it joins what was typed since.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"version":1,"replies":[{"account_id":"00000000010000000000000001","path":"acme/shop","number":12,"thread":"t1","text":"typed before"}]}"#,
+        )
+        .unwrap();
+        unsent.save(&mut prs).unwrap();
+        let mut texts: Vec<String> = (load(&file).unwrap().into_iter())
+            .map(|reply| reply.text)
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["typed before", "typed now"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_file_that_cannot_be_set_aside_is_not_written_over() {
+        let (dir, file) = temp();
+        std::fs::write(&file, "{broken").unwrap();
+        // The place to set it aside is taken.
+        std::fs::create_dir_all(dir.join("replies.json.bad/x")).unwrap();
+        let mut prs = PrData::default();
+        let mut unsent = Unsent::open(file.clone(), &mut prs);
+        prs.reply_mut(&pr(), "t2").text = TextBox::from("typed now");
+        assert!(unsent.save(&mut prs).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn unsent_replies_are_read_back_and_a_broken_file_is_set_aside() {
-        let dir = std::env::temp_dir().join(format!("mkrew-replies-{}", Ulid::new()));
-        let file = dir.join("replies.json");
-        assert!(load(&file).is_empty());
+        let (dir, file) = temp();
+        assert!(load(&file).unwrap().is_empty());
         let reply = SavedReply {
             account_id: Ulid::from_parts(1, 1),
             path: "acme/shop".into(),
@@ -337,13 +421,13 @@ mod tests {
             maybe: vec!["Done.".into()],
         };
         save(&file, vec![reply]).unwrap();
-        let read = load(&file);
+        let read = load(&file).unwrap();
         assert_eq!(read.len(), 1);
         assert_eq!((read[0].number, read[0].thread.as_str()), (12, "t1"));
         assert_eq!(read[0].text, "Done.\nSecond line.");
         assert_eq!(read[0].maybe, ["Done."]);
         std::fs::write(&file, "{\"version\":1,\"replies\":[{").unwrap();
-        assert!(load(&file).is_empty());
+        assert!(load(&file).unwrap().is_empty());
         // Kept aside: the next save does not write over what was typed.
         assert!(dir.join("replies.json.bad").exists());
         std::fs::remove_dir_all(dir).unwrap();

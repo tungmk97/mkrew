@@ -11,7 +11,7 @@ use mkrew_protocol::{
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list;
 use mkrew_ui::pr_view::pane;
-use mkrew_ui::pr_view::reply::{self, ReplyBox};
+use mkrew_ui::pr_view::reply::ReplyBox;
 use mkrew_ui::pr_view::rows::{self, Row};
 use mkrew_ui::preview::{self, Flavor};
 use mkrew_ui::text_box::TextBox;
@@ -419,6 +419,8 @@ impl Shell {
         window.focus(&ui.focus, cx);
         if resolved {
             ui.model.fold_thread(&thread);
+        } else {
+            ui.model.forget_fold(&thread);
         }
         if self.pr_write_blocked(&pr).is_some() || !self.prs.reply_mut(&pr, &thread).begin_resolve()
         {
@@ -465,7 +467,7 @@ impl Shell {
     /// Writes the unsent replies when a key changed them since the last write.
     pub(crate) fn save_replies(&mut self) {
         if std::mem::take(&mut self.replies_dirty)
-            && let Err(error) = reply::save(&self.replies_path, self.prs.unsent())
+            && let Err(error) = self.replies_file.save(&mut self.prs)
         {
             self.replies_dirty = true;
             tracing::warn!("cannot save the unsent replies: {error}");
@@ -828,9 +830,10 @@ impl Shell {
                     secondary_button("pr-reply-open", label, theme)
                         .focusable_bordered(theme)
                         .on_click(cx.listener(move |shell, _, window, cx| {
-                            let Some(ui) = shell.pr_panes.get(&id) else {
+                            let Some(ui) = shell.pr_panes.get_mut(&id) else {
                                 return;
                             };
+                            ui.model.forget_fold(&at);
                             shell.prs.reply_mut(&ui.model.pr, &at).open = true;
                             if let Some(handle) = &handle {
                                 window.focus(handle, cx);
