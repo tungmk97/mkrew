@@ -271,6 +271,7 @@ fn detached_commands_are_an_explicit_list() {
         Command::PrToggleWrap,
         Command::PrNextThread,
         Command::PrComment,
+        Command::PrSubmit,
         Command::PrPreviousThread,
     ] {
         assert!(handles(command), "{command:?}");

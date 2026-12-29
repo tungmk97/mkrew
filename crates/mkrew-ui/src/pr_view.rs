@@ -7,6 +7,7 @@ pub mod list;
 pub mod pane;
 pub mod reply;
 pub mod rows;
+pub mod submit;
 
 use mkrew_protocol::ForgeKind;
 

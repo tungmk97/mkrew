@@ -86,6 +86,7 @@ mod places;
 mod ports;
 pub(crate) mod pr;
 pub(crate) mod pr_connect;
+mod pr_dialogs;
 mod pr_draft_card;
 mod pr_drafts;
 mod pr_files;

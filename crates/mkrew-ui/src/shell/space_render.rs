@@ -275,6 +275,12 @@ impl Shell {
                             .map(|dialog| self.render_connect_forge(dialog, window, &theme, cx)),
                     )
                     .children(
+                        self.pr_submit
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .and_then(|dialog| self.render_pr_submit(dialog, window, &theme, cx)),
+                    )
+                    .children(
                         self.run_setup
                             .as_ref()
                             .filter(|_| dialogs)

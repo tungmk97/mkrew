@@ -12,7 +12,9 @@ Only processes whose exe lives in "<Root>\bin" are ever stopped.
                                         workspace "web": "api" has its origin on the fake GitLab, "web" on the fake GitHub.
                                         Both addresses are printed; any token but "wrong" connects.
   smoke.ps1 forge -Do <word>            offline | online (the hosts answer nothing, then again), push (a new commit
-                                        on 12), allow-merge (17 has no conflict any more), connect-github (the
+                                        on 12), allow-merge (17 has no conflict any more), cut-write (the next
+                                        published review arrives, its answer is lost: "unknown"), refuse-verdict
+                                        (GitLab refuses the next verdict: "partial"), connect-github (the
                                         fake GitHub's account: the app's form only offers https://github.com)
   smoke.ps1 mk <args...>                run the sandbox's mk (example: smoke.ps1 mk project list)
   smoke.ps1 shot -Out x.png [-Width 1400 -Height 860] [-Mode print|screen] [-AllWindows]
@@ -31,7 +33,7 @@ If a PrintWindow image is all black, use -Mode screen (the window must be on top
 param(
     [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "mk", "shot", "drag", "click", "keys", "windows", "forge", "stop")][string]$Command,
     [switch]$Forge,
-    [ValidateSet("offline", "online", "push", "allow-merge", "connect-github")][string]$Do,
+    [ValidateSet("offline", "online", "push", "allow-merge", "cut-write", "refuse-verdict", "connect-github")][string]$Do,
     [ValidateSet("dark", "light")][string]$Theme = "dark",
     [string]$Root = "$env:TEMP\mkrew-sandbox",
     [string]$Target = "",
@@ -271,7 +273,7 @@ switch ($Command) {
         }
     }
     "forge" {
-        if (-not $Do) { throw "forge needs -Do offline|online|push|allow-merge|connect-github" }
+        if (-not $Do) { throw "forge needs -Do offline|online|push|allow-merge|cut-write|refuse-verdict|connect-github" }
         if (-not (Test-Path $forgeFile)) { throw "no fake host; run: smoke.ps1 start -Forge" }
         $hosts = Get-Content $forgeFile -Raw | ConvertFrom-Json
         if ($Do -eq "connect-github") {

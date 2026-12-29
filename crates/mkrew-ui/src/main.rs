@@ -1093,6 +1093,8 @@ struct Shell {
     /// differ while the typing has not rested.
     pr_draft_edits: u64,
     pr_draft_edits_sent: u64,
+    /// The open Submit dialog of a pull request review.
+    pr_submit: Option<mkrew_ui::pr_view::submit::SubmitDialog>,
     pr_focus: FocusHandle,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
     /// The pull request pane whose menu of files is open (a narrow pane).

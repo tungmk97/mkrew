@@ -408,6 +408,8 @@ pub struct PrPane {
     drafts: Vec<PrDraft>,
     /// What the cards of the drafts showed: their hash, and whether the review was locked.
     drafts_drawn: (u64, bool),
+    /// A submit of this window runs: the drafts cannot be changed meanwhile.
+    pub submitting: bool,
     /// The lines picked in the shown diff.
     pick: Option<Pick>,
     /// The outdated draft the next click on a line puts there.
@@ -458,6 +460,7 @@ impl PrPane {
             whole: None,
             drafts: Vec::new(),
             drafts_drawn: (0, false),
+            submitting: false,
             pick: None,
             placing: None,
             revision: 0,
@@ -539,6 +542,8 @@ impl PrPane {
         self.viewed_queue = ViewedQueue::default();
         self.diff_asked = None;
         self.diff_error = None;
+        // A running submit is over with its connection.
+        self.submitting = false;
     }
 
     /// The answer of `forge.pr`; returns whether something drawn changed. A failure keeps what
@@ -1110,8 +1115,9 @@ impl PrPane {
 
     /// Whether the review is on its way, so its drafts cannot be changed.
     pub fn locked(&self) -> bool {
-        (self.review.as_ref())
-            .is_some_and(|r| matches!(r.state, SendState::Sending | SendState::Unknown))
+        self.submitting
+            || (self.review.as_ref())
+                .is_some_and(|r| matches!(r.state, SendState::Sending | SendState::Unknown))
     }
 
     pub fn pick(&self) -> Option<Pick> {
@@ -1998,6 +2004,15 @@ mod tests {
         let serial = pane.ask_files();
         pane.files_loaded(serial, Ok(files(&["a.rs"])));
         assert!(!pane.files_stale());
+    }
+
+    #[test]
+    fn a_reconnect_unlocks_the_drafts_of_a_running_submit() {
+        let mut pane = loaded_pane();
+        pane.submitting = true;
+        assert!(pane.locked());
+        pane.reset();
+        assert!(!pane.locked());
     }
 
     #[test]

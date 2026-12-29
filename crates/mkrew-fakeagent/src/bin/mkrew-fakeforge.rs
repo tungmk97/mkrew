@@ -3,7 +3,9 @@
 //! The commits of its pull requests are real: they are made in `--repo` with `git fast-import`,
 //! which never touches the working tree, and the identity of each commit is in the stream.
 //! `POST /_do/<word>` on either host changes the state: `offline`, `online`, `push`,
-//! `allow-merge`. Any token is the user `lan`, except `wrong`, which is refused with 401.
+//! `allow-merge`, `cut-write` (the next review that is published arrives, but its answer is
+//! lost) and `refuse-verdict` (GitLab refuses the next approval or change request). Any token is
+//! the user `lan`, except `wrong`, which is refused with 401.
 
 #[allow(
     clippy::unwrap_used,
@@ -207,6 +209,8 @@ struct World {
     next_id: u64,
     offline: bool,
     pushes: usize,
+    cut_write: bool,
+    refuse_verdict: bool,
 }
 
 fn missing() -> (u16, Value) {
@@ -609,6 +613,8 @@ impl World {
             next_id: 1000,
             offline: false,
             pushes: 0,
+            cut_write: false,
+            refuse_verdict: false,
         })
     }
 
@@ -686,6 +692,8 @@ impl World {
         match word {
             "offline" => self.offline = true,
             "online" => self.offline = false,
+            "cut-write" => self.cut_write = true,
+            "refuse-verdict" => self.refuse_verdict = true,
             "push" => {
                 if let Err(e) = self.push() {
                     return (500, json!({"message": e.to_string()}));
@@ -1237,10 +1245,25 @@ fn start(world: &Arc<Mutex<World>>, kind: Kind) -> Host {
         if asked.headers.lines().any(|line| wrong(line.trim_end())) {
             return Say::Json(401, json!({"message": "401 Unauthorized"}));
         }
+        let verdict = path.ends_with("/approve") || path == "/api/graphql";
+        if world.refuse_verdict && asked.method == "POST" && verdict {
+            world.refuse_verdict = false;
+            let why = "The fake host refuses this verdict.";
+            // GraphQL says why in its body.
+            return match path.ends_with("/approve") {
+                true => Say::Json(422, json!({"message": why})),
+                false => Say::Json(200, json!({"errors": [{"message": why}]})),
+            };
+        }
         let (status, body) = match kind {
             Kind::Gitlab => world.gitlab(&asked.method, path, query, &asked.body),
             Kind::Github => world.github(&asked.method, path, query, &asked.body),
         };
+        let publishes = path.ends_with("/bulk_publish") || path.ends_with("/reviews");
+        if world.cut_write && asked.method == "POST" && publishes {
+            world.cut_write = false;
+            return Say::Cut(body);
+        }
         Say::Json(status, body)
     })
 }
@@ -1392,6 +1415,38 @@ mod tests {
         assert_eq!(at(1)["new_line"], 3);
         assert_eq!(at(3), &on_line("new_line", 10, &head));
         assert_eq!(at(4), &on_line("old_line", 5, &head));
+    }
+
+    #[test]
+    fn a_cut_write_arrives_without_its_answer_and_a_refused_verdict_is_refused_once() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"], None).unwrap();
+        let world = Arc::new(Mutex::new(World::new(repo.path()).unwrap()));
+        let host = start(&world, Kind::Gitlab);
+        let one = "/api/v4/projects/acme%2Fshop/merge_requests/13";
+        let approve = format!("{one}/approve");
+        assert_eq!(
+            ask(&host, "POST", "/_do/refuse-verdict", Value::Null).0,
+            200
+        );
+        assert_eq!(ask(&host, "POST", &approve, Value::Null).0, 422);
+        assert_eq!(ask(&host, "POST", &approve, Value::Null).0, 201);
+
+        let drafts = format!("{one}/draft_notes");
+        ask(&host, "POST", &drafts, json!({"note": "Cap the wait."}));
+        ask(&host, "POST", "/_do/cut-write", Value::Null);
+        // No answer comes: the connection just closes.
+        let address = host.url.trim_start_matches("http://");
+        let mut stream = TcpStream::connect(address).unwrap();
+        write!(
+            stream,
+            "POST {drafts}/bulk_publish HTTP/1.1\r\nHost: {address}\r\nContent-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        assert!(answer.is_empty());
+        assert_eq!(ask(&host, "GET", &drafts, Value::Null).1, json!([]));
     }
 
     #[test]

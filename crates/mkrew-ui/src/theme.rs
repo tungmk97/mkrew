@@ -1061,6 +1061,11 @@ pub const PR_ROW_HEIGHT: f32 = 44.0;
 /// buttons are icons.
 pub const PR_TEXT_WIDTH: f32 = 760.0;
 pub const PR_NARROW_WIDTH: f32 = 600.0;
+/// The summary field of the Submit dialog: at least, and at most before it scrolls.
+pub const PR_SUMMARY_HEIGHT: f32 = 72.0;
+pub const PR_SUMMARY_MAX_HEIGHT: f32 = 180.0;
+/// The files of the comments in the Submit dialog, before the list scrolls.
+pub const PR_SUBMIT_FILES_HEIGHT: f32 = 96.0;
 /// The file tree of a pull request beside its diff: at first, and the limits of its resize.
 pub const PR_TREE_WIDTH: f32 = 260.0;
 pub const PR_TREE_MIN_WIDTH: f32 = 180.0;

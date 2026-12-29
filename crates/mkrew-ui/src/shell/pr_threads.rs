@@ -58,14 +58,14 @@ impl CardUi {
 }
 
 /// What the card of a reply field scrolls in: the diff list or the Overview.
-enum Around {
+pub(super) enum Around {
     List(ListState),
     Column(ScrollHandle),
 }
 
 /// Keeps the caret of a reply in sight: its field grows with the text, what the card is in
 /// scrolls. A layer of no size, painted once the text under it is laid out.
-fn follow_caret(
+pub(super) fn follow_caret(
     reveal: Rc<Cell<bool>>,
     around: Around,
     layout: Option<gpui::TextLayout>,

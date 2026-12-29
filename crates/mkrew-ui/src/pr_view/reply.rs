@@ -3,6 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use mkrew_protocol::Verdict;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
@@ -162,9 +163,21 @@ pub struct SavedDraft {
     pub kept: KeptDraft,
 }
 
+/// The summary and verdict of a review the daemon does not have as they are here.
+#[derive(Serialize, Deserialize)]
+pub struct SavedSummary {
+    pub account_id: Ulid,
+    pub path: String,
+    pub number: u64,
+    pub summary: String,
+    pub verdict: Verdict,
+}
+
 /// The unsent texts of one window. No `Debug`: they go to no log.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Texts {
+    #[serde(default)]
+    pub summaries: Vec<SavedSummary>,
     #[serde(default)]
     pub replies: Vec<SavedReply>,
     #[serde(default)]
@@ -260,6 +273,7 @@ impl Unsent {
         let texts = Texts {
             replies: prs.unsent(),
             drafts: prs.unsent_drafts(),
+            summaries: prs.unsent_summaries(),
         };
         let text = encode(texts)?;
         if self.written.as_deref() != Some(text.as_str()) {
@@ -492,7 +506,11 @@ mod tests {
         let mut unsent = Unsent::open(file.clone(), &mut prs);
         *prs.reply_mut(&pr(), "t1") =
             ReplyBox::restored("Done.\nSecond line.", vec!["Done.".into()]);
+        prs.review_box_mut(&pr())
+            .edit(|field| field.insert("Looks good."));
         unsent.save(&mut prs).unwrap();
+        let summaries = load(&file).unwrap().summaries;
+        assert_eq!(summaries[0].summary, "Looks good.");
         let read = load(&file).unwrap().replies;
         assert_eq!(read.len(), 1);
         assert_eq!((read[0].number, read[0].thread.as_str()), (12, "t1"));

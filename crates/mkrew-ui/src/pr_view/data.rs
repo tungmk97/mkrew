@@ -4,12 +4,15 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::UniformListScrollHandle;
-use mkrew_protocol::{AccountState, ForgeAccount, ForgeRepo, PrDraft, PrList, PrRef};
+use mkrew_protocol::{
+    AccountState, ForgeAccount, ForgeRepo, PrDraft, PrList, PrRef, PrReview, SendState, Verdict,
+};
 use ulid::Ulid;
 
 use super::draft::{DraftBox, Save};
 use super::list::{self, Pick, Row};
-use super::reply::{ReplyBox, SavedDraft, SavedReply, Texts};
+use super::reply::{ReplyBox, SavedDraft, SavedReply, SavedSummary, Texts};
+use super::submit::{Drafts, ReviewBox};
 use crate::text_box::Input;
 
 /// One workspace's tab; what the user did in it is kept over a reconnect.
@@ -134,6 +137,8 @@ pub struct PrData {
     replies: HashMap<PrRef, HashMap<String, ReplyBox>>,
     /// The draft comments of each pull request, oldest first, outside the panes too.
     drafts: HashMap<PrRef, Vec<DraftBox>>,
+    /// The summary and verdict of each pull request, and the submit that runs.
+    reviews_of: HashMap<PrRef, ReviewBox>,
     /// The ids that were removed: a review asked for before cannot bring one back.
     removed_drafts: HashSet<Ulid>,
     /// When the last merged review of each pull request was asked for.
@@ -161,6 +166,10 @@ impl PrData {
             draft.reconnected();
         }
         let removed_drafts = std::mem::take(&mut self.removed_drafts);
+        let mut reviews_of = std::mem::take(&mut self.reviews_of);
+        for review in reviews_of.values_mut() {
+            review.reconnected();
+        }
         for view in views.values_mut() {
             view.rows.clear();
         }
@@ -169,6 +178,7 @@ impl PrData {
             replies,
             drafts,
             removed_drafts,
+            reviews_of,
             tick: self.tick,
             generation: self.generation + 1,
             ..PrData::default()
@@ -221,6 +231,15 @@ impl PrData {
                 self.add_draft(&pr, DraftBox::restored(saved.kept));
             }
         }
+        for saved in saved.summaries {
+            let pr = PrRef {
+                account_id: saved.account_id,
+                path: saved.path,
+                number: saved.number,
+            };
+            (self.reviews_of.entry(pr))
+                .or_insert_with(|| ReviewBox::restored(&saved.summary, saved.verdict));
+        }
         for reply in saved.replies {
             let pr = PrRef {
                 account_id: reply.account_id,
@@ -250,6 +269,102 @@ impl PrData {
             .collect();
         saved.sort_by_key(|saved| saved.kept.draft.id);
         saved
+    }
+
+    /// The summaries and verdicts the daemon does not have, for the file.
+    pub fn unsent_summaries(&self) -> Vec<SavedSummary> {
+        let mut saved: Vec<SavedSummary> = (self.reviews_of.iter())
+            .filter_map(|(pr, review)| {
+                let (summary, verdict) = review.saved()?;
+                Some(SavedSummary {
+                    account_id: pr.account_id,
+                    path: pr.path.clone(),
+                    number: pr.number,
+                    summary,
+                    verdict,
+                })
+            })
+            .collect();
+        saved.sort_by(|a, b| {
+            (a.account_id, &a.path, a.number).cmp(&(b.account_id, &b.path, b.number))
+        });
+        saved
+    }
+
+    pub fn review_box(&self, pr: &PrRef) -> Option<&ReviewBox> {
+        self.reviews_of.get(pr)
+    }
+
+    pub fn review_box_mut(&mut self, pr: &PrRef) -> &mut ReviewBox {
+        self.reviews_of.entry(pr.clone()).or_default()
+    }
+
+    /// Whether a submit of `pr` runs.
+    pub fn submitting(&self, pr: &PrRef) -> bool {
+        self.review_box(pr).is_some_and(ReviewBox::sending)
+    }
+
+    /// The `forge.review_set` requests to send now; each counts as on its way from here on.
+    pub fn due_summaries(&mut self) -> Vec<(PrRef, String, Verdict)> {
+        (self.reviews_of.iter_mut())
+            .filter_map(|(pr, review)| {
+                let (summary, verdict) = review.due()?;
+                Some((pr.clone(), summary, verdict))
+            })
+            .collect()
+    }
+
+    /// What the drafts of `pr` wait for before a submit.
+    pub fn drafts_state(&self, pr: &PrRef) -> Drafts {
+        let drafts = || self.drafts.get(pr).into_iter().flatten();
+        if drafts().any(DraftBox::unsettled) {
+            Drafts::Pending
+        } else {
+            match drafts().find_map(DraftBox::error) {
+                Some(error) => Drafts::Refused(error.to_owned()),
+                None => Drafts::Settled,
+            }
+        }
+    }
+
+    /// A press on Submit: what the daemon refused of the drafts of `pr` goes out once more.
+    pub fn retry_drafts(&mut self, pr: &PrRef) {
+        self.drafts_mut(pr).for_each(DraftBox::retry);
+    }
+
+    /// The review as this window shows it: the drafts it has, also those the daemon does not
+    /// know yet, without their texts and places; `daemon` gives the state and the message.
+    pub fn shown_review(&self, pr: &PrRef, daemon: Option<&PrReview>) -> PrReview {
+        let state = if self.submitting(pr) {
+            SendState::Sending
+        } else {
+            daemon.map_or_else(SendState::default, |review| review.state)
+        };
+        PrReview {
+            pr: pr.clone(),
+            summary: String::new(),
+            verdict: daemon.map_or_else(Verdict::default, |review| review.verdict),
+            state,
+            message: daemon.and_then(|review| review.message.clone()),
+            drafts: (self.drafts(pr))
+                .filter(|draft| !draft.field().is_blank())
+                .map(|draft| {
+                    let draft = draft.draft();
+                    PrDraft {
+                        id: draft.id,
+                        author: String::new(),
+                        body: String::new(),
+                        finished: draft.finished,
+                        anchor: draft.anchor.clone(),
+                        quote: String::new(),
+                        head: String::new(),
+                        diff_hash: None,
+                        outdated: draft.outdated,
+                    }
+                })
+                .collect(),
+            other_drafts: daemon.and_then(|review| review.other_drafts),
+        }
     }
 
     /// The drafts of `pr` that are not discarded or sent, oldest first.
@@ -350,12 +465,17 @@ impl PrData {
             .flat_map(|(_, drafts)| drafts)
             .filter(|draft| draft.only_here())
             .count();
-        (replies, drafts)
+        // A summary counts as one comment, as in the daemon.
+        let summaries = (self.reviews_of.iter())
+            .filter(|(pr, review)| pr.account_id == id && review.only_here())
+            .count();
+        (replies, drafts + summaries)
     }
 
     pub fn forget_account_replies(&mut self, id: Ulid) {
         self.replies.retain(|pr, _| pr.account_id != id);
         self.drafts.retain(|pr, _| pr.account_id != id);
+        self.reviews_of.retain(|pr, _| pr.account_id != id);
     }
 
     /// The threads of `pr` with a typed reply, by id.
@@ -1023,6 +1143,57 @@ mod tests {
     }
 
     #[test]
+    fn a_submit_waits_for_the_drafts_and_shows_those_the_daemon_does_not_know() {
+        let pr = shop(Ulid::from_parts(1, 1));
+        let mut data = PrData::default();
+        let mut typed = DraftBox::new(draft(1, ""));
+        typed.open = true;
+        typed.set("Cap the wait.");
+        let id = typed.id();
+        data.add_draft(&pr, typed);
+        // Not saved yet: a save is due, and the footer counts it all the same.
+        assert_eq!(data.drafts_state(&pr), Drafts::Pending);
+        let shown = data.shown_review(&pr, None);
+        assert_eq!((shown.drafts.len(), shown.drafts[0].finished), (1, false));
+        assert_eq!(data.due_drafts().len(), 1);
+        assert_eq!(data.drafts_state(&pr), Drafts::Pending);
+        let found = data.draft_mut(&pr, id).unwrap();
+        found.answered(Err("too long".into()));
+        assert_eq!(data.drafts_state(&pr), Drafts::Refused("too long".into()));
+        data.retry_drafts(&pr);
+        assert_eq!(data.due_drafts().len(), 1);
+        let found = data.draft_mut(&pr, id).unwrap();
+        found.answered(Ok(draft(1, "Cap the wait.")));
+        assert_eq!(data.drafts_state(&pr), Drafts::Settled);
+        // While a submit runs the review is on its way, whatever the daemon last said.
+        data.review_box_mut(&pr).press(false);
+        assert_eq!(data.shown_review(&pr, None).state, SendState::Sending);
+    }
+
+    #[test]
+    fn an_unsent_summary_goes_to_the_file_and_comes_back() {
+        let pr = shop(Ulid::from_parts(1, 1));
+        let mut data = PrData::default();
+        let review = data.review_box_mut(&pr);
+        review.edit(|field| field.insert("Looks good."));
+        review.set_verdict(Verdict::Approve);
+        assert_eq!(data.unsent_of_account(pr.account_id), (0, 1));
+        // A reconnect keeps it.
+        data.reset();
+        let mut back = PrData::default();
+        back.restore(Texts {
+            summaries: data.unsent_summaries(),
+            ..Texts::default()
+        });
+        assert_eq!(
+            back.due_summaries(),
+            [(pr.clone(), "Looks good.".to_owned(), Verdict::Approve)]
+        );
+        back.forget_account_replies(pr.account_id);
+        assert!(back.review_box(&pr).is_none());
+    }
+
+    #[test]
     fn a_reply_typed_before_a_lost_connection_stays() {
         let pr = PrRef {
             account_id: ACCOUNT,
@@ -1060,7 +1231,7 @@ mod tests {
         let mut back = PrData::default();
         back.restore(Texts {
             replies: data.unsent(),
-            drafts: Vec::new(),
+            ..Texts::default()
         });
         let ids: Vec<&str> = back.replies_of(&pr).iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, ["sending", "typed"]);

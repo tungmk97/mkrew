@@ -3,7 +3,8 @@
 //! `mkrew_ui::pr_view::draft`.
 
 use mkrew_protocol::{
-    ForgeCommentParams, ForgeDraftRemoveParams, ForgeDraftSaveParams, LineRef, PrDraft, PrRef,
+    ForgeCommentParams, ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeReviewSetParams,
+    LineRef, PrDraft, PrRef,
 };
 use mkrew_ui::pr_view::draft::{DraftBox, Save, diff_mark, field_left};
 use mkrew_ui::pr_view::pane::{self, DiffState, Section, Target};
@@ -65,7 +66,9 @@ impl Shell {
             draft.drawn(&mut drawn);
         }
         let drawn = drawn.finish();
+        let submitting = self.prs.submitting(pr);
         for ui in self.pr_panes.values_mut().filter(|ui| ui.model.pr == *pr) {
+            ui.model.submitting = submitting;
             for id in &ids {
                 ui.draft_cards.entry(*id).or_insert_with(|| DraftCard {
                     ui: CardUi::new(cx.focus_handle().tab_stop(true)),
@@ -99,9 +102,9 @@ impl Shell {
         })
     }
 
-    /// A key wrote a draft: the file follows, and the daemon hears of it once the typing rests
-    /// for [`theme::PR_REPLY_SAVE_DELAY`].
-    fn pr_drafts_edited(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// A key wrote a draft or a summary: the file follows, and the daemon hears of it once the
+    /// typing rests for [`theme::PR_REPLY_SAVE_DELAY`].
+    pub(super) fn pr_drafts_edited(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.replies_edited(cx);
         self.pr_draft_edits += 1;
         let edit = self.pr_draft_edits;
@@ -128,6 +131,9 @@ impl Shell {
         }
         for (pr, save) in self.prs.due_drafts() {
             self.post_pr_draft(pr, save, window, cx);
+        }
+        for (pr, summary, verdict) in self.prs.due_summaries() {
+            self.post_pr_summary(pr, summary, verdict, window, cx);
         }
         self.prs.drop_done_drafts();
     }
@@ -204,6 +210,8 @@ impl Shell {
         self.save_replies_now();
         self.sync_pr_drafts(pr, window, cx);
         self.leave_closed_pr_field(pr, id, window, cx);
+        // A submit may wait for this answer.
+        self.advance_pr_submit(pr, window, cx);
         // Saved with the lines of an older head: listing the files makes the daemon move it.
         let old = (self.prs.draft(pr, id))
             .map(DraftBox::draft)
@@ -251,16 +259,29 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        for (pr, save) in self.prs.quit_saves() {
-            let request = match save {
-                Save::Put(draft) => Request::ForgeDraftSave(ForgeDraftSaveParams { pr, draft }),
-                Save::Remove(id) => Request::ForgeDraftRemove(ForgeDraftRemoveParams { pr, id }),
-            };
+        let drafts = (self.prs.quit_saves().into_iter()).map(|(pr, save)| match save {
+            Save::Put(draft) => Request::ForgeDraftSave(ForgeDraftSaveParams { pr, draft }),
+            Save::Remove(id) => Request::ForgeDraftRemove(ForgeDraftRemoveParams { pr, id }),
+        });
+        let drafts: Vec<Request> = drafts.collect();
+        // Also what is newer than a save on its way; a refused one is tried once more.
+        let summaries = (self.prs.unsent_summaries().into_iter()).map(|saved| {
+            Request::ForgeReviewSet(ForgeReviewSetParams {
+                pr: PrRef {
+                    account_id: saved.account_id,
+                    path: saved.path,
+                    number: saved.number,
+                },
+                summary: saved.summary,
+                verdict: saved.verdict,
+            })
+        });
+        for request in drafts.into_iter().chain(summaries) {
             let call = connection.request(request);
             self.db_flushes
                 .push(cx.background_executor().spawn(async move {
                     if let Err(error) = call.await {
-                        tracing::warn!("cannot save a draft: {error:#}");
+                        tracing::warn!("cannot save a draft or summary: {error:#}");
                     }
                 }));
         }

@@ -460,6 +460,7 @@ impl Shell {
             | Command::PrNextThread
             | Command::PrPreviousThread
             | Command::PrComment => self.pr_command(command, window, cx),
+            Command::PrSubmit => self.pr_submit_command(window, cx),
             Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

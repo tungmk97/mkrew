@@ -7,10 +7,10 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_view;
 use mkrew_ui::git_history;
-use mkrew_ui::pr_view::draft::DraftBox;
 use mkrew_ui::pr_view::list::{self, NoteAction};
 use mkrew_ui::pr_view::pane::{self, PrPane, Section, Target};
 use mkrew_ui::pr_view::rows;
+use mkrew_ui::pr_view::submit;
 use mkrew_ui::pr_view::{noun, number};
 use mkrew_ui::preview::{self, Flavor};
 
@@ -130,6 +130,10 @@ impl Shell {
                 loading.contains(&ui.project),
             )
         });
+        // A dialog of a pane that is gone would keep the keyboard with nothing drawn.
+        if (self.pr_submit.as_ref()).is_some_and(|d| !self.pr_panes.contains_key(&d.pane)) {
+            self.close_pr_submit(window, cx);
+        }
         // A pane closed: what was typed in it is on the disk.
         if self.pr_panes.len() < open {
             self.send_pr_drafts(window, cx);
@@ -220,7 +224,9 @@ impl Shell {
                 shell.ask_pr_detail(
                     id,
                     true,
-                    move |shell, window, cx| shell.load_pr_review(id, window, cx),
+                    move |shell, window, cx| {
+                        shell.load_pr_review(id, window, cx);
+                    },
                     window,
                     cx,
                 );
@@ -334,10 +340,14 @@ impl Shell {
         self.pr_settle(id);
     }
 
-    fn load_pr_review(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(ui) = self.pr_panes.get_mut(&id) else {
-            return;
-        };
+    /// Asks `forge.review`; the serial of the answer.
+    pub(super) fn load_pr_review(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<u64> {
+        let ui = self.pr_panes.get_mut(&id)?;
         let (pr, serial) = (ui.model.pr.clone(), ui.model.ask_review());
         let asked = self.prs.tick();
         self.forge_request::<PrReview>(
@@ -350,6 +360,8 @@ impl Shell {
                         return;
                     }
                     shell.prs.merge_review(&pr, &review.drafts, asked);
+                    shell.prs.review_box_mut(&pr).adopt(&review, asked);
+                    shell.pr_submit_heard(id, serial, None, cx);
                     if (shell.pr_panes.get_mut(&id))
                         .is_some_and(|ui| ui.model.review_loaded(serial, review))
                     {
@@ -361,11 +373,19 @@ impl Shell {
                     shell.save_replies_now();
                     shell.show_focused_pr_draft(window);
                 }
-                Err(error) => tracing::warn!("forge.review failed: {error}"),
+                Err(error) => {
+                    tracing::warn!("forge.review failed: {error}");
+                    if (shell.pr_panes.get(&id)).is_some_and(|ui| !ui.model.review_current(serial))
+                    {
+                        return;
+                    }
+                    shell.pr_submit_heard(id, serial, Some(error), cx);
+                }
             },
             window,
             cx,
         );
+        Some(serial)
     }
 
     /// `forge.changed`: a PR on screen is asked from the daemon's cache (another one is asked
@@ -401,7 +421,9 @@ impl Shell {
                 self.ask_pr_detail(
                     id,
                     false,
-                    move |shell, window, cx| shell.load_pr_review(id, window, cx),
+                    move |shell, window, cx| {
+                        shell.load_pr_review(id, window, cx);
+                    },
                     window,
                     cx,
                 );
@@ -663,7 +685,7 @@ impl Shell {
         .children(note.map(|note| note.pb(px(space::S))))
         .child(pr_sections(id, ui, detail, theme, cx))
         .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-        .child(pr_footer(self.prs.drafts(&ui.model.pr), theme))
+        .child(self.pr_footer(id, ui, theme, cx))
         .into_any_element()
     }
 
@@ -1032,33 +1054,41 @@ fn pr_sections(
         .child(segmented(theme).children(tabs))
 }
 
-/// The unsent review and Submit.
-fn pr_footer<'a>(drafts: impl Iterator<Item = &'a DraftBox>, theme: &Theme) -> gpui::Div {
-    let drafts = drafts.filter(|draft| !draft.field().is_blank()).count();
-    let unsent = match drafts {
-        0 => None,
-        1 => Some("1 draft, not sent".to_owned()),
-        n => Some(format!("{n} drafts, not sent")),
-    };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(space::S))
-        .px(px(space::L))
-        .py(px(space::S))
-        .border_t(px(theme::BORDER_WIDTH))
-        .border_color(rgb(theme.divider))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(theme.text_muted))
-                .children(unsent),
-        )
-        .child(
-            disabled_button("pr-submit", "Submit review", theme, true)
-                .tooltip(tooltip(theme, NOT_YET, "")),
-        )
+impl Shell {
+    /// Where the unsent review is, and Submit.
+    fn pr_footer(
+        &self,
+        id: Ulid,
+        ui: &PrPaneUi,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let shown = self.prs.shown_review(&ui.model.pr, ui.model.review());
+        let keys = self.keymap.label(Command::PrSubmit);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .px(px(space::L))
+            .py(px(space::S))
+            .border_t(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.divider))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(theme.text_muted))
+                    .child(submit::footer(&shown)),
+            )
+            .child(
+                primary_button("pr-submit", "Submit review", None, theme)
+                    .tooltip(tooltip(theme, "Submit review", &keys))
+                    .focus_stop_filled(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.open_pr_submit(id, window, cx);
+                    })),
+            )
+    }
 }

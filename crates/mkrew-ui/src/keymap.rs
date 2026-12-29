@@ -348,6 +348,8 @@ pub enum Command {
     PrPreviousThread,
     /// Pull request only: the field of a comment on the picked lines.
     PrComment,
+    /// Pull request only: the dialog that submits the review.
+    PrSubmit,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -546,6 +548,7 @@ impl Command {
             Command::PrNextThread,
             Command::PrPreviousThread,
             Command::PrComment,
+            Command::PrSubmit,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -744,6 +747,7 @@ impl Command {
             Command::PrToggleWrap => "pr_toggle_wrap".into(),
             Command::PrNextThread => "pr_next_thread".into(),
             Command::PrComment => "pr_comment".into(),
+            Command::PrSubmit => "pr_submit".into(),
             Command::PrPreviousThread => "pr_previous_thread".into(),
             Command::OpenKept => "open_kept".into(),
         }
@@ -789,6 +793,7 @@ impl Command {
             Command::BrowserAddress => "cmd-l",
             Command::DbWrite => "cmd-s",
             Command::DbExecute => "cmd-enter",
+            Command::PrSubmit => "cmd-enter",
             Command::DbExecuteLine => "cmd-alt-enter",
             Command::DbFilter => "cmd-f",
             Command::MeetingStamp => "cmd-;",
@@ -1055,6 +1060,7 @@ impl Command {
             Command::PrToggleWrap => "w".into(),
             Command::PrNextThread => "]".into(),
             Command::PrComment => "c".into(),
+            Command::PrSubmit => "ctrl-enter".into(),
             Command::PrPreviousThread => "[".into(),
             Command::OpenKept => "alt-enter".into(),
         }
@@ -1128,7 +1134,8 @@ impl Command {
             | Command::PrToggleWrap
             | Command::PrNextThread
             | Command::PrPreviousThread
-            | Command::PrComment => Some(PR_CONTEXT),
+            | Command::PrComment
+            | Command::PrSubmit => Some(PR_CONTEXT),
             _ => None,
         }
     }
@@ -2166,6 +2173,8 @@ mod tests {
             assert_eq!(command.context(), Some(PR_CONTEXT), "{command:?}");
             assert_eq!(keymap.label(command), keys.to_uppercase(), "{command:?}");
         }
+        assert_eq!(Command::PrSubmit.context(), Some(PR_CONTEXT));
+        assert_eq!(keymap.label(Command::PrSubmit), "Ctrl+Enter");
         // SPEC §13 Board single keys, only while a board is shown.
         for (keys, key) in [
             ("up", CardKey::Up),

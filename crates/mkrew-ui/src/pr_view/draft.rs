@@ -188,6 +188,17 @@ impl DraftBox {
         self.refused.as_ref().map(|(_, error)| error.as_str())
     }
 
+    /// Whether a save or removal of it is due or on its way.
+    pub fn unsettled(&self) -> bool {
+        let refused = self.refused.as_ref().map(|(version, _)| *version);
+        self.in_flight.is_some() || (refused != Some(self.version) && self.quit_save().is_some())
+    }
+
+    /// A press on Submit: what the daemon refused goes out once more.
+    pub fn retry(&mut self) {
+        self.refused = None;
+    }
+
     /// Discarded or sent: it is not drawn any more.
     pub fn hidden(&self) -> bool {
         self.removed
