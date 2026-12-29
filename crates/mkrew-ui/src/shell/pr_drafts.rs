@@ -11,14 +11,11 @@ use mkrew_ui::pr_view::pane::{self, Section, Target};
 use mkrew_ui::pr_view::rows::Inline;
 use serde::de::IgnoredAny;
 
-use super::pr_files::NOT_CONNECTED;
 use super::pr_pane::PrPaneUi;
-use super::pr_threads::{CardUi, Field, was_at};
-use super::widgets::DialogControl;
+use super::pr_threads::CardUi;
 use crate::*;
 
-const PLACEHOLDER: &str = "Comment…";
-const BLANK: &str = "Write something first.";
+pub(super) const BLANK: &str = "Write something first.";
 const MOVED_AWAY: &str = "The lines of this comment moved away.";
 const NOT_PLACED: &str = "The lines of this comment are not found on the new commits yet.";
 const MAY_BE_THERE: &str = "The comment may already be there.";
@@ -27,8 +24,6 @@ const SEND_AGAIN_ANSWERS: [&str; 2] = ["Send again", "Cancel"];
 const DISCARD_ANSWERS: [&str; 2] = ["Discard", "Cancel"];
 /// A longer draft is not discarded without asking.
 const DISCARD_ASKS_ABOVE: usize = 40;
-/// The lines of a quote a card shows.
-const QUOTE_LINES: usize = 5;
 
 /// The field of one draft in one pane. Losing the keyboard saves the draft at once.
 pub(super) struct DraftCard {
@@ -339,7 +334,7 @@ impl Shell {
     }
 
     /// Opens the field of a draft and gives it the keyboard.
-    fn open_pr_draft(
+    pub(super) fn open_pr_draft(
         &mut self,
         id: Ulid,
         draft: Ulid,
@@ -361,7 +356,7 @@ impl Shell {
     }
 
     /// Escape or Close: the field goes, what was typed stays as an unfinished draft.
-    fn close_pr_draft(
+    pub(super) fn close_pr_draft(
         &mut self,
         id: Ulid,
         draft: Ulid,
@@ -381,7 +376,7 @@ impl Shell {
     }
 
     /// Add to review.
-    fn finish_pr_draft(
+    pub(super) fn finish_pr_draft(
         &mut self,
         id: Ulid,
         draft: Ulid,
@@ -419,7 +414,7 @@ impl Shell {
     }
 
     /// Discard; a long text is asked about first.
-    fn discard_pr_draft(
+    pub(super) fn discard_pr_draft(
         &mut self,
         id: Ulid,
         draft: Ulid,
@@ -477,7 +472,7 @@ impl Shell {
     }
 
     /// "Place on a line": the next click on a line of the diff puts the draft there.
-    fn place_pr_draft(
+    pub(super) fn place_pr_draft(
         &mut self,
         id: Ulid,
         draft: Ulid,
@@ -502,7 +497,7 @@ impl Shell {
     }
 
     /// "Make a general comment": it leaves the diff for the Overview.
-    fn generalize_pr_draft(
+    pub(super) fn generalize_pr_draft(
         &mut self,
         id: Ulid,
         draft: Ulid,
@@ -524,7 +519,7 @@ impl Shell {
     }
 
     /// Send now. After a lost answer the user is asked first.
-    fn send_pr_comment(
+    pub(super) fn send_pr_comment(
         &mut self,
         id: Ulid,
         draft: Ulid,
@@ -558,7 +553,7 @@ impl Shell {
     }
 
     /// Why Send now cannot be pressed for `draft` in this pane.
-    fn pr_send_blocked(&self, ui: &PrPaneUi, draft: &DraftBox) -> Option<String> {
+    pub(super) fn pr_send_blocked(&self, ui: &PrPaneUi, draft: &DraftBox) -> Option<String> {
         if ui.model.locked() {
             return Some(pane::LOCKED.to_owned());
         }
@@ -705,264 +700,6 @@ impl Shell {
         ui.files.diff.remeasure_card(&Inline::Draft(draft));
         self.pr_drafts_edited(window, cx);
         cx.notify();
-    }
-
-    /// The card of a draft on a line, as a row of the diff list `width` wide; `lost` when the
-    /// diff does not show its line.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn pr_draft_row(
-        &self,
-        id: Ulid,
-        draft: Ulid,
-        lost: bool,
-        width: f32,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> gpui::Div {
-        let row = div()
-            .w(px(width.min(theme::PR_TEXT_WIDTH + 2.0 * space::L)))
-            .px(px(space::L))
-            .py(px(space::S))
-            .whitespace_normal();
-        let found = self.pr_panes.get(&id).and_then(|ui| {
-            let found = self.prs.draft(&ui.model.pr, draft)?;
-            Some((ui, found))
-        });
-        row.children(
-            found.map(|(ui, found)| self.pr_draft_card(id, ui, found, lost, theme, window, cx)),
-        )
-    }
-
-    /// A draft as a card with a dashed accent border: where it was when its line is not shown,
-    /// its text or field, and what can be done with it.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn pr_draft_card(
-        &self,
-        id: Ulid,
-        ui: &PrPaneUi,
-        found: &DraftBox,
-        lost: bool,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let draft = found.draft();
-        let draft_id = draft.id;
-        let card = ui.draft_cards.get(&draft_id).filter(|_| found.open);
-        let locked = ui.model.locked();
-        let label = |text: &'static str, color: u32| {
-            div()
-                .flex_none()
-                .text_size(font_size::META)
-                .font_weight(FontWeight(weight::SEMIBOLD))
-                .text_color(rgb(color))
-                .child(text)
-        };
-        let at = (draft.anchor.as_ref())
-            .filter(|_| lost || draft.outdated)
-            .map(|anchor| was_at(anchor, draft.outdated));
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(space::S))
-            .child(label("Draft", theme.accent_text))
-            .children(
-                (!draft.finished && card.is_none())
-                    .then(|| label("Not finished", theme.text_muted)),
-            )
-            .children(at.map(|at| meta_line(theme, at.into()).min_w_0().truncate()));
-        // The quote stands in for the lines that are not above the card.
-        let quote = (lost || draft.outdated) && !draft.quote.is_empty();
-        let quote = quote.then(|| {
-            let mut lines = draft.quote.split('\n');
-            let shown: Vec<String> = (lines.by_ref().take(QUOTE_LINES))
-                .map(|line| line.replace('\t', mkrew_ui::highlight::TAB))
-                .collect();
-            div()
-                .px(px(space::S))
-                .py(px(space::XS))
-                .rounded(px(radius::SMALL))
-                .bg(rgb(theme.well))
-                .font_family(theme.terminal_font_family.clone())
-                .text_size(px(theme::DIFF_FONT_SIZE))
-                .text_color(rgb(theme.text_dim))
-                .children(shown.into_iter().map(|line| div().truncate().child(line)))
-                .children(lines.next().map(|_| div().child("…")))
-        });
-        let text = match card {
-            Some(card) => {
-                let (pr, reveal) = (ui.model.pr.clone(), Rc::clone(&card.ui.reveal));
-                let field = Field {
-                    name: "pr-draft-field",
-                    placeholder: PLACEHOLDER,
-                    text: found.field(),
-                    card: &card.ui,
-                    theme,
-                    off: found.sending() || locked,
-                    on_key: Shell::pr_draft_key_down,
-                };
-                self.pr_field(
-                    ui,
-                    field,
-                    move |shell: &mut Shell, caret| {
-                        if let Some(draft) = shell.prs.draft_mut(&pr, draft_id) {
-                            draft.edit(|field| field.click(caret.at, caret.extend, caret.clicks));
-                            reveal.set(true);
-                        }
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element()
-            }
-            None => div()
-                .min_w_0()
-                .child(found.text().to_owned())
-                .into_any_element(),
-        };
-        let errors = [found.error(), found.send_error()];
-        let errors = (errors.into_iter().flatten())
-            .map(|error| error_note(error.to_owned(), theme))
-            .collect::<Vec<_>>();
-        div()
-            .id(SharedString::from(format!("pr-draft-{id}-{draft_id}")))
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(space::S))
-            .p(px(space::M))
-            .rounded(px(radius::MEDIUM))
-            .border(px(theme::BORDER_WIDTH))
-            .border_dashed()
-            .border_color(rgb(theme.accent))
-            .bg(rgb(theme.surface))
-            .child(head)
-            .children(quote)
-            .children(
-                found
-                    .moved_by_push()
-                    .then(|| meta_line(theme, "New commits moved this comment.".into())),
-            )
-            .child(text)
-            .children(errors)
-            .children(locked.then(|| meta_line(theme, pane::LOCKED.into())))
-            .child(self.pr_draft_actions(id, ui, found, card.is_some(), theme, cx))
-    }
-
-    /// Open: Add to review, Send now, Close. Closed: Continue or Edit. Outdated: also the ways
-    /// out. Discard is always last.
-    #[allow(clippy::too_many_arguments)]
-    fn pr_draft_actions(
-        &self,
-        id: Ulid,
-        ui: &PrPaneUi,
-        found: &DraftBox,
-        open: bool,
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> gpui::Div {
-        let draft = found.draft();
-        let draft_id = draft.id;
-        let locked = ui.model.locked().then_some(pane::LOCKED);
-        let off = |name: &'static str, label: &'static str, why: &str, primary: bool| {
-            disabled_button(name, label, theme, primary).tooltip(tooltip(theme, why, ""))
-        };
-        // A button that is off says why.
-        let button =
-            |name: &'static str,
-             label: &'static str,
-             why: Option<&str>,
-             cx: &mut Context<'_, Self>,
-             act: fn(&mut Shell, Ulid, Ulid, &mut Window, &mut Context<'_, Shell>)| {
-                match why {
-                    Some(why) => off(name, label, why, false),
-                    None => secondary_button(name, label, theme)
-                        .focusable_bordered(theme)
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            act(shell, id, draft_id, window, cx);
-                        })),
-                }
-            };
-        let mut buttons = div().flex().flex_wrap().items_center().gap(px(space::S));
-        if open {
-            let why = locked
-                .or_else(|| self.connection.is_none().then_some(NOT_CONNECTED))
-                .or_else(|| found.field().is_blank().then_some(BLANK));
-            buttons = buttons.child(match why {
-                Some(why) => off("pr-draft-add", "Add to review", why, true),
-                None => {
-                    let keys = keymap::keys_label("secondary-enter");
-                    primary_button("pr-draft-add", "Add to review", None, theme)
-                        .tooltip(tooltip(theme, "Add to review", &keys))
-                        .focus_stop_filled(theme)
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.finish_pr_draft(id, draft_id, window, cx);
-                        }))
-                }
-            });
-            let label = if found.again() {
-                "Send again"
-            } else {
-                "Send now"
-            };
-            buttons = buttons.child(if found.sending() {
-                disabled_button("pr-draft-send", "Sending…", theme, false)
-            } else {
-                let why = self.pr_send_blocked(ui, found);
-                button(
-                    "pr-draft-send",
-                    label,
-                    why.as_deref(),
-                    cx,
-                    Shell::send_pr_comment,
-                )
-            });
-            buttons = buttons.child(
-                quiet_button("pr-draft-close", "Close", theme)
-                    .tooltip(tooltip(theme, "Close, keeping the text", "Esc"))
-                    .focus_stop(theme)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.close_pr_draft(id, draft_id, window, cx);
-                    })),
-            );
-        } else {
-            let label = if draft.finished { "Edit" } else { "Continue" };
-            buttons = buttons.child(button(
-                "pr-draft-edit",
-                label,
-                locked,
-                cx,
-                Shell::open_pr_draft,
-            ));
-        }
-        if draft.outdated {
-            buttons = buttons
-                .child(button(
-                    "pr-draft-place",
-                    "Place on a line",
-                    locked,
-                    cx,
-                    Shell::place_pr_draft,
-                ))
-                .child(button(
-                    "pr-draft-general",
-                    "Make a general comment",
-                    locked,
-                    cx,
-                    Shell::generalize_pr_draft,
-                ));
-        }
-        buttons.child(match locked.filter(|_| !found.sending()) {
-            Some(why) => off("pr-draft-discard", "Discard", why, false).ml_auto(),
-            None => quiet_button("pr-draft-discard", "Discard", theme)
-                .ml_auto()
-                .text_color(rgb(theme.danger_text))
-                .focus_stop(theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.discard_pr_draft(id, draft_id, window, cx);
-                })),
-        })
     }
 
     /// Moves the fields the daemon never saw onto the diff that just came.
