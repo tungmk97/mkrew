@@ -344,6 +344,11 @@ impl Shell {
             Request::ForgeReview(pr.clone()),
             move |shell, reply, window, cx| match reply {
                 Ok(review) => {
+                    // An older answer brings no old text and no removed draft back.
+                    if (shell.pr_panes.get(&id)).is_some_and(|ui| !ui.model.review_current(serial))
+                    {
+                        return;
+                    }
                     shell.prs.merge_review(&pr, &review.drafts, asked);
                     if (shell.pr_panes.get_mut(&id))
                         .is_some_and(|ui| ui.model.review_loaded(serial, review))
@@ -773,13 +778,14 @@ impl Shell {
         column.extend((gone.into_iter()).map(|(thread, reply)| {
             block().child(self.pr_gone_reply(pr, thread, reply.text.text(), theme, cx))
         }));
-        // The drafts no line of the diff shows: general ones, and those of a file it lost.
+        // The drafts no line of the diff shows: general ones, those of a file it lost, and all of
+        // them while the files are not listed.
         let listed = ui.model.whole_files();
         let drafts: Vec<_> = (self.prs.drafts(pr))
             .filter(|draft| match (&draft.draft().anchor, listed) {
                 (None, _) => true,
                 (Some(anchor), Some(files)) => rows::file_of(anchor, files).is_none(),
-                (Some(_), None) => false,
+                (Some(_), None) => true,
             })
             .collect();
         if !drafts.is_empty() {

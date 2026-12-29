@@ -17,9 +17,18 @@ pub fn asks_to_delete(refusal: &str) -> bool {
 }
 
 /// What removing an account says about the typed replies it deletes.
-pub fn unsent_replies(count: usize) -> String {
-    let replies = if count == 1 { "reply" } else { "replies" };
-    format!("{count} unsent {replies} of this account will be deleted")
+pub fn unsent_comments(replies: usize, drafts: usize) -> String {
+    let named = |count: usize, one: &str, many: &str| {
+        (count > 0).then(|| format!("{count} unsent {}", if count == 1 { one } else { many }))
+    };
+    let both: Vec<String> = [
+        named(replies, "reply", "replies"),
+        named(drafts, "draft comment", "draft comments"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!("{} of this account will be deleted", both.join(" and "))
 }
 
 pub fn number(kind: ForgeKind, number: u64) -> String {

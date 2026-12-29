@@ -190,12 +190,15 @@ pub fn file_name(instance: Option<&str>) -> String {
 }
 
 pub fn save(file: &Path, texts: Texts) -> std::io::Result<()> {
+    crate::detached::write_atomic(file, &encode(texts)?)
+}
+
+fn encode(texts: Texts) -> serde_json::Result<String> {
     let saved = Saved {
         version: VERSION,
         texts,
     };
-    let text = serde_json::to_string(&saved)?;
-    crate::detached::write_atomic(file, &text)
+    serde_json::to_string(&saved)
 }
 
 /// What [`save`] wrote; nothing for no file. A broken one is set aside, so that the next save
@@ -229,12 +232,18 @@ pub struct Unsent {
     path: PathBuf,
     /// It could be neither read nor set aside: nothing is written over it.
     unread: bool,
+    /// What was last written, so that nothing is written twice.
+    written: Option<String>,
 }
 
 impl Unsent {
     /// Reads what the file kept into `prs`.
     pub fn open(path: PathBuf, prs: &mut PrData) -> Unsent {
-        let mut file = Unsent { path, unread: true };
+        let mut file = Unsent {
+            path,
+            unread: true,
+            written: None,
+        };
         if let Err(error) = file.read(prs) {
             tracing::warn!("cannot read the unsent texts: {error}");
         }
@@ -256,7 +265,12 @@ impl Unsent {
             replies: prs.unsent(),
             drafts: prs.unsent_drafts(),
         };
-        save(&self.path, texts)
+        let text = encode(texts)?;
+        if self.written.as_deref() != Some(text.as_str()) {
+            crate::detached::write_atomic(&self.path, &text)?;
+            self.written = Some(text);
+        }
+        Ok(())
     }
 }
 
@@ -500,6 +514,22 @@ mod tests {
         assert!(load(&file).unwrap().replies.is_empty());
         // Kept aside: the next save does not write over what was typed.
         assert!(dir.join("replies.json.bad").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_file_is_written_only_when_what_it_holds_changed() {
+        let (dir, file) = temp();
+        let mut prs = PrData::default();
+        let mut unsent = Unsent::open(file.clone(), &mut prs);
+        prs.reply_mut(&pr(), "t1").text = TextBox::from("typed");
+        unsent.save(&mut prs).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        unsent.save(&mut prs).unwrap();
+        assert!(!file.exists());
+        prs.reply_mut(&pr(), "t1").text = TextBox::from("typed on");
+        unsent.save(&mut prs).unwrap();
+        assert!(file.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

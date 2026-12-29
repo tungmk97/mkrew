@@ -1,6 +1,6 @@
 //! The card of a draft comment: where it was, its text or field, and what can be done with it.
 
-use mkrew_ui::pr_view::draft::DraftBox;
+use mkrew_ui::pr_view::draft::{DraftBox, SENDING};
 use mkrew_ui::pr_view::pane;
 
 use super::pr_drafts::BLANK;
@@ -172,7 +172,9 @@ impl Shell {
     ) -> gpui::Div {
         let draft = found.draft();
         let draft_id = draft.id;
-        let locked = ui.model.locked().then_some(pane::LOCKED);
+        // Nothing is pressed while Send now is on its way, nor while a review is.
+        let sending = found.sending().then_some(SENDING);
+        let locked = ui.model.locked().then_some(pane::LOCKED).or(sending);
         let off = |name: &'static str, label: &'static str, why: &str, primary: bool| {
             disabled_button(name, label, theme, primary).tooltip(tooltip(theme, why, ""))
         };
@@ -215,7 +217,7 @@ impl Shell {
                 "Send now"
             };
             buttons = buttons.child(if found.sending() {
-                disabled_button("pr-draft-send", "Sending…", theme, false)
+                disabled_button("pr-draft-send", SENDING, theme, false)
             } else {
                 let why = self.pr_send_blocked(ui, found);
                 button(
@@ -261,7 +263,7 @@ impl Shell {
                     Shell::generalize_pr_draft,
                 ));
         }
-        buttons.child(match locked.filter(|_| !found.sending()) {
+        buttons.child(match locked {
             Some(why) => off("pr-draft-discard", "Discard", why, false).ml_auto(),
             None => quiet_button("pr-draft-discard", "Discard", theme)
                 .ml_auto()

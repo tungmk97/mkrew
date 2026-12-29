@@ -3,13 +3,13 @@
 //! `mkrew_ui::pr_view::draft`.
 
 use mkrew_protocol::{
-    DiffSide, ForgeCommentParams, ForgeDraftRemoveParams, ForgeDraftSaveParams, LineRef, PrDraft,
-    PrRef,
+    ForgeCommentParams, ForgeDraftRemoveParams, ForgeDraftSaveParams, LineRef, PrDraft, PrRef,
 };
-use mkrew_ui::pr_view::draft::{DraftBox, Save};
-use mkrew_ui::pr_view::pane::{self, Section, Target};
-use mkrew_ui::pr_view::rows::Inline;
+use mkrew_ui::pr_view::draft::{DraftBox, Save, diff_mark, field_left};
+use mkrew_ui::pr_view::pane::{self, DiffState, Section, Target};
+use mkrew_ui::pr_view::rows::{self, Inline};
 use serde::de::IgnoredAny;
+use std::hash::{DefaultHasher, Hasher};
 
 use super::pr_pane::PrPaneUi;
 use super::pr_threads::CardUi;
@@ -25,10 +25,14 @@ const DISCARD_ANSWERS: [&str; 2] = ["Discard", "Cancel"];
 /// A longer draft is not discarded without asking.
 const DISCARD_ASKS_ABOVE: usize = 40;
 
+const FILE_GONE: &str = "The file of your comment is not in the changes any more. The comment \
+                         is on the Overview, under Your draft comments.";
+
 /// The field of one draft in one pane. Losing the keyboard saves the draft at once.
 pub(super) struct DraftCard {
     pub(super) ui: CardUi,
-    _blur: gpui::Subscription,
+    /// One for each window that drew the pane: a blur is heard in its window only.
+    blurs: HashMap<gpui::WindowId, gpui::Subscription>,
 }
 
 impl Shell {
@@ -56,23 +60,34 @@ impl Shell {
                 outdated: draft.outdated,
             })
             .collect();
+        let mut drawn = DefaultHasher::new();
+        for draft in self.prs.drafts(pr) {
+            draft.drawn(&mut drawn);
+        }
+        let drawn = drawn.finish();
         for ui in self.pr_panes.values_mut().filter(|ui| ui.model.pr == *pr) {
             for id in &ids {
-                ui.draft_cards.entry(*id).or_insert_with(|| {
-                    let handle = cx.focus_handle().tab_stop(true);
-                    let blur = cx.on_blur(&handle, window, |shell, window, cx| {
-                        shell.send_pr_drafts(window, cx);
-                    });
-                    DraftCard {
-                        ui: CardUi::new(handle),
-                        _blur: blur,
-                    }
+                ui.draft_cards.entry(*id).or_insert_with(|| DraftCard {
+                    ui: CardUi::new(cx.focus_handle().tab_stop(true)),
+                    blurs: HashMap::new(),
                 });
             }
-            ui.model.set_drafts(places.clone());
-            ui.model.touch();
+            ui.model.set_drafts(places.clone(), drawn);
         }
+        self.watch_pr_drafts(window, cx);
         cx.notify();
+    }
+
+    /// Each window that draws hears the blur of the draft fields.
+    pub(crate) fn watch_pr_drafts(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let here = window.window_handle().window_id();
+        for card in (self.pr_panes.values_mut()).flat_map(|ui| ui.draft_cards.values_mut()) {
+            card.blurs.entry(here).or_insert_with(|| {
+                cx.on_blur(&card.ui.focus, window, |shell, window, cx| {
+                    shell.send_pr_drafts(window, cx);
+                })
+            });
+        }
     }
 
     /// The pane and draft whose field has the keyboard.
@@ -106,6 +121,8 @@ impl Shell {
 
     /// Sends what the daemon does not have, one request per draft at a time.
     pub(crate) fn send_pr_drafts(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Also with no daemon: a field closed with nothing in it goes.
+        self.prs.drop_done_drafts();
         if self.connection.is_none() {
             return;
         }
@@ -186,6 +203,7 @@ impl Shell {
         self.prs.drop_done_drafts();
         self.save_replies_now();
         self.sync_pr_drafts(pr, window, cx);
+        self.leave_closed_pr_field(pr, id, window, cx);
         // Saved with the lines of an older head: listing the files makes the daemon move it.
         let old = (self.prs.draft(pr, id))
             .map(DraftBox::draft)
@@ -209,13 +227,31 @@ impl Shell {
         }
     }
 
+    /// The field with the keyboard closed: the pane takes it.
+    fn leave_closed_pr_field(
+        &mut self,
+        pr: &PrRef,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let draft = self.prs.draft(pr, id);
+        for ui in self.pr_panes.values().filter(|ui| ui.model.pr == *pr) {
+            let focused =
+                (ui.draft_cards.get(&id)).is_some_and(|card| card.ui.focus.is_focused(window));
+            if field_left(draft, focused) {
+                window.focus(&ui.focus, cx);
+            }
+        }
+    }
+
     /// The last net as the app ends: what the daemon does not have goes out, and
     /// `on_app_quit` waits for it. The file keeps it too.
     pub(crate) fn flush_pr_drafts(&mut self, cx: &mut Context<'_, Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        for (pr, save) in self.prs.due_drafts() {
+        for (pr, save) in self.prs.quit_saves() {
             let request = match save {
                 Save::Put(draft) => Request::ForgeDraftSave(ForgeDraftSaveParams { pr, draft }),
                 Save::Remove(id) => Request::ForgeDraftRemove(ForgeDraftRemoveParams { pr, id }),
@@ -255,8 +291,12 @@ impl Shell {
         ui.model.placing = None;
         ui.model.clear_pick();
         let pr = ui.model.pr.clone();
+        let mark = match ui.model.diff() {
+            DiffState::Shown(shown) => diff_mark(&shown.diff),
+            _ => None,
+        };
         if let Some(draft) = self.prs.draft_mut(&pr, draft) {
-            draft.place(anchor, quote, head);
+            draft.place(anchor, quote, head, mark);
         }
         self.replies_edited(cx);
         self.sync_pr_drafts(&pr, window, cx);
@@ -268,14 +308,13 @@ impl Shell {
         &mut self,
         id: Ulid,
         line: LineRef,
-        side: DiffSide,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let picked = (self.pr_panes.get(&id))
             .filter(|ui| ui.model.placing.is_none())
             .and_then(|ui| ui.model.pick())
-            .is_some_and(|pick| pick.holds(side, line.old, line.new));
+            .is_some_and(|pick| pick.covers(line));
         if !picked {
             self.pr_click_line(id, line, false, window, cx);
         }
@@ -314,6 +353,10 @@ impl Shell {
                     })
             })
             .map(DraftBox::id);
+        let mark = match ui.model.diff() {
+            DiffState::Shown(shown) => diff_mark(&shown.diff),
+            _ => None,
+        };
         let draft = there.unwrap_or_else(|| {
             let draft = PrDraft {
                 id: Ulid::new(),
@@ -323,7 +366,7 @@ impl Shell {
                 anchor: Some(anchor),
                 quote,
                 head,
-                diff_hash: None,
+                diff_hash: mark,
                 outdated: false,
             };
             let id = draft.id;
@@ -404,13 +447,9 @@ impl Shell {
             self.post_pr_draft(pr.clone(), save, window, cx);
         }
         self.replies_edited(cx);
-        // Saved already: the field is closed at once, maybe with the keyboard on it.
-        if (self.prs.draft(&pr, draft)).is_some_and(|d| !d.open)
-            && let Some(ui) = self.pr_panes.get(&id)
-        {
-            window.focus(&ui.focus, cx);
-        }
         self.sync_pr_drafts(&pr, window, cx);
+        // Saved already: the field is closed at once.
+        self.leave_closed_pr_field(&pr, draft, window, cx);
     }
 
     /// Discard; a long text is asked about first.
@@ -716,6 +755,31 @@ impl Shell {
         }
         self.sync_pr_drafts(pr, window, cx);
         self.send_pr_drafts(window, cx);
+    }
+
+    /// A push took the file of the field being typed in out of the changes.
+    pub(super) fn note_lost_pr_draft(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((pane, draft)) = self.focused_pr_draft(window) else {
+            return;
+        };
+        let Some(ui) = self.pr_panes.get(&id).filter(|_| pane == id) else {
+            return;
+        };
+        let lost = ui.model.section == Section::Files
+            && *ui.model.target() == Target::Whole
+            && (self.prs.draft(&ui.model.pr, draft))
+                .and_then(|d| d.draft().anchor.as_ref())
+                .zip(ui.model.whole_files())
+                .is_some_and(|(anchor, files)| rows::file_of(anchor, files).is_none());
+        if lost {
+            window.focus(&ui.focus, cx);
+            self.toast_info(FILE_GONE, cx);
+        }
     }
 
     /// A push may have moved the card the user is typing in: the diff goes to it.

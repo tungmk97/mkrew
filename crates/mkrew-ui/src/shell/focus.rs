@@ -420,6 +420,7 @@ impl Shell {
         self.sync_review(window, cx);
         self.sync_e2es(window, cx);
         self.sync_prs(window, cx);
+        self.watch_pr_drafts(window, cx);
         self.sync_security(window, cx);
         self.start_db_loads(window, cx);
         let hosted = self.hosted_sessions();

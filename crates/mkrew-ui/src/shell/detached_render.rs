@@ -45,6 +45,7 @@ impl Shell {
             self.sync_attention(cx);
         }
         self.sync_pr_viewing(window);
+        self.watch_pr_drafts(window, cx);
         let now = status::now_ms();
         window.set_rem_size(px(cx.global::<theme::Fonts>().ui_size));
         self.sync_traffic_lights(host, window, cx.global::<theme::Fonts>().ui_size);

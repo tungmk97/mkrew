@@ -143,6 +143,7 @@ impl Shell {
                     cx.notify();
                     // A rewritten branch goes back to the whole pull request.
                     shell.pr_show(id, window, cx);
+                    shell.note_lost_pr_draft(id, window, cx);
                 }
             },
             window,
@@ -895,7 +896,7 @@ impl Shell {
                                 line: &DiffLine,
                                 on: bool,
                                 numbers: f32,
-                                (side, key): (DiffSide, usize),
+                                key: usize,
                                 cx: &mut Context<'_, Shell>| {
                     if !can_comment {
                         return el;
@@ -913,7 +914,7 @@ impl Shell {
                             cx.listener(move |shell, _, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
-                                shell.pr_comment_at(id, at, side, window, cx);
+                                shell.pr_comment_at(id, at, window, cx);
                             }),
                         );
                     pick_surface(el.relative().group("pr-line"), on, theme.border)
@@ -941,7 +942,7 @@ impl Shell {
                                     let on = picked(side, line)
                                         || side == DiffSide::New && picked(DiffSide::Old, line);
                                     let row = unified_line(&shown, at, line, on, wrap, theme);
-                                    pickable(row, line, on, 2.0, (side, at), cx)
+                                    pickable(row, line, on, 2.0, at, cx)
                                 }
                                 Some(_) => span(at, cx),
                                 None => div(),
@@ -958,7 +959,7 @@ impl Shell {
                                         Some(line) => {
                                             let key = at * 2 + usize::from(side == DiffSide::New);
                                             let on = picked(side, line);
-                                            pickable(half.flex_1(), line, on, 1.0, (side, key), cx)
+                                            pickable(half.flex_1(), line, on, 1.0, key, cx)
                                         }
                                         None => half,
                                     },

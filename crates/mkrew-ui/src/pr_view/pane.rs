@@ -406,6 +406,8 @@ pub struct PrPane {
     whole: Option<(String, Vec<ChangedFile>)>,
     /// The drafts of the pull request without their texts: what places their cards.
     drafts: Vec<PrDraft>,
+    /// What the cards of the drafts showed: their hash, and whether the review was locked.
+    drafts_drawn: (u64, bool),
     /// The lines picked in the shown diff.
     pick: Option<Pick>,
     /// The outdated draft the next click on a line puts there.
@@ -455,6 +457,7 @@ impl PrPane {
             folded: HashSet::new(),
             whole: None,
             drafts: Vec::new(),
+            drafts_drawn: (0, false),
             pick: None,
             placing: None,
             revision: 0,
@@ -1066,19 +1069,22 @@ impl PrPane {
         rows::layout(shown, mode, files, path, head, self.threads(), drafts)
     }
 
-    /// The drafts as they are now; returns whether a card moved, came or went.
-    pub fn set_drafts(&mut self, drafts: Vec<PrDraft>) -> bool {
-        let same = self.drafts == drafts;
+    /// The drafts as they are now, and the hash of what their cards show. The list is laid out
+    /// and measured again only when one of them changed.
+    pub fn set_drafts(&mut self, drafts: Vec<PrDraft>, drawn: u64) -> bool {
+        let drawn = (drawn, self.locked());
+        let same = self.drafts == drafts && self.drafts_drawn == drawn;
         if !same {
             self.drafts = drafts;
+            self.drafts_drawn = drawn;
             self.revision += 1;
         }
         !same
     }
 
-    /// What a card says changed: the list measures it again.
-    pub fn touch(&mut self) {
-        self.revision += 1;
+    /// Whether `serial` is of the last review asked for.
+    pub fn review_current(&self, serial: u64) -> bool {
+        serial == self.review_serial
     }
 
     /// The head of the files of the whole pull request, once they are listed.

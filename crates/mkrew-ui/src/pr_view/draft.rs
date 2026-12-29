@@ -3,7 +3,9 @@
 //! The daemon keeps drafts; this keeps what it has not accepted yet. One `draft_save` or
 //! `draft_remove` of a draft is on its way at a time.
 
-use mkrew_core::forge::{quote_of, reanchor};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use mkrew_core::forge::reanchor;
 use mkrew_protocol::files::FileDiff;
 use mkrew_protocol::{DiffSide, PrAnchor, PrDraft};
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,29 @@ use crate::text_box::TextBox;
 pub enum Save {
     Put(PrDraft),
     Remove(Ulid),
+}
+
+/// Why nothing of a draft can be pressed while Send now is on its way.
+pub const SENDING: &str = "Sending…";
+
+/// The mark of the diff a draft was written on, kept in its `diff_hash`: while the diff has the
+/// same mark, its line numbers hold. `None` for a diff that shows no lines. The daemon puts its
+/// own hash over it once it has the draft.
+pub fn diff_mark(diff: &FileDiff) -> Option<String> {
+    if diff.hunks.is_empty() {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    for line in diff.hunks.iter().flat_map(|hunk| &hunk.lines) {
+        (line.old_line, line.new_line, &line.text).hash(&mut hasher);
+    }
+    Some(format!("here:{:x}", hasher.finish()))
+}
+
+/// Whether the pane takes the keyboard back: it is on the field of a draft (`focused`), and the
+/// draft has no field any more.
+pub fn field_left(draft: Option<&DraftBox>, focused: bool) -> bool {
+    focused && draft.is_none_or(|draft| !draft.open)
 }
 
 /// What is on its way.
@@ -39,6 +64,9 @@ pub struct KeptDraft {
     /// Discarded or sent: only its removal is left.
     #[serde(default)]
     pub removed: bool,
+    /// Removed because it was posted.
+    #[serde(default)]
+    pub posted: bool,
     /// The texts of Send now that may be on the host already.
     #[serde(default)]
     pub maybe: Vec<String>,
@@ -106,6 +134,7 @@ impl DraftBox {
         back.placed = u64::from(kept.placed);
         back.known = true;
         back.removed = kept.removed;
+        back.posted = kept.posted;
         back.send.maybe = kept.maybe;
         if back.again() {
             back.send.error = Some(CUT.to_owned());
@@ -133,6 +162,7 @@ impl DraftBox {
             draft: self.draft.clone(),
             placed: self.placed > self.saved,
             removed: self.removed,
+            posted: self.posted,
             maybe,
         })
     }
@@ -218,6 +248,28 @@ impl DraftBox {
         Some(save)
     }
 
+    /// What a quit sends: all the daemon has not confirmed, also what is newer than a save on
+    /// its way.
+    pub fn quit_save(&self) -> Option<Save> {
+        let unsaved = self.version != self.saved;
+        if self.removed || (unsaved && self.field.is_blank()) {
+            return self.known.then_some(Save::Remove(self.draft.id));
+        }
+        unsaved.then(|| Save::Put(self.draft.clone()))
+    }
+
+    /// Hashes what decides how tall its card is.
+    pub fn drawn(&self, state: &mut impl Hasher) {
+        let flags = (
+            self.open,
+            self.draft.finished,
+            self.moved,
+            self.send.running,
+        );
+        let texts = (&self.draft.body, &self.draft.quote);
+        (self.draft.id, flags, texts, self.error(), self.send_error()).hash(state);
+    }
+
     /// The answer of `forge.draft_save`. It never changes the text; the place and whether it is
     /// outdated follow, unless the user moved it since.
     pub fn answered(&mut self, got: Result<PrDraft, String>) {
@@ -278,7 +330,7 @@ impl DraftBox {
 
     /// Add to review: the save with `finished` set, or `None` while one is on its way.
     pub fn finish(&mut self) -> Option<Save> {
-        if self.removed || self.field.is_blank() {
+        if self.send.running || self.removed || self.field.is_blank() {
             return None;
         }
         self.refused = None;
@@ -296,6 +348,9 @@ impl DraftBox {
 
     /// Discard: from here on only its removal is sent.
     pub fn discard(&mut self) {
+        if self.send.running {
+            return;
+        }
         self.removed = true;
         self.open = false;
         self.closing = false;
@@ -303,13 +358,16 @@ impl DraftBox {
         self.send = Send::default();
     }
 
-    /// Puts it on other lines, of the diff at `head`.
-    pub fn place(&mut self, anchor: PrAnchor, quote: String, head: String) {
+    /// Puts it on other lines, of the diff at `head` with the [`diff_mark`] `mark`.
+    pub fn place(&mut self, anchor: PrAnchor, quote: String, head: String, mark: Option<String>) {
+        if self.send.running {
+            return;
+        }
         self.draft.anchor = Some(anchor);
         self.draft.quote = quote;
         self.draft.head = head;
         self.draft.outdated = false;
-        self.draft.diff_hash = None;
+        self.draft.diff_hash = mark;
         self.moved = false;
         self.version += 1;
         self.placed = self.version;
@@ -317,6 +375,9 @@ impl DraftBox {
 
     /// Makes it a comment on no line: the path, the lines and the quote go into the text.
     pub fn make_general(&mut self) {
+        if self.send.running {
+            return;
+        }
         let Some(anchor) = self.draft.anchor.take() else {
             return;
         };
@@ -397,26 +458,17 @@ impl DraftBox {
             && self.send.maybe.is_empty()
     }
 
-    /// Moves a field the daemon never saw onto the diff of `head`, by the daemon's own rule.
+    /// Moves a field the daemon never saw onto the diff of `head`. On an unchanged diff its
+    /// numbers stay; else the quote must be there exactly once, or it is outdated.
     pub fn follow(&mut self, diff: &FileDiff, head: &str) {
         let here = (self.draft.anchor.as_ref()).is_some_and(|a| a.new_path == diff.path);
         if self.known || self.removed || !here || self.draft.head == head {
             return;
         }
-        let empty = self.draft.body.is_empty();
-        let next = reanchor(&self.draft, diff, None, head);
-        let unmoved = next.outdated
-            && (self.draft.anchor.as_ref())
-                .and_then(|a| quote_of(diff, a.start, a.end))
-                .is_some_and(|quote| quote == self.draft.quote);
-        // The same lines with the same text, also when the text is there twice.
-        if unmoved {
-            head.clone_into(&mut self.draft.head);
-        } else {
-            self.take_place(&next);
-            head.clone_into(&mut self.draft.head);
-        }
-        if !empty {
+        let next = reanchor(&self.draft, diff, diff_mark(diff).as_deref(), head);
+        self.take_place(&next);
+        head.clone_into(&mut self.draft.head);
+        if !self.draft.body.is_empty() {
             self.version += 1;
         }
     }
@@ -434,6 +486,7 @@ impl DraftBox {
 
     /// The host has the comment: the draft is removed.
     pub fn sent(&mut self) {
+        self.send.running = false;
         self.discard();
         self.posted = true;
     }
@@ -681,10 +734,10 @@ mod tests {
         draft.outdated = true;
         let mut field = DraftBox::new(draft);
         assert_eq!(field.due(), None);
-        field.place(anchor(8, 8), "c".into(), "h2".into());
+        field.place(anchor(8, 8), "c".into(), "h2".into(), None);
         let saved = put(&mut field);
         assert_eq!((saved.outdated, saved.head.as_str()), (false, "h2"));
-        field.place(anchor(9, 9), "d".into(), "h2".into());
+        field.place(anchor(9, 9), "d".into(), "h2".into(), None);
         field.answered(Ok(saved));
         assert_eq!(field.draft().quote, "d");
     }
@@ -774,5 +827,113 @@ mod tests {
         known.due();
         known.follow(&diff, "h2");
         assert_eq!(known.draft().head, "h1");
+    }
+
+    /// A diff of `src/a.rs` that adds `lines` as they are numbered.
+    fn added(lines: &[(u32, &str)]) -> mkrew_protocol::files::FileDiff {
+        use mkrew_protocol::files::{DiffLine, DiffLineKind, FileDiff, Hunk};
+        FileDiff {
+            path: "src/a.rs".into(),
+            old_path: None,
+            binary: false,
+            too_large: false,
+            added: lines.len() as u32,
+            removed: 0,
+            hunks: vec![Hunk {
+                old_start: 0,
+                old_lines: 0,
+                new_start: lines[0].0,
+                new_lines: lines.len() as u32,
+                header: String::new(),
+                lines: (lines.iter())
+                    .map(|&(n, text)| DiffLine {
+                        kind: DiffLineKind::Add,
+                        text: text.into(),
+                        old_line: None,
+                        new_line: Some(n),
+                        no_newline: false,
+                        crlf: false,
+                    })
+                    .collect(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_quote_that_is_there_twice_does_not_keep_its_numbers_after_a_push() {
+        let mut draft = empty_draft();
+        draft.anchor = Some(anchor(3, 3));
+        draft.quote = "}".into();
+        let mut field = DraftBox::new(draft);
+        field.open = true;
+        field.follow(&added(&[(3, "}"), (4, "new"), (9, "}")]), "h2");
+        assert!(field.draft().outdated);
+        assert!(field.open);
+    }
+
+    #[test]
+    fn nothing_but_send_touches_a_draft_while_it_is_sent() {
+        let mut field = typed("Done.");
+        assert!(field.begin_send().is_some());
+        field.discard();
+        assert!(!field.hidden());
+        field.make_general();
+        assert_eq!(field.text(), "Done.");
+        field.place(anchor(8, 8), "c".into(), "h2".into(), None);
+        assert_eq!(field.draft().head, "h1");
+        assert_eq!(field.finish(), None);
+        field.sent();
+        assert!(field.hidden());
+    }
+
+    #[test]
+    fn a_sent_comment_stays_gone_after_a_restart_and_a_refused_removal() {
+        let mut field = typed("Done.");
+        field.due();
+        field.begin_send();
+        field.sent();
+        let mut back = DraftBox::restored(field.saved().unwrap());
+        back.due();
+        back.removed(Err("this review is being sent".into()));
+        assert!(back.hidden());
+    }
+
+    #[test]
+    fn an_unchanged_diff_keeps_the_numbers_of_a_line_that_is_there_twice() {
+        let diff = added(&[(3, "}"), (9, "}")]);
+        let mut draft = empty_draft();
+        draft.anchor = Some(anchor(3, 3));
+        draft.quote = "}".into();
+        draft.diff_hash = diff_mark(&diff);
+        let mut field = DraftBox::new(draft);
+        field.follow(&diff, "h2");
+        assert!(!field.draft().outdated && !field.moved_by_push());
+        assert_eq!(field.draft().anchor.as_ref().unwrap().start, line(3));
+        assert_eq!(field.draft().head, "h2");
+    }
+
+    #[test]
+    fn a_quit_sends_what_is_newer_than_the_save_on_its_way() {
+        let mut field = typed("a");
+        put(&mut field);
+        field.set("ab");
+        assert_eq!(field.due(), None);
+        assert!(matches!(field.quit_save(), Some(Save::Put(draft)) if draft.body == "ab"));
+        field.discard();
+        assert_eq!(field.quit_save(), Some(Save::Remove(field.id())));
+    }
+
+    #[test]
+    fn the_keyboard_leaves_a_field_that_closed_and_nothing_else() {
+        let mut field = typed("Done.");
+        field.open = true;
+        let Some(Save::Put(sent)) = field.finish() else {
+            panic!("no save");
+        };
+        assert!(!field_left(Some(&field), true));
+        field.answered(Ok(sent));
+        assert!(field_left(Some(&field), true));
+        // The user went on to something else.
+        assert!(!field_left(Some(&field), false));
     }
 }

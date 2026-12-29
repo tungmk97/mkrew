@@ -28,6 +28,11 @@ impl Pick {
         side == self.start.side()
             && number.is_some_and(|n| (self.start.number()..=self.end.number()).contains(&n))
     }
+
+    /// Whether `line` is one of the picked ones, on whichever half of a Split row it was hit.
+    pub fn covers(self, line: LineRef) -> bool {
+        self.holds(self.start.side(), line.old, line.new)
+    }
 }
 
 /// The pick after a click on `line`; with `extend` it reaches from the pick there is to `line`.
@@ -561,5 +566,18 @@ mod tests {
         let once = [Row::Diff(0), card("t"), Row::Diff(1)];
         let got = splice(&twice, &once, 0);
         assert_eq!((got.old, got.new), (2..3, 2..2));
+    }
+
+    #[test]
+    fn an_unchanged_line_is_in_a_pick_from_both_halves() {
+        let at = |old, new| LineRef { old, new };
+        let pick = Pick {
+            start: at(None, Some(3)),
+            end: at(Some(5), Some(6)),
+        };
+        // The "+" of the left half names the same line.
+        assert!(pick.covers(at(Some(4), Some(5))));
+        assert!(!pick.covers(at(Some(4), None)));
+        assert!(!pick.covers(at(Some(6), Some(7))));
     }
 }
