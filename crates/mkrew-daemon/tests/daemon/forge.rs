@@ -568,22 +568,24 @@ fn viewed_marks_fall_and_drafts_move_when_the_pr_changes() {
     assert_eq!(loaded.head, first);
     let paths: Vec<&str> = loaded.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["changed.txt", "same.txt"]);
-    let view = |path: &str, viewed| {
+    let view = |path: &str, viewed, head: &str| {
         Request::ForgeSetViewed(ForgeSetViewedParams {
             at: at.clone(),
             pr: pr.clone(),
             path: path.into(),
             viewed,
+            head: head.into(),
         })
     };
     for path in ["same.txt", "changed.txt"] {
-        let _: () = client.call(view(path, true)).into_result().unwrap();
+        let _: () = client.call(view(path, true, &first)).into_result().unwrap();
     }
     assert_eq!(load(&mut client).viewed, ["changed.txt", "same.txt"]);
     let diff = |path: &str| {
         Request::ForgeDiff(ForgeFileParams {
             target: target.clone(),
             path: path.into(),
+            head: first.clone(),
         })
     };
     let shown: FileDiff = client.call(diff("same.txt")).into_result().unwrap();
@@ -661,7 +663,22 @@ fn viewed_marks_fall_and_drafts_move_when_the_pr_changes() {
         (Some(3), second.as_str(), false)
     );
     assert_eq!(moved.body, "why not?");
-    let _: () = client.call(view("same.txt", false)).into_result().unwrap();
+    // What was read before the push is refused, and nothing of it is saved.
+    for request in [
+        view("changed.txt", true, &first),
+        view("same.txt", false, &first),
+        diff("same.txt"),
+    ] {
+        assert_eq!(
+            refusal(client.call(request)),
+            "the pull request has new commits"
+        );
+    }
+    assert_eq!(load(&mut client).viewed, ["same.txt"]);
+    let _: () = client
+        .call(view("same.txt", false, &second))
+        .into_result()
+        .unwrap();
     assert!(load(&mut client).viewed.is_empty());
 }
 
@@ -826,7 +843,7 @@ fn a_project_in_a_subfolder_takes_paths_from_the_repository_root() {
     std::fs::create_dir(repo.join("app")).unwrap();
     std::fs::write(repo.join("app/keep.txt"), "k\n").unwrap();
     let (base, first, _) = pr_commits(&env, &repo);
-    *state.lock().unwrap() = (base, first);
+    *state.lock().unwrap() = (base, first.clone());
     let project = client.add_project(&repo.join("app"));
     let pr = pr_12(&connect(&mut client, &host.url));
     let at = RepoRef {
@@ -854,6 +871,7 @@ fn a_project_in_a_subfolder_takes_paths_from_the_repository_root() {
         .call(Request::ForgeDiff(ForgeFileParams {
             target: target.clone(),
             path: "same.txt".into(),
+            head: first.clone(),
         }))
         .into_result()
         .unwrap();
@@ -863,6 +881,7 @@ fn a_project_in_a_subfolder_takes_paths_from_the_repository_root() {
         pr,
         path: "same.txt".into(),
         viewed: true,
+        head: first.clone(),
     });
     let _: () = client.call(view).into_result().unwrap();
     assert_eq!(files(&mut client).viewed, ["same.txt"]);

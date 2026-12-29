@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use super::widgets::DialogControl;
 use crate::*;
 
 impl Shell {
@@ -177,6 +178,79 @@ impl Shell {
             )
     }
 
+    /// [Unified | Split] and the Wrap toggle of a diff toolbar, with the keys of `commands` in
+    /// their tooltips. A click on a mode gives `refocus` the keyboard; without one the controls
+    /// are Tab stops themselves.
+    pub(crate) fn diff_layout_toggles(
+        &self,
+        [mode_id, wrap_id]: [&'static str; 2],
+        [mode_command, wrap_command]: [Command; 2],
+        refocus: Option<FocusHandle>,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let wrap = self.diff_wrap;
+        let mode_keys = SharedString::from(self.keymap.label(mode_command));
+        let tab_stops = refocus.is_none();
+        let mode = |index: usize, target: DiffMode, label: &'static str| {
+            let refocus = refocus.clone();
+            segment((mode_id, index), self.diff_mode == target, theme)
+                .tooltip(tooltip(
+                    theme,
+                    "Unified (one column) or Split (old | new) diff",
+                    mode_keys.clone(),
+                ))
+                .when(tab_stops, |el| el.focusable_bordered(theme))
+                .when(self.diff_mode != target, |el| {
+                    el.on_click(cx.listener(move |shell, _, window, cx| {
+                        if let Some(focus) = &refocus {
+                            window.focus(focus, cx);
+                        }
+                        shell.set_diff_mode(target, cx);
+                    }))
+                })
+                .child(label)
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .child(
+                segmented(theme)
+                    .child(mode(0, DiffMode::Unified, "Unified"))
+                    .child(mode(1, DiffMode::Split, "Split")),
+            )
+            // A toggle: lit (the segmented control's selected fill) while lines wrap.
+            .child(
+                {
+                    let button = button_frame(wrap_id, "Wrap").text_color(rgb(theme.text_muted));
+                    if wrap {
+                        // Lit: the hover keeps the fill, one step lighter.
+                        button
+                            .bg(rgb(theme.selected))
+                            .text_color(rgb(theme.text))
+                            .pressable_on(Look::Icon, theme.selected, theme)
+                    } else {
+                        button.pressable(Look::Icon, true, theme)
+                    }
+                }
+                .tooltip(tooltip(
+                    theme,
+                    if wrap {
+                        "Long lines wrap (click to cut them at the edge)"
+                    } else {
+                        "Long lines are cut at the edge (click to wrap them)"
+                    },
+                    self.keymap.label(wrap_command),
+                ))
+                .when(tab_stops, |el| el.focus_stop(theme))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.set_diff_wrap(!wrap, cx);
+                })),
+            )
+    }
+
     /// "Open in Zed" for the selected file (a failure shows under the toolbar).
     fn zed_button(
         &self,
@@ -318,61 +392,14 @@ impl Shell {
                 !shown.diff.binary && !shown.diff.too_large && !shown.rows.is_empty()
             });
         let layout = has_lines.then(|| {
-            let wrap = self.diff_wrap;
-            let mode_keys = SharedString::from(self.keymap.label(Command::GitToggleDiffMode));
-            let mode = |index: usize, target: DiffMode, label: &'static str| {
-                segment(("git-diff-mode", index), self.diff_mode == target, theme)
-                    .tooltip(tooltip(
-                        theme,
-                        "Unified (one column) or Split (old | new) diff",
-                        mode_keys.clone(),
-                    ))
-                    .when(self.diff_mode != target, |el| {
-                        el.on_click(cx.listener(move |shell, _, window, cx| {
-                            window.focus(&shell.git_focus, cx);
-                            shell.set_diff_mode(target, cx);
-                        }))
-                    })
-                    .child(label)
-            };
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(space::S))
-                .child(
-                    segmented(theme)
-                        .child(mode(0, DiffMode::Unified, "Unified"))
-                        .child(mode(1, DiffMode::Split, "Split")),
-                )
-                // A toggle: lit (the segmented control's selected fill) while lines wrap.
-                .child(
-                    {
-                        let button =
-                            button_frame("git-diff-wrap", "Wrap").text_color(rgb(theme.text_muted));
-                        if wrap {
-                            // Lit: the hover keeps the fill, one step lighter.
-                            button
-                                .bg(rgb(theme.selected))
-                                .text_color(rgb(theme.text))
-                                .pressable_on(Look::Icon, theme.selected, theme)
-                        } else {
-                            button.pressable(Look::Icon, true, theme)
-                        }
-                    }
-                    .tooltip(tooltip(
-                        theme,
-                        if wrap {
-                            "Long lines wrap (click to cut them at the edge)"
-                        } else {
-                            "Long lines are cut at the edge (click to wrap them)"
-                        },
-                        self.keymap.label(Command::GitToggleWrap),
-                    ))
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.set_diff_wrap(!wrap, cx);
-                    })),
-                )
+            let keys = [Command::GitToggleDiffMode, Command::GitToggleWrap];
+            self.diff_layout_toggles(
+                ["git-diff-mode", "git-diff-wrap"],
+                keys,
+                Some(self.git_focus.clone()),
+                theme,
+                cx,
+            )
         });
         let discard = view.discard(selected).map(|_| {
             let target = selected.clone();
@@ -583,25 +610,7 @@ impl Shell {
         let wrap = self.diff_wrap;
         let picked = view.comments.selection;
         let can_comment = view.can_comment();
-        let rows = shown.list_len(mode);
-        let layout = (Rc::as_ptr(shown) as usize, mode, rows);
-        if state.layout.get() != Some(layout) {
-            state.layout.set(Some(layout));
-            state.looks.set(Some((wrap, picked)));
-            state.list.reset(rows);
-        } else if state.looks.get() != Some((wrap, picked)) {
-            state.looks.set(Some((wrap, picked)));
-            state.list.remeasure();
-        }
-        if let Some(row) = state.scroll_to.take() {
-            state.list.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: px(0.),
-            });
-        }
-        if let Some(row) = state.reveal.take() {
-            state.list.scroll_to_reveal_item(row);
-        }
+        state.sync(shown, mode, wrap, picked);
         let shown = Rc::clone(shown);
         let current = view.hunk;
         // Hunk headers get a stage / unstage action when the file can go by hunk.

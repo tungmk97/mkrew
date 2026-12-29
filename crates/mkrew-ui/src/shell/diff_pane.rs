@@ -28,6 +28,36 @@ impl DiffViewState {
             reveal: Cell::new(None),
         }
     }
+
+    /// Brings `list` up to date with `shown` as it is drawn now: reset for another diff or mode,
+    /// remeasured when Wrap or the picked lines change, then the row that was asked for.
+    pub(crate) fn sync(
+        &self,
+        shown: &Rc<git_view::Shown>,
+        mode: DiffMode,
+        wrap: bool,
+        picked: Option<Selection>,
+    ) {
+        let rows = shown.list_len(mode);
+        let layout = (Rc::as_ptr(shown) as usize, mode, rows);
+        if self.layout.get() != Some(layout) {
+            self.layout.set(Some(layout));
+            self.looks.set(Some((wrap, picked)));
+            self.list.reset(rows);
+        } else if self.looks.get() != Some((wrap, picked)) {
+            self.looks.set(Some((wrap, picked)));
+            self.list.remeasure();
+        }
+        if let Some(row) = self.scroll_to.take() {
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        if let Some(row) = self.reveal.take() {
+            self.list.scroll_to_reveal_item(row);
+        }
+    }
 }
 
 impl Shell {

@@ -111,3 +111,35 @@ fn a_change_event_round_trips() {
         Message::Event(event)
     );
 }
+
+#[test]
+fn what_is_read_or_marked_of_a_file_names_the_head_on_screen() {
+    let at = RepoRef {
+        project_id: Ulid::from_parts(1, 2),
+        repo: String::new(),
+    };
+    let diff = Request::ForgeDiff(ForgeFileParams {
+        target: ForgeDiffTarget {
+            at: at.clone(),
+            pr: pr(),
+            since: None,
+            commit: None,
+        },
+        path: "a.rs".into(),
+        head: "abc".into(),
+    });
+    let mark = Request::ForgeSetViewed(ForgeSetViewedParams {
+        at,
+        pr: pr(),
+        path: "a.rs".into(),
+        viewed: true,
+        head: "abc".into(),
+    });
+    for request in [diff, mark] {
+        let mut value = wire(request);
+        assert_eq!(value["params"]["head"], "abc");
+        // Without it the daemon could not tell what the user saw.
+        value["params"].as_object_mut().unwrap().remove("head");
+        assert!(serde_json::from_value::<Message>(value).is_err());
+    }
+}

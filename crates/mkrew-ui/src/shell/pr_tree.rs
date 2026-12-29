@@ -3,7 +3,7 @@
 
 use mkrew_protocol::PrDetail;
 use mkrew_protocol::files::ChangedFile;
-use mkrew_ui::pr_view::pane::TreeRow;
+use mkrew_ui::pr_view::pane::{TreeKey, TreeRow};
 
 use super::pr_pane::PrPaneUi;
 use super::widgets::DialogControl;
@@ -108,7 +108,12 @@ impl Shell {
                                 name,
                                 depth,
                                 open,
-                            } => shell.pr_folder_row(id, at, path, name, *depth, *open, &theme, cx),
+                            } => {
+                                let on = menu && at == ui.files.menu_at;
+                                shell.pr_folder_row(
+                                    id, at, path, name, *depth, *open, on, &theme, cx,
+                                )
+                            }
                             TreeRow::File { index, name, depth } => {
                                 let file = &files[*index];
                                 let threads = detail.map_or(0, |d| open_threads(d, &file.path));
@@ -138,6 +143,7 @@ impl Shell {
         name: &str,
         depth: usize,
         open: bool,
+        on: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -147,7 +153,7 @@ impl Shell {
         } else {
             Icon::ChevronRight
         };
-        list_row(("pr-folder", at), false, theme)
+        list_row(("pr-folder", at), on, theme)
             .size_full()
             .gap(px(space::XS))
             .pl(px(space::S + depth as f32 * theme::FILE_TREE_INDENT))
@@ -185,9 +191,15 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let picked = ui.model.selected() == Some(file.path.as_str());
+        // The menu marks the row its keys are on.
+        let picked = if menu {
+            at == ui.files.menu_at
+        } else {
+            ui.model.selected() == Some(file.path.as_str())
+        };
         let marks = ui.model.target().takes_comments();
         let viewed = ui.model.viewed(&file.path);
+        let blocked = self.pr_viewed_blocked(ui);
         // A viewed row steps back; the selected one stays readable.
         let dim = viewed && !picked;
         let tip = match &file.old_path {
@@ -240,18 +252,22 @@ impl Shell {
                         .flex_none()
                         .p(px(space::XS))
                         .rounded(px(radius::SMALL))
-                        .pressable(Look::Raised, true, theme)
-                        .tooltip(tooltip(
-                            theme,
-                            if viewed {
-                                "Viewed (click to clear the mark)"
-                            } else {
-                                "Mark as viewed"
-                            },
-                            self.keymap.label(Command::PrToggleViewed),
-                        ))
+                        .pressable(Look::Raised, blocked.is_none(), theme)
+                        .tooltip({
+                            let (tip, keys) = match blocked {
+                                Some(reason) => (reason, String::new()),
+                                None if viewed => (
+                                    "Viewed (click to clear the mark)",
+                                    self.keymap.label(Command::PrToggleViewed),
+                                ),
+                                None => {
+                                    ("Mark as viewed", self.keymap.label(Command::PrToggleViewed))
+                                }
+                            };
+                            tooltip(theme, tip, keys)
+                        })
                         .on_press(
-                            true,
+                            blocked.is_none(),
                             cx.listener(move |shell, _, window, cx| {
                                 // Not the row's own press.
                                 cx.stop_propagation();
@@ -277,6 +293,60 @@ impl Shell {
             }))
     }
 
+    /// Arrows walk and fold the rows, Enter and Space open a folder or take the file, Escape
+    /// closes. Tab closes too and goes on to the pane; every other key passes.
+    fn pr_file_menu_key(
+        &mut self,
+        id: Ulid,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if key == "tab" {
+            return self.dismiss_menus(window, cx);
+        }
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let tree_key = match key {
+            "up" => Some(TreeKey::Up),
+            "down" => Some(TreeKey::Down),
+            "left" => Some(TreeKey::Left),
+            "right" => Some(TreeKey::Right),
+            "enter" | "space" | "escape" => None,
+            _ => return,
+        };
+        cx.stop_propagation();
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
+        let at = ui.files.menu_at;
+        let Some(tree_key) = tree_key else {
+            match ui.model.tree_rows().get(at) {
+                Some(TreeRow::Folder { path, .. }) if key != "escape" => {
+                    let path = path.clone();
+                    ui.model.toggle_folder(&path);
+                    cx.notify();
+                }
+                _ => self.dismiss_menus(window, cx),
+            }
+            return;
+        };
+        let selected = ui.model.selected_row();
+        let to = ui.model.tree_key(at, tree_key);
+        ui.files.menu_at = to;
+        ui.files
+            .menu_tree
+            .scroll_to_item(to, ScrollStrategy::Nearest);
+        let moved = ui.model.selected_row() != selected
+            && matches!(ui.model.tree_rows().get(to), Some(TreeRow::File { .. }));
+        cx.notify();
+        if moved {
+            self.pr_file_changed(id, window, cx);
+        }
+    }
+
     /// The narrow layout's stand-in for the tree: previous, the menu of files, next.
     pub(crate) fn pr_file_bar(
         &self,
@@ -287,22 +357,35 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let open = self.pr_file_menu == Some(id);
-        let step = |name: &'static str, glyph: Icon, tip: &'static str, forward: bool| {
-            icon_button(name, glyph, theme)
-                .flex_none()
-                .tooltip(tooltip(theme, tip, ""))
-                .focus_stop(theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.step_pr_file(id, forward, window, cx);
-                }))
+        let step = |name: &'static str, glyph: Icon, tip: &'static str, at_end, forward| {
+            if ui.model.can_step(forward) {
+                icon_button(name, glyph, theme)
+                    .flex_none()
+                    .tooltip(tooltip(theme, tip, ""))
+                    .focus_stop(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.step_pr_file(id, forward, window, cx);
+                    }))
+            } else {
+                disabled_icon_button(name, glyph, theme.text_disabled, theme)
+                    .flex_none()
+                    .tooltip(tooltip(theme, at_end, ""))
+            }
         };
         let previous = step(
             "pr-file-previous",
             Icon::ChevronLeft,
             "Previous file",
+            "This is the first file.",
             false,
         );
-        let next = step("pr-file-next", Icon::ChevronRight, "Next file", true);
+        let next = step(
+            "pr-file-next",
+            Icon::ChevronRight,
+            "Next file",
+            "This is the last file.",
+            true,
+        );
         let files = ui.model.files().unwrap_or_default().len();
         let at = ui.model.selected_file().map_or(0, |(at, _)| at + 1);
         let name = (ui.model.selected())
@@ -320,13 +403,9 @@ impl Shell {
         .on_click(cx.listener(move |shell, _, window, cx| {
             shell.begin_menu(window, cx);
             shell.pr_file_menu = Some(id);
-            if let Some(ui) = shell.pr_panes.get(&id)
-                && let Some(selected) = ui.model.selected()
-                && let Some(row) = (ui.model.tree_rows().iter()).position(|row| {
-                    matches!(row, TreeRow::File { index, .. }
-                        if ui.model.files().is_some_and(|f| f[*index].path == selected))
-                })
-            {
+            if let Some(ui) = shell.pr_panes.get_mut(&id) {
+                let row = ui.model.selected_row().unwrap_or(0);
+                ui.files.menu_at = row;
                 ui.files
                     .menu_tree
                     .scroll_to_item(row, ScrollStrategy::Center);
@@ -343,13 +422,7 @@ impl Shell {
                 .track_focus(&self.menu_focus)
                 .key_context(MENU_CONTEXT)
                 .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    match event.keystroke.key.as_str() {
-                        "up" => shell.step_pr_file(id, false, window, cx),
-                        "down" => shell.step_pr_file(id, true, window, cx),
-                        "enter" | "escape" => shell.dismiss_menus(window, cx),
-                        _ => {}
-                    }
+                    shell.pr_file_menu_key(id, event, window, cx);
                 }))
                 .on_mouse_down_out(
                     cx.listener(|shell, _, window, cx| shell.dismiss_menus(window, cx)),

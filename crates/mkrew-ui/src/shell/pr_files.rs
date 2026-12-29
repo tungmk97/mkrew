@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use mkrew_protocol::files::{ChangedFile, FileDiff};
 use mkrew_protocol::{ForgeDiffTarget, ForgeFileParams, ForgeSetViewedParams, PrDetail, PrFiles};
-use mkrew_ui::pr_view::pane::{self, DiffKey, DiffState, Since, Step, Target, TreeRow};
+use mkrew_ui::pr_view::pane::{self, DiffKey, DiffState, Since, Step, Target};
 use serde::de::IgnoredAny;
 
 use super::git_diff::{git_split_row, span_row, unified_line, unwrapped_width};
@@ -21,6 +21,8 @@ pub(crate) struct PrFilesUi {
     pub(super) tree: UniformListScrollHandle,
     pub(super) menu_tree: UniformListScrollHandle,
     pub(super) tree_width: f32,
+    /// The row the menu of files is on.
+    pub(super) menu_at: usize,
     /// When the running `forge.files` and `forge.diff` went out.
     files_asked_at: Option<Instant>,
     diff_asked_at: Option<Instant>,
@@ -33,11 +35,17 @@ impl PrFilesUi {
             tree: UniformListScrollHandle::new(),
             menu_tree: UniformListScrollHandle::new(),
             tree_width: theme::PR_TREE_WIDTH,
+            menu_at: 0,
             files_asked_at: None,
             diff_asked_at: None,
         }
     }
 }
+
+/// Why nothing can be asked of the daemon.
+pub(super) const NOT_CONNECTED: &str = "Not connected to the daemon.";
+const NOT_CONNECTED_FILES: &str = "Not connected to the daemon. The files load when it is back.";
+const NOT_CONNECTED_FILE: &str = "Not connected to the daemon. The file loads when it is back.";
 
 /// Whether a request that went out at `asked` has taken long enough to say so.
 fn slow(asked: Option<Instant>) -> bool {
@@ -87,7 +95,9 @@ impl Shell {
 
     /// Whether a pane on screen shows the loading mark, which moves on its own.
     pub(crate) fn pr_loading_on_screen(&self) -> bool {
-        !self.pr_panes.is_empty()
+        // Without a connection nothing is loading, whatever is missing.
+        self.connection.is_some()
+            && !self.pr_panes.is_empty()
             && (self.prs_on_screen().iter()).any(|id| {
                 self.pr_panes.get(id).is_some_and(|ui| {
                     ui.model.section == pane::Section::Files
@@ -162,6 +172,7 @@ impl Shell {
         let params = ForgeFileParams {
             target: diff_target(&ui.model, &key.target),
             path: key.path.clone(),
+            head: key.head.clone(),
         };
         self.pr_slow_timer(cx);
         self.forge_request::<FileDiff>(
@@ -173,13 +184,13 @@ impl Shell {
                         .spawn(async move { git_view::Shown::new(diff) });
                     cx.spawn_in(window, async move |this, cx| {
                         let shown = Rc::new(work.await);
-                        let _ = Shell::answer(&this, cx, |shell, _, cx| {
-                            shell.pr_diff_loaded(id, epoch, key, Ok(shown), cx);
+                        let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                            shell.pr_diff_loaded(id, epoch, key, Ok(shown), window, cx);
                         });
                     })
                     .detach();
                 }
-                Err(error) => shell.pr_diff_loaded(id, epoch, key, Err(error), cx),
+                Err(error) => shell.pr_diff_loaded(id, epoch, key, Err(error), window, cx),
             },
             window,
             cx,
@@ -192,17 +203,27 @@ impl Shell {
         epoch: u64,
         key: DiffKey,
         got: Result<Rc<git_view::Shown>, String>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(ui) = (self.pr_panes.get_mut(&id)).filter(|ui| ui.model.epoch() == epoch) else {
             return;
         };
+        let moved = matches!(&got, Err(error) if error == pane::HEAD_MOVED);
         if ui.model.diff_loaded(key, got) {
             if let Some(hunk) = ui.model.settle_hunk() {
                 self.scroll_pr_hunk(id, hunk);
             }
+            if moved {
+                self.pr_head_moved(id, window, cx);
+            }
             cx.notify();
         }
+    }
+
+    /// The daemon has new commits: the pull request is read again, and then its files.
+    fn pr_head_moved(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.ask_pr_detail(id, false, |_, _, _| {}, window, cx);
     }
 
     fn scroll_pr_hunk(&mut self, id: Ulid, hunk: usize) {
@@ -224,12 +245,8 @@ impl Shell {
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
-        if let Some((_, file)) = ui.model.selected_file()
-            && let Some(row) = (ui.model.tree_rows().iter()).position(|row| {
-                matches!(row, TreeRow::File { index, .. }
-                    if ui.model.files().is_some_and(|f| f[*index].path == file.path))
-            })
-        {
+        if let Some(row) = ui.model.selected_row() {
+            ui.files.menu_at = row;
             ui.files.tree.scroll_to_item(row, ScrollStrategy::Nearest);
             ui.files
                 .menu_tree
@@ -254,24 +271,43 @@ impl Shell {
         }
     }
 
+    /// Why the viewed boxes of this pane cannot be used now.
+    pub(super) fn pr_viewed_blocked(&self, ui: &PrPaneUi) -> Option<&'static str> {
+        match self.connection {
+            None => Some(NOT_CONNECTED),
+            Some(_) => ui.model.viewed_blocked(),
+        }
+    }
+
+    /// Whether the selected file of the focused pane can be marked now.
+    pub(crate) fn pr_viewed_offered(&self, window: &Window) -> bool {
+        (self.focused_pr_files(window))
+            .and_then(|id| self.pr_panes.get(&id))
+            .is_some_and(|ui| {
+                ui.model.selected_file().is_some() && self.pr_viewed_blocked(ui).is_none()
+            })
+    }
+
     /// Marks `path` as viewed or takes the mark away: shown at once, sent one after another.
+    /// Returns whether it was taken.
     pub(super) fn toggle_pr_viewed(
         &mut self,
         id: Ulid,
         path: &str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) {
-        if self.connection.is_none() {
-            return;
+    ) -> bool {
+        if (self.pr_panes.get(&id)).is_none_or(|ui| self.pr_viewed_blocked(ui).is_some()) {
+            return false;
         }
         let Some(send) = (self.pr_panes.get_mut(&id)).map(|ui| ui.model.toggle_viewed(path)) else {
-            return;
+            return false;
         };
         if let Some((path, on)) = send {
             self.send_pr_viewed(id, path, on, window, cx);
         }
         cx.notify();
+        true
     }
 
     fn send_pr_viewed(
@@ -286,11 +322,13 @@ impl Shell {
             return;
         };
         let epoch = ui.model.epoch();
+        let head = ui.model.viewed_head().to_owned();
         let params = ForgeSetViewedParams {
             at: ui.model.at.clone(),
             pr: ui.model.pr.clone(),
             path: path.clone(),
             viewed,
+            head: head.clone(),
         };
         self.forge_request::<IgnoredAny>(
             Request::ForgeSetViewed(params),
@@ -300,10 +338,17 @@ impl Shell {
                     return;
                 };
                 let got = reply.as_ref().map(|_| ()).map_err(|_| ());
-                let next = ui.model.viewed_answered(&path, got);
-                if let Err(error) = reply {
-                    tracing::warn!("forge.set_viewed failed: {error}");
-                    shell.toast_error(format!("Cannot mark {path}: {error}"), cx);
+                let next = ui.model.viewed_answered(&path, &head, got);
+                match reply {
+                    Err(error) if error == pane::HEAD_MOVED => {
+                        ui.model.head_moved(&head);
+                        shell.pr_head_moved(id, window, cx);
+                    }
+                    Err(error) => {
+                        tracing::warn!("forge.set_viewed failed: {error}");
+                        shell.toast_error(format!("Cannot mark {path}: {error}"), cx);
+                    }
+                    Ok(_) => {}
                 }
                 if let Some((path, on)) = next {
                     shell.send_pr_viewed(id, path, on, window, cx);
@@ -349,7 +394,9 @@ impl Shell {
                 else {
                     return;
                 };
-                self.toggle_pr_viewed(id, &path, window, cx);
+                if !self.toggle_pr_viewed(id, &path, window, cx) {
+                    return;
+                }
                 if let Some(ui) = self.pr_panes.get_mut(&id) {
                     ui.model.next_unviewed(&path);
                 }
@@ -477,6 +524,11 @@ impl Shell {
                             })),
                     )
                     .into_any_element(),
+                None if self.connection.is_none() => {
+                    message(theme, None, NOT_CONNECTED_FILES.into(), None)
+                        .flex_1()
+                        .into_any_element()
+                }
                 None => waiting(ui.files.files_asked_at, "Getting the commits...", theme),
             },
             Some([]) => message(theme, None, "No changed files.".into(), None)
@@ -530,9 +582,11 @@ impl Shell {
                     secondary_button("pr-viewed-show", "Show diff", theme)
                         .mt(px(space::XS))
                         .focusable_bordered(theme)
-                        .on_click(cx.listener(move |shell, _, _, cx| {
+                        .on_click(cx.listener(move |shell, _, window, cx| {
                             if let Some(ui) = shell.pr_panes.get_mut(&id) {
                                 ui.model.unfold();
+                                // The button goes away with the keyboard on it.
+                                window.focus(&ui.focus, cx);
                                 cx.notify();
                             }
                         })),
@@ -545,6 +599,7 @@ impl Shell {
                 {
                     text("Reload the list to see this file.")
                 }
+                DiffState::Waiting if self.connection.is_none() => text(NOT_CONNECTED_FILE),
                 DiffState::Waiting => waiting(ui.files.diff_asked_at, "Loading…", theme),
                 DiffState::Failed(error) => {
                     empty_state(theme, None, None, (*error).to_owned().into(), None)
@@ -556,6 +611,7 @@ impl Shell {
                                 .on_click(cx.listener(move |shell, _, window, cx| {
                                     if let Some(ui) = shell.pr_panes.get_mut(&id) {
                                         ui.model.retry_diff();
+                                        window.focus(&ui.focus, cx);
                                         shell.load_pr_diff(id, window, cx);
                                     }
                                 })),
@@ -647,85 +703,36 @@ impl Shell {
         let has_lines = !collapsed
             && shown.is_some_and(|s| !s.diff.binary && !s.diff.too_large && !s.rows.is_empty());
         let layout = has_lines.then(|| {
-            let wrap = self.diff_wrap;
-            let mode_keys = SharedString::from(self.keymap.label(Command::PrToggleDiffMode));
-            let mode = |index: usize, target: DiffMode, label: &'static str| {
-                segment(("pr-diff-mode", index), self.diff_mode == target, theme)
-                    .tooltip(tooltip(
-                        theme,
-                        "Unified (one column) or Split (old | new) diff",
-                        mode_keys.clone(),
-                    ))
-                    .focusable_bordered(theme)
-                    .when(self.diff_mode != target, |el| {
-                        el.on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.set_diff_mode(target, cx);
-                        }))
-                    })
-                    .child(label)
-            };
-            let button = button_frame("pr-diff-wrap", "Wrap").text_color(rgb(theme.text_muted));
-            // A toggle: lit while lines wrap.
-            let button = if wrap {
-                button
-                    .bg(rgb(theme.selected))
-                    .text_color(rgb(theme.text))
-                    .pressable_on(Look::Icon, theme.selected, theme)
-            } else {
-                button.pressable(Look::Icon, true, theme)
-            };
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(space::S))
-                .child(
-                    segmented(theme)
-                        .child(mode(0, DiffMode::Unified, "Unified"))
-                        .child(mode(1, DiffMode::Split, "Split")),
-                )
-                .child(
-                    button
-                        .tooltip(tooltip(
-                            theme,
-                            if wrap {
-                                "Long lines wrap (click to cut them at the edge)"
-                            } else {
-                                "Long lines are cut at the edge (click to wrap them)"
-                            },
-                            self.keymap.label(Command::PrToggleWrap),
-                        ))
-                        .focus_stop(theme)
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.set_diff_wrap(!wrap, cx);
-                        })),
-                )
+            let keys = [Command::PrToggleDiffMode, Command::PrToggleWrap];
+            self.diff_layout_toggles(["pr-diff-mode", "pr-diff-wrap"], keys, None, theme, cx)
         });
         let viewed = ui.model.target().takes_comments().then(|| {
             let on = ui.model.viewed(&file.path);
             let path = file.path.clone();
             let total = ui.model.files().unwrap_or_default().len();
             let count = ui.model.viewed_count();
-            quiet_button(
-                "pr-viewed",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::XS))
-                    .child(check_box("pr-viewed-box", on, theme))
-                    .child(format!("Viewed {count}/{total}")),
-                theme,
-            )
-            .flex_none()
-            .tooltip(tooltip(
-                theme,
-                "Mark this file as viewed",
-                self.keymap.label(Command::PrToggleViewed),
-            ))
-            .focus_stop(theme)
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.toggle_pr_viewed(id, &path, window, cx);
-            }))
+            let label = div()
+                .flex()
+                .items_center()
+                .gap(px(space::XS))
+                .child(check_box("pr-viewed-box", on, theme))
+                .child(format!("Viewed {count}/{total}"));
+            match self.pr_viewed_blocked(ui) {
+                Some(reason) => disabled_button("pr-viewed", label, theme, false)
+                    .flex_none()
+                    .tooltip(tooltip(theme, reason, "")),
+                None => quiet_button("pr-viewed", label, theme)
+                    .flex_none()
+                    .tooltip(tooltip(
+                        theme,
+                        "Mark this file as viewed",
+                        self.keymap.label(Command::PrToggleViewed),
+                    ))
+                    .focus_stop(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.toggle_pr_viewed(id, &path, window, cx);
+                    })),
+            }
         });
         div()
             .flex_none()
@@ -772,22 +779,7 @@ impl Shell {
     ) -> gpui::AnyElement {
         let state = &ui.files.diff;
         let (mode, wrap) = (self.diff_mode, self.diff_wrap);
-        let rows = shown.list_len(mode);
-        let layout = (Rc::as_ptr(shown) as usize, mode, rows);
-        if state.layout.get() != Some(layout) {
-            state.layout.set(Some(layout));
-            state.looks.set(Some((wrap, None)));
-            state.list.reset(rows);
-        } else if state.looks.get() != Some((wrap, None)) {
-            state.looks.set(Some((wrap, None)));
-            state.list.remeasure();
-        }
-        if let Some(row) = state.scroll_to.take() {
-            state.list.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: px(0.),
-            });
-        }
+        state.sync(shown, mode, wrap, None);
         let width = (!wrap).then(|| unwrapped_width(shown, mode, theme, window));
         let shown = Rc::clone(shown);
         let current = ui.model.hunk();

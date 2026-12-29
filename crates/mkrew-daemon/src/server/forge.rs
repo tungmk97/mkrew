@@ -182,7 +182,12 @@ struct Fetched {
 }
 
 /// Loads the PR if it is not cached and gets its commits into the repository `at`.
-fn fetched(accounts: &Accounts, at: &RepoRef, pr: &PrRef) -> Result<Fetched, Outcome> {
+fn fetched(
+    accounts: &Accounts,
+    at: &RepoRef,
+    pr: &PrRef,
+    head: Option<&str>,
+) -> Result<Fetched, Outcome> {
     let git = &*accounts.hub.git;
     let project = project(accounts, at.project_id)?;
     let dir = sync::folder(git, &project, &at.repo)
@@ -191,6 +196,9 @@ fn fetched(accounts: &Accounts, at: &RepoRef, pr: &PrRef) -> Result<Fetched, Out
             Outcome::error(ErrorCode::NotFound, "the workspace has no such repository")
         })?;
     let detail = sync::pr(accounts, pr, false).map_err(forge_failed)?;
+    if let Some(head) = head {
+        same_head(&detail, head)?;
+    }
     diff::ensure(git, &dir, &detail, || {
         // Its error can carry git's own text.
         let repo = sync::repo(accounts, &project, at.clone())
@@ -210,8 +218,17 @@ fn fetched(accounts: &Accounts, at: &RepoRef, pr: &PrRef) -> Result<Fetched, Out
 
 /// [`fetched`], and what `target` changes.
 fn compared(accounts: &Accounts, target: &ForgeDiffTarget) -> Result<Compared, Outcome> {
+    let fetched = fetched(accounts, &target.at, &target.pr, None)?;
+    compare(accounts, fetched, target)
+}
+
+fn compare(
+    accounts: &Accounts,
+    fetched: Fetched,
+    target: &ForgeDiffTarget,
+) -> Result<Compared, Outcome> {
     let git = &*accounts.hub.git;
-    let Fetched { dir, detail, .. } = fetched(accounts, &target.at, &target.pr)?;
+    let Fetched { dir, detail, .. } = fetched;
     let (from, to) = diff::sides(git, &dir, &detail, target).map_err(refused)?;
     let files = git
         .changes(&dir, Side::Between(&from, &to))
@@ -574,7 +591,7 @@ fn checkout(
     }
     let Fetched {
         project, detail, ..
-    } = fetched(accounts, &at, &pr)?;
+    } = fetched(accounts, &at, &pr, None)?;
     let kind = accounts.account(pr.account_id).map_err(forge_failed)?.kind;
     let title = task_title(kind, pr.number, &detail.summary.title);
     // Its folder and branch are recorded with it, before git runs: a task started meanwhile, or
@@ -657,7 +674,9 @@ fn add_worktree(
 }
 
 fn file_diff(accounts: &Accounts, params: ForgeFileParams) -> Result<Outcome, Outcome> {
-    let compared = compared(accounts, &params.target)?;
+    let target = &params.target;
+    let fetched = fetched(accounts, &target.at, &target.pr, Some(&params.head))?;
+    let compared = compare(accounts, fetched, target)?;
     let file = compared.file(&params.path)?;
     let text = compared
         .text(&*accounts.hub.git, file)
@@ -669,6 +688,7 @@ fn set_viewed(accounts: &Accounts, params: ForgeSetViewedParams) -> Result<Outco
     let list = viewed_list(&params.pr);
     let scope = viewed_scope(&params.at, &list);
     if !params.viewed {
+        on_screen(accounts, &params.pr, &params.head)?;
         let removed = accounts
             .hub
             .store()
@@ -681,7 +701,8 @@ fn set_viewed(accounts: &Accounts, params: ForgeSetViewedParams) -> Result<Outco
         since: None,
         commit: None,
     };
-    let compared = compared(accounts, &target)?;
+    let fetched = fetched(accounts, &target.at, &target.pr, Some(&params.head))?;
+    let compared = compare(accounts, fetched, &target)?;
     let file = compared.file(&params.path)?;
     let text = compared
         .text(&*accounts.hub.git, file)

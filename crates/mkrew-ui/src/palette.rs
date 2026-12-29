@@ -77,6 +77,8 @@ pub struct Context {
     pub diff_pane: bool,
     /// The focused pane is a pull request showing its files.
     pub pr_files: bool,
+    /// Its selected file can be marked as viewed now.
+    pub pr_viewed: bool,
     /// The selected board card offers "View changes".
     pub task_changes: bool,
     /// The selected board card offers "Merge back…" and "Remove worktree…".
@@ -996,9 +998,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         Command::GitDiscard => context.workspace && context.git && context.discard,
         Command::PrNextHunk
         | Command::PrPreviousHunk
-        | Command::PrToggleViewed
         | Command::PrToggleDiffMode
         | Command::PrToggleWrap => context.pr_files,
+        Command::PrToggleViewed => context.pr_viewed,
         Command::Card(_) => in_view(View::Board),
     }
 }

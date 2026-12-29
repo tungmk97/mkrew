@@ -211,7 +211,7 @@ impl Shell {
         );
     }
 
-    fn ask_pr_detail(
+    pub(super) fn ask_pr_detail(
         &mut self,
         id: Ulid,
         refresh: bool,

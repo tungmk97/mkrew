@@ -31,6 +31,7 @@ fn context(view: View) -> Context {
         git: false,
         diff_pane: false,
         pr_files: false,
+        pr_viewed: false,
         task_changes: false,
         worktree_task: false,
         fan_out: false,
@@ -2712,4 +2713,14 @@ fn grid_commands_are_not_listed_while_a_tsp_surface_shows() {
         assert!(!listed.contains(&command), "{command:?} on a surface");
     }
     assert!(listed.contains(&Command::Copy), "Copy reaches the surface");
+}
+
+#[test]
+fn marking_a_pull_request_file_is_offered_only_where_it_works() {
+    let mut context = context(View::Terminals);
+    context.pr_files = true;
+    assert!(!available(Command::PrToggleViewed, &context));
+    assert!(available(Command::PrNextHunk, &context));
+    context.pr_viewed = true;
+    assert!(available(Command::PrToggleViewed, &context));
 }

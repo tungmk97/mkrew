@@ -25,7 +25,7 @@ pub use message::*;
 pub use schedule::*;
 
 /// Bumped on any incompatible change; `hello` with another value gets `version_mismatch`.
-/// 78: `forge.viewing`.
+/// 78: `forge.viewing`; `head` in `forge.diff` and `forge.set_viewed`.
 pub const PROTOCOL_VERSION: u32 = 78;
 
 /// Errors from encoding or decoding frames.

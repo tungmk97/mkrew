@@ -360,6 +360,8 @@ pub struct ForgeDiffTarget {
 pub struct ForgeFileParams {
     pub target: ForgeDiffTarget,
     pub path: String,
+    /// The head of the PR on screen: refused when the PR has another one by now.
+    pub head: String,
 }
 
 /// `forge.files` answer; `viewed` is filled for the whole PR only.
@@ -376,6 +378,8 @@ pub struct ForgeSetViewedParams {
     pub pr: PrRef,
     pub path: String,
     pub viewed: bool,
+    /// The head of the PR on screen: a mark is never kept for changes nobody saw.
+    pub head: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

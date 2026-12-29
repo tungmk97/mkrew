@@ -264,6 +264,11 @@ fn detached_commands_are_an_explicit_list() {
         Command::ContextMenu,
         Command::ToggleFullScreen,
         Command::MoveTabToNewWindow,
+        Command::PrNextHunk,
+        Command::PrPreviousHunk,
+        Command::PrToggleViewed,
+        Command::PrToggleDiffMode,
+        Command::PrToggleWrap,
     ] {
         assert!(handles(command), "{command:?}");
     }
