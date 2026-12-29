@@ -6,11 +6,14 @@ Sandbox Mkrew for UI smoke tests and screenshots (Windows).
 Runs a private copy of the debug binaries against its own data, config and socket,
 so the installed Mkrew, its daemon and other sessions' builds are never touched.
 Only processes whose exe lives in "<Root>\bin" are ever stopped.
+The UI runs on its own hidden Windows desktop: it never shows on the user's screen, takes the focus or moves
+the real mouse. Input is posted to the window, so the user can keep working.
 
-  smoke.ps1 start [-Theme dark|light]   copy the exes, make the sandbox and a test workspace "api", start the UI, return
+  smoke.ps1 start [-Theme dark|light] [-Visible]   copy the exes, make the sandbox and a test workspace "api", start the UI, return
+  smoke.ps1 open <mkrew:// link>        open a link in the sandbox UI (never run the sandbox's mkrew.exe yourself: it would show on the screen)
   smoke.ps1 mk <args...>                run the sandbox's mk (example: smoke.ps1 mk project list)
   smoke.ps1 shot -Out x.png [-Width 1400 -Height 860] [-Mode print|screen] [-AllWindows]
-  smoke.ps1 drag -Phase down|move|up -FromX .2 -FromY .5 [-ToX .8 -ToY .5]   positions are fractions of the main window
+  smoke.ps1 drag -Phase down|move|up -FromX .2 -FromY .5 [-ToX .8 -ToY .5]   positions are fractions of the main window; "up" drops at -ToX -ToY
   smoke.ps1 click -FromX .5 -FromY .1   left click at a fraction of the window
   smoke.ps1 keys -Keys "^+y"            send keys to the window (System.Windows.Forms.SendKeys syntax: ^ Ctrl, + Shift, % Alt)
   smoke.ps1 windows                     list the sandbox windows (title, size), largest first
@@ -20,10 +23,12 @@ Only processes whose exe lives in "<Root>\bin" are ever stopped.
 
 Build first: cargo build -p mkrew-ui -p mkrew-daemon -p mkrew-cli -p mkrew-fakeagent --bins
 The fake agent profile is "fake" (mkrew-fakeagent is on the sandbox PATH).
-If a PrintWindow image is all black, use -Mode screen (the window must be on top and uncovered).
+start -Visible shows the UI on the user's screen; click, drag and keys then take the focus and the real mouse.
+Use it only for what the hidden desktop cannot do: -Mode screen (when a PrintWindow image is all black), input inside
+a web page of a browser pane, hover, moving a window by its title bar, the tray icon and toasts.
 #>
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "mk", "shot", "drag", "click", "keys", "windows", "stop")][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "open", "mk", "shot", "drag", "click", "keys", "windows", "stop")][string]$Command,
     [ValidateSet("dark", "light")][string]$Theme = "dark",
     [string]$Root = "$env:TEMP\mkrew-sandbox",
     [string]$Target = "",
@@ -32,6 +37,7 @@ param(
     [int]$Height = 0,
     [ValidateSet("print", "screen")][string]$Mode = "print",
     [switch]$AllWindows,
+    [switch]$Visible,
     [ValidateSet("down", "move", "up")][string]$Phase,
     [double]$FromX = 0,
     [double]$FromY = 0,
@@ -51,10 +57,14 @@ $env:MKREW_DATA_DIR = Join-Path $Root "data"
 $env:MKREW_CONFIG_DIR = Join-Path $Root "config"
 $env:MKREW_SOCKET = Join-Path $Root "mkrew.sock"
 $env:Path = "$bin;$env:Path"
+# "hidden" in the marker: the sandbox runs on its own desktop. Every command after start reads it there.
+$hidden = if ($Command -eq "start") { -not $Visible } else { (Test-Path $marker) -and "$(Get-Content $marker)" -eq "hidden" }
+# Toasts would still reach the user's screen.
+if ($hidden) { $env:MKREW_NOTIFY = "off" }
 
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
-using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Threading;
 public static class SmokeWin {
   public struct RECT { public int L, T, R, B; }
   delegate bool EnumProc(IntPtr h, IntPtr p);
@@ -74,22 +84,155 @@ public static class SmokeWin {
   // Visible top-level windows of the given processes, largest first.
   public static List<IntPtr> Windows(int[] pids) {
     var found = new List<IntPtr>();
-    EnumWindows((h, p) => {
+    EnumProc add = (h, p) => {
       uint pid; GetWindowThreadProcessId(h, out pid);
       RECT r;
       if (IsWindowVisible(h) && Array.IndexOf(pids, (int)pid) >= 0 && GetWindowRect(h, out r) && r.R - r.L > 50 && r.B - r.T > 50) found.Add(h);
       return true;
-    }, IntPtr.Zero);
+    };
+    On(() => { if (desk == IntPtr.Zero) EnumWindows(add, IntPtr.Zero); else EnumDesktopWindows(desk, add, IntPtr.Zero); });
     found.Sort((a, b) => Area(b).CompareTo(Area(a)));
     return found;
   }
   static long Area(IntPtr h) { RECT r; GetWindowRect(h, out r); return (long)(r.R - r.L) * (r.B - r.T); }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
-  public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
+  public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(512); On(() => GetWindowText(h, s, 512)); return s.ToString(); }
+
+  // The hidden desktop. Zero: the sandbox is on the user's desktop.
+  static IntPtr desk; static string deskName;
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct STARTUPINFO { public int cb; public string reserved, desktop, title; public int x, y, w, h, cw, ch, fill, flags; public short show, cb2; public IntPtr reserved2, i, o, e; }
+  struct PROCESS_INFORMATION { public IntPtr process, thread; public int pid, tid; }
+  struct POINT { public int X, Y; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, uint flags, uint access, IntPtr security);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool SetThreadDesktop(IntPtr d);
+  [DllImport("user32.dll")] static extern bool EnumDesktopWindows(IntPtr d, EnumProc f, IntPtr p);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcess(string app, System.Text.StringBuilder cmd, IntPtr ps, IntPtr ts, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+  [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool AttachThreadInput(uint from, uint to, bool on);
+  [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] state);
+  [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScanEx(char c, IntPtr layout);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+
+  static Exception LastError(string what) { return new Exception(what + " failed: " + new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message); }
+  // Makes the desktop, or opens it when a sandbox process still holds it. 0x10000000 = GENERIC_ALL.
+  public static void UseDesktop(string name) {
+    desk = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+    if (desk == IntPtr.Zero) throw LastError("CreateDesktop");
+    deskName = name;
+  }
+  // Runs f on the sandbox's desktop. A new thread: one that already owns a window cannot change its desktop.
+  static void On(Action f) {
+    if (desk == IntPtr.Zero) { f(); return; }
+    Exception error = null;
+    var t = new Thread(() => { try { if (!SetThreadDesktop(desk)) throw LastError("SetThreadDesktop"); f(); } catch (Exception e) { error = e; } });
+    t.Start(); t.Join();
+    if (error != null) throw error;
+  }
+  // Starts a program on the hidden desktop. It inherits no handles, like Start-Process.
+  public static void Launch(string exe, string args, string cwd) {
+    var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO)); si.desktop = deskName;
+    PROCESS_INFORMATION pi;
+    // 0x08000000 = CREATE_NO_WINDOW: a debug build is a console program.
+    if (!CreateProcess(exe, new System.Text.StringBuilder("\"" + exe + "\" " + args), IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, cwd, ref si, out pi)) throw LastError("CreateProcess");
+    CloseHandle(pi.process); CloseHandle(pi.thread);
+  }
+  public static void Print(IntPtr h, IntPtr dc) { On(() => PrintWindow(h, dc, 2)); }
+  public static void Resize(IntPtr h, int w, int hh) { On(() => SetWindowPos(h, IntPtr.Zero, 40, 40, w, hh, 0x0004)); }
+
+  static void Post(IntPtr h, uint m, int w, int l) { if (!PostMessage(h, m, (IntPtr)w, (IntPtr)l)) throw LastError("PostMessage"); }
+  // Posts a mouse message (0x200 move, 0x201 left down, 0x202 left up) at a screen position; held: the left button is down.
+  public static void Mouse(IntPtr h, uint m, int x, int y, bool held) {
+    On(() => {
+      int screen = (y << 16) | (x & 0xffff);
+      IntPtr hit;
+      SendMessageTimeout(h, 0x0084, IntPtr.Zero, (IntPtr)screen, 2, 2000, out hit); // WM_NCHITTEST
+      // Minimize, maximize, close: the WM_NC* twin of the message. The title bar itself gets the client
+      // message: its WM_NC* one starts the Win32 move loop, which waits for the real mouse.
+      if (!held && ((int)hit == 8 || (int)hit == 9 || (int)hit == 20)) { Post(h, m - 0x160, (int)hit, screen); return; }
+      var p = new POINT { X = x, Y = y };
+      ScreenToClient(h, ref p);
+      Post(h, m, held ? 1 : 0, (p.Y << 16) | (p.X & 0xffff));
+    });
+  }
+
+  static readonly Dictionary<string, byte> Named = new Dictionary<string, byte>(StringComparer.OrdinalIgnoreCase) {
+    {"ENTER",0x0D},{"ESC",0x1B},{"ESCAPE",0x1B},{"TAB",0x09},{"BS",0x08},{"BKSP",0x08},{"BACKSPACE",0x08},{"DEL",0x2E},{"DELETE",0x2E},
+    {"INS",0x2D},{"INSERT",0x2D},{"HOME",0x24},{"END",0x23},{"PGUP",0x21},{"PGDN",0x22},{"UP",0x26},{"DOWN",0x28},{"LEFT",0x25},{"RIGHT",0x27},
+    {"F1",0x70},{"F2",0x71},{"F3",0x72},{"F4",0x73},{"F5",0x74},{"F6",0x75},{"F7",0x76},{"F8",0x77},{"F9",0x78},{"F10",0x79},{"F11",0x7A},{"F12",0x7B} };
+  // Posts keys in SendKeys syntax. SendKeys itself only reaches the desktop the user sees.
+  public static void Keys(IntPtr h, string keys) {
+    On(() => {
+      uint pid, thread = GetWindowThreadProcessId(h, out pid), me = GetCurrentThreadId();
+      // Sharing the input state lets SetKeyboardState hold Ctrl / Shift / Alt for the window's thread.
+      if (!AttachThreadInput(me, thread, true)) throw LastError("AttachThreadInput");
+      try {
+        var layout = GetKeyboardLayout(thread);
+        int mods = 0, group = 0; // 1 Shift, 2 Ctrl, 4 Alt, as VkKeyScan
+        bool inGroup = false;
+        for (int i = 0; i < keys.Length; i++) {
+          char c = keys[i];
+          if (c == '+') { mods |= 1; continue; }
+          if (c == '^') { mods |= 2; continue; }
+          if (c == '%') { mods |= 4; continue; }
+          if (c == '(') { group = mods; inGroup = true; mods = 0; continue; }
+          if (c == ')') { group = 0; inGroup = false; mods = 0; continue; }
+          int held = mods | (inGroup ? group : 0), times = 1;
+          mods = 0;
+          if (c == '~') { Key(h, 0x0D, held); continue; }
+          if (c == '{') {
+            int end = keys.IndexOf('}', i + 2);
+            if (end < 0) throw new ArgumentException("keys: { without }");
+            string name = keys.Substring(i + 1, end - i - 1);
+            i = end;
+            int space = name.LastIndexOf(' ');
+            if (space > 0 && int.TryParse(name.Substring(space + 1), out times)) name = name.Substring(0, space); else times = 1;
+            byte vk;
+            if (Named.TryGetValue(name, out vk)) { while (times-- > 0) Key(h, vk, held); continue; }
+            if (name.Length != 1) throw new ArgumentException("keys: unknown key {" + name + "}");
+            c = name[0];
+          }
+          while (times-- > 0) {
+            short scan = VkKeyScanEx(c, layout);
+            if (scan == -1) { Post(h, 0x0102, c, 1); Thread.Sleep(30); } // WM_CHAR: not on this keyboard layout
+            else Key(h, (byte)(scan & 0xff), held | (scan >> 8 & 7));
+          }
+        }
+      } finally { SetKeyboardState(new byte[256]); AttachThreadInput(me, thread, false); }
+    });
+  }
+  static void Key(IntPtr h, byte vk, int mods) {
+    var state = new byte[256];
+    if ((mods & 1) != 0) state[0x10] = 0x80;
+    if ((mods & 2) != 0) state[0x11] = 0x80;
+    if ((mods & 4) != 0) state[0x12] = 0x80;
+    SetKeyboardState(state);
+    bool alt = (mods & 6) == 4; // Alt without Ctrl: WM_SYSKEYDOWN / UP
+    bool extended = vk >= 0x21 && vk <= 0x28 || vk == 0x2D || vk == 0x2E;
+    int l = 1 | (int)MapVirtualKey(vk, 0) << 16 | (extended ? 1 << 24 : 0) | (alt ? 1 << 29 : 0);
+    Post(h, alt ? 0x0104u : 0x0100u, vk, l);
+    // ponytail: a fixed wait, the window reads the modifiers when it handles the key; raise it if a busy UI drops them.
+    Thread.Sleep(mods == 0 ? 50 : 200);
+    Post(h, alt ? 0x0105u : 0x0101u, vk, l | unchecked((int)0xC0000000));
+    Thread.Sleep(20);
+  }
 }
 "@
 # Physical pixels everywhere: without this, window sizes are scaled but PrintWindow draws every pixel.
 [SmokeWin]::SetProcessDPIAware() | Out-Null
+# One desktop per -Root; Windows deletes it with its last process.
+if ($hidden) { [SmokeWin]::UseDesktop("mkrew-smoke-" + ([IO.Path]::GetFullPath($Root).ToLowerInvariant() -replace '[^a-z0-9]', '-')) }
+
+function Start-Ui([string]$Link) {
+    $exe = Join-Path $bin "mkrew.exe"
+    if ($hidden) { [SmokeWin]::Launch($exe, $Link, $Root) }
+    elseif ($Link) { Start-Process $exe -ArgumentList $Link -WorkingDirectory $Root | Out-Null }
+    else { Start-Process $exe -WorkingDirectory $Root | Out-Null }
+}
 
 function Get-SandboxProcess {
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$bin\", [StringComparison]::OrdinalIgnoreCase) }
@@ -159,7 +302,7 @@ switch ($Command) {
         }
         $ws = Join-Path $Root "ws\api"
         New-Item -ItemType Directory -Force $bin, $env:MKREW_DATA_DIR, $env:MKREW_CONFIG_DIR, "$ws\src", "$ws\docs" | Out-Null
-        Set-Content $marker ""
+        Set-Content $marker $(if ($hidden) { "hidden" } else { "" })
         # A private copy: other sessions rebuild target\debug while the smoke runs.
         foreach ($exe in $exes) { Copy-Item (Join-Path $Target $exe) $bin }
         Set-Content (Join-Path $env:MKREW_CONFIG_DIR "settings.toml") "[ui]`ntheme = `"$Theme`"`n"
@@ -186,9 +329,15 @@ switch ($Command) {
             if (-not $added) { Start-Sleep -Seconds 1 }
         }
         if (-not $added) { throw "the sandbox daemon did not answer within 30 s" }
-        Start-Process (Join-Path $bin "mkrew.exe") -WorkingDirectory $Root | Out-Null
+        Start-Ui
         Start-Sleep -Seconds 5
-        Write-Output "sandbox up: $Root (theme $Theme, workspace api at $ws)"
+        Write-Output "sandbox up: $Root (theme $Theme, workspace api at $ws, $(if ($hidden) { 'hidden desktop' } else { 'on the screen' }))"
+    }
+    "open" {
+        if ("$Rest" -notmatch '^mkrew://[^\s"]+$') { throw "open needs one mkrew:// link" }
+        Get-SandboxWindow | Out-Null
+        Start-Ui "$Rest"
+        Start-Sleep -Seconds 2
     }
     "mk" {
         Invoke-Mk $Rest
@@ -196,13 +345,13 @@ switch ($Command) {
     }
     "shot" {
         if (-not $Out) { throw "shot needs -Out <file.png>" }
+        if ($hidden -and $Mode -eq "screen") { throw "-Mode screen needs a sandbox started with -Visible" }
         $windows = @(Get-SandboxWindow)
         if (-not $AllWindows) { $windows = @(Get-TargetWindow) }
         $n = 0
         foreach ($h in $windows) {
             if ($Width -gt 0 -and $n -eq 0) {
-                # 0x0004 = SWP_NOZORDER
-                [SmokeWin]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, $Width, $Height, 0x0004) | Out-Null
+                [SmokeWin]::Resize($h, $Width, $Height)
                 Start-Sleep -Milliseconds 800
             }
             if ($Mode -eq "screen") { Set-Front $h }
@@ -213,7 +362,7 @@ switch ($Command) {
             if ($Mode -eq "print") {
                 # 2 = PW_RENDERFULLCONTENT, needed for DirectX windows.
                 $dc = $g.GetHdc()
-                [SmokeWin]::PrintWindow($h, $dc, 2) | Out-Null
+                [SmokeWin]::Print($h, $dc)
                 $g.ReleaseHdc($dc)
             } else {
                 $g.CopyFromScreen($r.L, $r.T, 0, 0, $full.Size)
@@ -232,10 +381,23 @@ switch ($Command) {
     "drag" {
         if (-not $Phase) { throw "drag needs down, move or up" }
         $h = Get-TargetWindow
-        if ($Phase -ne "up") { Set-Front $h }
+        if ($Phase -ne "up" -and -not $hidden) { Set-Front $h }
         $r = Get-Frame $h
         $w = $r.R - $r.L
         $hh = $r.B - $r.T
+        if ($hidden) {
+            function Send-Mouse([int]$m, [double]$fx, [double]$fy, [bool]$held) { [SmokeWin]::Mouse($h, $m, [int]($r.L + $fx * $w), [int]($r.T + $fy * $hh), $held) }
+            switch ($Phase) {
+                "down" { Send-Mouse 0x200 $FromX $FromY $false; Start-Sleep -Milliseconds 150; Send-Mouse 0x201 $FromX $FromY $true; Start-Sleep -Milliseconds 150 }
+                "move" { 1..20 | ForEach-Object { Send-Mouse 0x200 ($FromX + ($ToX - $FromX) * $_ / 20) ($FromY + ($ToY - $FromY) * $_ / 20) $true; Start-Sleep -Milliseconds 25 }; Start-Sleep -Milliseconds 300 }
+                # The real mouse stays where "move" left it; here the end position must be passed again.
+                "up" {
+                    if (-not $PSBoundParameters.ContainsKey("ToX")) { throw "drag -Phase up needs -ToX and -ToY (the drop position)" }
+                    Send-Mouse 0x202 $ToX $ToY $false; Start-Sleep -Milliseconds 300
+                }
+            }
+            return
+        }
         function Move-To([double]$fx, [double]$fy) { [SmokeWin]::SetCursorPos([int]($r.L + $fx * $w), [int]($r.T + $fy * $hh)) | Out-Null }
         switch ($Phase) {
             # 0x0002 = left down, 0x0004 = left up
@@ -246,8 +408,17 @@ switch ($Command) {
     }
     "click" {
         $h = Get-TargetWindow
-        Set-Front $h
         $r = Get-Frame $h
+        if ($hidden) {
+            $x = [int]($r.L + $FromX * ($r.R - $r.L)); $y = [int]($r.T + $FromY * ($r.B - $r.T))
+            [SmokeWin]::Mouse($h, 0x200, $x, $y, $false)
+            Start-Sleep -Milliseconds 150
+            [SmokeWin]::Mouse($h, 0x201, $x, $y, $false)
+            [SmokeWin]::Mouse($h, 0x202, $x, $y, $false)
+            Start-Sleep -Milliseconds 400
+            return
+        }
+        Set-Front $h
         [SmokeWin]::SetCursorPos([int]($r.L + $FromX * ($r.R - $r.L)), [int]($r.T + $FromY * ($r.B - $r.T))) | Out-Null
         Start-Sleep -Milliseconds 150
         [SmokeWin]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
@@ -256,6 +427,7 @@ switch ($Command) {
     }
     "keys" {
         if (-not $Keys) { throw "keys needs -Keys" }
+        if ($hidden) { [SmokeWin]::Keys((Get-TargetWindow), $Keys); Start-Sleep -Milliseconds 400; return }
         Add-Type -AssemblyName System.Windows.Forms
         Set-Front (Get-TargetWindow)
         # Plain text goes one character at a time (a burst drops keys); key chords go as one.

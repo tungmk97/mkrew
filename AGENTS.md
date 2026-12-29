@@ -40,7 +40,7 @@ This repository is built **autonomously** by agents, one task per session.
 | Snapshot review | `cargo insta review` (or accept: `cargo insta accept`) |
 | Loop status | `bash scripts/status.sh` |
 | Superpowers skill scripts (sdd-workspace, task-start, task-done, task-brief, review-package) | `sh scripts/sp.sh <name> PLAN_FILE [ARGS]` |
-| UI smoke sandbox (private exe copies, test workspace, screenshots, drags; Windows) | `powershell -File scripts/smoke.ps1 start\|mk\|shot\|drag\|stop` (usage in its header) |
+|UI smoke sandbox (private exe copies, test workspace, screenshots, clicks, keys, drags; Windows)|`powershell -File scripts/smoke.ps1 start\|open\|mk\|shot\|click\|keys\|drag\|stop` (usage in its header). It runs on a hidden desktop: never open a dev `mkrew.exe` directly or use `-Visible` unless the header says the check needs it, the user is working on this screen|
 
 ## Map
 
