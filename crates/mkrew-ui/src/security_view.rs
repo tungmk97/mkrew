@@ -99,6 +99,14 @@ impl SecurityView {
         Ok(())
     }
 
+    /// Picks the selected row; one that the filter hides stays as it is.
+    pub fn toggle_selected(&mut self) {
+        let shown = self.shown_in(None);
+        if let Some(id) = self.selected.filter(|id| shown.contains(id)) {
+            self.toggle_mark(id);
+        }
+    }
+
     pub fn toggle_mark(&mut self, id: Ulid) {
         if !self.marked.remove(&id) {
             self.marked.insert(id);

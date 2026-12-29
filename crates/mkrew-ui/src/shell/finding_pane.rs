@@ -548,7 +548,7 @@ impl Shell {
             history = history.child(format!("Ignored: {reason}"));
         }
         let mut sections: Vec<gpui::Div> = (f.fix.iter())
-            .map(|fix| self.fix_section(project_id, fix, theme, cx))
+            .map(|fix| self.fix_section(project_id, fix, f.handling, theme, cx))
             .collect();
         sections.push(problem);
         sections.extend(code);
@@ -562,6 +562,7 @@ impl Shell {
         &self,
         project_id: Ulid,
         fix: &Fix,
+        handling: Handling,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
@@ -573,15 +574,22 @@ impl Shell {
             .filter(|s| s.task_id == Some(task_id))
             .max_by_key(|s| s.started_at)
             .map(|s| s.id);
-        let word = security_view::fix_word(fix, running);
+        // The workspace itself no longer has it: nothing is left to merge.
+        let gone = handling == Handling::Fixed;
+        let word = match security_view::fix_word(fix, running) {
+            _ if gone && !running => "Fixed",
+            word => word,
+        };
         let state = match fix.state {
             _ if running => icon_text(Icon::Bot, word, theme.text_muted),
+            _ if gone => icon_text(Icon::CircleCheck, word, theme.status_done),
             FixState::Fixed => icon_text(Icon::CircleCheck, word, theme.status_done),
             FixState::StillThere => icon_text(Icon::TriangleAlert, word, theme.status_needs_input),
             FixState::Unchecked => icon_text(Icon::CircleHelp, word, theme.text_muted),
         };
         let next = match fix.state {
             _ if running => "Mkrew scans again when the agent ends its turn.",
+            _ if gone => "A scan of the workspace no longer finds it.",
             FixState::Fixed => "Merge the task, then scan the workspace.",
             FixState::StillThere => "Read what the agent says, or start another fix.",
             FixState::Unchecked => "No scan has confirmed the result yet.",

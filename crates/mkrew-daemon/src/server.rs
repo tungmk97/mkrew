@@ -1324,6 +1324,7 @@ impl Daemon {
     /// Deletes the task (refused while it has a live session or a worktree, SPEC §20E.1) and
     /// announces `task.deleted`.
     fn task_delete(&self, task_id: Ulid) -> Outcome {
+        let fixes = self.store().is_security_fix(task_id).unwrap_or(false);
         let deleted = {
             // One lock for check and delete.
             let store = self.store();
@@ -1343,6 +1344,9 @@ impl Daemon {
                     project_id: task.project_id,
                 };
                 let _ = self.hub.events.send(Event::TaskDeleted(event));
+                if fixes {
+                    self.security_changed(task.project_id);
+                }
                 ok(&())
             }
             Err(e) => store_outcome::<()>(Err(e)),

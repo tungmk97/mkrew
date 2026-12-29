@@ -20,8 +20,11 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use ulid::Ulid;
 
 use super::{Daemon, now_ms, ok, store_outcome};
-use crate::files;
 use crate::git::GitBackend;
+use crate::launch::{self, LaunchError};
+
+/// One start at a time: two could both find a finding free.
+static STARTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The size until a pane shows the session.
 const COLS: u16 = 120;
@@ -57,13 +60,10 @@ fn check(git: &dyn GitBackend, dir: &Path, paths: &BTreeSet<String>) -> io::Resu
         .chain(&status.untracked)
         .map(|f| f.path.as_str())
         .collect();
-    let nested = files::child_repos(dir);
-    let in_nested = |path: &str| {
-        let top = path.split_once('/').map(|(top, _)| top);
-        top.is_some_and(|top| nested.iter().any(|repo| repo == top))
-    };
+    // Files of a submodule or of a nested repo are not in this index, at any depth.
+    let tracked: HashSet<String> = git.tracked_files(dir)?.into_iter().collect();
     let missing = (paths.iter())
-        .filter(|path| changed.contains(path.as_str()) || in_nested(path.as_str()))
+        .filter(|path| !tracked.contains(path.as_str()) || changed.contains(path.as_str()))
         .cloned()
         .collect();
     Ok(FixCheck {
@@ -73,6 +73,13 @@ fn check(git: &dyn GitBackend, dir: &Path, paths: &BTreeSet<String>) -> io::Resu
 }
 
 impl Daemon {
+    pub(super) fn security_changed(&self, project_id: Ulid) {
+        let event = Event::SecurityChanged(SecurityChangedEvent {
+            project_id: Some(project_id),
+        });
+        let _ = self.hub.events.send(event);
+    }
+
     /// The project and the open findings `ids`, each once.
     fn to_fix(&self, project_id: Ulid, ids: &[Ulid]) -> Result<(Project, Vec<Finding>), Outcome> {
         let store = self.store();
@@ -126,8 +133,12 @@ impl Daemon {
     }
 
     async fn start_fix(&self, p: FixParams) -> Result<FixStarted, Outcome> {
+        let _one_at_a_time = STARTS.lock().await;
         let (project, found) = self.to_fix(p.project_id, &p.finding_ids)?;
-        if !p.allow_secrets && found.iter().any(|f| f.detail.holds_secret()) {
+        let listed = self.store().security_findings(project.id, None);
+        let listed = listed.map_err(|e| store_outcome::<()>(Err(e)))?;
+        let secret = prompt::reads_secret(&found, &listed);
+        if secret && !p.allow_secrets {
             return Err(invalid(
                 "The agent would read a file that holds a secret. Allow it first.",
             ));
@@ -136,7 +147,8 @@ impl Daemon {
             .or_else(|| project.default_agent.clone())
             .ok_or_else(|| invalid("Pick an agent: the workspace has no default one."))?;
         self.check_profile_kind(&agent, mkrew_core::ProfileKind::Agent)?;
-        if self.load_profile(&agent)?.prompt_mode == PromptMode::None {
+        let mut profile = self.load_profile(&agent)?;
+        if profile.prompt_mode == PromptMode::None {
             return Err(refuse(format!("The agent {agent} takes no prompt.")));
         }
         self.not_in_work(project.id, &found)?;
@@ -150,9 +162,20 @@ impl Daemon {
                 return Err(refuse(format!("A new worktree would not hold: {files}")));
             }
         }
-        let text = prompt::fix(&found, p.worktree);
+        let text = prompt::fix(&found, p.worktree, secret);
         if text.len() > prompt::MAX_BYTES {
             return Err(invalid("Too many findings for one turn. Pick fewer."));
+        }
+        // Now: later the worktree is there, and a failed start would leave it behind.
+        let _ = super::deliver_prompt(&mut profile, &text);
+        if let Err(e) = launch::command(&profile) {
+            return Err(refuse(match e {
+                // Its own words hold the whole prompt.
+                LaunchError::UnsafeCmdArg { program, .. } => {
+                    format!("{program} is a batch file and cannot take this prompt.")
+                }
+                e => e.to_string(),
+            }));
         }
         let task: Task = self
             .task_create(TaskCreateParams {
@@ -182,14 +205,18 @@ impl Daemon {
         let spawned: SessionSpawnResult = match run.into_result() {
             Ok(spawned) => spawned,
             Err(e) => {
-                // Refused when the worktree exists already: then the card stays, to be run again.
-                self.task_delete(task.id);
-                return Err(refuse(format!("The agent did not start: {}", reason(e))));
+                // Refused when the worktree exists already.
+                let kept = match self.task_delete(task.id) {
+                    Outcome::Error(_) => " Its task stays on the board.",
+                    Outcome::Result(_) => "",
+                };
+                self.security_changed(project.id);
+                let why = reason(e);
+                let why = why.trim_end_matches('.');
+                return Err(refuse(format!("The agent did not start: {why}.{kept}")));
             }
         };
-        let project_id = Some(project.id);
-        let event = Event::SecurityChanged(SecurityChangedEvent { project_id });
-        let _ = self.hub.events.send(event);
+        self.security_changed(project.id);
         Ok(FixStarted {
             task_id: task.id,
             session_id: spawned.session_id,
@@ -270,6 +297,9 @@ impl Daemon {
         };
         // One that runs has read files from before the end of the turn.
         self.security.stop(target).await;
+        if let Err(e) = self.store().uncheck_security_fix(task.id) {
+            tracing::warn!(task_id = %task.id, "the state of a security fix was not reset: {e}");
+        }
         if let Outcome::Error(e) = self.security_scan(target).await {
             tracing::warn!(task_id = %task.id, "no scan after a security fix: {}", e.message);
         }

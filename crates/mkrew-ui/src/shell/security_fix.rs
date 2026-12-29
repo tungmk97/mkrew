@@ -1,7 +1,8 @@
 //! "Fix with agent" (SPEC §20Q, ADR 0145): the bar under the list, the dialog and its requests.
 
+use mkrew_core::security::prompt::reads_secret;
 use mkrew_protocol::security::{Finding, Fix, FixCheck, FixCheckParams, FixStarted};
-use mkrew_ui::fix_dialog::FixDialog;
+use mkrew_ui::fix_dialog::{FixDialog, few};
 use mkrew_ui::security_view;
 
 use super::security::severity_look;
@@ -54,7 +55,10 @@ impl Shell {
         };
         let finding_ids = findings.iter().map(|f| f.id).collect();
         self.workspace_menu = None;
-        self.fix_dialog = Some(FixDialog::new(project_id, findings));
+        let secret = (self.security.get(&project_id))
+            .and_then(|ui| ui.view.found())
+            .is_some_and(|list| reads_secret(&findings, &list.findings));
+        self.fix_dialog = Some(FixDialog::new(project_id, findings, secret));
         self.dialog_serial += 1;
         let serial = self.dialog_serial;
         window.focus(&self.dialog_focus, cx);
@@ -99,6 +103,7 @@ impl Shell {
         dialog.error = None;
         cx.notify();
         let project_id = params.project_id;
+        let sent = params.finding_ids.clone();
         let call = connection.call::<FixStarted>(Request::SecurityFix(params));
         cx.spawn_in(window, async move |this, cx| {
             let started = call.await;
@@ -106,8 +111,9 @@ impl Shell {
                 let open = shell.dialog_serial == serial && shell.fix_dialog.is_some();
                 match started {
                     Ok(started) => {
+                        // Other picks stay: this one may come from the Finding pane.
                         if let Some(ui) = shell.security.get_mut(&project_id) {
-                            ui.view.marked.clear();
+                            ui.view.marked.retain(|id| !sent.contains(id));
                         }
                         // Closed with Esc meanwhile: the agent runs, but takes no keyboard.
                         if open {
@@ -145,7 +151,8 @@ impl Shell {
         let plain = !event.keystroke.modifiers.modified();
         match event.keystroke.key.as_str() {
             "escape" => self.close_fix(window, cx),
-            "enter" if plain => self.start_fix(window, cx),
+            // Not the held Enter that opened the dialog from the palette.
+            "enter" if plain && !event.is_held => self.start_fix(window, cx),
             _ => {}
         }
     }
@@ -294,6 +301,7 @@ impl Shell {
             .collect();
         let can = dialog.can_worktree();
         let place = match &dialog.check {
+            None if dialog.error.is_some() => "Git could not be read.".to_owned(),
             None => "Reading the Git state…".to_owned(),
             Some(check) if !check.worktree => {
                 "This workspace has no Git commit, so the agent changes your files directly."
@@ -301,7 +309,7 @@ impl Shell {
             }
             Some(check) if !check.missing.is_empty() => format!(
                 "Not committed, or in a repo of its own: {}. The agent changes your files directly.",
-                check.missing.join(", ")
+                few(&check.missing)
             ),
             Some(_) if dialog.worktree => {
                 "Your files stay as they are until you merge the task.".to_owned()
@@ -341,7 +349,7 @@ impl Shell {
                     .child(meta_line(theme, place.into())),
             )
             .when(!risky.is_empty(), |el| {
-                let text = format!("These fixes may break much: {}", risky.join(", "));
+                let text = format!("These fixes may break much: {}", few(&risky));
                 el.child(
                     div()
                         .flex()
@@ -358,7 +366,7 @@ impl Shell {
                         .child(meta_line(theme, text.into()).flex_1().min_w_0()),
                 )
             })
-            .when(dialog.secrets(), |el| {
+            .when(dialog.secret, |el| {
                 let why = "The agent's provider then sees it. Revoke this key in any case: it stays \
                            in the Git history.";
                 el.child(

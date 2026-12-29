@@ -341,6 +341,9 @@ fn only_a_scan_changes_the_state_of_a_fix() {
     db.scan(None, 6, &[source("a")], &[]);
     assert_eq!(state(), Some((task, FixState::Fixed)));
 
+    db.store.uncheck_security_fix(task).unwrap();
+    assert_eq!(state(), Some((task, FixState::Unchecked)));
+
     db.store.delete_task(task).unwrap();
     assert_eq!(state(), None);
 }

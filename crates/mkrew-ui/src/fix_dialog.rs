@@ -3,12 +3,24 @@
 use mkrew_protocol::security::{Finding, FixCheck, FixParams, Impact};
 use ulid::Ulid;
 
+/// The first three of `names`, then how many more: the dialog must not outgrow the window.
+pub fn few(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let shown = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
 pub struct FixDialog {
     pub project_id: Ulid,
     pub findings: Vec<Finding>,
     /// `None` = the workspace's default agent.
     pub agent: Option<String>,
     pub worktree: bool,
+    /// The agent reads a file that holds a secret (`prompt::reads_secret`).
+    pub secret: bool,
     pub allow_secrets: bool,
     /// `None` = Git has not answered yet.
     pub check: Option<FixCheck>,
@@ -18,12 +30,13 @@ pub struct FixDialog {
 }
 
 impl FixDialog {
-    pub fn new(project_id: Ulid, findings: Vec<Finding>) -> Self {
+    pub fn new(project_id: Ulid, findings: Vec<Finding>, secret: bool) -> Self {
         Self {
             project_id,
             findings,
             agent: None,
             worktree: true,
+            secret,
             allow_secrets: false,
             check: None,
             busy: false,
@@ -45,10 +58,6 @@ impl FixDialog {
         (self.check.as_ref()).is_some_and(|check| check.worktree && check.missing.is_empty())
     }
 
-    pub fn secrets(&self) -> bool {
-        self.findings.iter().any(|f| f.detail.holds_secret())
-    }
-
     /// Findings whose fix may break much.
     pub fn risky(&self) -> impl Iterator<Item = &Finding> {
         (self.findings.iter()).filter(|f| f.impact.impact == Impact::High)
@@ -62,7 +71,7 @@ impl FixDialog {
             Some("Close and try again")
         } else if self.check.is_none() {
             Some("Reading the Git state…")
-        } else if self.secrets() && !self.allow_secrets {
+        } else if self.secret && !self.allow_secrets {
             Some("Allow the agent to read the secret first")
         } else {
             None
@@ -112,7 +121,7 @@ mod tests {
     #[test]
     fn it_starts_only_when_everything_is_answered() {
         let secret = finding(Detail::Secret { rule: "aws".into() });
-        let mut dialog = FixDialog::new(Ulid::nil(), vec![secret.clone()]);
+        let mut dialog = FixDialog::new(Ulid::nil(), vec![secret.clone()], true);
         assert_eq!(dialog.risky().count(), 1);
         assert!(dialog.params().is_none(), "Git has not answered");
         dialog.checked(Ok(FixCheck {
@@ -129,6 +138,13 @@ mod tests {
     }
 
     #[test]
+    fn a_long_list_of_files_is_cut() {
+        let names: Vec<String> = ["a", "b", "c", "d", "e"].map(str::to_owned).into();
+        assert_eq!(few(&names[..3]), "a, b, c");
+        assert_eq!(few(&names), "a, b, c and 2 more");
+    }
+
+    #[test]
     fn code_that_is_not_committed_is_fixed_in_the_workspace() {
         let detail = Detail::Source {
             rules: Vec::new(),
@@ -136,7 +152,7 @@ mod tests {
             message: String::new(),
             flow: Vec::new(),
         };
-        let mut dialog = FixDialog::new(Ulid::nil(), vec![finding(detail)]);
+        let mut dialog = FixDialog::new(Ulid::nil(), vec![finding(detail)], false);
         dialog.checked(Ok(FixCheck {
             worktree: true,
             missing: vec!["a.py".into()],

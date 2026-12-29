@@ -321,6 +321,15 @@ fn a_submodule_is_scanned_as_a_repo_of_its_own() {
     assert_eq!(states(&list), [ScannerState::Done; 3], "{list:?}");
     assert_eq!(list.findings.len(), 4, "{list:?}");
     assert_eq!(at(&list, "libs/deep/pkg/in.py").handling, Handling::Open);
+    // A new worktree leaves the folder of a submodule empty: that is not a fix.
+    let check: FixCheck = client
+        .call(Request::SecurityFixCheck(FixCheckParams {
+            project_id: target.project_id,
+            finding_ids: vec![at(&list, "libs/deep/pkg/in.py").id],
+        }))
+        .into_result()
+        .unwrap();
+    assert_eq!(check.missing, ["libs/deep/pkg/in.py"]);
     bench.write("libs/deep/pkg/in.py", "run(good)\n");
     let list = scan(&mut client, target);
     assert_eq!(at(&list, "libs/deep/pkg/in.py").handling, Handling::Fixed);
@@ -459,7 +468,9 @@ impl Bench {
         self.env.write_fake_profile_as(id, &args);
         let path = self.env.dir.path().join(format!("config/agents/{id}.toml"));
         let text = std::fs::read_to_string(&path).unwrap();
-        let text = text.replace("prompt_mode = \"none\"", "prompt_mode = \"arg\"");
+        let text = text
+            .replace("prompt_mode = \"none\"", "prompt_mode = \"arg\"")
+            .replace("mode = \"screen\"", "mode = \"hook+screen\"");
         std::fs::write(path, text).unwrap();
     }
 }

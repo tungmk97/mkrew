@@ -344,11 +344,7 @@ impl Shell {
             }
             "escape" if plain && typing => ui.typing = false,
             "/" if plain && on_root && !typing => ui.typing = true,
-            "space" if plain && on_root && !typing => {
-                let picked = ui.view.selected.filter(|_| ui.view.show == Show::Open);
-                let Some(id) = picked else { return };
-                ui.view.toggle_mark(id);
-            }
+            "space" if plain && on_root && !typing => ui.view.toggle_selected(),
             "a" if modifiers.secondary() && on_root && !typing => ui.view.mark_shown(None),
             _ if typing => match field_edit(&event.keystroke, cx) {
                 Some(edit) => edit.apply(&mut ui.view.filter, cx),
@@ -1016,7 +1012,10 @@ fn finding_row(
                         })
                         .child(part(format!("Impact: {impact}")))
                         .child(part("·".to_owned()))
-                        .children(fix.map(|word| part(format!("{word} ·"))))
+                        // Cut before severity and impact in a narrow panel; the tooltip has it.
+                        .children(
+                            fix.map(|word| div().min_w_0().truncate().child(format!("{word} ·"))),
+                        )
                         .child(div().min_w_0().truncate().child(place)),
                 ),
         )

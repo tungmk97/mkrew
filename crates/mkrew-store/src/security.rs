@@ -340,6 +340,15 @@ impl Store {
         Ok(())
     }
 
+    /// The code of `task` changed: what the last scan said about it counts no more.
+    pub fn uncheck_security_fix(&self, task: Ulid) -> Result<()> {
+        self.conn.execute(
+            "UPDATE security_fix SET state = ?2 WHERE task_id = ?1",
+            params![task.to_string(), word(&FixState::Unchecked)],
+        )?;
+        Ok(())
+    }
+
     pub fn is_security_fix(&self, task: Ulid) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM security_fix WHERE task_id = ?1)",
