@@ -442,6 +442,11 @@ impl Shell {
         // The lines were shown as picked for this comment.
         if let Some(ui) = self.pr_panes.get_mut(&id) {
             ui.model.clear_pick();
+            // A press on the button took the keyboard from the field. It gets it back, so
+            // that the pane takes it when the card closes.
+            if let Some(card) = ui.draft_cards.get(&draft) {
+                window.focus(&card.ui.focus, cx);
+            }
         }
         if let Some(save) = found.finish() {
             self.post_pr_draft(pr.clone(), save, window, cx);

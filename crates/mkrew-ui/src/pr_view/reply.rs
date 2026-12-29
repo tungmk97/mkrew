@@ -189,10 +189,6 @@ pub fn file_name(instance: Option<&str>) -> String {
     )
 }
 
-pub fn save(file: &Path, texts: Texts) -> std::io::Result<()> {
-    crate::detached::write_atomic(file, &encode(texts)?)
-}
-
 fn encode(texts: Texts) -> serde_json::Result<String> {
     let saved = Saved {
         version: VERSION,
@@ -201,7 +197,7 @@ fn encode(texts: Texts) -> serde_json::Result<String> {
     serde_json::to_string(&saved)
 }
 
-/// What [`save`] wrote; nothing for no file. A broken one is set aside, so that the next save
+/// What [`Unsent::save`] wrote; nothing for no file. A broken one is set aside, so that the next save
 /// does not write over it, and is logged without what it holds. An error: it could be neither
 /// read nor set aside, so it must not be written.
 pub fn load(file: &Path) -> io::Result<Texts> {
@@ -492,19 +488,11 @@ mod tests {
     fn unsent_replies_are_read_back_and_a_broken_file_is_set_aside() {
         let (dir, file) = temp();
         assert!(load(&file).unwrap().replies.is_empty());
-        let reply = SavedReply {
-            account_id: Ulid::from_parts(1, 1),
-            path: "acme/shop".into(),
-            number: 12,
-            thread: "t1".into(),
-            text: "Done.\nSecond line.".into(),
-            maybe: vec!["Done.".into()],
-        };
-        let texts = Texts {
-            replies: vec![reply],
-            drafts: Vec::new(),
-        };
-        save(&file, texts).unwrap();
+        let mut prs = PrData::default();
+        let mut unsent = Unsent::open(file.clone(), &mut prs);
+        *prs.reply_mut(&pr(), "t1") =
+            ReplyBox::restored("Done.\nSecond line.", vec!["Done.".into()]);
+        unsent.save(&mut prs).unwrap();
         let read = load(&file).unwrap().replies;
         assert_eq!(read.len(), 1);
         assert_eq!((read[0].number, read[0].thread.as_str()), (12, "t1"));
