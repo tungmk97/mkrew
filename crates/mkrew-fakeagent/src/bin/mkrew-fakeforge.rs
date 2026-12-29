@@ -1306,7 +1306,7 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
 
     use serde_json::{Value, json};
@@ -1327,11 +1327,25 @@ mod tests {
             "{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {length}\r\n\r\n{body}"
         )
         .unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
-        let text = answer.split_once("\r\n\r\n").unwrap().1;
-        (status, serde_json::from_str(text).unwrap_or(Value::Null))
+        // `Content-Length` bytes, as an HTTP client reads, never to the end of the stream: while
+        // another test starts `git`, Windows may reset the connection after a complete answer.
+        let mut reader = BufReader::new(stream);
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length: ") {
+                length = value.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut text = vec![0; length];
+        reader.read_exact(&mut text).unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_slice(&text).unwrap_or(Value::Null))
     }
 
     #[test]
