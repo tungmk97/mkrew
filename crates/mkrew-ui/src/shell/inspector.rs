@@ -142,6 +142,15 @@ impl Shell {
         if !self.security_shown(host) && self.security_focus.is_focused(window) {
             self.focus_center(window, cx);
         }
+        if self.pr_shown(host) {
+            if panel.mode() != mode_before
+                && let Some(project_id) = self.workspace_of(host)
+            {
+                self.pr_came_on_screen(project_id, window, cx);
+            }
+        } else if self.pr_focus.is_focused(window) {
+            self.focus_center(window, cx);
+        }
         // A new Space window starts with the panel changed last.
         self.panel_default = panel;
         let value = format!("\"{}\"", panel.mode().name());
@@ -343,6 +352,7 @@ impl Shell {
         let tab = self.panel_tab(self.space_host(window));
         let changed = self.git_summary(project_id).map_or(0, GitSummary::changed);
         let problems = (self.security.get(&project_id)).map_or(0, |ui| ui.view.badge());
+        let reviews = self.prs.reviews(project_id);
         // The tab row has the height of the title bar's tab chips and the sidebar's filter
         // row on its left: same height, same bottom divider. Icon tabs on the left, Tern style
         // (ADR 0110); the title is in the tooltip.
@@ -360,6 +370,7 @@ impl Shell {
                     PanelTab::Files,
                     PanelTab::Session,
                     PanelTab::Git,
+                    PanelTab::PullRequests,
                     PanelTab::Schedules,
                     PanelTab::Security,
                 ]
@@ -377,6 +388,11 @@ impl Shell {
                             "Git",
                             Icon::GitBranch,
                             self.keymap.label(Command::ShowGitPanel),
+                        ),
+                        PanelTab::PullRequests => (
+                            "Pull requests",
+                            Icon::GitPullRequest,
+                            self.keymap.label(Command::ShowPullRequests),
                         ),
                         PanelTab::Schedules => (
                             "Schedules",
@@ -402,6 +418,10 @@ impl Shell {
                     // The workspace's changed files over all repositories, hidden at 0.
                     .when(each == PanelTab::Git && changed > 0, |el| {
                         el.child(tinted_chip(changed.to_string(), theme.accent_text, theme))
+                    })
+                    // Pull requests that need the user's review, hidden at 0.
+                    .when(each == PanelTab::PullRequests && reviews > 0, |el| {
+                        el.child(tinted_chip(reviews.to_string(), theme.accent_text, theme))
                     })
                     // Open findings that are new in this branch, hidden at 0.
                     .when(each == PanelTab::Security && problems > 0, |el| {
@@ -460,6 +480,7 @@ impl Shell {
             }
             PanelTab::Git => self.render_git_panel(project_id, theme, window, cx),
             PanelTab::Schedules => self.render_schedules_panel(project_id, now, theme, window, cx),
+            PanelTab::PullRequests => self.render_pr_panel(project_id, now, theme, window, cx),
             PanelTab::Security => self.render_security_panel(project_id, now, theme, window, cx),
         };
         div()

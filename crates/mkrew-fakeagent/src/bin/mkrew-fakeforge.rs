@@ -3,7 +3,7 @@
 //! The commits of its pull requests are real: they are made in `--repo` with `git fast-import`,
 //! which never touches the working tree, and the identity of each commit is in the stream.
 //! `POST /_do/<word>` on either host changes the state: `offline`, `online`, `push`,
-//! `allow-merge`. Any token is the user `lan`.
+//! `allow-merge`. Any token is the user `lan`, except `wrong`, which is refused with 401.
 
 #[allow(
     clippy::unwrap_used,
@@ -1231,6 +1231,11 @@ fn start(world: &Arc<Mutex<World>>, kind: Kind) -> Host {
         }
         if world.offline {
             return Say::Cut(Value::Null);
+        }
+        // `PRIVATE-TOKEN: wrong` or `Authorization: Bearer wrong`.
+        let wrong = |header: &str| header.ends_with(": wrong") || header.ends_with(" wrong");
+        if asked.headers.lines().any(|line| wrong(line.trim_end())) {
+            return Say::Json(401, json!({"message": "401 Unauthorized"}));
         }
         let (status, body) = match kind {
             Kind::Gitlab => world.gitlab(&asked.method, path, query, &asked.body),

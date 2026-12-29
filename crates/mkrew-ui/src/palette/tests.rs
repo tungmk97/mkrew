@@ -214,6 +214,20 @@ fn e2e_commands_need_a_harness() {
 }
 
 #[test]
+fn the_pull_request_tab_needs_a_workspace_and_connecting_does_not() {
+    let mut context = context(View::Board);
+    assert!(commands(&context).contains(&Command::ShowPullRequests));
+    context.workspace = false;
+    assert!(!commands(&context).contains(&Command::ShowPullRequests));
+    assert!(commands(&context).contains(&Command::ConnectForge));
+    assert_eq!(title(Command::ShowPullRequests), "Workspace: Pull requests");
+    assert_eq!(
+        title(Command::ConnectForge),
+        "Pull requests: Connect a host"
+    );
+}
+
+#[test]
 fn database_commands_need_a_database_pane() {
     let per_pane = [
         Command::DbWrite,
@@ -712,6 +726,7 @@ fn availability_follows_the_view() {
             Command::NextInbox,
             Command::PreviousInbox,
             Command::Peek,
+            Command::ConnectForge,
             Command::OpenSettings,
             Command::ToggleTheme,
             Command::SelectTheme,

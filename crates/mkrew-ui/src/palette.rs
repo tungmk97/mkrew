@@ -749,6 +749,8 @@ pub fn title(command: Command) -> String {
         Command::ShowGitPanel => "View: Git panel".into(),
         Command::ShowSchedules => "Workspace: Schedules".into(),
         Command::ShowSecurity => "Workspace: Security".into(),
+        Command::ShowPullRequests => "Workspace: Pull requests".into(),
+        Command::ConnectForge => "Pull requests: Connect a host".into(),
         Command::SecurityScan => "Security: Scan".into(),
         Command::SecurityStop => "Security: Stop the scan".into(),
         Command::ShowDiff => "View: Diff".into(),
@@ -844,6 +846,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::SelectTheme
         | Command::ToggleFullScreen
         | Command::VoiceInput
+        | Command::ConnectForge
         | Command::AskAi => true,
         Command::Workspace(n) => usize::from(n) <= context.workspaces,
         Command::NextWorkspace | Command::PreviousWorkspace => context.workspaces > 1,
@@ -857,6 +860,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::ShowGitPanel
         | Command::ShowSchedules
         | Command::ShowSecurity
+        | Command::ShowPullRequests
         | Command::SecurityScan
         | Command::SecurityStop
         | Command::SearchInFiles

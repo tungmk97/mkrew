@@ -1,5 +1,6 @@
 //! Rules of the pull request views (GitHub PRs, GitLab MRs), tested without drawing.
 
+pub mod connect;
 pub mod list;
 
 use mkrew_protocol::ForgeKind;

@@ -28,6 +28,7 @@ impl Shell {
             || self.slash_picker.is_some()
             || self.run_setup.is_some()
             || self.db_dialog.is_some()
+            || self.pr_connect.is_some()
             || self.schedule_dialog.is_some()
             || self.keywords.is_some()
             || self.settings_dialog.is_some()
@@ -179,6 +180,7 @@ impl Shell {
         self.schedule_repeat_menu = false;
         self.db_cell_menu = None;
         self.db_picker = None;
+        self.pr_menu = None;
         self.menu_return = None;
         self.menu_selected = None;
         self.menu_swatch = 0;

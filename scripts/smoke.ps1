@@ -10,9 +10,10 @@ Only processes whose exe lives in "<Root>\bin" are ever stopped.
   smoke.ps1 start [-Theme dark|light]   copy the exes, make the sandbox and a test workspace "api", start the UI, return
   smoke.ps1 start -Forge                also a fake GitLab and GitHub with pull requests (mkrew-fakeforge) and a second
                                         workspace "web": "api" has its origin on the fake GitLab, "web" on the fake GitHub.
-                                        Both addresses are printed; any token connects.
+                                        Both addresses are printed; any token but "wrong" connects.
   smoke.ps1 forge -Do <word>            offline | online (the hosts answer nothing, then again), push (a new commit
-                                        on 12), allow-merge (17 has no conflict any more)
+                                        on 12), allow-merge (17 has no conflict any more), connect-github (the
+                                        fake GitHub's account: the app's form only offers https://github.com)
   smoke.ps1 mk <args...>                run the sandbox's mk (example: smoke.ps1 mk project list)
   smoke.ps1 shot -Out x.png [-Width 1400 -Height 860] [-Mode print|screen] [-AllWindows]
   smoke.ps1 drag -Phase down|move|up -FromX .2 -FromY .5 [-ToX .8 -ToY .5]   positions are fractions of the main window
@@ -30,7 +31,7 @@ If a PrintWindow image is all black, use -Mode screen (the window must be on top
 param(
     [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "mk", "shot", "drag", "click", "keys", "windows", "forge", "stop")][string]$Command,
     [switch]$Forge,
-    [ValidateSet("offline", "online", "push", "allow-merge")][string]$Do,
+    [ValidateSet("offline", "online", "push", "allow-merge", "connect-github")][string]$Do,
     [ValidateSet("dark", "light")][string]$Theme = "dark",
     [string]$Root = "$env:TEMP\mkrew-sandbox",
     [string]$Target = "",
@@ -149,6 +150,50 @@ function Set-Front([IntPtr]$h) {
     throw "another window is in front of the sandbox window; bring Mkrew to the front and retry"
 }
 
+# One request to the sandbox daemon, for what neither mk nor the app can ask. A frame is its
+# length (u32, big endian), the kind byte 1 and the JSON message.
+function Invoke-Daemon([string]$Method, $Params) {
+    $source = Get-Content (Join-Path $PSScriptRoot "..\crates\mkrew-protocol\src\lib.rs") -Raw
+    $version = [int][regex]::Match($source, "PROTOCOL_VERSION: u32 = (\d+)").Groups[1].Value
+    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $env:MKREW_SOCKET, [System.IO.Pipes.PipeDirection]::InOut)
+    try {
+        $pipe.Connect(5000)
+        $read = {
+            param($count)
+            $bytes = New-Object byte[] $count
+            for ($at = 0; $at -lt $count; $at += $n) {
+                $n = $pipe.Read($bytes, $at, $count - $at)
+                if ($n -eq 0) { throw "the sandbox daemon closed the connection" }
+            }
+            , $bytes
+        }
+        $calls = @(@{ method = "hello"; params = @{ client = "cli"; protocol_version = $version } },
+            @{ method = $Method; params = $Params })
+        $id = 0
+        foreach ($call in $calls) {
+            $id++
+            $message = @{ type = "request"; id = $id; method = $call.method; params = $call.params }
+            $json = [Text.Encoding]::UTF8.GetBytes(($message | ConvertTo-Json -Compress -Depth 5))
+            $length = [BitConverter]::GetBytes([uint32]($json.Length + 1))
+            [Array]::Reverse($length)
+            $pipe.Write($length, 0, 4)
+            $pipe.WriteByte(1)
+            $pipe.Write($json, 0, $json.Length)
+            $pipe.Flush()
+            do {
+                $head = & $read 4
+                [Array]::Reverse($head)
+                $body = & $read ([BitConverter]::ToUInt32($head, 0))
+                $answer = [Text.Encoding]::UTF8.GetString($body, 1, $body.Length - 1) | ConvertFrom-Json
+            } until ($answer.type -eq "response" -and $answer.id -eq $id)
+            if ($answer.error) { throw "$($call.method): $($answer.error.message)" }
+        }
+        $answer.result
+    } finally {
+        $pipe.Dispose()
+    }
+}
+
 function Invoke-Mk([string[]]$MkArgs) {
     # Windows PowerShell turns redirected stderr of a native exe into errors; mk's stderr is not fatal here.
     $ErrorActionPreference = "Continue"
@@ -189,6 +234,8 @@ switch ($Command) {
             $env:MKREW_SECRETS = "memory"
             $env:MKREW_NOTIFY = Join-Path $Root "notify.jsonl"
             $env:MKREW_FORGE_FRESH_MS = "0"
+            # An empty gh: the form never shows the login of this computer's user.
+            $env:GH_CONFIG_DIR = Join-Path $Root "gh"
             $fake = Start-Process (Join-Path $bin "mkrew-fakeforge.exe") -ArgumentList "--repo", "`"$ws`"", "--out", "`"$forgeFile`"" -WindowStyle Hidden -PassThru
             for ($i = 0; $i -lt 300 -and -not (Test-Path $forgeFile) -and -not $fake.HasExited; $i++) { Start-Sleep -Milliseconds 100 }
             if (-not (Test-Path $forgeFile)) { throw "mkrew-fakeforge did not start; run $bin\mkrew-fakeforge.exe --repo $ws --out $forgeFile to see why" }
@@ -220,15 +267,21 @@ switch ($Command) {
         if ($Forge) {
             Write-Output "fake GitLab (workspace api): $($hosts.gitlab)"
             Write-Output "fake GitHub (workspace web): $($hosts.github)"
-            Write-Output "any token connects"
+            Write-Output "any token but `"wrong`" connects"
         }
     }
     "forge" {
-        if (-not $Do) { throw "forge needs -Do offline|online|push|allow-merge" }
+        if (-not $Do) { throw "forge needs -Do offline|online|push|allow-merge|connect-github" }
         if (-not (Test-Path $forgeFile)) { throw "no fake host; run: smoke.ps1 start -Forge" }
         $hosts = Get-Content $forgeFile -Raw | ConvertFrom-Json
-        $answer = Invoke-RestMethod -Method Post -Uri "$($hosts.gitlab)/_do/$Do" -TimeoutSec 30
-        Write-Output "fake hosts: $($answer.done) done"
+        if ($Do -eq "connect-github") {
+            $connect = @{ kind = "github"; base_url = $hosts.github; token = "sandbox" }
+            $account = Invoke-Daemon "forge.connect" $connect
+            Write-Output "connected $($account.base_url) as $($account.login)"
+        } else {
+            $answer = Invoke-RestMethod -Method Post -Uri "$($hosts.gitlab)/_do/$Do" -TimeoutSec 30
+            Write-Output "fake hosts: $($answer.done) done"
+        }
     }
     "mk" {
         Invoke-Mk $Rest

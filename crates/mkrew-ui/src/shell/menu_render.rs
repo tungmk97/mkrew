@@ -337,6 +337,7 @@ impl Shell {
             || self.fan_out.is_some()
             || self.card_menu.is_some()
             || self.db_picker.is_some()
+            || self.pr_menu.is_some()
             || self.git_menu.is_some()
             || self.db_menu.is_some()
             || self.meeting_menu.is_some()
@@ -386,6 +387,9 @@ impl Shell {
         }
         if let Some(picker) = &self.db_picker {
             return Some(self.db_picker_rows(picker));
+        }
+        if let Some(menu) = self.pr_menu {
+            return Some(self.pr_repo_menu_rows(menu));
         }
         if let Some(menu) = self.db_menu {
             return Some(self.db_menu_rows(menu));

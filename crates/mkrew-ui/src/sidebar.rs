@@ -277,6 +277,8 @@ pub struct WorkspaceRow {
     pub color: Option<String>,
     /// Pinned workspaces lead the list (SPEC §10).
     pub pinned: bool,
+    /// Pull requests that need the user's review.
+    pub reviews: usize,
     /// No live session and no run command: drawn on the sidebar's "N empty workspaces" line
     /// (see [`WorkspaceRow::parked`]).
     pub empty: bool,
@@ -377,9 +379,18 @@ pub struct Sidebar {
     /// Events applied since [`Sidebar::begin_load`]: the lists may predate them, so
     /// [`Sidebar::load`] replays them (events arrive on another channel than replies).
     since_load: Option<Vec<Event>>,
+    /// [`WorkspaceRow::reviews`] by workspace.
+    reviews: HashMap<Ulid, usize>,
 }
 
 impl Sidebar {
+    /// Whether the counts changed.
+    pub fn set_reviews(&mut self, reviews: HashMap<Ulid, usize>) -> bool {
+        let changed = self.reviews != reviews;
+        self.reviews = reviews;
+        changed
+    }
+
     pub fn is_empty(&self) -> bool {
         self.projects.is_empty()
     }
@@ -785,6 +796,7 @@ impl Sidebar {
                 summary: workspace_summary(working, asking, idle),
                 color: project.color.clone(),
                 pinned: project.pinned,
+                reviews: self.reviews.get(&project.id).copied().unwrap_or(0),
                 empty: sessions.is_empty() && project.run_commands.is_empty(),
             }));
             if !expanded {

@@ -445,6 +445,13 @@ impl Shell {
                     .map(column),
             )
             .children(
+                (dialog.tab == Tab::PullRequests && !dialog.searching())
+                    .then(|| self.render_pr_accounts_page(theme, cx))
+                    .into_iter()
+                    .flatten()
+                    .map(column),
+            )
+            .children(
                 (dialog.tab == Tab::Prompts && !dialog.searching())
                     .then(|| self.render_prompts_page(dialog, typing, theme, cx))
                     .into_iter()

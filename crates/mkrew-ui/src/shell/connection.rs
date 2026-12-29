@@ -163,6 +163,12 @@ impl Shell {
                     for (session, project) in clicked {
                         shell.notification_clicked(session, project, window, cx);
                     }
+                    // Pull requests on screen ask the host again every minute (spec §7).
+                    if now / 60_000 != last / 60_000
+                        && let Some(project_id) = shell.pr_active_workspace(cx)
+                    {
+                        shell.refresh_pr_lists(Some(project_id), true, window, cx);
+                    }
                     let sessions = shell.sidebar.sessions();
                     let board_due = shell.spaces_shown().any(|(key, project)| {
                         project.is_some_and(|project_id| {
@@ -192,7 +198,9 @@ impl Shell {
                         && (shell.spaces_shown())
                             .any(|(key, _)| {
                                 let host = HostId::Space(key);
-                                shell.schedules_shown(host) || shell.security_shown(host)
+                                shell.schedules_shown(host)
+                                    || shell.security_shown(host)
+                                    || shell.pr_shown(host)
                             });
                     // A scan's running time.
                     let scan_due = now / 1_000 != last / 1_000 && shell.scan_on_screen();
@@ -595,6 +603,11 @@ impl Shell {
             security: HashMap::new(),
             security_status: None,
             security_focus: cx.focus_handle(),
+            prs: Default::default(),
+            pr_views: HashMap::new(),
+            pr_focus: cx.focus_handle(),
+            pr_menu: None,
+            pr_connect: None,
             scan_after_install: None,
             findings: HashMap::new(),
             arrivals: Arrivals::default(),
@@ -915,6 +928,7 @@ impl Shell {
             && self.task_dialog.is_none()
             && self.add_workspace.is_none()
             && self.keywords.is_none()
+            && self.pr_connect.is_none()
             && !self.typing_meeting_notes(window)
         {
             window.focus(&self.focus_handle, cx);
@@ -1004,6 +1018,8 @@ impl Shell {
         self.schedules.clear();
         self.security.clear();
         self.security_status = None;
+        self.prs.reset();
+        self.sidebar.set_reviews(HashMap::new());
         self.scan_after_install = None;
         self.edits.clear();
         self.arrivals.clear();
@@ -1116,10 +1132,12 @@ impl Shell {
                             shell.meetings.retain(|_, ui| known(&ui.project));
                             shell.e2es.retain(|_, ui| known(&ui.project));
                             shell.security.retain(|id, _| known(id));
+                            shell.pr_views.retain(|id, _| known(id));
                             shell.findings.retain(|id, _| known(id));
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);
+                        shell.reload_prs(window, cx);
                         shell.refresh_meeting_status(window, cx);
                         shell.resend_meeting_notes(cx);
                         shell.load_usage(window, cx);
@@ -1409,6 +1427,8 @@ impl Shell {
                 all_board: self.all_board_shown(host),
                 diff: self.diff_on_screen(host),
                 review: self.leaf_on_screen(host, &PaneKey::Review),
+                pull_requests: self.panel_shown(host)
+                    || self.sidebar_layout.mode() == mkrew_core::settings::SidebarMode::Full,
             })
             .collect()
     }
@@ -1600,6 +1620,9 @@ impl Shell {
                 }
                 if matches!(event, Event::SecurityChanged(_) | Event::GitChanged(_)) {
                     self.security_event(event, window, cx);
+                }
+                if event.is_forge() {
+                    self.forge_event(event, window, cx);
                 }
                 if let Event::ScheduleChanged(changed) = event {
                     self.schedules_event(changed.project_id, window, cx);

@@ -224,6 +224,10 @@ pub enum Command {
     ShowSchedules,
     /// Open the right panel on the Security tab.
     ShowSecurity,
+    /// Open the right panel on the pull requests tab.
+    ShowPullRequests,
+    /// Connect a GitHub or GitLab account. Palette only by default.
+    ConnectForge,
     /// Open the diff in a new tab, or focus its pane while it is open.
     ShowDiff,
     /// Git only: switch between Working changes and Against base.
@@ -462,6 +466,8 @@ impl Command {
             Command::ShowGitPanel,
             Command::ShowSchedules,
             Command::ShowSecurity,
+            Command::ShowPullRequests,
+            Command::ConnectForge,
             Command::ShowDiff,
             Command::GitToggleMode,
             Command::GitToggleHistory,
@@ -650,6 +656,8 @@ impl Command {
             Command::ShowGitPanel => "show_git_panel".into(),
             Command::ShowSchedules => "show_schedules".into(),
             Command::ShowSecurity => "show_security".into(),
+            Command::ShowPullRequests => "show_pull_requests".into(),
+            Command::ConnectForge => "connect_forge".into(),
             Command::ShowDiff => "show_diff".into(),
             Command::GitToggleMode => "git_toggle_mode".into(),
             Command::GitToggleHistory => "git_toggle_history".into(),
@@ -782,6 +790,7 @@ impl Command {
             Command::ShowGitPanel => "ctrl-cmd-4",
             Command::ShowSchedules => "ctrl-cmd-6",
             Command::ShowSecurity => "ctrl-cmd-8",
+            Command::ShowPullRequests => "ctrl-cmd-9",
             Command::ShowDocs => "ctrl-cmd-5",
             Command::ShowDiff => "ctrl-cmd-7",
             Command::ToggleDocSource => "cmd-shift-e",
@@ -880,6 +889,7 @@ impl Command {
             | Command::E2eStop
             | Command::SecurityScan
             | Command::SecurityStop
+            | Command::ConnectForge
             | Command::TogglePanelSide
             | Command::SplitWindows
             | Command::CombineWindows => String::new(),
@@ -942,6 +952,7 @@ impl Command {
             Command::ShowGitPanel => "ctrl-shift-4".into(),
             Command::ShowSchedules => "ctrl-shift-6".into(),
             Command::ShowSecurity => "ctrl-shift-8".into(),
+            Command::ShowPullRequests => "ctrl-shift-9".into(),
             Command::ShowDiff => "ctrl-shift-7".into(),
             Command::GitToggleMode => "b".into(),
             Command::GitToggleHistory => "h".into(),
@@ -1957,6 +1968,8 @@ mod tests {
         assert_eq!(bound("ctrl-shift-4"), Some(Command::ShowGitPanel));
         assert_eq!(bound("ctrl-shift-6"), Some(Command::ShowSchedules));
         assert_eq!(bound("ctrl-shift-8"), Some(Command::ShowSecurity));
+        assert_eq!(bound("ctrl-shift-9"), Some(Command::ShowPullRequests));
+        assert!(Command::all().contains(&Command::ConnectForge));
         assert_eq!(bound("ctrl-shift-7"), Some(Command::ShowDiff));
         assert_eq!(bound("ctrl-shift-o"), Some(Command::QuickOpen));
         assert_eq!(bound("ctrl-alt-shift-f"), Some(Command::SearchInFiles));

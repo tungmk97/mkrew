@@ -556,6 +556,7 @@ fn added_and_updated_workspaces_show_up_and_archived_ones_leave() {
         sidebar.rows(),
         vec![
             Row::Workspace(WorkspaceRow {
+                reviews: 0,
                 project_id: api.id,
                 name: "api".to_owned(),
                 path: api.path.clone(),

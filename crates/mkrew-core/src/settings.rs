@@ -428,6 +428,8 @@ pub enum RightPanelMode {
     Schedules,
     /// Open on the workspace's security findings.
     Security,
+    /// Open on the workspace's pull requests.
+    PullRequests,
     #[default]
     Hidden,
 }
@@ -440,6 +442,7 @@ impl RightPanelMode {
             RightPanelMode::Git => "git",
             RightPanelMode::Schedules => "schedules",
             RightPanelMode::Security => "security",
+            RightPanelMode::PullRequests => "pullrequests",
             RightPanelMode::Hidden => "hidden",
         }
     }
@@ -1610,6 +1613,10 @@ push = true
             ui("[ui]\nright_panel = \"security\"").right_panel,
             RightPanelMode::Security
         );
+        assert_eq!(
+            ui("[ui]\nright_panel = \"pullrequests\"").right_panel,
+            RightPanelMode::PullRequests
+        );
         assert!(parse_err("[ui]\nright_panel = \"left\"").contains("unknown variant `left`"));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1620,6 +1627,7 @@ push = true
             RightPanelMode::Git,
             RightPanelMode::Schedules,
             RightPanelMode::Security,
+            RightPanelMode::PullRequests,
             RightPanelMode::Hidden,
         ] {
             write_ui_value(&path, "right_panel", &format!("\"{}\"", mode.name())).unwrap();

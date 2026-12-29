@@ -27,6 +27,7 @@ pub enum Tab {
     Settings(Page),
     Keyboard,
     Machines,
+    PullRequests,
     Prompts,
 }
 
@@ -48,6 +49,7 @@ pub const NAV: [(&str, &[Tab]); 3] = [
             Tab::Settings(Page::Jira),
             Tab::Settings(Page::Phone),
             Tab::Machines,
+            Tab::PullRequests,
         ],
     ),
     ("Input", &[Tab::Keyboard, Tab::Prompts]),
@@ -68,6 +70,7 @@ impl Tab {
             Tab::Settings(page) => page.title(),
             Tab::Keyboard => "Keyboard",
             Tab::Machines => "Machines",
+            Tab::PullRequests => "Pull requests",
             Tab::Prompts => "Prompts",
         }
     }
@@ -83,6 +86,7 @@ impl Tab {
             Tab::Settings(Page::Jira) => Icon::SquareKanban,
             Tab::Settings(Page::Phone) => Icon::Smartphone,
             Tab::Machines => Icon::Server,
+            Tab::PullRequests => Icon::GitPullRequest,
             Tab::Keyboard => Icon::CornerDownLeft,
             Tab::Prompts => Icon::Library,
         }
@@ -109,6 +113,7 @@ impl Tab {
             }
             Tab::Settings(Page::Phone) => "Let your phone reach Mkrew over your private network.",
             Tab::Machines => "Other computers whose agents you manage from this window.",
+            Tab::PullRequests => "Accounts of GitHub and GitLab whose pull requests Mkrew shows.",
             Tab::Keyboard => "Every command and its shortcut; select one to record a new key.",
             Tab::Prompts => "Reusable prompts you can insert into the composer and tasks.",
         }
@@ -596,7 +601,7 @@ impl SettingsDialog {
                 .filter(|s| s.page == page && !s.hidden)
                 .map(Row::Setting)
                 .collect(),
-            Tab::Machines | Tab::Prompts => Vec::new(),
+            Tab::Machines | Tab::PullRequests | Tab::Prompts => Vec::new(),
             Tab::Keyboard => {
                 let query = self.search.trim().to_lowercase();
                 Command::all()
@@ -2574,6 +2579,7 @@ mod tests {
                 "Jira",
                 "Phone",
                 "Machines",
+                "Pull requests",
                 "Keyboard",
                 "Prompts"
             ]

@@ -1081,6 +1081,13 @@ struct Shell {
     security_status: Option<mkrew_protocol::security::SecurityStatus>,
     /// Focused while the Security tab's list or filter has the keyboard.
     security_focus: FocusHandle,
+    /// Pull requests: what the daemon answered, the tab of each workspace, its keyboard, the
+    /// repository menu and the connect dialog.
+    prs: shell::pr::PrData,
+    pr_views: HashMap<Ulid, shell::pr::PrView>,
+    pr_focus: FocusHandle,
+    pr_menu: Option<shell::pr_list::PrRepoMenu>,
+    pr_connect: Option<shell::pr_connect::PrConnect>,
     /// "Download and scan": the workspace to scan when the download ends.
     scan_after_install: Option<Ulid>,
     /// The Finding pane of each workspace that has one.

@@ -1,0 +1,305 @@
+//! The form that connects a GitHub or GitLab account.
+
+use std::fmt;
+
+use mkrew_protocol::db::Secret;
+use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeSetup};
+
+use crate::text_box::Input;
+
+const GITHUB: &str = "https://github.com";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    Token,
+    /// The `gh` sign-in of this login, on github.com only.
+    Gh(String),
+}
+
+/// The text fields, in the order they are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Address,
+    Token,
+}
+
+pub struct ConnectForm {
+    pub kind: ForgeKind,
+    pub sign_in: SignIn,
+    /// GitLab's; GitHub is always github.com.
+    pub address: Input,
+    pub token: Input,
+    pub keyring: bool,
+    pub gh_logins: Vec<String>,
+    pub focus: Field,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// Never prints the token: an `Input`'s own `Debug` shows its text and its undo history.
+impl fmt::Debug for ConnectForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectForm")
+            .field("kind", &self.kind)
+            .field("sign_in", &self.sign_in)
+            .field("address", &self.address.as_str())
+            .field("token", &"***")
+            .field("keyring", &self.keyring)
+            .field("gh_logins", &self.gh_logins)
+            .field("focus", &self.focus)
+            .field("busy", &self.busy)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+impl ConnectForm {
+    /// `host` is the one to connect: github.com or `None` is GitHub, another is a GitLab.
+    pub fn new(setup: &ForgeSetup, host: Option<&str>) -> ConnectForm {
+        let mut form = ConnectForm {
+            kind: ForgeKind::Github,
+            sign_in: SignIn::Token,
+            address: Input::default(),
+            token: Input::default(),
+            keyring: setup.keyring,
+            gh_logins: setup.gh_logins.clone(),
+            focus: Field::Token,
+            busy: false,
+            error: None,
+        };
+        match host.filter(|host| *host != "github.com") {
+            Some(host) => {
+                form.address = Input::from(host);
+                form.set_kind(ForgeKind::Gitlab);
+                form.focus = Field::Token;
+            }
+            None => form.set_kind(ForgeKind::Github),
+        }
+        form
+    }
+
+    pub fn set_kind(&mut self, kind: ForgeKind) {
+        self.kind = kind;
+        self.sign_in = match (kind, self.gh_logins.first()) {
+            (ForgeKind::Github, Some(login)) => SignIn::Gh(login.clone()),
+            _ => SignIn::Token,
+        };
+        self.error = None;
+        self.focus = match kind {
+            ForgeKind::Gitlab if self.address.as_str().is_empty() => Field::Address,
+            _ => Field::Token,
+        };
+    }
+
+    pub fn set_sign_in(&mut self, sign_in: SignIn) {
+        self.sign_in = sign_in;
+        self.error = None;
+    }
+
+    /// The fields on screen.
+    pub fn visible(&self) -> Vec<Field> {
+        let address = (self.kind == ForgeKind::Gitlab).then_some(Field::Address);
+        let token = (self.sign_in == SignIn::Token && self.keyring).then_some(Field::Token);
+        address.into_iter().chain(token).collect()
+    }
+
+    pub fn input(&self, field: Field) -> &Input {
+        match field {
+            Field::Address => &self.address,
+            Field::Token => &self.token,
+        }
+    }
+
+    pub fn input_mut(&mut self, field: Field) -> &mut Input {
+        match field {
+            Field::Address => &mut self.address,
+            Field::Token => &mut self.token,
+        }
+    }
+
+    /// The field that takes typed text, if one is on screen.
+    pub fn typing(&self) -> Option<Field> {
+        let visible = self.visible();
+        visible
+            .contains(&self.focus)
+            .then_some(self.focus)
+            .or_else(|| visible.first().copied())
+    }
+
+    /// No field is left in that direction: Tab goes on to the buttons.
+    pub fn at_edge(&self, forward: bool) -> bool {
+        let visible = self.visible();
+        let edge = if forward {
+            visible.last()
+        } else {
+            visible.first()
+        };
+        self.typing().as_ref() == edge
+    }
+
+    pub fn step(&mut self, forward: bool) {
+        let visible = self.visible();
+        let Some(at) = (self.typing()).and_then(|field| visible.iter().position(|f| *f == field))
+        else {
+            return;
+        };
+        let next = if forward {
+            at + 1
+        } else {
+            at.saturating_sub(1)
+        };
+        self.focus = visible[next.min(visible.len() - 1)];
+    }
+
+    /// The keyboard came back from the buttons.
+    pub fn enter(&mut self, forward: bool) {
+        let visible = self.visible();
+        let field = if forward {
+            visible.first()
+        } else {
+            visible.last()
+        };
+        if let Some(field) = field {
+            self.focus = *field;
+        }
+    }
+
+    /// The request to send, or what is missing.
+    pub fn build(&self) -> Result<ForgeConnectParams, String> {
+        let base_url = match self.kind {
+            ForgeKind::Github => GITHUB.to_owned(),
+            ForgeKind::Gitlab => {
+                let typed = self.address.as_str().trim().trim_end_matches('/');
+                if typed.is_empty() {
+                    return Err("Enter the address of the server.".into());
+                }
+                if typed.contains("://") {
+                    typed.to_owned()
+                } else {
+                    format!("https://{typed}")
+                }
+            }
+        };
+        let (token, gh_login) = match &self.sign_in {
+            SignIn::Gh(login) => (None, Some(login.clone())),
+            SignIn::Token if !self.keyring => {
+                return Err(match self.kind {
+                    ForgeKind::Github => "This system has no keyring. Sign in with gh first.",
+                    ForgeKind::Gitlab => "This system has no keyring to store the token in.",
+                }
+                .into());
+            }
+            SignIn::Token => {
+                let token = self.token.as_str().trim();
+                if token.is_empty() {
+                    return Err("Enter a token.".into());
+                }
+                (Some(Secret(token.to_owned())), None)
+            }
+        };
+        Ok(ForgeConnectParams {
+            kind: self.kind,
+            base_url,
+            token,
+            gh_login,
+        })
+    }
+
+    /// The host's page that makes a token; `None` while the address is missing.
+    pub fn token_page(&self) -> Option<String> {
+        match self.kind {
+            ForgeKind::Github => Some(format!("{GITHUB}/settings/tokens")),
+            ForgeKind::Gitlab => {
+                let typed = self.address.as_str().trim().trim_end_matches('/');
+                let base = match typed.split_once("://") {
+                    None if !typed.is_empty() => format!("https://{typed}"),
+                    Some(("http" | "https", rest)) if !rest.is_empty() => typed.to_owned(),
+                    _ => return None,
+                };
+                Some(format!("{base}/-/user_settings/personal_access_tokens"))
+            }
+        }
+    }
+
+    /// Marks a connect as running; `false` while one already is.
+    pub fn begin(&mut self) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.busy = true;
+        self.error = None;
+        true
+    }
+
+    /// The connect was refused: the form keeps its text.
+    pub fn failed(&mut self, error: String) {
+        self.busy = false;
+        self.error = Some(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mkrew_protocol::{ForgeKind, ForgeSetup};
+
+    use super::*;
+
+    #[test]
+    fn the_form_asks_for_an_address_and_one_way_to_sign_in() {
+        let setup = ForgeSetup {
+            keyring: true,
+            gh_logins: vec!["lan".into()],
+        };
+        let mut form = ConnectForm::new(&setup, None);
+        assert_eq!(form.kind, ForgeKind::Github);
+        assert_eq!(form.sign_in, SignIn::Gh("lan".into()));
+        assert_eq!(form.build().unwrap().gh_login.as_deref(), Some("lan"));
+        form.set_kind(ForgeKind::Gitlab);
+        assert_eq!(form.sign_in, SignIn::Token);
+        assert_eq!(
+            form.build().unwrap_err(),
+            "Enter the address of the server."
+        );
+        form.address.insert("git.example.com");
+        assert_eq!(form.build().unwrap_err(), "Enter a token.");
+        form.token.insert(" secret-value\n");
+        let sent = form.build().unwrap();
+        assert_eq!(sent.base_url, "https://git.example.com");
+        assert!(sent.token.is_some() && sent.gh_login.is_none());
+        assert!(!format!("{form:?}").contains("secret-value"));
+    }
+
+    #[test]
+    fn a_failed_connect_keeps_the_text_and_runs_once() {
+        let setup = ForgeSetup {
+            keyring: true,
+            gh_logins: vec![],
+        };
+        let mut form = ConnectForm::new(&setup, Some("git.example.com"));
+        assert_eq!(form.kind, ForgeKind::Gitlab);
+        form.token.insert("t");
+        assert!(form.begin());
+        assert!(!form.begin());
+        form.failed("sign in to git.example.com again".into());
+        assert_eq!(
+            (form.address.as_str(), form.token.as_str()),
+            ("git.example.com", "t")
+        );
+        assert!(form.begin());
+    }
+
+    #[test]
+    fn without_a_keyring_only_gh_is_offered() {
+        let form = ConnectForm::new(
+            &ForgeSetup {
+                keyring: false,
+                gh_logins: vec![],
+            },
+            None,
+        );
+        assert_eq!(
+            form.build().unwrap_err(),
+            "This system has no keyring. Sign in with gh first."
+        );
+    }
+}

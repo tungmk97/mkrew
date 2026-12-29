@@ -270,6 +270,8 @@ fn detached_commands_are_an_explicit_list() {
     for command in [
         Command::NewShellTab,
         Command::ShowBoard,
+        Command::ShowPullRequests,
+        Command::ConnectForge,
         Command::ToggleSidebar,
         Command::Workspace(1),
         Command::SaveFile,

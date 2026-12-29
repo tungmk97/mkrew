@@ -268,6 +268,12 @@ impl Shell {
                             .map(|dialog| self.render_settings_dialog(dialog, window, &theme, cx)),
                     )
                     .children(
+                        self.pr_connect
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .map(|dialog| self.render_connect_forge(dialog, window, &theme, cx)),
+                    )
+                    .children(
                         self.run_setup
                             .as_ref()
                             .filter(|_| dialogs)
@@ -406,6 +412,15 @@ impl Shell {
                                     && self.menu_host == host
                             })
                             .map(|menu| self.render_share_menu(menu, &theme, cx)),
+                    )
+                    .children(
+                        self.pr_menu
+                            .filter(|menu| {
+                                self.workspace_in(window) == Some(menu.project_id)
+                                    && self.pr_shown(self.space_host(window))
+                                    && !self.modal_open()
+                            })
+                            .map(|menu| self.render_pr_repo_menu(menu, &theme, cx)),
                     )
                     .children(
                         self.db_picker

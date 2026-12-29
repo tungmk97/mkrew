@@ -38,6 +38,7 @@ pub enum PanelTab {
     Git,
     Schedules,
     Security,
+    PullRequests,
 }
 
 /// The right panel next to Terminals: open or not, and its tab (kept while hidden).
@@ -72,6 +73,10 @@ impl RightPanel {
                 open: true,
                 tab: PanelTab::Security,
             },
+            RightPanelMode::PullRequests => Self {
+                open: true,
+                tab: PanelTab::PullRequests,
+            },
         }
     }
 
@@ -84,6 +89,7 @@ impl RightPanel {
             (true, PanelTab::Git) => RightPanelMode::Git,
             (true, PanelTab::Schedules) => RightPanelMode::Schedules,
             (true, PanelTab::Security) => RightPanelMode::Security,
+            (true, PanelTab::PullRequests) => RightPanelMode::PullRequests,
         }
     }
 
@@ -230,6 +236,7 @@ mod tests {
             RightPanelMode::Git,
             RightPanelMode::Schedules,
             RightPanelMode::Security,
+            RightPanelMode::PullRequests,
             RightPanelMode::Hidden,
         ] {
             assert_eq!(RightPanel::from_mode(mode).mode(), mode);

@@ -1217,6 +1217,31 @@ pub(crate) fn workspace_row(
     )
     .when(row.pinned, |el| el.child(pin_mark(theme)))
     .children(status)
+    .when(row.reviews > 0, |el| {
+        let words = match row.reviews {
+            1 => "1 pull request needs your review".to_owned(),
+            n => format!("{n} pull requests need your review"),
+        };
+        el.child(
+            div()
+                .id(SharedString::from(format!(
+                    "workspace-reviews-{project_id}"
+                )))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(space::XS))
+                .text_size(font_size::META)
+                .text_color(rgb(theme.accent_text))
+                .tooltip(tooltip(theme, &words, ""))
+                .child(icon_svg(
+                    Icon::GitPullRequest,
+                    theme::ICON_SIZE_SMALL,
+                    theme.accent_text,
+                ))
+                .child(row.reviews.to_string()),
+        )
+    })
     .when(row.asking > 0, |el| {
         el.child(
             div()
