@@ -8,6 +8,11 @@ so the installed Mkrew, its daemon and other sessions' builds are never touched.
 Only processes whose exe lives in "<Root>\bin" are ever stopped.
 
   smoke.ps1 start [-Theme dark|light]   copy the exes, make the sandbox and a test workspace "api", start the UI, return
+  smoke.ps1 start -Forge                also a fake GitLab and GitHub with pull requests (mkrew-fakeforge) and a second
+                                        workspace "web": "api" has its origin on the fake GitLab, "web" on the fake GitHub.
+                                        Both addresses are printed; any token connects.
+  smoke.ps1 forge -Do <word>            offline | online (the hosts answer nothing, then again), push (a new commit
+                                        on 12), allow-merge (17 has no conflict any more)
   smoke.ps1 mk <args...>                run the sandbox's mk (example: smoke.ps1 mk project list)
   smoke.ps1 shot -Out x.png [-Width 1400 -Height 860] [-Mode print|screen] [-AllWindows]
   smoke.ps1 drag -Phase down|move|up -FromX .2 -FromY .5 [-ToX .8 -ToY .5]   positions are fractions of the main window
@@ -23,7 +28,9 @@ The fake agent profile is "fake" (mkrew-fakeagent is on the sandbox PATH).
 If a PrintWindow image is all black, use -Mode screen (the window must be on top and uncovered).
 #>
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "mk", "shot", "drag", "click", "keys", "windows", "stop")][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "mk", "shot", "drag", "click", "keys", "windows", "forge", "stop")][string]$Command,
+    [switch]$Forge,
+    [ValidateSet("offline", "online", "push", "allow-merge")][string]$Do,
     [ValidateSet("dark", "light")][string]$Theme = "dark",
     [string]$Root = "$env:TEMP\mkrew-sandbox",
     [string]$Target = "",
@@ -47,6 +54,8 @@ if (-not $Target) { $Target = Join-Path $PSScriptRoot "..\target\debug" }
 $bin = Join-Path $Root "bin"
 # Marks a folder this script made, so start and stop never delete anyone else's folder.
 $marker = Join-Path $Root ".smoke-ps1"
+# The addresses of the fake hosts, written by mkrew-fakeforge.
+$forgeFile = Join-Path $Root "forge.json"
 $env:MKREW_DATA_DIR = Join-Path $Root "data"
 $env:MKREW_CONFIG_DIR = Join-Path $Root "config"
 $env:MKREW_SOCKET = Join-Path $Root "mkrew.sock"
@@ -150,6 +159,7 @@ switch ($Command) {
     "start" {
         if (Get-SandboxProcess) { throw "a sandbox is already running from $bin; run: smoke.ps1 stop" }
         $exes = "mkrew.exe", "mkrew-daemon.exe", "mk.exe", "mkrew-fakeagent.exe"
+        if ($Forge) { $exes += "mkrew-fakeforge.exe" }
         foreach ($exe in $exes) {
             if (-not (Test-Path (Join-Path $Target $exe))) { throw "missing $Target\$exe; build first (see the header of this script)" }
         }
@@ -174,6 +184,20 @@ switch ($Command) {
         git -C $ws -c user.email=smoke@example.com -c user.name=smoke commit -q -m "initial"
         Add-Content "$ws\src\main.rs" "`nfn helper() -> u32 {`n    42`n}"
         Set-Content "$ws\src\new.rs" "pub const N: u32 = 1;`n"
+        if ($Forge) {
+            # The sandbox daemon inherits these: tokens stay in memory, notices go to a file, nothing is cached.
+            $env:MKREW_SECRETS = "memory"
+            $env:MKREW_NOTIFY = Join-Path $Root "notify.jsonl"
+            $env:MKREW_FORGE_FRESH_MS = "0"
+            $fake = Start-Process (Join-Path $bin "mkrew-fakeforge.exe") -ArgumentList "--repo", "`"$ws`"", "--out", "`"$forgeFile`"" -WindowStyle Hidden -PassThru
+            for ($i = 0; $i -lt 300 -and -not (Test-Path $forgeFile) -and -not $fake.HasExited; $i++) { Start-Sleep -Milliseconds 100 }
+            if (-not (Test-Path $forgeFile)) { throw "mkrew-fakeforge did not start; run $bin\mkrew-fakeforge.exe --repo $ws --out $forgeFile to see why" }
+            $hosts = Get-Content $forgeFile -Raw | ConvertFrom-Json
+            # A second repository with the same commits, also those of a later push (--shared), and its own origin.
+            $web = Join-Path $Root "ws\web"
+            git clone -q --shared $ws $web
+            git -C $web remote set-url origin "$($hosts.github)/acme/shop.git"
+        }
         # mk starts the sandbox daemon from its own folder. The workspace is added before the UI opens,
         # because a first workspace added while the UI is open stays on "Opening the workspace...".
         # Start-Process passes no handles: a daemon spawned straight from here would inherit this script's
@@ -186,9 +210,25 @@ switch ($Command) {
             if (-not $added) { Start-Sleep -Seconds 1 }
         }
         if (-not $added) { throw "the sandbox daemon did not answer within 30 s" }
+        if ($Forge) {
+            Invoke-Mk @("project", "add", $web, "--name", "web") | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "could not add the workspace web" }
+        }
         Start-Process (Join-Path $bin "mkrew.exe") -WorkingDirectory $Root | Out-Null
         Start-Sleep -Seconds 5
         Write-Output "sandbox up: $Root (theme $Theme, workspace api at $ws)"
+        if ($Forge) {
+            Write-Output "fake GitLab (workspace api): $($hosts.gitlab)"
+            Write-Output "fake GitHub (workspace web): $($hosts.github)"
+            Write-Output "any token connects"
+        }
+    }
+    "forge" {
+        if (-not $Do) { throw "forge needs -Do offline|online|push|allow-merge" }
+        if (-not (Test-Path $forgeFile)) { throw "no fake host; run: smoke.ps1 start -Forge" }
+        $hosts = Get-Content $forgeFile -Raw | ConvertFrom-Json
+        $answer = Invoke-RestMethod -Method Post -Uri "$($hosts.gitlab)/_do/$Do" -TimeoutSec 30
+        Write-Output "fake hosts: $($answer.done) done"
     }
     "mk" {
         Invoke-Mk $Rest
