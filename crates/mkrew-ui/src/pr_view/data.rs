@@ -4,10 +4,11 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::UniformListScrollHandle;
-use mkrew_protocol::{AccountState, ForgeAccount, ForgeRepo, PrList};
+use mkrew_protocol::{AccountState, ForgeAccount, ForgeRepo, PrList, PrRef};
 use ulid::Ulid;
 
 use super::list::{self, Pick, Row};
+use super::reply::ReplyBox;
 use crate::text_box::Input;
 
 /// One workspace's tab; what the user did in it is kept over a reconnect.
@@ -128,6 +129,8 @@ pub struct PrData {
     /// List requests on their way, by workspace.
     asked: HashMap<Ulid, u32>,
     removing: HashSet<Ulid>,
+    /// The reply field of each thread: outside the panes, so what was typed stays.
+    replies: HashMap<PrRef, HashMap<String, ReplyBox>>,
     /// Counts the reconnects.
     generation: u64,
     /// Counts the links; `linked` has the last one of each workspace.
@@ -142,14 +145,26 @@ impl PrData {
     /// Everything of the lost connection is gone; the views stay.
     pub fn reset(&mut self) {
         let mut views = std::mem::take(&mut self.views);
+        // What was typed is never lost.
+        let replies = std::mem::take(&mut self.replies);
         for view in views.values_mut() {
             view.rows.clear();
         }
         *self = PrData {
             views,
+            replies,
             generation: self.generation + 1,
             ..PrData::default()
         };
+    }
+
+    pub fn reply(&self, pr: &PrRef, thread: &str) -> Option<&ReplyBox> {
+        self.replies.get(pr)?.get(thread)
+    }
+
+    pub fn reply_mut(&mut self, pr: &PrRef, thread: &str) -> &mut ReplyBox {
+        let threads = self.replies.entry(pr.clone()).or_default();
+        threads.entry(thread.to_owned()).or_default()
     }
 
     /// Removed workspaces take their tabs with them.
@@ -793,5 +808,19 @@ mod tests {
             view.filter.insert("zzz");
         });
         assert_eq!(numbers(&data, WS), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_reply_typed_before_a_lost_connection_stays() {
+        let pr = PrRef {
+            account_id: ACCOUNT,
+            path: "acme/shop".into(),
+            number: 12,
+        };
+        let mut data = PrData::default();
+        data.reply_mut(&pr, "t1").text.insert("Done.");
+        data.reset();
+        assert_eq!(data.reply(&pr, "t1").map(|r| r.text.text()), Some("Done."));
+        assert!(data.reply(&pr, "t2").is_none());
     }
 }

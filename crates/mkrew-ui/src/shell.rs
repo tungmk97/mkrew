@@ -89,6 +89,7 @@ pub(crate) mod pr_connect;
 mod pr_files;
 pub(crate) mod pr_list;
 pub(crate) mod pr_pane;
+mod pr_threads;
 mod pr_tree;
 mod prompt_keys;
 mod prompts;

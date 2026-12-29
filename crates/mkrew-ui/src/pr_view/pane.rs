@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use mkrew_core::settings::DiffMode;
 use mkrew_protocol::files::ChangedFile;
 use mkrew_protocol::{PrDetail, PrFiles, PrRef, PrReview, PrThread, RepoRef};
 use ulid::Ulid;
@@ -11,6 +12,7 @@ use ulid::Ulid;
 use crate::docs::Shown;
 use crate::git_view;
 use crate::markdown::{Block, BlockKind, Run};
+use crate::pr_view::rows::{self, Row};
 
 /// The daemon's words for a `since` commit that is not an ancestor of the head
 /// (`forge/diff.rs`); only the words tell this refusal from another one.
@@ -317,6 +319,23 @@ pub enum Step {
     File,
 }
 
+/// Where `]` or `[` went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Jump {
+    Stay,
+    /// To a card of the shown diff.
+    Row(Row),
+    /// To another file; [`PrPane::settle_thread`] finds the card once its diff is there.
+    File,
+}
+
+/// The card a pane is on its way to.
+enum Goal {
+    Thread(String),
+    /// The first (`true`) or last open thread of the file.
+    End(bool),
+}
+
 struct Text {
     body: String,
     shown: Option<Rc<Shown>>,
@@ -366,8 +385,13 @@ pub struct PrPane {
     rewritten: bool,
     /// The thread to open once the detail has it.
     wanted: Option<String>,
-    /// The thread to scroll to.
+    /// The thread to scroll to in the Overview.
     reveal: Option<String>,
+    at_thread: Option<String>,
+    goal: Option<Goal>,
+    /// The resolved threads the user opened.
+    opened: HashSet<String>,
+    revision: u64,
     texts: HashMap<String, Text>,
     shown: bool,
 }
@@ -406,6 +430,10 @@ impl PrPane {
             rewritten: false,
             wanted: None,
             reveal: None,
+            at_thread: None,
+            goal: None,
+            opened: HashSet::new(),
+            revision: 0,
             texts: HashMap::new(),
             shown: false,
         }
@@ -518,6 +546,7 @@ impl PrPane {
         let gone = matches!(&self.target,
             Target::Commit(sha) if !new.commits.iter().any(|c| c.sha == *sha));
         self.detail = Some(new);
+        self.revision += 1;
         if gone {
             self.show(Target::Whole);
         }
@@ -646,6 +675,8 @@ impl PrPane {
         self.unfolded = false;
         self.hunk = None;
         self.pending_hunk = None;
+        self.at_thread = None;
+        self.goal = None;
     }
 
     /// The tree and the order of the files; the first file is selected when the selected one is
@@ -992,6 +1023,114 @@ impl PrPane {
         current
     }
 
+    /// The rows of the diff of the selected file with its cards. Lines of one commit or of the
+    /// changes since a review are not the lines the threads are on.
+    pub fn thread_rows(&self, shown: &git_view::Shown, mode: DiffMode) -> Vec<Row> {
+        let path = self.selected.as_deref().unwrap_or_default();
+        rows::layout(shown, mode, path, self.threads(), &[], None)
+    }
+
+    fn threads(&self) -> &[PrThread] {
+        match &self.detail {
+            Some(detail) if self.target.takes_comments() => &detail.threads,
+            _ => &[],
+        }
+    }
+
+    fn has_open(&self, path: &str) -> bool {
+        (self.threads().iter())
+            .any(|t| !t.resolved && t.anchor.as_ref().is_some_and(|a| rows::on_path(a, path)))
+    }
+
+    /// `]` / `[`: the next or previous open thread, over the files in the order of the tree,
+    /// without wrapping at the ends. `top` is the first row on screen, where the search starts
+    /// when no thread of the file was gone to.
+    pub fn step_thread(&mut self, forward: bool, mode: DiffMode, top: usize) -> Jump {
+        let Some((at, _)) = self.selected_file() else {
+            return Jump::Stay;
+        };
+        match self.diff() {
+            DiffState::Shown(shown) => {
+                let rows = self.thread_rows(shown, mode);
+                let current = (self.at_thread.as_deref())
+                    .and_then(|id| rows.iter().position(|row| rows::thread_of(row) == Some(id)));
+                let from = match current {
+                    Some(current) => current + usize::from(forward),
+                    // A closed diff was not scrolled.
+                    None if self.collapsed() && forward => 0,
+                    None if self.collapsed() => rows.len(),
+                    None => top,
+                };
+                if let Some(found) = rows::next_open(&rows, self.threads(), from, !forward) {
+                    self.at_thread = rows::thread_of(&rows[found]).map(str::to_owned);
+                    self.unfolded = true;
+                    return Jump::Row(rows[found].clone());
+                }
+            }
+            DiffState::Waiting => return Jump::Stay,
+            DiffState::Failed(_) => {}
+        }
+        let open = |at: &usize| self.path_at(*at).is_some_and(|path| self.has_open(path));
+        let next = if forward {
+            (at + 1..self.order.len()).find(open)
+        } else {
+            (0..at).rev().find(open)
+        };
+        let Some(path) = next.and_then(|at| self.path_at(at)).map(str::to_owned) else {
+            return Jump::Stay;
+        };
+        self.select(&path);
+        self.goal = Some(Goal::End(forward));
+        Jump::File
+    }
+
+    /// The card to scroll to, once, when a thread was asked for or `]` went to another file and
+    /// its diff is there.
+    pub fn settle_thread(&mut self, mode: DiffMode) -> Option<Row> {
+        let goal = self.goal.as_ref()?;
+        let DiffState::Shown(shown) = self.diff() else {
+            return None;
+        };
+        let rows = self.thread_rows(shown, mode);
+        let found = match goal {
+            Goal::End(true) => rows::next_open(&rows, self.threads(), 0, false),
+            Goal::End(false) => rows::next_open(&rows, self.threads(), rows.len(), true),
+            Goal::Thread(id) => rows.iter().position(|row| rows::thread_of(row) == Some(id)),
+        };
+        self.goal = None;
+        let row = rows.into_iter().nth(found?)?;
+        self.at_thread = rows::thread_of(&row).map(str::to_owned);
+        self.unfolded = true;
+        Some(row)
+    }
+
+    /// The thread `]`, `[` or a notification went to last in the shown file.
+    pub fn at_thread(&self) -> Option<&str> {
+        self.at_thread.as_deref()
+    }
+
+    /// Whether the card of `thread` shows everything: a resolved one is one line until opened.
+    pub fn thread_open(&self, thread: &PrThread) -> bool {
+        !thread.resolved || self.opened.contains(&thread.id)
+    }
+
+    /// A thread that gets resolved is one line again.
+    pub fn fold_thread(&mut self, id: &str) {
+        self.opened.remove(id);
+    }
+
+    /// Opens or folds a resolved thread.
+    pub fn toggle_thread(&mut self, id: &str) {
+        if !self.opened.remove(id) {
+            self.opened.insert(id.to_owned());
+        }
+    }
+
+    /// Counts the changes of the detail and of its texts: cards may have another height.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Shows thread `id`: Files and its file for one on a line, else the Overview.
     pub fn open_thread(&mut self, id: String) {
         self.wanted = Some(id);
@@ -1008,9 +1147,14 @@ impl PrPane {
         };
         match thread.anchor.as_ref().map(|a| a.new_path.clone()) {
             Some(path) => {
+                let resolved = thread.resolved;
                 self.section = Section::Files;
                 self.show(Target::Whole);
                 self.select(&path);
+                self.goal = self.wanted.clone().map(Goal::Thread);
+                if resolved && let Some(id) = &self.wanted {
+                    self.opened.insert(id.clone());
+                }
             }
             None => self.section = Section::Overview,
         }
@@ -1030,7 +1174,7 @@ impl PrPane {
             return Vec::new();
         };
         let mut old = std::mem::take(&mut self.texts);
-        let comments = (conversation(detail).into_iter())
+        let comments = (detail.threads.iter())
             .flat_map(|t| &t.comments)
             .filter(|c| !c.system)
             .map(|c| (c.id.as_str(), c.body.as_str()));
@@ -1056,6 +1200,7 @@ impl PrPane {
         match self.texts.get_mut(id) {
             Some(text) if text.body == body => {
                 text.shown = Some(Rc::new(shown));
+                self.revision += 1;
                 true
             }
             _ => false,
@@ -1154,6 +1299,7 @@ mod tests {
     use ulid::Ulid;
 
     use super::*;
+    use crate::pr_view::rows::Inline;
 
     fn pr(number: u64) -> PrRef {
         PrRef {
@@ -1371,6 +1517,109 @@ mod tests {
         assert_eq!(pane.section, Section::Overview);
         assert_eq!(pane.take_reveal().as_deref(), Some("t2"));
         assert_eq!(pane.take_reveal(), None);
+    }
+
+    /// A thread on new line 1 of `path`.
+    fn on_line(id: &str, path: &str, resolved: bool) -> PrThread {
+        let line = mkrew_protocol::LineRef {
+            old: None,
+            new: Some(1),
+        };
+        PrThread {
+            id: id.into(),
+            anchor: Some(PrAnchor {
+                old_path: path.into(),
+                new_path: path.into(),
+                start: line,
+                end: line,
+                start_at: None,
+                end_at: None,
+            }),
+            outdated: false,
+            resolvable: true,
+            resolved,
+            comments: vec![PrComment {
+                id: format!("c-{id}"),
+                author: Some("minh".into()),
+                body: "Why?".into(),
+                created_at: 0,
+                mine: false,
+                system: false,
+            }],
+        }
+    }
+
+    fn with_threads(paths: &[&str], threads: Vec<PrThread>) -> PrPane {
+        let mut pane = pane_with(paths);
+        let mut with = detail(12);
+        with.loaded_at = 20;
+        with.threads = threads;
+        pane.detail_loaded(Ok(with));
+        pane
+    }
+
+    fn card(id: &str) -> Row {
+        Row::Inline(Inline::Thread(id.into()))
+    }
+
+    #[test]
+    fn the_brackets_go_through_the_open_threads_of_all_files() {
+        let mode = DiffMode::Unified;
+        let threads = vec![
+            on_line("t1", "a.rs", false),
+            on_line("done", "b.rs", true),
+            on_line("t2", "c.rs", false),
+        ];
+        let mut pane = with_threads(&["a.rs", "b.rs", "c.rs"], threads);
+        // Nothing is known of the file before its diff is there.
+        assert_eq!(pane.step_thread(true, mode, 0), Jump::Stay);
+        answer(&mut pane, 1);
+        assert_eq!(pane.step_thread(true, mode, 0), Jump::Row(card("t1")));
+        assert_eq!(pane.at_thread(), Some("t1"));
+        assert_eq!(pane.step_thread(true, mode, 0), Jump::File);
+        assert_eq!(pane.selected(), Some("c.rs"));
+        assert_eq!(pane.settle_thread(mode), None);
+        answer(&mut pane, 1);
+        assert_eq!(pane.settle_thread(mode), Some(card("t2")));
+        assert_eq!(pane.settle_thread(mode), None);
+        assert_eq!(pane.step_thread(true, mode, 0), Jump::Stay);
+        assert_eq!(pane.step_thread(false, mode, 0), Jump::File);
+        assert_eq!(pane.selected(), Some("a.rs"));
+        assert_eq!(pane.settle_thread(mode), Some(card("t1")));
+        assert_eq!(pane.step_thread(false, mode, 0), Jump::Stay);
+    }
+
+    #[test]
+    fn a_thread_asked_for_is_scrolled_to_and_shown_unfolded() {
+        let mode = DiffMode::Split;
+        let mut pane = with_threads(&["a.rs", "b.rs"], vec![on_line("done", "b.rs", true)]);
+        pane.toggle_viewed("b.rs");
+        pane.open_thread("done".into());
+        assert_eq!(pane.selected(), Some("b.rs"));
+        answer(&mut pane, 1);
+        assert_eq!(pane.settle_thread(mode), Some(card("done")));
+        assert!(!pane.collapsed());
+        let done = on_line("done", "b.rs", true);
+        assert!(pane.thread_open(&done));
+        pane.toggle_thread("done");
+        assert!(!pane.thread_open(&done));
+        assert!(pane.thread_open(&on_line("t1", "a.rs", false)));
+    }
+
+    #[test]
+    fn one_commit_shows_no_threads() {
+        let mut pane = with_threads(&["a.rs"], vec![on_line("t1", "a.rs", false)]);
+        pane.show(Target::Commit("c1".into()));
+        let serial = pane.ask_files();
+        pane.files_loaded(serial, Ok(files(&["a.rs"])));
+        answer(&mut pane, 1);
+        assert_eq!(pane.step_thread(true, DiffMode::Unified, 0), Jump::Stay);
+    }
+
+    #[test]
+    fn the_comments_on_lines_are_parsed_too() {
+        let mut pane = with_threads(&["a.rs"], vec![on_line("t1", "a.rs", false)]);
+        assert!(pane.unparsed().iter().any(|(id, _)| id == "c-t1"));
     }
 
     #[test]

@@ -5,19 +5,20 @@ use std::time::Instant;
 
 use mkrew_protocol::files::{ChangedFile, FileDiff};
 use mkrew_protocol::{ForgeDiffTarget, ForgeFileParams, ForgeSetViewedParams, PrDetail, PrFiles};
-use mkrew_ui::pr_view::pane::{self, DiffKey, DiffState, Since, Step, Target};
+use mkrew_ui::pr_view::pane::{self, DiffKey, DiffState, Jump, Since, Step, Target};
+use mkrew_ui::pr_view::rows::{Inline, Row};
 use serde::de::IgnoredAny;
 
 use super::git_diff::{git_split_row, span_row, unified_line, unwrapped_width};
 use super::pr_list::note_line;
 use super::pr_pane::{PrPaneUi, web};
+use super::pr_threads::DiffList;
 use super::widgets::DialogControl;
-use crate::shell::diff_pane::DiffViewState;
 use crate::*;
 
 /// What a PR pane holds for its Files section besides the model.
 pub(crate) struct PrFilesUi {
-    diff: DiffViewState,
+    pub(super) diff: DiffList,
     pub(super) tree: UniformListScrollHandle,
     pub(super) menu_tree: UniformListScrollHandle,
     pub(super) tree_width: f32,
@@ -31,7 +32,7 @@ pub(crate) struct PrFilesUi {
 impl PrFilesUi {
     pub(crate) fn new() -> PrFilesUi {
         PrFilesUi {
-            diff: DiffViewState::new(),
+            diff: DiffList::new(),
             tree: UniformListScrollHandle::new(),
             menu_tree: UniformListScrollHandle::new(),
             tree_width: theme::PR_TREE_WIDTH,
@@ -211,9 +212,7 @@ impl Shell {
         };
         let moved = matches!(&got, Err(error) if error == pane::HEAD_MOVED);
         if ui.model.diff_loaded(key, got) {
-            if let Some(hunk) = ui.model.settle_hunk() {
-                self.scroll_pr_hunk(id, hunk);
-            }
+            self.pr_settle(id);
             if moved {
                 self.pr_head_moved(id, window, cx);
             }
@@ -230,8 +229,23 @@ impl Shell {
         let mode = self.diff_mode;
         if let Some(ui) = self.pr_panes.get(&id)
             && let DiffState::Shown(shown) = ui.model.diff()
+            && let Some(at) = shown.hunk_row(hunk, mode)
         {
-            ui.files.diff.scroll_to.set(shown.hunk_row(hunk, mode));
+            ui.files.diff.scroll_to(Row::Diff(at));
+        }
+    }
+
+    /// Scrolls to where `n`, `p`, `]`, `[` or a notification went, once the diff is there.
+    pub(super) fn pr_settle(&mut self, id: Ulid) {
+        let mode = self.diff_mode;
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
+        if let Some(row) = ui.model.settle_thread(mode) {
+            ui.files.diff.scroll_to(row);
+        }
+        if let Some(hunk) = ui.model.settle_hunk() {
+            self.scroll_pr_hunk(id, hunk);
         }
     }
 
@@ -252,9 +266,7 @@ impl Shell {
                 .menu_tree
                 .scroll_to_item(row, ScrollStrategy::Nearest);
         }
-        if let Some(hunk) = ui.model.settle_hunk() {
-            self.scroll_pr_hunk(id, hunk);
-        }
+        self.pr_settle(id);
         self.load_pr_diff(id, window, cx);
         cx.notify();
     }
@@ -385,6 +397,26 @@ impl Shell {
                         }
                     }
                     Step::File => self.pr_file_changed(id, window, cx),
+                }
+            }
+            Command::PrNextThread | Command::PrPreviousThread => {
+                let forward = command == Command::PrNextThread;
+                let mode = self.diff_mode;
+                let Some(ui) = self.pr_panes.get_mut(&id) else {
+                    return;
+                };
+                let top = ui.files.diff.top();
+                match ui.model.step_thread(forward, mode, top) {
+                    Jump::Stay => return,
+                    Jump::Row(row) => {
+                        ui.files.diff.scroll_to(row);
+                        cx.notify();
+                    }
+                    Jump::File => self.pr_file_changed(id, window, cx),
+                }
+                // A button of a card that left the screen may have had the keyboard.
+                if let Some(ui) = self.pr_panes.get(&id) {
+                    window.focus(&ui.focus, cx);
                 }
             }
             Command::PrToggleViewed => {
@@ -540,7 +572,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(self.pr_file_bar(id, ui, width, theme, cx))
-                .child(self.pr_diff(id, ui, detail, theme, window, cx))
+                .child(self.pr_diff(id, ui, detail, width, theme, window, cx))
                 .into_any_element(),
             Some(_) => self.pr_tree_and_diff(id, ui, detail, width, theme, window, cx),
         };
@@ -554,12 +586,14 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The toolbar of the selected file and its diff, or why there is none.
+    /// The toolbar of the selected file and its diff, `width` wide, or why there is none.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn pr_diff(
         &self,
         id: Ulid,
         ui: &PrPaneUi,
         detail: &PrDetail,
+        width: f32,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -618,33 +652,53 @@ impl Shell {
                         )
                         .into_any_element()
                 }
-                DiffState::Shown(shown) if shown.diff.too_large => {
-                    let url = detail.summary.url.clone();
-                    message(theme, None, "This file is too large to show.".into(), None)
-                        .flex_1()
-                        .child(
-                            secondary_button(
-                                "pr-diff-web",
-                                icon_text(Icon::ExternalLink, "Open in browser", theme.text),
-                                theme,
-                            )
-                            .mt(px(space::XS))
-                            .focusable_bordered(theme)
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    if web(&url) {
-                                        cx.open_url(&url);
-                                    }
-                                },
-                            )),
-                        )
-                        .into_any_element()
-                }
-                DiffState::Shown(shown) if shown.diff.binary => text("Binary file."),
                 DiffState::Shown(shown) if shown.rows.is_empty() => {
-                    text("No line changes to show.")
+                    let why = if shown.diff.too_large {
+                        "This file is too large to show."
+                    } else if shown.diff.binary {
+                        "Binary file."
+                    } else {
+                        "No line changes to show."
+                    };
+                    let url = detail.summary.url.clone();
+                    let open = shown.diff.too_large.then(|| {
+                        secondary_button(
+                            "pr-diff-web",
+                            icon_text(Icon::ExternalLink, "Open in browser", theme.text),
+                            theme,
+                        )
+                        .mt(px(space::XS))
+                        .focusable_bordered(theme)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if web(&url) {
+                                cx.open_url(&url);
+                            }
+                        }))
+                    });
+                    // Threads on its lines are still read and answered here.
+                    if ui.model.thread_rows(shown, self.diff_mode).is_empty() {
+                        message(theme, None, why.into(), None)
+                            .flex_1()
+                            .children(open)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                meta_line(theme, why.into())
+                                    .px(px(space::L))
+                                    .pt(px(space::S)),
+                            )
+                            .child(self.pr_diff_lines(id, ui, shown, width, theme, window, cx))
+                            .into_any_element()
+                    }
                 }
-                DiffState::Shown(shown) => self.pr_diff_lines(ui, shown, theme, window, cx),
+                DiffState::Shown(shown) => {
+                    self.pr_diff_lines(id, ui, shown, width, theme, window, cx)
+                }
             }
         };
         let shown = match state {
@@ -768,50 +822,70 @@ impl Shell {
             )
     }
 
-    /// One list item per row of the diff, drawn from its index into `shown`.
+    /// One list item per row of the diff, drawn from its index into `shown`, and one per card.
+    #[allow(clippy::too_many_arguments)]
     fn pr_diff_lines(
         &self,
+        id: Ulid,
         ui: &PrPaneUi,
         shown: &Rc<git_view::Shown>,
+        width: f32,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let state = &ui.files.diff;
         let (mode, wrap) = (self.diff_mode, self.diff_wrap);
-        state.sync(shown, mode, wrap, None);
-        let width = (!wrap).then(|| unwrapped_width(shown, mode, theme, window));
+        let rows = state.sync(ui, shown, mode, wrap);
+        let unwrapped =
+            (!wrap && !shown.rows.is_empty()).then(|| unwrapped_width(shown, mode, theme, window));
         let shown = Rc::clone(shown);
         let current = ui.model.hunk();
         let project = ui.project;
         let row_theme = theme.clone();
         let list = list(
             state.list.clone(),
-            cx.processor(move |_, index: usize, _, cx| {
+            cx.processor(move |shell, index: usize, window, cx| {
                 let theme = &row_theme;
                 // Without a stage or discard action a span row does nothing with the project.
                 let span = |at: usize, cx: &mut Context<'_, Shell>| {
                     span_row(&shown, at, current, None, "", None, project, theme, cx)
                 };
-                match mode {
-                    DiffMode::Unified => match shown.rows.get(index) {
-                        Some(git_view::DiffRow::Line(line)) => {
-                            unified_line(&shown, index, line, None, wrap, theme)
+                let (card, outdated) = match rows.get(index) {
+                    Some(&Row::Diff(at)) => {
+                        return match mode {
+                            DiffMode::Unified => match shown.rows.get(at) {
+                                Some(git_view::DiffRow::Line(line)) => {
+                                    unified_line(&shown, at, line, None, wrap, theme)
+                                }
+                                Some(_) => span(at, cx),
+                                None => div(),
+                            },
+                            DiffMode::Split => match shown.split.get(at) {
+                                Some(git_view::SplitRow::Span(at)) => span(*at, cx),
+                                Some(row) => {
+                                    git_split_row(&shown, row, None, wrap, theme, |half, _| half)
+                                }
+                                None => div(),
+                            },
                         }
-                        Some(_) => span(index, cx),
-                        None => div(),
-                    },
-                    DiffMode::Split => match shown.split.get(index) {
-                        Some(git_view::SplitRow::Span(at)) => span(*at, cx),
-                        Some(row) => git_split_row(&shown, row, None, wrap, theme, |half, _| half),
-                        None => div(),
-                    },
+                        .into_any_element();
+                    }
+                    Some(Row::Inline(card)) => (card, false),
+                    Some(Row::Outdated(card)) => (card, true),
+                    None => return div().into_any_element(),
+                };
+                match card {
+                    Inline::Thread(thread) => shell
+                        .pr_card_row(id, thread, outdated, width, theme, window, cx)
+                        .into_any_element(),
+                    // No drafts and no new comment are passed to the layout yet.
+                    Inline::Draft(_) | Inline::Compose => div().into_any_element(),
                 }
-                .into_any_element()
             }),
         )
         .pb(px(space::L));
-        match width {
+        match unwrapped {
             None => list.flex_1().min_h_0().into_any_element(),
             Some(width) => div()
                 .id("pr-diff-sideways")

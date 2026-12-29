@@ -3,7 +3,7 @@
 
 use mkrew_protocol::{
     AccountState, CiState, ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail, PrRef, PrReview,
-    PrState, PrThread, RepoRef, ReviewState,
+    PrState, RepoRef, ReviewState,
 };
 use mkrew_ui::db_view;
 use mkrew_ui::git_history;
@@ -25,6 +25,8 @@ pub(crate) struct PrPaneUi {
     pub(crate) model: PrPane,
     pub(crate) focus: FocusHandle,
     overview: ScrollHandle,
+    /// The keyboard of each thread's reply field.
+    pub(super) cards: HashMap<String, FocusHandle>,
     pub(crate) files: PrFilesUi,
     commits: UniformListScrollHandle,
     /// What the tab says: number and title.
@@ -131,6 +133,7 @@ impl Shell {
                 model: PrPane::new(pr, at),
                 focus: cx.focus_handle(),
                 overview: ScrollHandle::new(),
+                cards: HashMap::new(),
                 files: PrFilesUi::new(),
                 commits: UniformListScrollHandle::new(),
             };
@@ -255,6 +258,12 @@ impl Shell {
             return;
         };
         let page = detail.summary.url.clone();
+        for thread in &detail.threads {
+            if !ui.cards.contains_key(&thread.id) {
+                let handle = cx.focus_handle().tab_stop(true);
+                ui.cards.insert(thread.id.clone(), handle);
+            }
+        }
         let due = ui.model.unparsed();
         if due.is_empty() {
             return;
@@ -306,6 +315,7 @@ impl Shell {
             self.load_pr_files(id, window, cx);
         }
         self.load_pr_diff(id, window, cx);
+        self.pr_settle(id);
     }
 
     fn load_pr_review(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -501,7 +511,7 @@ impl Shell {
             .text_color(rgb(theme.text))
             .bg(rgb(theme.surface))
             .track_focus(&ui.focus)
-            .key_context(PR_CONTEXT)
+            .key_context(PR_PANE_CONTEXT)
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
                 shell.pr_pane_key(id, event, window, cx);
             }));
@@ -596,7 +606,7 @@ impl Shell {
                 .map(|error| note_line(error.to_owned(), Some(retry(cx)), theme)),
         };
         let body = match ui.model.section {
-            Section::Overview => pr_overview(ui, detail, now, theme, cx),
+            Section::Overview => self.pr_overview(id, ui, detail, now, theme, window, cx),
             Section::Files => self.pr_files(id, ui, detail, width, theme, window, cx),
             Section::Commits => self.pr_commits(id, ui, detail, now, theme, cx),
         };
@@ -614,6 +624,114 @@ impl Shell {
         .child(div().flex_1().min_h_0().flex().flex_col().child(body))
         .child(pr_footer(ui, theme))
         .into_any_element()
+    }
+
+    /// Description, reviewers, checks and the conversation, as one column.
+    #[allow(clippy::too_many_arguments)]
+    fn pr_overview(
+        &self,
+        id: Ulid,
+        ui: &PrPaneUi,
+        detail: &PrDetail,
+        now: i64,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let block = || {
+            div()
+                .flex_none()
+                .w_full()
+                .max_w(px(theme::PR_TEXT_WIDTH))
+                .flex()
+                .flex_col()
+                .gap(px(space::S))
+        };
+        // A text is parsed off the UI thread: its source shows until then.
+        let text = |id: &str, source: &str| -> Vec<gpui::AnyElement> {
+            match ui.model.text(id) {
+                Some(shown) => preview::blocks(&shown.blocks, shown, Flavor::Doc, theme),
+                None => vec![div().child(source.to_owned()).into_any_element()],
+            }
+        };
+        // `pr_show` counts these to scroll to a thread.
+        let description = if detail.description.trim().is_empty() {
+            block().child(meta_line(theme, "No description.".into()))
+        } else {
+            block().children(text(pane::DESCRIPTION, &detail.description))
+        };
+        let mut column = vec![description];
+        if !detail.reviewers.is_empty() {
+            let reviewers = detail.reviewers.iter().map(|reviewer| {
+                let (glyph, color, word) = match reviewer.state {
+                    ReviewState::Waiting => (Icon::Clock, theme.text_muted, "Waiting"),
+                    ReviewState::Commented => (Icon::MessageSquare, theme.text_muted, "Commented"),
+                    ReviewState::Approved => (Icon::CircleCheck, theme.success_text, "Approved"),
+                    ReviewState::ChangesRequested => {
+                        (Icon::CircleAlert, theme.danger_text, "Changes requested")
+                    }
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S))
+                    .child(div().child(reviewer.login.clone()))
+                    .child(icon_text(glyph, word, color).text_color(rgb(color)))
+            });
+            column.push(
+                block().child(overline("Reviewers", theme)).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(space::XL))
+                        .gap_y(px(space::XS))
+                        .children(reviewers),
+                ),
+            );
+        }
+        if !detail.jobs.is_empty() {
+            let jobs = detail.jobs.iter().enumerate().map(|(at, job)| {
+                let url = job.url.clone().filter(|url| web(url));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S))
+                    .child(div().min_w_0().truncate().child(job.name.clone()))
+                    .children(ci_look(job.state, theme).map(|(glyph, color, word)| {
+                        icon_text(glyph, word, color)
+                            .flex_none()
+                            .text_color(rgb(color))
+                    }))
+                    .children(url.map(|url| {
+                        row_action(SharedString::from(format!("pr-job-{at}")), "open", theme)
+                            .text_color(rgb(theme.accent_text))
+                            .focus_stop(theme)
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                    }))
+            });
+            column.push(block().child(overline("Checks", theme)).children(jobs));
+        }
+        let threads = pane::conversation(detail);
+        let heading = block().child(overline("Conversation", theme));
+        column.push(if threads.is_empty() {
+            heading.child(meta_line(theme, "No comments yet.".into()))
+        } else {
+            heading
+        });
+        column.extend((threads.into_iter()).map(|thread| {
+            block().child(self.pr_card(id, ui, detail, thread, false, now, theme, window, cx))
+        }));
+        div()
+            .id("pr-overview")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&ui.overview)
+            .flex()
+            .flex_col()
+            .gap(px(space::L))
+            .p(px(space::L))
+            .children(column)
+            .into_any_element()
     }
 
     fn pr_commits(
@@ -838,145 +956,6 @@ fn pr_sections(
         .border_b(px(theme::BORDER_WIDTH))
         .border_color(rgb(theme.divider))
         .child(segmented(theme).children(tabs))
-}
-
-/// Description, reviewers, checks and the conversation, as one column.
-fn pr_overview(
-    ui: &PrPaneUi,
-    detail: &PrDetail,
-    now: i64,
-    theme: &Theme,
-    cx: &mut Context<'_, Shell>,
-) -> gpui::AnyElement {
-    let block = || {
-        div()
-            .flex_none()
-            .w_full()
-            .max_w(px(theme::PR_TEXT_WIDTH))
-            .flex()
-            .flex_col()
-            .gap(px(space::S))
-    };
-    // A text is parsed off the UI thread: its source shows until then.
-    let text = |id: &str, source: &str| -> Vec<gpui::AnyElement> {
-        match ui.model.text(id) {
-            Some(shown) => preview::blocks(&shown.blocks, shown, Flavor::Doc, theme),
-            None => vec![div().child(source.to_owned()).into_any_element()],
-        }
-    };
-    // `pr_show` counts these to scroll to a thread.
-    let description = if detail.description.trim().is_empty() {
-        block().child(meta_line(theme, "No description.".into()))
-    } else {
-        block().children(text(pane::DESCRIPTION, &detail.description))
-    };
-    let mut column = vec![description];
-    if !detail.reviewers.is_empty() {
-        let reviewers = detail.reviewers.iter().map(|reviewer| {
-            let (glyph, color, word) = match reviewer.state {
-                ReviewState::Waiting => (Icon::Clock, theme.text_muted, "Waiting"),
-                ReviewState::Commented => (Icon::MessageSquare, theme.text_muted, "Commented"),
-                ReviewState::Approved => (Icon::CircleCheck, theme.success_text, "Approved"),
-                ReviewState::ChangesRequested => {
-                    (Icon::CircleAlert, theme.danger_text, "Changes requested")
-                }
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S))
-                .child(div().child(reviewer.login.clone()))
-                .child(icon_text(glyph, word, color).text_color(rgb(color)))
-        });
-        column.push(
-            block().child(overline("Reviewers", theme)).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(px(space::XL))
-                    .gap_y(px(space::XS))
-                    .children(reviewers),
-            ),
-        );
-    }
-    if !detail.jobs.is_empty() {
-        let jobs = detail.jobs.iter().enumerate().map(|(at, job)| {
-            let url = job.url.clone().filter(|url| web(url));
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S))
-                .child(div().min_w_0().truncate().child(job.name.clone()))
-                .children(ci_look(job.state, theme).map(|(glyph, color, word)| {
-                    icon_text(glyph, word, color)
-                        .flex_none()
-                        .text_color(rgb(color))
-                }))
-                .children(url.map(|url| {
-                    row_action(SharedString::from(format!("pr-job-{at}")), "open", theme)
-                        .text_color(rgb(theme.accent_text))
-                        .focus_stop(theme)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
-                }))
-        });
-        column.push(block().child(overline("Checks", theme)).children(jobs));
-    }
-    let threads = pane::conversation(detail);
-    let heading = block().child(overline("Conversation", theme));
-    column.push(if threads.is_empty() {
-        heading.child(meta_line(theme, "No comments yet.".into()))
-    } else {
-        heading
-    });
-    column.extend(
-        (threads.into_iter()).map(|thread| block().child(pr_thread(thread, now, theme, &text))),
-    );
-    div()
-        .id("pr-overview")
-        .size_full()
-        .overflow_y_scroll()
-        .track_scroll(&ui.overview)
-        .flex()
-        .flex_col()
-        .gap(px(space::L))
-        .p(px(space::L))
-        .children(column)
-        .into_any_element()
-}
-
-/// A general comment with its replies as a card; what the host wrote as one muted line.
-fn pr_thread(
-    thread: &PrThread,
-    now: i64,
-    theme: &Theme,
-    text: &impl Fn(&str, &str) -> Vec<gpui::AnyElement>,
-) -> gpui::Div {
-    let system_only = thread.comments.iter().all(|c| c.system);
-    let comments = thread.comments.iter().map(|comment| {
-        let author = comment.author.as_deref().unwrap_or("Unknown user");
-        let age = git_history::age(comment.created_at, now);
-        if comment.system {
-            let first = comment.body.lines().next().unwrap_or_default();
-            return meta_line(theme, format!("{author} {first} · {age}").into()).truncate();
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(space::XS))
-            .child(meta_line(theme, format!("{author} · {age}").into()))
-            .children(text(&comment.id, &comment.body))
-    });
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(space::M))
-        .when(!system_only, |el| {
-            el.p(px(space::M))
-                .rounded(px(radius::MEDIUM))
-                .border(px(theme::BORDER_WIDTH))
-                .border_color(rgb(theme.divider))
-        })
-        .children(comments)
 }
 
 /// The unsent review and Submit.

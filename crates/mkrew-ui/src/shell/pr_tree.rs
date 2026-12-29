@@ -70,7 +70,15 @@ impl Shell {
                     .child(self.pr_tree(id, ui, false, cx).flex_1().min_h_0()),
             )
             .child(grip)
-            .child(self.pr_diff(id, ui, detail, theme, window, cx))
+            .child(self.pr_diff(
+                id,
+                ui,
+                detail,
+                width - tree_width - theme::GRIP_WIDTH,
+                theme,
+                window,
+                cx,
+            ))
             .into_any_element()
     }
 

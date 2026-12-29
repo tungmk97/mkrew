@@ -343,6 +343,9 @@ pub enum Command {
     PrToggleDiffMode,
     /// Pull request only: wrap long diff lines or cut them at the edge.
     PrToggleWrap,
+    /// `]` / `[`: the next or previous open review thread.
+    PrNextThread,
+    PrPreviousThread,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -376,7 +379,13 @@ pub const FILE_TREE_CONTEXT: &str = "FileTree";
 pub const GIT_CONTEXT: &str = "Git";
 
 /// Key context of a focused pull request pane: its single keys act on the Files section.
-pub const PR_CONTEXT: &str = "PullRequest";
+/// The bindings are off while a text field of the pane ([`PR_FIELD_CONTEXT`]) has the keyboard:
+/// its letters and brackets are typed.
+pub const PR_CONTEXT: &str = "PullRequest && !PrField";
+/// `key_context` of the pull request pane.
+pub const PR_PANE_CONTEXT: &str = "PullRequest";
+/// `key_context` of every text field inside a pull request pane.
+pub const PR_FIELD_CONTEXT: &str = "PrField";
 
 /// Comment commands work in the Docs view and with the Git keyboard (diff comments).
 pub const COMMENTS_CONTEXT: &str = "Docs || Git";
@@ -532,6 +541,8 @@ impl Command {
             Command::PrToggleViewed,
             Command::PrToggleDiffMode,
             Command::PrToggleWrap,
+            Command::PrNextThread,
+            Command::PrPreviousThread,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -728,6 +739,8 @@ impl Command {
             Command::PrToggleViewed => "pr_toggle_viewed".into(),
             Command::PrToggleDiffMode => "pr_toggle_diff_mode".into(),
             Command::PrToggleWrap => "pr_toggle_wrap".into(),
+            Command::PrNextThread => "pr_next_thread".into(),
+            Command::PrPreviousThread => "pr_previous_thread".into(),
             Command::OpenKept => "open_kept".into(),
         }
     }
@@ -1036,6 +1049,8 @@ impl Command {
             Command::PrToggleViewed => "v".into(),
             Command::PrToggleDiffMode => "d".into(),
             Command::PrToggleWrap => "w".into(),
+            Command::PrNextThread => "]".into(),
+            Command::PrPreviousThread => "[".into(),
             Command::OpenKept => "alt-enter".into(),
         }
     }
@@ -1105,7 +1120,9 @@ impl Command {
             | Command::PrPreviousHunk
             | Command::PrToggleViewed
             | Command::PrToggleDiffMode
-            | Command::PrToggleWrap => Some(PR_CONTEXT),
+            | Command::PrToggleWrap
+            | Command::PrNextThread
+            | Command::PrPreviousThread => Some(PR_CONTEXT),
             _ => None,
         }
     }
@@ -1503,7 +1520,7 @@ impl Keymap {
             .iter()
             .filter_map(|(command, keystroke)| {
                 // Never fails in practice: the keystroke was parsed and is unparsed back, the
-                // contexts are plain identifiers, `COMMENTS_CONTEXT` or `FIND_CONTEXT` (all
+                // contexts are plain identifiers, `COMMENTS_CONTEXT`, `PR_CONTEXT` or `FIND_CONTEXT` (all
                 // loaded in the tests).
                 let context = match command
                     .context()
@@ -1813,6 +1830,26 @@ mod tests {
             .count()
     }
 
+    /// The keys of the pull request pane are single letters: none of them may act while a text
+    /// field of the pane has the keyboard.
+    #[test]
+    fn no_pull_request_key_acts_in_a_text_field_of_the_pane() {
+        let context = |name| gpui::KeyContext::parse(name).unwrap();
+        let pane = [context(PR_PANE_CONTEXT)];
+        let field = [context(PR_PANE_CONTEXT), context(PR_FIELD_CONTEXT)];
+        let keys: Vec<Command> = (Command::all().into_iter())
+            .filter(|command| command.context() == Some(PR_CONTEXT))
+            .collect();
+        assert!(keys.contains(&Command::PrNextThread));
+        assert!(keys.contains(&Command::PrPreviousThread));
+        for command in keys {
+            let predicate = command.context().unwrap();
+            let predicate = gpui::KeyBindingContextPredicate::parse(predicate).unwrap();
+            assert!(predicate.depth_of(&pane).is_some(), "{command:?}");
+            assert!(predicate.depth_of(&field).is_none(), "{command:?}");
+        }
+    }
+
     #[test]
     fn every_default_parses_and_is_unique() {
         let keymap = Keymap::defaults();
@@ -2116,6 +2153,8 @@ mod tests {
             ("v", Command::PrToggleViewed),
             ("d", Command::PrToggleDiffMode),
             ("w", Command::PrToggleWrap),
+            ("]", Command::PrNextThread),
+            ("[", Command::PrPreviousThread),
         ] {
             assert_eq!(command.context(), Some(PR_CONTEXT), "{command:?}");
             assert_eq!(keymap.label(command), keys.to_uppercase(), "{command:?}");

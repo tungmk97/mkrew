@@ -1,0 +1,694 @@
+//! Review threads of a pull request: the diff list with its cards, the card itself (the Overview
+//! draws the same one), the reply field, and the reply and resolve writes. The rows are laid out
+//! in `mkrew_ui::pr_view::rows`, the field's state is `mkrew_ui::pr_view::reply`.
+
+use std::cell::RefCell;
+
+use mkrew_core::settings::DiffMode;
+use mkrew_protocol::{
+    DiffSide, ForgeReplyParams, ForgeResolveParams, PrAnchor, PrDetail, PrRef, PrThread,
+};
+use mkrew_ui::git_history;
+use mkrew_ui::pr_view::list;
+use mkrew_ui::pr_view::reply::ReplyBox;
+use mkrew_ui::pr_view::rows::{self, Row};
+use mkrew_ui::preview::{self, Flavor};
+use mkrew_ui::text_box::TextBox;
+use serde::de::IgnoredAny;
+
+use super::pr_files::NOT_CONNECTED;
+use super::pr_list::clock;
+use super::pr_pane::{PrPaneUi, web};
+use super::widgets::DialogControl;
+use crate::*;
+
+const PLACEHOLDER: &str = "Reply…";
+const BLANK: &str = "Write something first.";
+const MAY_BE_THERE: &str = "The reply may already be there.";
+const SEND_AGAIN: &str = "Send it again?";
+const SEND_AGAIN_ANSWERS: [&str; 2] = ["Send again", "Cancel"];
+
+/// The list of a pull request's diff: the rows of the diff with the cards between them.
+pub(super) struct DiffList {
+    pub(super) list: ListState,
+    laid: RefCell<Option<Laid>>,
+    /// A row to scroll to once the list is laid out.
+    scroll_to: RefCell<Option<Row>>,
+}
+
+/// What `list` was last laid out for.
+struct Laid {
+    /// Held, so another diff never has its address.
+    shown: Rc<git_view::Shown>,
+    mode: DiffMode,
+    wrap: bool,
+    revision: u64,
+    rows: Rc<Vec<Row>>,
+}
+
+impl DiffList {
+    pub(super) fn new() -> DiffList {
+        DiffList {
+            list: ListState::new(0, ListAlignment::Top, px(theme::GIT_DIFF_OVERDRAW)),
+            laid: RefCell::new(None),
+            scroll_to: RefCell::new(None),
+        }
+    }
+
+    pub(super) fn scroll_to(&self, row: Row) {
+        *self.scroll_to.borrow_mut() = Some(row);
+    }
+
+    /// The first row on screen.
+    pub(super) fn top(&self) -> usize {
+        self.list.logical_scroll_top().item_ix
+    }
+
+    /// Brings `list` up to date with what is drawn now. Another diff or layout starts at the
+    /// top; new or gone cards are spliced in and the row on top stays on top.
+    pub(super) fn sync(
+        &self,
+        ui: &PrPaneUi,
+        shown: &Rc<git_view::Shown>,
+        mode: DiffMode,
+        wrap: bool,
+    ) -> Rc<Vec<Row>> {
+        let revision = ui.model.revision();
+        // A card in the list keeps its field alive while it is scrolled away.
+        let handles = |rows: &[Row]| -> Vec<Option<FocusHandle>> {
+            (rows.iter())
+                .map(|row| rows::thread_of(row).and_then(|id| ui.cards.get(id).cloned()))
+                .collect()
+        };
+        let mut laid = self.laid.borrow_mut();
+        let rows = match laid
+            .as_mut()
+            .filter(|l| Rc::ptr_eq(&l.shown, shown) && l.mode == mode)
+        {
+            Some(laid) => {
+                if laid.revision != revision {
+                    let new = ui.model.thread_rows(shown, mode);
+                    if *laid.rows != new {
+                        let old = &laid.rows;
+                        let top = self.list.logical_scroll_top();
+                        let same = |(a, b): &(&Row, &Row)| a == b;
+                        let head = old.iter().zip(&new).take_while(same).count();
+                        let tail = (old[head..].iter().rev())
+                            .zip(new[head..].iter().rev())
+                            .take_while(same)
+                            .count();
+                        self.list.splice_focusable(
+                            head..old.len() - tail,
+                            handles(&new[head..new.len() - tail]),
+                        );
+                        let kept = (old.get(top.item_ix))
+                            .and_then(|row| new.iter().position(|r| r == row));
+                        if let Some(item_ix) = kept {
+                            self.list.scroll_to(ListOffset { item_ix, ..top });
+                        }
+                        laid.rows = Rc::new(new);
+                    }
+                    // What a card says may have changed its height.
+                    for (at, row) in laid.rows.iter().enumerate() {
+                        if !matches!(row, Row::Diff(_)) {
+                            self.list.remeasure_items(at..at + 1);
+                        }
+                    }
+                    laid.revision = revision;
+                }
+                if laid.wrap != wrap {
+                    laid.wrap = wrap;
+                    self.list.remeasure();
+                }
+                Rc::clone(&laid.rows)
+            }
+            None => {
+                let rows = Rc::new(ui.model.thread_rows(shown, mode));
+                self.list.reset(0);
+                self.list.splice_focusable(0..0, handles(&rows));
+                *laid = Some(Laid {
+                    shown: Rc::clone(shown),
+                    mode,
+                    wrap,
+                    revision,
+                    rows: Rc::clone(&rows),
+                });
+                rows
+            }
+        };
+        if let Some(row) = self.scroll_to.borrow_mut().take()
+            && let Some(item_ix) = rows.iter().position(|r| *r == row)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        rows
+    }
+
+    /// The card of `thread` changed its height.
+    fn remeasure_thread(&self, thread: &str) {
+        let at = self.laid.borrow().as_ref().and_then(|laid| {
+            (laid.rows.iter()).position(|row| rows::thread_of(row) == Some(thread))
+        });
+        if let Some(at) = at {
+            self.list.remeasure_items(at..at + 1);
+        }
+    }
+}
+
+/// `src/a.rs:3` or `src/a.rs:2-3`: where an outdated thread was.
+fn place(anchor: &PrAnchor) -> String {
+    let side = anchor.end.side();
+    let (path, old) = match side {
+        DiffSide::New => (&anchor.new_path, ""),
+        DiffSide::Old => (&anchor.old_path, " (removed lines)"),
+    };
+    let (from, to) = (anchor.start.number(), anchor.end.number());
+    if anchor.start.side() == side && from != to {
+        format!("{path}:{from}-{to}{old}")
+    } else {
+        format!("{path}:{to}{old}")
+    }
+}
+
+impl Shell {
+    /// Why nothing of this pull request can be sent to the host now.
+    fn pr_write_blocked(&self, pr: &PrRef) -> Option<String> {
+        if self.connection.is_none() {
+            return Some(NOT_CONNECTED.to_owned());
+        }
+        let account = self.prs.account(pr.account_id)?;
+        list::note(account, clock).map(|note| note.text)
+    }
+
+    /// The pane and thread whose reply field has the keyboard.
+    fn focused_pr_reply(&self, window: &Window) -> Option<(Ulid, String)> {
+        self.pr_panes.iter().find_map(|(id, ui)| {
+            (ui.cards.iter())
+                .find(|(_, handle)| handle.is_focused(window))
+                .map(|(thread, _)| (*id, thread.clone()))
+        })
+    }
+
+    pub(crate) fn pr_reply_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((id, thread)) = self.focused_pr_reply(window) else {
+            return;
+        };
+        let key = task_dialog::dialog_key(&event.keystroke);
+        // Tab goes on to the pane, which moves the focus.
+        if key == Some(DialogKey::SwitchField) {
+            return;
+        }
+        cx.stop_propagation();
+        let Some(key) = key else {
+            return;
+        };
+        let paste = (key == DialogKey::Paste)
+            .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
+            .flatten();
+        let Some(ui) = self.pr_panes.get(&id) else {
+            return;
+        };
+        let reply = self.prs.reply_mut(&ui.model.pr, &thread);
+        copy_selection(&key, reply.text.input(), cx);
+        if reply.sending() {
+            return;
+        }
+        if let Some(text) = paste {
+            reply.text.insert(&text);
+        }
+        match reply.text.key(key) {
+            text_box::Outcome::Edited => {
+                ui.files.diff.remeasure_thread(&thread);
+                cx.notify();
+            }
+            text_box::Outcome::Cancel => {
+                reply.open = false;
+                window.focus(&ui.focus, cx);
+                cx.notify();
+            }
+            text_box::Outcome::Submit => self.send_pr_reply(id, thread, window, cx),
+        }
+    }
+
+    /// A press on Reply. After a lost answer the user is asked first.
+    fn send_pr_reply(
+        &mut self,
+        id: Ulid,
+        thread: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(pr) = self.pr_panes.get(&id).map(|ui| ui.model.pr.clone()) else {
+            return;
+        };
+        if self.pr_write_blocked(&pr).is_some() {
+            return;
+        }
+        if !(self.prs.reply(&pr, &thread)).is_some_and(ReplyBox::again) {
+            return self.post_pr_reply(id, pr, thread, window, cx);
+        }
+        if window.has_active_prompt() {
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            MAY_BE_THERE,
+            Some(SEND_AGAIN),
+            &SEND_AGAIN_ANSWERS,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(0) {
+                let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                    shell.post_pr_reply(id, pr, thread, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn post_pr_reply(
+        &mut self,
+        id: Ulid,
+        pr: PrRef,
+        thread: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let reply = self.prs.reply_mut(&pr, &thread);
+        if !reply.begin() {
+            return;
+        }
+        let params = ForgeReplyParams {
+            body: reply.text.text().to_owned(),
+            pr: pr.clone(),
+            thread: thread.clone(),
+        };
+        cx.notify();
+        self.forge_request::<IgnoredAny>(
+            Request::ForgeReply(params),
+            move |shell, got, window, cx| {
+                let reply = shell.prs.reply_mut(&pr, &thread);
+                match got {
+                    Ok(_) => {
+                        reply.sent();
+                        // The field goes away, maybe with the keyboard.
+                        if let Some(ui) = shell.pr_panes.get(&id)
+                            && (ui.cards.get(&thread)).is_some_and(|h| h.is_focused(window))
+                        {
+                            window.focus(&ui.focus, cx);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!("forge.reply failed: {error}");
+                        reply.failed(error);
+                    }
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn resolve_pr_thread(
+        &mut self,
+        id: Ulid,
+        thread: String,
+        resolved: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
+        let pr = ui.model.pr.clone();
+        // The button goes away with the keyboard on it.
+        window.focus(&ui.focus, cx);
+        if resolved {
+            ui.model.fold_thread(&thread);
+        }
+        if self.pr_write_blocked(&pr).is_some() || !self.prs.reply_mut(&pr, &thread).begin_resolve()
+        {
+            return;
+        }
+        cx.notify();
+        let params = ForgeResolveParams {
+            pr: pr.clone(),
+            thread: thread.clone(),
+            resolved,
+        };
+        self.forge_request::<IgnoredAny>(
+            Request::ForgeResolve(params),
+            move |shell, got, _, cx| {
+                if let Err(error) = &got {
+                    tracing::warn!("forge.resolve failed: {error}");
+                }
+                shell.prs.reply_mut(&pr, &thread).resolved(got.map(drop));
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Opens or folds a resolved thread.
+    fn toggle_pr_thread(
+        &mut self,
+        id: Ulid,
+        thread: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.pr_panes.get_mut(&id) {
+            ui.model.toggle_thread(thread);
+            // What was clicked goes away with the keyboard on it.
+            window.focus(&ui.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The card of a thread on a line, as a row of the diff list `width` wide.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pr_card_row(
+        &self,
+        id: Ulid,
+        thread: &str,
+        outdated: bool,
+        width: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let found = self.pr_panes.get(&id).and_then(|ui| {
+            let detail = ui.model.detail()?;
+            let thread = detail.threads.iter().find(|t| t.id == thread)?;
+            Some((ui, detail, thread))
+        });
+        // As wide as the pane also when unwrapped lines make the list wider.
+        let row = div()
+            .w(px(width.min(theme::PR_TEXT_WIDTH + 2.0 * space::L)))
+            .px(px(space::L))
+            .py(px(space::S))
+            .whitespace_normal();
+        row.children(found.map(|(ui, detail, thread)| {
+            let now = status::now_ms();
+            self.pr_card(id, ui, detail, thread, outdated, now, theme, window, cx)
+        }))
+    }
+
+    /// A thread as a card; what the host wrote as one muted line, and a resolved thread folded
+    /// to one line.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pr_card(
+        &self,
+        id: Ulid,
+        ui: &PrPaneUi,
+        detail: &PrDetail,
+        thread: &PrThread,
+        outdated: bool,
+        now: i64,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let author = |c: &mkrew_protocol::PrComment| {
+            c.author.as_deref().unwrap_or("Unknown user").to_owned()
+        };
+        let comments = thread.comments.iter().map(|comment| {
+            let author = author(comment);
+            let age = git_history::age(comment.created_at, now);
+            if comment.system {
+                let first = comment.body.lines().next().unwrap_or_default();
+                return meta_line(theme, format!("{author} {first} · {age}").into()).truncate();
+            }
+            // A text is parsed off the UI thread: its source shows until then.
+            let body = match ui.model.text(&comment.id) {
+                Some(shown) => preview::blocks(&shown.blocks, shown, Flavor::Doc, theme),
+                None => vec![div().child(comment.body.clone()).into_any_element()],
+            };
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(space::XS))
+                .child(meta_line(theme, format!("{author} · {age}").into()))
+                .children(body)
+        });
+        if thread.comments.iter().all(|c| c.system) {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(space::M))
+                .children(comments)
+                .into_any_element();
+        }
+        let key = |name: &str| SharedString::from(format!("{name}-{id}-{}", thread.id));
+        let card = div()
+            .id(key("pr-card"))
+            .relative()
+            .w_full()
+            .rounded(px(radius::MEDIUM))
+            .border(px(theme::BORDER_WIDTH))
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.surface))
+            // The thread `]` or `[` went to: a bar down its left edge, so nothing shifts.
+            .when(ui.model.at_thread() == Some(thread.id.as_str()), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(space::S))
+                        .bottom(px(space::S))
+                        .left_0()
+                        .w(px(theme::HUNK_BAR_WIDTH))
+                        .bg(rgb(theme.accent)),
+                )
+            });
+        let was_at = (outdated)
+            .then_some(thread.anchor.as_ref())
+            .flatten()
+            .map(|anchor| format!("Outdated · {}", place(anchor)));
+        if !ui.model.thread_open(thread) {
+            let first = thread.comments.first();
+            let words = first.map_or_else(String::new, |c| {
+                let line = c.body.lines().find(|l| !l.trim().is_empty());
+                format!("{} · {}", author(c), line.unwrap_or_default().trim())
+            });
+            let line = list_row(key("pr-card-unfold"), false, theme)
+                .w_full()
+                .focus_stop(theme)
+                .child(icon_text(Icon::CircleCheck, "Resolved", theme.success_text).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.text_muted))
+                        .child(match was_at {
+                            Some(at) => format!("{words} · {at}"),
+                            None => words,
+                        }),
+                )
+                .on_click(cx.listener({
+                    let thread = thread.id.clone();
+                    move |shell, _, window, cx| shell.toggle_pr_thread(id, &thread, window, cx)
+                }));
+            return card.child(line).into_any_element();
+        }
+        let resolved = thread.resolved.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .child(icon_text(Icon::CircleCheck, "Resolved", theme.success_text))
+                .child(
+                    row_action(key("pr-card-fold"), "Hide", theme)
+                        .text_color(rgb(theme.accent_text))
+                        .focus_stop(theme)
+                        .on_click(cx.listener({
+                            let thread = thread.id.clone();
+                            move |shell, _, window, cx| {
+                                shell.toggle_pr_thread(id, &thread, window, cx);
+                            }
+                        })),
+                )
+        });
+        card.flex()
+            .flex_col()
+            .gap(px(space::M))
+            .p(px(space::M))
+            .children(was_at.map(|at| meta_line(theme, at.into()).truncate()))
+            .children(resolved)
+            .children(comments)
+            .child(self.pr_card_actions(id, ui, detail, thread, theme, window, cx))
+            .into_any_element()
+    }
+
+    /// The reply field when open, why the last write failed, then Reply, Resolve or Reopen and
+    /// "Open in browser".
+    #[allow(clippy::too_many_arguments)]
+    fn pr_card_actions(
+        &self,
+        id: Ulid,
+        ui: &PrPaneUi,
+        detail: &PrDetail,
+        thread: &PrThread,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let pr = &ui.model.pr;
+        let reply = self.prs.reply(pr, &thread.id);
+        let blocked = self.pr_write_blocked(pr);
+        let open = reply.is_some_and(|r| r.open);
+        let off = |name: &'static str, label: &'static str, why: &str, primary: bool| {
+            disabled_button(name, label, theme, primary).tooltip(tooltip(theme, why, ""))
+        };
+        let mut buttons = div().flex().flex_wrap().items_center().gap(px(space::S));
+        let mut field = None;
+        match ui.cards.get(&thread.id) {
+            Some(handle) if open => {
+                let sending = reply.is_some_and(ReplyBox::sending);
+                let empty = TextBox::default();
+                let text = reply.map_or(&empty, |r| &r.text);
+                let (to, at) = (pr.clone(), thread.id.clone());
+                let focused = handle.is_focused(window) && !sending;
+                let click = handle.clone();
+                field = Some(
+                    caret_field(
+                        "pr-reply",
+                        text.input(),
+                        PLACEHOLDER,
+                        focused,
+                        theme,
+                        cx,
+                        move |shell: &mut Shell, caret: Caret| {
+                            let reply = shell.prs.reply_mut(&to, &at);
+                            reply.text.click(caret.at, caret.extend, caret.clicks);
+                        },
+                    )
+                    .max_h(px(theme::PROMPT_FIELD_HEIGHT))
+                    .overflow_y_scroll()
+                    .when(sending, |el| el.opacity(opacity::DISABLED))
+                    // Its letters and brackets are typed, not commands of the pane.
+                    .key_context(keymap::PR_FIELD_CONTEXT)
+                    .track_focus(handle)
+                    .on_key_down(cx.listener(Shell::pr_reply_key_down))
+                    .child(self.typing(handle, Shell::pr_reply_key_down, cx))
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        window.focus(&click, cx);
+                        cx.notify();
+                    })),
+                );
+                let again = reply.is_some_and(ReplyBox::again);
+                let label = if again { "Send again" } else { "Reply" };
+                let why = blocked
+                    .as_deref()
+                    .or_else(|| text.is_blank().then_some(BLANK));
+                buttons = buttons.child(if sending {
+                    disabled_button("pr-reply-send", "Sending…", theme, true)
+                } else if let Some(why) = why {
+                    off("pr-reply-send", label, why, true)
+                } else {
+                    let thread = thread.id.clone();
+                    let keys = keymap::keys_label("secondary-enter");
+                    primary_button("pr-reply-send", label, None, theme)
+                        .tooltip(tooltip(theme, label, &keys))
+                        .focus_stop_filled(theme)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.send_pr_reply(id, thread.clone(), window, cx);
+                        }))
+                });
+                let at = thread.id.clone();
+                buttons = buttons.child(
+                    quiet_button("pr-reply-close", "Close", theme)
+                        .tooltip(tooltip(theme, "Close, keeping the text", "Esc"))
+                        .focus_stop(theme)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            if let Some(ui) = shell.pr_panes.get(&id) {
+                                shell.prs.reply_mut(&ui.model.pr, &at).open = false;
+                                window.focus(&ui.focus, cx);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            handle => {
+                let kept = reply.is_some_and(|r| !r.text.is_blank());
+                let label = if kept { "Continue reply" } else { "Reply…" };
+                let handle = handle.cloned();
+                let at = thread.id.clone();
+                buttons = buttons.child(
+                    secondary_button("pr-reply-open", label, theme)
+                        .focusable_bordered(theme)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            let Some(ui) = shell.pr_panes.get(&id) else {
+                                return;
+                            };
+                            shell.prs.reply_mut(&ui.model.pr, &at).open = true;
+                            if let Some(handle) = &handle {
+                                window.focus(handle, cx);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        if thread.resolvable {
+            let resolved = thread.resolved;
+            let label = if resolved { "Reopen" } else { "Resolve" };
+            buttons = buttons.child(if reply.is_some_and(ReplyBox::resolving) {
+                let label = if resolved {
+                    "Reopening…"
+                } else {
+                    "Resolving…"
+                };
+                disabled_button("pr-resolve", label, theme, false)
+            } else if let Some(why) = &blocked {
+                off("pr-resolve", label, why, false)
+            } else {
+                let thread = thread.id.clone();
+                secondary_button("pr-resolve", label, theme)
+                    .focusable_bordered(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.resolve_pr_thread(id, thread.clone(), !resolved, window, cx);
+                    }))
+            });
+        }
+        let url = detail.summary.url.clone();
+        // At the right end, also on a line of its own in a narrow card.
+        buttons = buttons.child(
+            quiet_button(
+                "pr-thread-web",
+                icon_text(Icon::ExternalLink, "Open in browser", theme.text_muted),
+                theme,
+            )
+            .ml_auto()
+            .focus_stop(theme)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                if web(&url) {
+                    cx.open_url(&url);
+                }
+            })),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S))
+            .children(field)
+            .children(
+                reply
+                    .and_then(ReplyBox::error)
+                    .map(|error| error_note(error.to_owned(), theme)),
+            )
+            .child(buttons)
+    }
+}

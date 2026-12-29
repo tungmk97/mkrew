@@ -456,7 +456,9 @@ impl Shell {
             | Command::PrPreviousHunk
             | Command::PrToggleViewed
             | Command::PrToggleDiffMode
-            | Command::PrToggleWrap => self.pr_command(command, window, cx),
+            | Command::PrToggleWrap
+            | Command::PrNextThread
+            | Command::PrPreviousThread => self.pr_command(command, window, cx),
             Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

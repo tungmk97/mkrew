@@ -4,6 +4,8 @@ pub mod connect;
 pub mod data;
 pub mod list;
 pub mod pane;
+pub mod reply;
+pub mod rows;
 
 use mkrew_protocol::ForgeKind;
 

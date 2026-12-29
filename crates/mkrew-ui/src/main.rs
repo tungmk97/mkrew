@@ -85,7 +85,7 @@ use mkrew_ui::jira_board::{JiraView, Load, Source};
 use mkrew_ui::keymap::{
     self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DB_CONTEXT,
     DOCS_CONTEXT, EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError,
-    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, PR_CONTEXT, Run,
+    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, PR_PANE_CONTEXT, Run,
 };
 use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;

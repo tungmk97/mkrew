@@ -799,6 +799,8 @@ pub fn title(command: Command) -> String {
         Command::PrToggleViewed => "Pull request: Mark file as viewed".into(),
         Command::PrToggleDiffMode => "Pull request: Toggle Unified / Split diff".into(),
         Command::PrToggleWrap => "Pull request: Toggle Wrap of the diff".into(),
+        Command::PrNextThread => "Pull request: Next open thread".into(),
+        Command::PrPreviousThread => "Pull request: Previous open thread".into(),
         Command::GitToggleViewed => "Git: Mark file as viewed / not viewed".into(),
         Command::GitStageAll => "Git: Stage all (selected group, else every change)".into(),
         Command::GitUnstageAll => "Git: Unstage all".into(),
@@ -999,7 +1001,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         Command::PrNextHunk
         | Command::PrPreviousHunk
         | Command::PrToggleDiffMode
-        | Command::PrToggleWrap => context.pr_files,
+        | Command::PrToggleWrap
+        | Command::PrNextThread
+        | Command::PrPreviousThread => context.pr_files,
         Command::PrToggleViewed => context.pr_viewed,
         Command::Card(_) => in_view(View::Board),
     }
