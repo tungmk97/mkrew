@@ -707,14 +707,14 @@ impl Shell {
                     }
                     pane
                 });
-                let link = cx.subscribe_in(
-                    &pane,
-                    window,
-                    move |shell, _, link: &OpenLink, window, cx| {
-                        shell.open_terminal_link(session, link, window, cx);
-                    },
-                );
-                shell.link_subscriptions.insert(session, link);
+                // Answered in the window that shows the pane now, not the one it attached in.
+                cx.subscribe(&pane, move |shell, _, link: &OpenLink, cx| {
+                    let link = link.clone();
+                    shell.in_window(shell.session_host(session), cx, move |shell, window, cx| {
+                        shell.open_terminal_link(session, &link, window, cx);
+                    });
+                })
+                .detach();
                 cx.subscribe(&pane, |shell, _, failed: &AttachFailed, cx| {
                     shell.toast_error(failed.0.clone(), cx);
                 })
