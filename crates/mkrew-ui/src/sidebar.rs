@@ -286,9 +286,9 @@ pub struct WorkspaceRow {
 
 impl WorkspaceRow {
     /// Drawn on the full sidebar's "N empty workspaces" line, not in its place: empty, not the
-    /// shown workspace (`active`), not pinned, and no filter active.
+    /// shown workspace (`active`), not pinned, no review waiting, and no filter active.
     pub fn parked(&self, active: bool, filtering: bool) -> bool {
-        self.empty && !active && !self.pinned && !filtering
+        self.empty && !active && !self.pinned && self.reviews == 0 && !filtering
     }
 }
 
@@ -384,11 +384,8 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    /// Whether the counts changed.
-    pub fn set_reviews(&mut self, reviews: HashMap<Ulid, usize>) -> bool {
-        let changed = self.reviews != reviews;
+    pub fn set_reviews(&mut self, reviews: HashMap<Ulid, usize>) {
         self.reviews = reviews;
-        changed
     }
 
     pub fn is_empty(&self) -> bool {

@@ -74,20 +74,20 @@ pub struct Note {
 }
 
 /// One line of the PRs tab.
-#[derive(Debug, Clone, Copy)]
-pub enum Row<'a> {
+#[derive(Debug, Clone)]
+pub enum Row {
     Heading {
         group: Group,
         count: usize,
         open: bool,
     },
-    Pr(&'a PrSummary),
+    Pr(Box<PrSummary>),
 }
 
 /// The lines of `lists` under `text`: each PR once, empty groups left out. "Others" is folded
 /// until `others_open` or a filter.
-pub fn rows<'a>(lists: &[&'a PrList], text: &str, others_open: bool) -> Vec<Row<'a>> {
-    let mut groups: [Vec<&'a PrSummary>; 3] = Default::default();
+pub fn rows(lists: &[&PrList], text: &str, others_open: bool) -> Vec<Row> {
+    let mut groups: [Vec<&PrSummary>; 3] = Default::default();
     let mut seen = HashSet::new();
     for list in lists {
         for (into, (_, found)) in groups.iter_mut().zip(grouped(&list.prs, text)) {
@@ -107,7 +107,7 @@ pub fn rows<'a>(lists: &[&'a PrList], text: &str, others_open: bool) -> Vec<Row<
             open,
         });
         if open {
-            out.extend(found.into_iter().map(Row::Pr));
+            out.extend(found.into_iter().map(|pr| Row::Pr(Box::new(pr.clone()))));
         }
     }
     out
@@ -121,7 +121,7 @@ pub enum Pick {
     Others,
 }
 
-impl Row<'_> {
+impl Row {
     pub fn pick(&self) -> Option<Pick> {
         match self {
             Row::Pr(pr) => Some(Pick::Pr(pr.pr.clone())),
@@ -150,7 +150,7 @@ impl Row<'_> {
 
 /// The line one step from `at`, stopping at the ends; with nothing picked, the first (down) or
 /// the last (up).
-pub fn step(rows: &[Row<'_>], at: Option<&Pick>, down: bool) -> Option<usize> {
+pub fn step(rows: &[Row], at: Option<&Pick>, down: bool) -> Option<usize> {
     let takes =
         |i: &usize| !matches!(rows[*i], Row::Heading { group, .. } if group != Group::Others);
     let now = at.and_then(|at| rows.iter().position(|row| row.is(at)));

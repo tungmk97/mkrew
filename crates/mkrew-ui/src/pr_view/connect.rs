@@ -3,7 +3,7 @@
 use std::fmt;
 
 use mkrew_protocol::db::Secret;
-use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeSetup};
+use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeSetup, TokenSource};
 
 use crate::text_box::Input;
 
@@ -88,6 +88,16 @@ impl ConnectForm {
         self.focus = match kind {
             ForgeKind::Gitlab if self.address.as_str().is_empty() => Field::Address,
             _ => Field::Token,
+        };
+    }
+
+    /// "Sign in again": the account's own way, never another login of gh.
+    pub fn sign_in_again(&mut self, source: TokenSource, login: &str) {
+        let own = source == TokenSource::Gh && self.gh_logins.iter().any(|l| l == login);
+        self.sign_in = if own {
+            SignIn::Gh(login.to_owned())
+        } else {
+            SignIn::Token
         };
     }
 
@@ -240,7 +250,7 @@ impl ConnectForm {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::{ForgeKind, ForgeSetup};
+    use mkrew_protocol::{ForgeKind, ForgeSetup, TokenSource};
 
     use super::*;
 
@@ -286,6 +296,23 @@ mod tests {
             ("git.example.com", "t")
         );
         assert!(form.begin());
+    }
+
+    #[test]
+    fn signing_in_again_keeps_the_accounts_own_way() {
+        let setup = ForgeSetup {
+            keyring: true,
+            gh_logins: vec!["lan".into(), "minh".into()],
+        };
+        let again = |source, login: &str| {
+            let mut form = ConnectForm::new(&setup, None);
+            form.sign_in_again(source, login);
+            form.sign_in
+        };
+        assert_eq!(again(TokenSource::Gh, "minh"), SignIn::Gh("minh".into()));
+        // gh lost the login: never another one.
+        assert_eq!(again(TokenSource::Gh, "chi"), SignIn::Token);
+        assert_eq!(again(TokenSource::Keyring, "lan"), SignIn::Token);
     }
 
     #[test]

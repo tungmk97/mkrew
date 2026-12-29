@@ -1,0 +1,769 @@
+//! What the daemon said about accounts, repositories and lists, and what each workspace's tab
+//! shows of it. Nothing is asked here: the shell sends the requests and hands the answers in.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::UniformListScrollHandle;
+use mkrew_protocol::{AccountState, ForgeAccount, ForgeRepo, PrList};
+use ulid::Ulid;
+
+use super::list::{self, Pick, Row};
+use crate::text_box::Input;
+
+/// One workspace's tab; what the user did in it is kept over a reconnect.
+#[derive(Default)]
+pub struct PrView {
+    pub filter: Input,
+    /// The filter has the keyboard; it shares the focus with the list.
+    pub typing: bool,
+    /// The repository chip; `None` shows all.
+    pub repo: Option<String>,
+    pub others_open: bool,
+    pub picked: Option<Pick>,
+    pub scroll: UniformListScrollHandle,
+    /// The lines of the list, rebuilt when what they are made of changes.
+    rows: Vec<Row>,
+}
+
+/// When a request was sent, to tell what has overtaken its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    generation: u64,
+    seq: u64,
+}
+
+/// What an answer changed of what is drawn.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Change {
+    /// Workspaces whose tab shows something else.
+    tabs: Vec<Ulid>,
+    /// Workspaces whose "Needs my review" count differs.
+    counts: Vec<Ulid>,
+    accounts: bool,
+}
+
+/// What of the pull requests the windows draw.
+#[derive(Debug, Default)]
+pub struct Screen {
+    /// Workspaces whose tab is on screen.
+    pub tabs: Vec<Ulid>,
+    /// Workspaces whose right panel is on screen: the badge of its tab strip.
+    pub panels: Vec<Ulid>,
+    /// The full sidebar is drawn: the count of each workspace.
+    pub full_sidebar: bool,
+    /// The Settings page of the accounts is open.
+    pub settings: bool,
+}
+
+impl Change {
+    fn tab(project_id: Ulid) -> Change {
+        Change {
+            tabs: vec![project_id],
+            ..Change::default()
+        }
+    }
+
+    pub fn counts(&self) -> bool {
+        !self.counts.is_empty()
+    }
+
+    /// Whether the windows show something else now.
+    pub fn visible(&self, screen: &Screen) -> bool {
+        self.tabs.iter().any(|id| screen.tabs.contains(id))
+            || self.counts.iter().any(|id| screen.panels.contains(id))
+            || (screen.full_sidebar && self.counts())
+            || (self.accounts && (screen.settings || !screen.tabs.is_empty()))
+    }
+}
+
+/// An account as drawn: when it last synced shows only while it does not answer.
+fn same_account(a: &ForgeAccount, b: &ForgeAccount) -> bool {
+    a.id == b.id
+        && a.state == b.state
+        && (a.state == AccountState::Ok || a.synced_at == b.synced_at)
+        && (&a.base_url, &a.login, &a.version) == (&b.base_url, &b.login, &b.version)
+}
+
+/// Lists as drawn: when they were loaded is not shown.
+fn same_lists<'a>(
+    a: impl Iterator<Item = &'a PrList>,
+    b: impl Iterator<Item = &'a PrList>,
+) -> bool {
+    let drawn = |l: &'a PrList| (&l.at, l.account_id, &l.path, &l.prs);
+    a.map(drawn).eq(b.map(drawn))
+}
+
+fn of(lists: &[PrList], project_id: Ulid) -> impl Iterator<Item = &PrList> {
+    lists.iter().filter(move |l| l.at.project_id == project_id)
+}
+
+/// The lists the repository chip lets through; a chip of a repository that is gone shows all.
+fn shown<'a>(
+    lists: &'a [PrList],
+    repos: Option<&'a Vec<ForgeRepo>>,
+    project_id: Ulid,
+    chip: Option<&'a str>,
+) -> impl Iterator<Item = &'a PrList> {
+    let chip = chip.filter(|chip| repos.is_some_and(|r| r.iter().any(|r| r.at.repo == *chip)));
+    of(lists, project_id).filter(move |l| chip.is_none_or(|repo| l.at.repo == repo))
+}
+
+#[derive(Default)]
+pub struct PrData {
+    accounts: Vec<ForgeAccount>,
+    lists: Vec<PrList>,
+    /// The repositories of the workspaces whose tab was on screen.
+    repos: HashMap<Ulid, Vec<ForgeRepo>>,
+    repo_errors: HashMap<Ulid, String>,
+    list_errors: HashMap<Ulid, String>,
+    /// "Needs my review" by workspace; no entry for none.
+    reviews: HashMap<Ulid, usize>,
+    views: HashMap<Ulid, PrView>,
+    /// Workspaces whose list is asked from the host now.
+    refreshing: HashSet<Ulid>,
+    /// List requests on their way, by workspace.
+    asked: HashMap<Ulid, u32>,
+    removing: HashSet<Ulid>,
+    /// Counts the reconnects.
+    generation: u64,
+    /// Counts the links; `linked` has the last one of each workspace.
+    seq: u64,
+    linked: HashMap<Ulid, u64>,
+    /// The accounts and cached lists are being read; `again` asks for one more round.
+    loading: bool,
+    again: bool,
+}
+
+impl PrData {
+    /// Everything of the lost connection is gone; the views stay.
+    pub fn reset(&mut self) {
+        let mut views = std::mem::take(&mut self.views);
+        for view in views.values_mut() {
+            view.rows.clear();
+        }
+        *self = PrData {
+            views,
+            generation: self.generation + 1,
+            ..PrData::default()
+        };
+    }
+
+    /// Removed workspaces take their tabs with them.
+    pub fn retain_views(&mut self, known: impl Fn(&Ulid) -> bool) {
+        self.views.retain(|id, _| known(id));
+    }
+
+    pub fn accounts(&self) -> &[ForgeAccount] {
+        &self.accounts
+    }
+
+    pub fn account(&self, id: Ulid) -> Option<&ForgeAccount> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
+    pub fn lists(&self) -> &[PrList] {
+        &self.lists
+    }
+
+    pub fn repos(&self, project_id: Ulid) -> Option<&[ForgeRepo]> {
+        self.repos.get(&project_id).map(Vec::as_slice)
+    }
+
+    /// Why the repositories, else the list, of a workspace could not be read.
+    pub fn error(&self, project_id: Ulid) -> Option<&str> {
+        let repos = self.repo_errors.get(&project_id);
+        repos
+            .or_else(|| self.list_errors.get(&project_id))
+            .map(String::as_str)
+    }
+
+    pub fn reviews(&self, project_id: Ulid) -> usize {
+        self.reviews.get(&project_id).copied().unwrap_or(0)
+    }
+
+    pub fn all_reviews(&self) -> &HashMap<Ulid, usize> {
+        &self.reviews
+    }
+
+    pub fn view(&self, project_id: Ulid) -> Option<&PrView> {
+        self.views.get(&project_id)
+    }
+
+    /// For what changes no line of the list: the pick, the keyboard, the caret.
+    pub fn view_mut(&mut self, project_id: Ulid) -> &mut PrView {
+        self.views.entry(project_id).or_default()
+    }
+
+    /// For the filter, the folding and the chip: the lines follow.
+    pub fn change_view(&mut self, project_id: Ulid, change: impl FnOnce(&mut PrView)) {
+        let view = self.views.entry(project_id).or_default();
+        let before = (view.filter.as_str().to_owned(), view.others_open);
+        let chip = view.repo.clone();
+        change(view);
+        if before.0 != view.filter.as_str() || before.1 != view.others_open || chip != view.repo {
+            self.rebuild(project_id);
+        }
+    }
+
+    pub fn rows(&self, project_id: Ulid) -> &[Row] {
+        self.views.get(&project_id).map_or(&[], |v| &v.rows)
+    }
+
+    /// The repository chip in use.
+    pub fn chip(&self, project_id: Ulid) -> Option<&str> {
+        let chosen = self.views.get(&project_id)?.repo.as_deref()?;
+        let repos = self.repos(project_id)?;
+        repos.iter().any(|r| r.at.repo == chosen).then_some(chosen)
+    }
+
+    pub fn shown_lists(&self, project_id: Ulid) -> impl Iterator<Item = &PrList> {
+        shown(
+            &self.lists,
+            self.repos.get(&project_id),
+            project_id,
+            self.chip(project_id),
+        )
+    }
+
+    fn rebuild(&mut self, project_id: Ulid) {
+        let view = self.views.entry(project_id).or_default();
+        let lists: Vec<&PrList> = shown(
+            &self.lists,
+            self.repos.get(&project_id),
+            project_id,
+            view.repo.as_deref(),
+        )
+        .collect();
+        view.rows = list::rows(&lists, view.filter.as_str(), view.others_open);
+    }
+
+    /// The lines and counts after the lists changed; returns the counts that differ.
+    fn recount(&mut self) -> Vec<Ulid> {
+        let mut counts = HashMap::new();
+        // Two checkouts of one repository count its PRs once.
+        let mut seen = HashSet::new();
+        for l in &self.lists {
+            if seen.insert((l.at.project_id, l.account_id, &l.path)) {
+                *counts.entry(l.at.project_id).or_insert(0) += list::needs_me(&l.prs);
+            }
+        }
+        counts.retain(|_, count| *count > 0);
+        let differ = (self.reviews.keys())
+            .chain(counts.keys().filter(|id| !self.reviews.contains_key(id)))
+            .filter(|id| self.reviews.get(id) != counts.get(id))
+            .copied()
+            .collect();
+        self.reviews = counts;
+        differ
+    }
+
+    /// Puts `lists` in place and says which tabs and counts differ.
+    fn put_lists(&mut self, lists: Vec<PrList>) -> Change {
+        let old = std::mem::replace(&mut self.lists, lists);
+        let projects: HashSet<Ulid> = (old.iter().chain(&self.lists))
+            .map(|l| l.at.project_id)
+            .collect();
+        let tabs: Vec<Ulid> = projects
+            .into_iter()
+            .filter(|&id| !same_lists(of(&old, id), of(&self.lists, id)))
+            .collect();
+        for &id in &tabs {
+            self.rebuild(id);
+        }
+        Change {
+            counts: self.recount(),
+            tabs,
+            accounts: false,
+        }
+    }
+
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            generation: self.generation,
+            seq: self.seq,
+        }
+    }
+
+    /// Whether the connection the request was sent on is still the one.
+    pub fn current(&self, stamp: Stamp) -> bool {
+        stamp.generation == self.generation
+    }
+
+    /// A link of the workspace was answered after the request was sent.
+    fn overtaken(&self, project_id: Ulid, stamp: Stamp) -> bool {
+        self.linked
+            .get(&project_id)
+            .is_some_and(|&at| at > stamp.seq)
+    }
+
+    /// The stamp of a new round; `None` while one runs, which then is followed by another.
+    pub fn begin_round(&mut self) -> Option<Stamp> {
+        if self.loading {
+            self.again = true;
+            return None;
+        }
+        self.loading = true;
+        Some(self.stamp())
+    }
+
+    /// Whether another round was asked for meanwhile.
+    pub fn end_round(&mut self) -> bool {
+        self.loading = false;
+        std::mem::take(&mut self.again)
+    }
+
+    /// Also whether these are the first accounts since the start or the reconnect. Lists of
+    /// accounts that are gone go too.
+    pub fn set_accounts(&mut self, accounts: Vec<ForgeAccount>) -> (Change, bool) {
+        let arrived = self.accounts.is_empty() && !accounts.is_empty();
+        let same = self.accounts.len() == accounts.len()
+            && (self.accounts.iter().zip(&accounts)).all(|(a, b)| same_account(a, b));
+        self.accounts = accounts;
+        let gone = self
+            .lists
+            .iter()
+            .any(|l| self.account(l.account_id).is_none());
+        let mut change = Change::default();
+        if gone {
+            let mut lists = self.lists.clone();
+            lists.retain(|l| self.account(l.account_id).is_some());
+            change = self.put_lists(lists);
+        }
+        change.accounts = !same;
+        (change, arrived)
+    }
+
+    /// The account was removed: it goes at once, and no late answer brings it back.
+    pub fn removed(&mut self, id: Ulid) -> Change {
+        let rest = (self.accounts.iter())
+            .filter(|a| a.id != id)
+            .cloned()
+            .collect();
+        self.set_accounts(rest).0
+    }
+
+    /// The answer of `forge.list` for one workspace, or for all.
+    pub fn set_lists(
+        &mut self,
+        project: Option<Ulid>,
+        mut lists: Vec<PrList>,
+        stamp: Stamp,
+    ) -> Change {
+        if !self.current(stamp) || project.is_some_and(|id| self.overtaken(id, stamp)) {
+            return Change::default();
+        }
+        lists.retain(|l| {
+            self.account(l.account_id).is_some() && !self.overtaken(l.at.project_id, stamp)
+        });
+        // Errors of workspaces the answer speaks for are over.
+        let mut cleared = Vec::new();
+        self.list_errors.retain(|&id, _| {
+            let keep = project.is_some_and(|p| p != id);
+            if !keep {
+                cleared.push(id);
+            }
+            keep
+        });
+        lists.extend(
+            (self.lists.iter())
+                .filter(|l| {
+                    let id = l.at.project_id;
+                    project.map_or_else(|| self.overtaken(id, stamp), |p| p != id)
+                })
+                .cloned(),
+        );
+        let mut change = self.put_lists(lists);
+        change.tabs.extend(cleared);
+        change
+    }
+
+    pub fn list_failed(&mut self, project_id: Ulid, error: String, stamp: Stamp) -> Change {
+        if !self.current(stamp) || self.overtaken(project_id, stamp) {
+            return Change::default();
+        }
+        if self.list_errors.get(&project_id) == Some(&error) {
+            return Change::default();
+        }
+        self.list_errors.insert(project_id, error);
+        Change::tab(project_id)
+    }
+
+    /// A list request goes out; `None` when the host is asked for this one already. Without a
+    /// project the key is the nil id.
+    pub fn begin_list(&mut self, project: Option<Ulid>, refresh: bool) -> Option<(Stamp, Change)> {
+        let key = project.unwrap_or_default();
+        if refresh && !self.refreshing.insert(key) {
+            return None;
+        }
+        let was = self.busy(key);
+        *self.asked.entry(key).or_insert(0) += 1;
+        let change = if refresh || !was {
+            Change::tab(key)
+        } else {
+            Change::default()
+        };
+        Some((self.stamp(), change))
+    }
+
+    pub fn end_list(&mut self, project: Option<Ulid>, refresh: bool, stamp: Stamp) -> Change {
+        if !self.current(stamp) {
+            return Change::default();
+        }
+        let key = project.unwrap_or_default();
+        if refresh {
+            self.refreshing.remove(&key);
+        }
+        if let Some(asked) = self.asked.get_mut(&key) {
+            *asked -= 1;
+            if *asked == 0 {
+                self.asked.remove(&key);
+            }
+        }
+        if refresh || !self.busy(key) {
+            Change::tab(key)
+        } else {
+            Change::default()
+        }
+    }
+
+    /// Whether a list of `project_id` is on its way.
+    pub fn busy(&self, project_id: Ulid) -> bool {
+        self.loading || self.asked.contains_key(&project_id)
+    }
+
+    pub fn refreshing(&self, project_id: Ulid) -> bool {
+        self.refreshing.contains(&project_id)
+    }
+
+    /// The answer of `forge.repos`; `None` when a link overtook it: ask again.
+    pub fn set_repos(
+        &mut self,
+        project_id: Ulid,
+        reply: Result<Vec<ForgeRepo>, String>,
+        stamp: Stamp,
+    ) -> Option<Change> {
+        if !self.current(stamp) {
+            return Some(Change::default());
+        }
+        if self.overtaken(project_id, stamp) {
+            return None;
+        }
+        let changed = match reply {
+            Ok(repos) => {
+                let cleared = self.repo_errors.remove(&project_id).is_some();
+                let same = self.repos.get(&project_id) == Some(&repos);
+                if !same {
+                    self.repos.insert(project_id, repos);
+                    self.rebuild(project_id);
+                }
+                cleared || !same
+            }
+            Err(error) => {
+                let same = self.repo_errors.get(&project_id) == Some(&error);
+                self.repo_errors.insert(project_id, error);
+                !same
+            }
+        };
+        Some(if changed {
+            Change::tab(project_id)
+        } else {
+            Change::default()
+        })
+    }
+
+    /// Repositories that are not on screen are asked again when they come back.
+    pub fn retain_repos(&mut self, shown: &[Ulid]) {
+        self.repos.retain(|id, _| shown.contains(id));
+        self.repo_errors.retain(|id, _| shown.contains(id));
+    }
+
+    /// The answer of `forge.link`: the repository changes and the rows of its old choice go.
+    pub fn linked(&mut self, repo: ForgeRepo, stamp: Stamp) -> Change {
+        if !self.current(stamp) {
+            return Change::default();
+        }
+        let project_id = repo.at.project_id;
+        self.seq += 1;
+        self.linked.insert(project_id, self.seq);
+        let mut lists = self.lists.clone();
+        lists.retain(|l| l.at != repo.at);
+        let repos = self.repos.get_mut(&project_id);
+        if let Some(old) = repos.and_then(|all| all.iter_mut().find(|r| r.at == repo.at)) {
+            *old = repo;
+        }
+        let mut change = self.put_lists(lists);
+        change.tabs.push(project_id);
+        change
+    }
+
+    /// `false` while a removal of the account runs.
+    pub fn begin_remove(&mut self, id: Ulid) -> bool {
+        self.removing.insert(id)
+    }
+
+    pub fn end_remove(&mut self, id: Ulid) {
+        self.removing.remove(&id);
+    }
+
+    pub fn removing(&self, id: Ulid) -> bool {
+        self.removing.contains(&id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mkrew_protocol::{
+        AccountState, CiState, ForgeKind, PrRef, PrState, PrSummary, RepoRef, TokenSource,
+    };
+
+    use super::*;
+
+    const WS: Ulid = Ulid::from_parts(1, 9);
+    const OTHER: Ulid = Ulid::from_parts(1, 8);
+    const ACCOUNT: Ulid = Ulid::from_parts(1, 1);
+
+    fn account() -> ForgeAccount {
+        ForgeAccount {
+            id: ACCOUNT,
+            kind: ForgeKind::Gitlab,
+            base_url: "https://git.example.com".into(),
+            login: "lan".into(),
+            version: None,
+            source: TokenSource::Keyring,
+            created_at: 0,
+            state: AccountState::Ok,
+            message: None,
+            synced_at: Some(1),
+        }
+    }
+
+    fn at(project_id: Ulid, repo: &str) -> RepoRef {
+        RepoRef {
+            project_id,
+            repo: repo.into(),
+        }
+    }
+
+    fn list(project_id: Ulid, repo: &str, path: &str, numbers: &[u64]) -> PrList {
+        PrList {
+            at: at(project_id, repo),
+            account_id: ACCOUNT,
+            path: path.into(),
+            prs: numbers
+                .iter()
+                .map(|&number| PrSummary {
+                    pr: PrRef {
+                        account_id: ACCOUNT,
+                        path: path.into(),
+                        number,
+                    },
+                    title: format!("Change {number}"),
+                    author: Some("minh".into()),
+                    url: String::new(),
+                    state: PrState::Open,
+                    draft: false,
+                    source_branch: "fix".into(),
+                    target_branch: "main".into(),
+                    head: "h".into(),
+                    updated_at: 0,
+                    ci: CiState::None,
+                    open_threads: None,
+                    needs_me: true,
+                    mine: false,
+                })
+                .collect(),
+            loaded_at: 0,
+        }
+    }
+
+    fn repo(project_id: Ulid, name: &str, remote: &str) -> ForgeRepo {
+        ForgeRepo {
+            at: at(project_id, name),
+            remotes: Vec::new(),
+            remote: Some(remote.into()),
+            accounts: vec![ACCOUNT],
+            account_id: Some(ACCOUNT),
+        }
+    }
+
+    fn connected() -> PrData {
+        let mut data = PrData::default();
+        data.set_accounts(vec![account()]);
+        data
+    }
+
+    fn numbers(data: &PrData, project_id: Ulid) -> Vec<u64> {
+        data.rows(project_id)
+            .iter()
+            .filter_map(|row| match row {
+                Row::Pr(pr) => Some(pr.pr.number),
+                Row::Heading { .. } => None,
+            })
+            .collect()
+    }
+
+    fn put(data: &mut PrData, lists: Vec<PrList>) -> Change {
+        let stamp = data.stamp();
+        data.set_lists(None, lists, stamp)
+    }
+
+    #[test]
+    fn a_late_answer_does_not_undo_what_came_after() {
+        let mut data = connected();
+        let before = data.stamp();
+        let linked = repo(WS, "", "upstream");
+        // A link for a workspace that has no repository list makes none.
+        data.linked(linked.clone(), before);
+        assert!(data.repos(WS).is_none());
+
+        data.set_repos(WS, Ok(vec![repo(WS, "", "origin")]), data.stamp());
+        let before = data.stamp();
+        data.linked(linked.clone(), before);
+        // Both were asked before the link's answer.
+        assert!(
+            data.set_repos(WS, Ok(vec![repo(WS, "", "origin")]), before)
+                .is_none()
+        );
+        data.set_lists(Some(WS), vec![list(WS, "", "old/shop", &[1])], before);
+        data.set_lists(None, vec![list(WS, "", "old/shop", &[1])], before);
+        assert_eq!(data.repos(WS), Some(&[linked][..]));
+        assert_eq!(numbers(&data, WS), Vec::<u64>::new());
+
+        // An account that was removed stays gone.
+        put(&mut data, vec![list(WS, "", "acme/shop", &[2])]);
+        let before = data.stamp();
+        data.removed(ACCOUNT);
+        data.set_lists(Some(WS), vec![list(WS, "", "acme/shop", &[2])], before);
+        assert_eq!((numbers(&data, WS), data.reviews(WS)), (Vec::new(), 0));
+
+        // Nothing of an earlier connection lands.
+        let mut data = connected();
+        data.set_repos(WS, Ok(vec![repo(WS, "", "origin")]), data.stamp());
+        let before = data.stamp();
+        data.reset();
+        data.set_accounts(vec![account()]);
+        data.linked(repo(WS, "", "upstream"), before);
+        data.set_lists(None, vec![list(WS, "", "acme/shop", &[3])], before);
+        assert!(data.repos(WS).is_none() && data.lists().is_empty());
+    }
+
+    #[test]
+    fn after_a_link_the_old_rows_go_and_the_new_list_is_loading() {
+        let mut data = connected();
+        data.set_repos(WS, Ok(vec![repo(WS, "", "origin")]), data.stamp());
+        put(&mut data, vec![list(WS, "", "acme/shop", &[1])]);
+        data.linked(repo(WS, "", "upstream"), data.stamp());
+        let (stamp, _) = data.begin_list(Some(WS), false).unwrap();
+        assert_eq!(numbers(&data, WS), Vec::<u64>::new());
+        assert!(data.busy(WS));
+        data.end_list(Some(WS), false, stamp);
+        assert!(!data.busy(WS));
+    }
+
+    #[test]
+    fn a_repository_answer_clears_its_own_error_only() {
+        let mut data = connected();
+        data.set_repos(WS, Err("no git".into()), data.stamp());
+        data.list_failed(WS, "offline".into(), data.stamp());
+        assert_eq!(data.error(WS), Some("no git"));
+        data.set_repos(WS, Ok(vec![repo(WS, "", "origin")]), data.stamp());
+        assert_eq!(data.error(WS), Some("offline"));
+        data.set_lists(Some(WS), Vec::new(), data.stamp());
+        assert_eq!(data.error(WS), None);
+    }
+
+    #[test]
+    fn an_answer_redraws_only_what_is_on_screen() {
+        let mut data = connected();
+        let screen = |tabs: &[Ulid], full_sidebar: bool| Screen {
+            tabs: tabs.to_vec(),
+            panels: tabs.to_vec(),
+            full_sidebar,
+            settings: false,
+        };
+        let first = put(&mut data, vec![list(WS, "", "acme/shop", &[1])]);
+        assert!(first.visible(&screen(&[WS], false)));
+        assert!(first.visible(&screen(&[], true)), "a count of the sidebar");
+        assert!(!first.visible(&screen(&[OTHER], false)));
+
+        // The same PRs, loaded later.
+        let mut again = list(WS, "", "acme/shop", &[1]);
+        again.loaded_at = 5;
+        assert!(!put(&mut data, vec![again]).visible(&screen(&[WS], true)));
+
+        // A new title changes no count.
+        let mut renamed = list(WS, "", "acme/shop", &[1]);
+        renamed.prs[0].title = "Another".into();
+        let renamed = put(&mut data, vec![renamed]);
+        assert!(renamed.visible(&screen(&[WS], false)));
+        assert!(!renamed.visible(&screen(&[OTHER], true)));
+
+        // An account that only synced again is nothing new; one that went offline is.
+        let synced = ForgeAccount {
+            synced_at: Some(9),
+            ..account()
+        };
+        assert!(
+            !data
+                .set_accounts(vec![synced])
+                .0
+                .visible(&screen(&[WS], true))
+        );
+        let offline = ForgeAccount {
+            state: AccountState::Offline,
+            ..account()
+        };
+        let (offline, _) = data.set_accounts(vec![offline]);
+        assert!(offline.visible(&screen(&[WS], false)));
+        assert!(!offline.visible(&screen(&[], true)));
+    }
+
+    #[test]
+    fn accounts_that_arrive_after_a_start_or_reconnect_are_told_once() {
+        let mut data = PrData::default();
+        assert!(!data.set_accounts(Vec::new()).1);
+        assert!(data.set_accounts(vec![account()]).1);
+        assert!(!data.set_accounts(vec![account()]).1);
+        data.reset();
+        assert!(data.set_accounts(vec![account()]).1);
+    }
+
+    #[test]
+    fn one_removal_of_an_account_runs_at_a_time() {
+        let mut data = connected();
+        assert!(data.begin_remove(ACCOUNT));
+        assert!(!data.begin_remove(ACCOUNT));
+        data.end_remove(ACCOUNT);
+        assert!(data.begin_remove(ACCOUNT));
+    }
+
+    #[test]
+    fn rows_and_counts_follow_the_data_the_filter_and_the_chip() {
+        let mut data = connected();
+        data.set_repos(
+            WS,
+            Ok(vec![
+                repo(WS, "admin", "origin"),
+                repo(WS, "shop", "origin"),
+            ]),
+            data.stamp(),
+        );
+        // Two checkouts of one repository count its PRs once.
+        put(
+            &mut data,
+            vec![
+                list(WS, "admin", "acme/admin", &[1]),
+                list(WS, "shop", "acme/shop", &[2, 3]),
+                list(WS, "copy", "acme/shop", &[2, 3]),
+            ],
+        );
+        assert_eq!(data.reviews(WS), 3);
+        assert_eq!(numbers(&data, WS), [1, 2, 3]);
+        data.change_view(WS, |view| view.repo = Some("admin".into()));
+        assert_eq!(numbers(&data, WS), [1]);
+        data.change_view(WS, |view| {
+            view.filter.insert("zzz");
+        });
+        assert_eq!(numbers(&data, WS), Vec::<u64>::new());
+    }
+}

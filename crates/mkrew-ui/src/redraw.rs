@@ -35,9 +35,6 @@ pub struct Shown {
     pub diff: bool,
     /// An Agent Review pane is drawn.
     pub review: bool,
-    /// Something of the pull requests is drawn: the panel (its tab or the badge of its tab
-    /// strip) or the full sidebar (the count of each workspace).
-    pub pull_requests: bool,
 }
 
 /// Whether an event whose model reported "my data changed" must re-render the root. Events
@@ -123,13 +120,14 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
             in_workspace(e.project_id) && shown.panel == Some(PanelTab::Schedules)
         }
         Event::AgentReviewChanged(_) => shown.review,
-        Event::ForgeChanged(_) => shown.pull_requests,
         // `Shell::meeting_event` draws what changed: the Meeting panes, or all of it.
         Event::MeetingUpdate(_)
         | Event::MeetingStatus(_)
         | Event::MeetingLevel(_)
         | Event::MeetingSummary(_)
-        // The UI does not act on a click yet.
+        // The answers asked for on `forge.changed` redraw (`pr_view::data::Change`); the UI
+        // does not act on a click yet.
+        | Event::ForgeChanged(_)
         | Event::ForgeClicked(_)
         // The E2E pane notifies itself.
         | Event::E2eChanged(_)
@@ -233,7 +231,6 @@ mod tests {
             all_board: false,
             diff: false,
             review: false,
-            pull_requests: false,
         }
     }
 
@@ -251,7 +248,6 @@ mod tests {
             all_board: false,
             diff: false,
             review: false,
-            pull_requests: false,
         }
     }
 
@@ -574,19 +570,6 @@ mod tests {
         assert!(!redraws(&w, &s, &ai));
         s.panel = Some(PanelTab::Git);
         assert!(redraws(&w, &s, &ai), "commit box in the Git tab");
-    }
-
-    #[test]
-    fn forge_changes_redraw_only_while_something_of_the_pull_requests_is_drawn() {
-        let w = world();
-        let changed = Event::ForgeChanged(mkrew_protocol::ForgeChangedEvent {
-            account_id: Ulid::new(),
-            pr: None,
-        });
-        let mut s = terminals(&w);
-        assert!(!redraws(&w, &s, &changed));
-        s.pull_requests = true;
-        assert!(redraws(&w, &s, &changed));
     }
 
     #[test]

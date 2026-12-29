@@ -1083,8 +1083,7 @@ struct Shell {
     security_focus: FocusHandle,
     /// Pull requests: what the daemon answered, the tab of each workspace, its keyboard, the
     /// repository menu and the connect dialog.
-    prs: shell::pr::PrData,
-    pr_views: HashMap<Ulid, shell::pr::PrView>,
+    prs: mkrew_ui::pr_view::data::PrData,
     pr_focus: FocusHandle,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
     pr_connect: Option<shell::pr_connect::PrConnect>,

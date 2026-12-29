@@ -604,7 +604,6 @@ impl Shell {
             security_status: None,
             security_focus: cx.focus_handle(),
             prs: Default::default(),
-            pr_views: HashMap::new(),
             pr_focus: cx.focus_handle(),
             pr_menu: None,
             pr_connect: None,
@@ -1132,7 +1131,7 @@ impl Shell {
                             shell.meetings.retain(|_, ui| known(&ui.project));
                             shell.e2es.retain(|_, ui| known(&ui.project));
                             shell.security.retain(|id, _| known(id));
-                            shell.pr_views.retain(|id, _| known(id));
+                            shell.prs.retain_views(known);
                             shell.findings.retain(|id, _| known(id));
                         }
                         shell.sync_attention(cx);
@@ -1427,8 +1426,6 @@ impl Shell {
                 all_board: self.all_board_shown(host),
                 diff: self.diff_on_screen(host),
                 review: self.leaf_on_screen(host, &PaneKey::Review),
-                pull_requests: self.panel_shown(host)
-                    || self.sidebar_layout.mode() == mkrew_core::settings::SidebarMode::Full,
             })
             .collect()
     }

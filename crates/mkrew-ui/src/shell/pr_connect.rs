@@ -5,15 +5,26 @@ use mkrew_protocol::{
     AccountState, ErrorCode, ForgeAccount, ForgeKind, ForgeRemoveParams, ForgeSetup, Outcome,
 };
 use mkrew_ui::db_connect::mask;
+use mkrew_ui::pr_view::asks_to_delete;
 use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn};
 use mkrew_ui::settings_dialog::Tab;
 
 use crate::*;
 
 /// What "Sign in again" fills the form with: the address without `https://`, with its port.
-pub(crate) fn address_of(account: &ForgeAccount) -> String {
+fn address_of(account: &ForgeAccount) -> String {
     let url = &account.base_url;
     url.strip_prefix("https://").unwrap_or(url).to_owned()
+}
+
+/// What the connect dialog opens for.
+pub(crate) enum ConnectTo {
+    /// The user picks the host.
+    Any,
+    /// A host by its name and kind.
+    Host(String, ForgeKind),
+    /// "Sign in again" of an account.
+    Account(Ulid),
 }
 
 /// The open connect dialog.
@@ -24,10 +35,9 @@ pub(crate) struct PrConnect {
 }
 
 impl Shell {
-    /// Opens the dialog for `host` (its name and kind), or for a host the user picks.
     pub(crate) fn open_connect_forge(
         &mut self,
-        host: Option<(String, ForgeKind)>,
+        to: ConnectTo,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -38,7 +48,7 @@ impl Shell {
         if self.host_of(window) != self.primary_host() {
             return self.in_window(self.primary_host(), cx, move |shell, window, cx| {
                 window.activate_window();
-                shell.open_connect_forge(host, window, cx);
+                shell.open_connect_forge(to, window, cx);
             });
         }
         self.forge_request::<ForgeSetup>(
@@ -53,12 +63,23 @@ impl Shell {
                 if shell.pr_connect.is_some() {
                     return;
                 }
-                let mut form =
-                    ConnectForm::new(&setup, host.as_ref().map(|(name, _)| name.as_str()));
-                if let Some((_, kind)) = host
+                let account = match to {
+                    ConnectTo::Account(id) => shell.prs.account(id),
+                    _ => None,
+                };
+                let (host, kind) = match (&to, account) {
+                    (ConnectTo::Host(host, kind), _) => (Some(host.clone()), Some(*kind)),
+                    (_, Some(account)) => (Some(address_of(account)), Some(account.kind)),
+                    _ => (None, None),
+                };
+                let mut form = ConnectForm::new(&setup, host.as_deref());
+                if let Some(kind) = kind
                     && form.kind != kind
                 {
                     form.set_kind(kind);
+                }
+                if let Some(account) = account {
+                    form.sign_in_again(account.source, &account.login);
                 }
                 // One dialog at a time: the settings come back when this one closes.
                 let from_settings = shell.settings_dialog.is_some();
@@ -135,9 +156,21 @@ impl Shell {
         );
     }
 
-    /// "Remove" on the Settings page. Unsent comments are named first and deleted only when the
-    /// user says so.
+    /// "Remove" on the Settings page: one removal of an account at a time.
     fn remove_forge_account(
+        &mut self,
+        account_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.connected_or_toast(cx).is_some() && self.prs.begin_remove(account_id) {
+            cx.notify();
+            self.send_forge_remove(account_id, false, window, cx);
+        }
+    }
+
+    /// Unsent comments are named first and deleted only when the user says so (`confirm`).
+    fn send_forge_remove(
         &mut self,
         account_id: Ulid,
         confirm: bool,
@@ -145,6 +178,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(connection) = self.connected_or_toast(cx) else {
+            self.prs.end_remove(account_id);
             return;
         };
         let call = connection.request(Request::ForgeRemove(ForgeRemoveParams {
@@ -153,31 +187,54 @@ impl Shell {
         }));
         cx.spawn_in(window, async move |this, cx| {
             let outcome = call.await;
-            let _ = Shell::answer(&this, cx, |shell, window, cx| match outcome {
-                Ok(Outcome::Result(_)) => shell.reload_prs(window, cx),
-                Ok(Outcome::Error(body)) if body.code == ErrorCode::InvalidState && !confirm => {
-                    let answer = window.prompt(
-                        PromptLevel::Critical,
-                        "Remove this account?",
-                        Some(&body.message),
-                        &task_dialog::DELETE_ANSWERS,
-                        cx,
-                    );
-                    cx.spawn_in(window, async move |this, cx| {
-                        if !task_dialog::confirms_delete(answer.await.ok()) {
-                            return;
-                        }
-                        let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                            shell.remove_forge_account(account_id, true, window, cx);
-                        });
-                    })
-                    .detach();
-                }
-                Ok(Outcome::Error(body)) => {
-                    shell.toast_error(format!("Cannot remove the account: {}", body.message), cx);
-                }
-                Err(error) => {
-                    shell.toast_error(format!("Cannot remove the account: {error:#}"), cx);
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                let refusal = match outcome {
+                    Ok(Outcome::Result(_)) => {
+                        shell.prs.end_remove(account_id);
+                        let change = shell.prs.removed(account_id);
+                        shell.pr_apply(change, cx);
+                        return shell.reload_prs(window, cx);
+                    }
+                    Ok(Outcome::Error(body))
+                        if !confirm
+                            && body.code == ErrorCode::InvalidState
+                            && asks_to_delete(&body.message) =>
+                    {
+                        return shell.ask_forge_remove(account_id, &body.message, window, cx);
+                    }
+                    Ok(Outcome::Error(body)) => body.message,
+                    Err(error) => format!("{error:#}"),
+                };
+                shell.prs.end_remove(account_id);
+                shell.toast_error(format!("Cannot remove the account: {refusal}"), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ask_forge_remove(
+        &mut self,
+        account_id: Ulid,
+        unsent: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let answer = window.prompt(
+            PromptLevel::Critical,
+            "Remove this account?",
+            Some(unsent),
+            &task_dialog::DELETE_ANSWERS,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let delete = task_dialog::confirms_delete(answer.await.ok());
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if delete {
+                    shell.send_forge_remove(account_id, true, window, cx);
+                } else {
+                    shell.prs.end_remove(account_id);
+                    cx.notify();
                 }
             });
         })
@@ -441,7 +498,7 @@ impl Shell {
     ) -> Vec<gpui::AnyElement> {
         let inset =
             |block: gpui::AnyElement| div().px(px(space::S)).child(block).into_any_element();
-        let mut page: Vec<gpui::AnyElement> = (self.prs.accounts.iter())
+        let mut page: Vec<gpui::AnyElement> = (self.prs.accounts().iter())
             .map(|account| self.forge_account_row(account, theme, cx))
             .collect();
         if page.is_empty() {
@@ -449,7 +506,7 @@ impl Shell {
                 meta_line(theme, "No account yet.".into()).into_any_element(),
             ));
         }
-        let add = if self.prs.accounts.is_empty() {
+        let add = if self.prs.accounts().is_empty() {
             button("forge-add", "Connect a host", theme, true).focus_stop_filled(theme)
         } else {
             secondary_button("forge-add", "Connect a host", theme).focusable_bordered(theme)
@@ -458,7 +515,7 @@ impl Shell {
             div()
                 .flex()
                 .child(add.on_click(cx.listener(|shell, _, window, cx| {
-                    shell.open_connect_forge(None, window, cx);
+                    shell.open_connect_forge(ConnectTo::Any, window, cx);
                 })))
                 .into_any_element(),
         ));
@@ -494,7 +551,6 @@ impl Shell {
             Some(version) => format!("{} · {name} {version}", account.login),
             None => format!("{} · {name}", account.login),
         };
-        let again = address_of(account);
         div()
             .id(SharedString::from(format!("forge-account-{id}")))
             .flex()
@@ -537,16 +593,18 @@ impl Shell {
                 secondary_button("forge-sign-in", "Sign in again", theme)
                     .focusable_bordered(theme)
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.open_connect_forge(Some((again.clone(), kind)), window, cx);
+                        shell.open_connect_forge(ConnectTo::Account(id), window, cx);
                     })),
             )
-            .child(
+            .child(if self.prs.removing(id) {
+                disabled_button("forge-remove", "Removing…", theme, false)
+            } else {
                 danger_button("forge-remove", "Remove", theme)
                     .focusable_bordered(theme)
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.remove_forge_account(id, false, window, cx);
-                    })),
-            )
+                        shell.remove_forge_account(id, window, cx);
+                    }))
+            })
             .into_any_element()
     }
 }

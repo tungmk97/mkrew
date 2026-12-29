@@ -1,6 +1,7 @@
 //! New panes, the default-agent prompt and the action dispatcher `Shell::run`.
 
 use crate::shell::media_pane::MediaZoom;
+use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
 impl Shell {
@@ -562,7 +563,7 @@ impl Shell {
             Command::ShowSchedules => self.show_schedules_panel(window, cx),
             Command::ShowSecurity => self.show_security_panel(window, cx),
             Command::ShowPullRequests => self.show_pr_panel(window, cx),
-            Command::ConnectForge => self.open_connect_forge(None, window, cx),
+            Command::ConnectForge => self.open_connect_forge(ConnectTo::Any, window, cx),
             Command::SecurityScan => self.security_command(true, window, cx),
             Command::SecurityStop => self.security_command(false, window, cx),
             Command::ShowDiff => {

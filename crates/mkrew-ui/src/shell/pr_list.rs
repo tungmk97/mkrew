@@ -2,13 +2,13 @@
 //! and their rows.
 
 use mkrew_core::forge::host_of;
-use mkrew_protocol::{CiState, ForgeKind, ForgeLinkParams, ForgeRepo, PrList, PrSummary, RepoRef};
+use mkrew_protocol::{CiState, ForgeKind, ForgeLinkParams, ForgeRepo, PrSummary, RepoRef};
 use mkrew_ui::git_history;
+use mkrew_ui::pr_view::data::PrView;
 use mkrew_ui::pr_view::list::{self, NoteAction, Pick, Row as PrRow};
 use mkrew_ui::pr_view::number;
 
-use crate::shell::pr::PrView;
-use crate::shell::pr_connect::address_of;
+use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
 /// The open "Remote and account" menu of a workspace's repositories.
@@ -133,37 +133,10 @@ fn clock(at: i64) -> String {
 }
 
 impl Shell {
-    /// The repository chip in use: the chosen one while it is still listed.
-    fn pr_repo_chip(&self, project_id: Ulid) -> Option<&str> {
-        let chosen = self.pr_views.get(&project_id)?.repo.as_deref()?;
-        let repos = self.prs.repos.get(&project_id)?;
-        (repos.iter().any(|r| r.at.repo == chosen)).then_some(chosen)
-    }
-
-    fn pr_lists(&self, project_id: Ulid) -> Vec<&PrList> {
-        let chip = self.pr_repo_chip(project_id);
-        let mut lists = self.prs.lists_of(project_id);
-        lists.retain(|list| chip.is_none_or(|repo| list.at.repo == repo));
-        lists
-    }
-
-    /// The lines of the list as drawn.
-    fn pr_rows(&self, project_id: Ulid) -> Vec<PrRow<'_>> {
-        let view = self.pr_views.get(&project_id);
-        list::rows(
-            &self.pr_lists(project_id),
-            view.map_or("", |v| v.filter.as_str()),
-            view.is_some_and(|v| v.others_open),
-        )
-    }
-
     /// The line the keyboard is on: the picked one while it is listed, else the first while the
     /// list has the keyboard.
-    fn pr_at(&self, rows: &[PrRow<'_>], project_id: Ulid, focused: bool) -> Option<Pick> {
-        let picked = self
-            .pr_views
-            .get(&project_id)
-            .and_then(|v| v.picked.clone());
+    fn pr_at(&self, rows: &[PrRow], project_id: Ulid, focused: bool) -> Option<Pick> {
+        let picked = self.prs.view(project_id).and_then(|v| v.picked.clone());
         picked
             .filter(|at| rows.iter().any(|row| row.pick().as_ref() == Some(at)))
             .or_else(|| {
@@ -179,12 +152,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let view = self.pr_views.entry(project_id).or_default();
-        view.picked = Some(at.clone());
+        self.prs.view_mut(project_id).picked = Some(at.clone());
         match at {
-            Pick::Others => view.others_open = !view.others_open,
+            Pick::Others => self
+                .prs
+                .change_view(project_id, |view| view.others_open = !view.others_open),
             Pick::Pr(pr) => {
-                let repo: Option<RepoRef> = (self.pr_lists(project_id).iter())
+                let repo: Option<RepoRef> = (self.prs.shown_lists(project_id))
                     .find(|list| list.prs.iter().any(|p| p.pr == pr))
                     .map(|list| list.at.clone());
                 if let Some(repo) = repo {
@@ -220,7 +194,7 @@ impl Shell {
         let plain = !modifiers.modified();
         // Keys also bubble up from the tab's buttons: those keep Enter and Space.
         let on_root = self.pr_focus.is_focused(window);
-        let view = self.pr_views.entry(project_id).or_default();
+        let view = self.prs.view_mut(project_id);
         let typing = view.typing && on_root;
         match key {
             "tab" if !(modifiers.control || modifiers.alt || modifiers.platform) => {
@@ -233,31 +207,36 @@ impl Shell {
             }
             "up" | "down" | "j" | "k" if plain && !(typing && matches!(key, "j" | "k")) => {
                 let down = matches!(key, "down" | "j");
-                let rows = self.pr_rows(project_id);
-                let at = self.pr_at(&rows, project_id, on_root);
-                let next = list::step(&rows, at.as_ref(), down);
-                let picked = next.and_then(|i| rows[i].pick());
-                if let (Some(next), Some(view)) = (next, self.pr_views.get_mut(&project_id)) {
+                let rows = self.prs.rows(project_id);
+                let at = self.pr_at(rows, project_id, on_root);
+                let next = list::step(rows, at.as_ref(), down);
+                if let Some(next) = next {
+                    let picked = rows[next].pick();
+                    let view = self.prs.view_mut(project_id);
                     view.picked = picked;
                     view.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                 }
             }
             "enter" if plain && on_root => {
-                let rows = self.pr_rows(project_id);
-                let Some(at) = self.pr_at(&rows, project_id, true) else {
+                let Some(at) = self.pr_at(self.prs.rows(project_id), project_id, true) else {
                     return;
                 };
                 self.pr_activate(project_id, at, window, cx);
             }
             "escape" if plain && (typing || !view.filter.as_str().is_empty()) => {
-                view.filter.clear();
-                view.typing = false;
+                self.prs.change_view(project_id, |view| {
+                    view.filter.clear();
+                    view.typing = false;
+                });
             }
             "/" if plain && on_root && !typing => view.typing = true,
-            _ if typing => match field_edit(&event.keystroke, cx) {
-                Some(edit) => edit.apply(&mut view.filter, cx),
-                None => return,
-            },
+            _ if typing => {
+                let Some(edit) = field_edit(&event.keystroke, cx) else {
+                    return;
+                };
+                self.prs
+                    .change_view(project_id, |view| edit.apply(&mut view.filter, cx));
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -273,7 +252,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let empty = PrView::default();
-        let view = self.pr_views.get(&project_id).unwrap_or(&empty);
+        let view = self.prs.view(project_id).unwrap_or(&empty);
         let focused = self.pr_focus.is_focused(window);
         let typing = view.typing && focused;
         let field = caret_field_bare(
@@ -284,7 +263,7 @@ impl Shell {
             theme,
             cx,
             move |shell, caret| {
-                let view = shell.pr_views.entry(project_id).or_default();
+                let view = shell.prs.view_mut(project_id);
                 view.typing = true;
                 view.filter.click(caret.at, caret.extend, caret.clicks);
             },
@@ -292,7 +271,7 @@ impl Shell {
         .when(typing, |el| {
             el.child(self.typing(&self.pr_focus, Self::pr_field_key, cx))
         });
-        let refresh = if self.prs.refreshing.contains(&project_id) {
+        let refresh = if self.prs.refreshing(project_id) {
             disabled_icon_button("pr-refresh", Icon::RotateCw, theme.text_subtle, theme)
                 .tooltip(tooltip(theme, "Refreshing…", ""))
         } else {
@@ -342,7 +321,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Option<gpui::Div> {
-        let repos = self.prs.repos.get(&project_id)?;
+        let repos = self.prs.repos(project_id)?;
         let hosted: Vec<&ForgeRepo> = repos.iter().filter(|r| r.remote.is_some()).collect();
         let choice = hosted
             .iter()
@@ -351,7 +330,7 @@ impl Shell {
             return None;
         }
         let chips = (hosted.len() > 1).then(|| {
-            let shown = self.pr_repo_chip(project_id);
+            let shown = self.prs.chip(project_id);
             let workspace = self.workspace_name(project_id);
             let mut chips = vec![Chip {
                 id: "pr-repo-all".into(),
@@ -378,7 +357,7 @@ impl Shell {
                 theme,
                 move |shell, repo, window, cx| {
                     window.focus(&shell.pr_focus, cx);
-                    shell.pr_views.entry(project_id).or_default().repo = repo;
+                    shell.prs.change_view(project_id, |view| view.repo = repo);
                     cx.notify();
                 },
                 cx,
@@ -427,7 +406,7 @@ impl Shell {
     /// use are checked.
     pub(crate) fn pr_repo_menu_rows(&self, menu: PrRepoMenu) -> Rows {
         let mut rows: Rows = Vec::new();
-        let repos = self.prs.repos.get(&menu.project_id);
+        let repos = self.prs.repos(menu.project_id);
         let hosted: Vec<&ForgeRepo> = (repos.into_iter().flatten())
             .filter(|r| r.remote.is_some())
             .collect();
@@ -472,9 +451,7 @@ impl Shell {
                 );
             }
             rows.push(heading("Account"));
-            for account in (repo.accounts.iter())
-                .filter_map(|id| self.prs.accounts.iter().find(|a| a.id == *id))
-            {
+            for account in (repo.accounts.iter()).filter_map(|id| self.prs.account(*id)) {
                 let (at, id) = (repo.at.clone(), account.id);
                 rows.push(
                     MenuItem::new(
@@ -522,17 +499,17 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let project_id = link.at.project_id;
+        let stamp = self.prs.stamp();
         self.forge_request::<ForgeRepo>(
             Request::ForgeLink(link),
             move |shell, reply, window, cx| match reply {
-                Ok(linked) => {
-                    let repos = shell.prs.repos.entry(project_id).or_default();
-                    if let Some(repo) = repos.iter_mut().find(|r| r.at == linked.at) {
-                        *repo = linked;
-                    }
+                Ok(linked) if shell.prs.current(stamp) => {
+                    let change = shell.prs.linked(linked, stamp);
+                    // The new choice's list is on its way before the tab draws again.
                     shell.refresh_pr_lists(Some(project_id), false, window, cx);
-                    cx.notify();
+                    shell.pr_apply(change, cx);
                 }
+                Ok(_) => {}
                 Err(error) => {
                     shell.toast_error(format!("Cannot change the repository: {error}"), cx);
                 }
@@ -549,8 +526,8 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Vec<gpui::Div> {
-        let chip = self.pr_repo_chip(project_id);
-        let mut used: Vec<Ulid> = (self.prs.repos.get(&project_id).into_iter().flatten())
+        let chip = self.prs.chip(project_id);
+        let mut used: Vec<Ulid> = (self.prs.repos(project_id).into_iter().flatten())
             .filter(|r| chip.is_none_or(|repo| r.at.repo == repo))
             .flat_map(|r| match &r.account_id {
                 Some(id) => std::slice::from_ref(id),
@@ -561,12 +538,11 @@ impl Shell {
         used.sort_unstable();
         used.dedup();
         used.into_iter()
-            .filter_map(|id| self.prs.accounts.iter().find(|a| a.id == id))
+            .filter_map(|id| self.prs.account(id))
             .filter_map(|account| Some((account, list::note(account, clock)?)))
             .map(|(account, note)| {
                 let action = note.action.map(|action| {
-                    let (label, kind) = (account.id, account.kind);
-                    let host = address_of(account);
+                    let label = account.id;
                     let words = match action {
                         NoteAction::Retry => "Retry",
                         NoteAction::SignIn => "Sign in again",
@@ -577,7 +553,7 @@ impl Shell {
                         .on_click(cx.listener(move |shell, _, window, cx| match action {
                             NoteAction::Retry => shell.pr_came_on_screen(project_id, window, cx),
                             NoteAction::SignIn => {
-                                shell.open_connect_forge(Some((host.clone(), kind)), window, cx);
+                                shell.open_connect_forge(ConnectTo::Account(label), window, cx);
                             }
                         }))
                 });
@@ -620,10 +596,10 @@ impl Shell {
                     shell.pr_came_on_screen(project_id, window, cx);
                 }))
         };
-        let error = self.prs.errors.get(&project_id);
-        let Some(repos) = self.prs.repos.get(&project_id) else {
+        let error = self.prs.error(project_id);
+        let Some(repos) = self.prs.repos(project_id) else {
             return match error {
-                Some(error) => state(error.clone().into())
+                Some(error) => state(error.to_owned().into())
                     .child(retry(cx))
                     .into_any_element(),
                 None => message(theme, None, "Loading…".into(), None)
@@ -631,7 +607,7 @@ impl Shell {
                     .into_any_element(),
             };
         };
-        let chip = self.pr_repo_chip(project_id);
+        let chip = self.prs.chip(project_id);
         let shown = || (repos.iter()).filter(|r| chip.is_none_or(|repo| r.at.repo == repo));
         // The remote in use of a repository.
         let picked = |repo: &ForgeRepo| {
@@ -661,7 +637,7 @@ impl Shell {
                                 .mt(px(space::XS))
                                 .focus_stop_filled(theme)
                                 .on_click(cx.listener(move |shell, _, window, cx| {
-                                    let host = Some((host.clone(), kind));
+                                    let host = ConnectTo::Host(host.clone(), kind);
                                     shell.open_connect_forge(host, window, cx);
                                 })),
                         )
@@ -675,9 +651,9 @@ impl Shell {
                 }
             };
         }
-        if self.pr_lists(project_id).is_empty() {
+        if self.prs.shown_lists(project_id).next().is_none() {
             return match error {
-                Some(error) => state(error.clone().into())
+                Some(error) => state(error.to_owned().into())
                     .child(retry(cx))
                     .into_any_element(),
                 None if self.prs.busy(project_id) => message(theme, None, "Loading…".into(), None)
@@ -688,10 +664,10 @@ impl Shell {
                     .into_any_element(),
             };
         }
-        let count = self.pr_rows(project_id).len();
+        let count = self.prs.rows(project_id).len();
         if count == 0 {
-            let filtered = (self.pr_views.get(&project_id))
-                .is_some_and(|v| !v.filter.as_str().trim().is_empty());
+            let filtered =
+                (self.prs.view(project_id)).is_some_and(|v| !v.filter.as_str().trim().is_empty());
             let sentence = if filtered {
                 "Nothing matches."
             } else {
@@ -699,7 +675,7 @@ impl Shell {
             };
             return state(sentence.into()).into_any_element();
         }
-        let scroll = (self.pr_views.get(&project_id))
+        let scroll = (self.prs.view(project_id))
             .map(|v| v.scroll.clone())
             .unwrap_or_default();
         uniform_list(
@@ -707,13 +683,13 @@ impl Shell {
             count,
             cx.processor(move |shell, range: std::ops::Range<usize>, _, cx| {
                 let theme = cx.theme();
-                let rows = shell.pr_rows(project_id);
-                let at = shell.pr_at(&rows, project_id, focused);
+                let rows = shell.prs.rows(project_id);
+                let at = shell.pr_at(rows, project_id, focused);
                 range
                     .filter_map(|i| rows.get(i))
                     .map(|row| {
                         let selected = at.is_some() && row.pick() == at;
-                        shell.pr_line(project_id, *row, selected, now, theme, cx)
+                        shell.pr_line(project_id, row, selected, now, theme, cx)
                     })
                     .collect()
             }),
@@ -727,7 +703,7 @@ impl Shell {
     fn pr_line(
         &self,
         project_id: Ulid,
-        row: PrRow<'_>,
+        row: &PrRow,
         selected: bool,
         now: i64,
         theme: &Theme,
@@ -736,19 +712,18 @@ impl Shell {
         let pick = row.pick();
         let press = cx.listener(move |shell: &mut Shell, _: &gpui::ClickEvent, window, cx| {
             if let Some(at) = pick.clone() {
-                shell.pr_views.entry(project_id).or_default().typing = false;
+                shell.prs.view_mut(project_id).typing = false;
                 shell.pr_activate(project_id, at, window, cx);
             }
         });
         match row {
             PrRow::Pr(pr) => {
-                let kind = (self.prs.accounts.iter())
-                    .find(|a| a.id == pr.pr.account_id)
-                    .map_or(ForgeKind::Github, |a| a.kind);
+                let kind =
+                    (self.prs.account(pr.pr.account_id)).map_or(ForgeKind::Github, |a| a.kind);
                 let id = format!("pr-{}-{}-{}", pr.pr.account_id, pr.pr.path, pr.pr.number);
                 line(pr_row(id.into(), pr, kind, selected, now, theme).on_click(press))
             }
-            PrRow::Heading { group, count, open } => {
+            &PrRow::Heading { group, count, open } => {
                 let words = format!("{} {count}", group.title());
                 if group != list::Group::Others {
                     return line(

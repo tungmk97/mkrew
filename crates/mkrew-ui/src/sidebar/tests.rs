@@ -313,6 +313,25 @@ fn shown_workspaces_put_parked_empty_ones_last() {
     );
 }
 
+#[test]
+fn a_workspace_with_reviews_is_not_parked() {
+    let (a, b) = (project("a"), project("b"));
+    let mut sidebar = Sidebar::default();
+    sidebar.load(vec![a.clone(), b.clone()], Vec::new());
+    sidebar.set_reviews([(b.id, 2)].into());
+    let rows = sidebar.rows();
+    assert_eq!(sidebar.shown_workspaces(&rows, None, true), [b.id, a.id]);
+    assert_eq!(
+        rows.iter()
+            .filter_map(|row| match row {
+                Row::Workspace(row) => Some(row.parked(false, false)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+}
+
 /// Pinned workspaces lead (SPEC §10), each group in its usual (age) order; unpinning puts
 /// one back where its age says, not at the head of the unpinned ones. Ctrl+Tab between
 /// workspaces follows the same order.
