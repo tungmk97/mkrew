@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use mkrew_protocol::files::ChangedFile;
 use mkrew_protocol::{PrDetail, PrFiles, PrRef, PrReview, PrThread, RepoRef};
+use ulid::Ulid;
 
 use crate::docs::Shown;
 use crate::markdown::{Block, BlockKind, Run};
@@ -174,6 +175,7 @@ pub struct PrPane {
     /// The thread to scroll to.
     reveal: Option<String>,
     texts: HashMap<String, Text>,
+    shown: bool,
 }
 
 impl PrPane {
@@ -198,7 +200,21 @@ impl PrPane {
             wanted: None,
             reveal: None,
             texts: HashMap::new(),
+            shown: false,
         }
+    }
+
+    /// The pane is `shown` or not; returns whether it just came on screen, so it is loaded
+    /// (spec §7).
+    pub fn on_screen(&mut self, shown: bool) -> bool {
+        !std::mem::replace(&mut self.shown, shown) && shown
+    }
+
+    /// Whether the files listed are of an older head. Those of one commit do not change.
+    pub fn files_stale(&self) -> bool {
+        !matches!(self.target, Target::Commit(_))
+            && (self.files.as_ref().zip(self.detail.as_ref()))
+                .is_some_and(|(files, detail)| files.head != detail.summary.head)
     }
 
     pub fn detail(&self) -> Option<&PrDetail> {
@@ -241,9 +257,10 @@ impl PrPane {
         self.epoch
     }
 
-    /// The connection is lost: what is shown stays, answers on their way are dropped and the
-    /// files are asked again.
+    /// The connection is lost: what is shown stays, answers on their way are dropped and
+    /// everything is asked again.
     pub fn reset(&mut self) {
+        self.shown = false;
         self.epoch += 1;
         self.files_serial += 1;
         self.review_serial += 1;
@@ -315,6 +332,8 @@ impl PrPane {
 
     /// A `forge.files` request goes out; the serial of its answer.
     pub fn ask_files(&mut self) -> u64 {
+        // A failure of before is not what happens now.
+        self.files_error = None;
         self.files_asked = self.detail.as_ref().map(|d| d.summary.head.clone());
         self.files_serial += 1;
         self.files_serial
@@ -449,6 +468,41 @@ impl PrPane {
     }
 }
 
+/// Pull requests whose pane is on its way, so a second open makes no second one. The value is
+/// the thread to show in it.
+#[derive(Debug, Default)]
+pub struct Opening(HashMap<(Ulid, PrRef), Option<String>>);
+
+impl Opening {
+    /// Whether a pane is to be made; `false` while one is on its way. The last thread asked for
+    /// counts.
+    pub fn begin(&mut self, project: Ulid, pr: &PrRef, thread: Option<String>) -> bool {
+        let mut new = false;
+        let wanted = self.0.entry((project, pr.clone())).or_insert_with(|| {
+            new = true;
+            None
+        });
+        if thread.is_some() {
+            *wanted = thread;
+        }
+        new
+    }
+
+    /// The pane is there; returns the thread to show in it.
+    pub fn arrived(&mut self, project: Ulid, pr: &PrRef) -> Option<String> {
+        self.0.remove(&(project, pr.clone())).flatten()
+    }
+
+    /// A tab of `project` could not be made.
+    pub fn failed(&mut self, project: Ulid) {
+        self.0.retain(|(of, _), _| *of != project);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// Which pull request the daemon was told the user looks at (`forge.viewing`): one for the
 /// connection, from the active window.
 #[derive(Debug, Default)]
@@ -458,6 +512,11 @@ pub struct Viewing {
 }
 
 impl Viewing {
+    /// `window` is gone, which another window or app may not notice; what to send.
+    pub fn closed(&mut self, window: u64) -> Option<Option<PrRef>> {
+        (self.sent.take_if(|(owner, _)| *owner == window)).map(|_| None)
+    }
+
     /// `window` has `pr` focused (`None`: another kind of pane) and is `active` or not; what to
     /// send, when that changed.
     pub fn update(
@@ -489,8 +548,8 @@ impl Viewing {
 mod tests {
     use mkrew_protocol::files::{ChangeKind, ChangedFile};
     use mkrew_protocol::{
-        CiState, PrAnchor, PrComment, PrCommit, PrDetail, PrFiles, PrLimits, PrRef, PrState,
-        PrSummary, PrThread, RepoRef,
+        CiState, PrAnchor, PrComment, PrCommit, PrDetail, PrFiles, PrLimits, PrRef, PrReview,
+        PrState, PrSummary, PrThread, RepoRef,
     };
     use ulid::Ulid;
 
@@ -770,6 +829,99 @@ mod tests {
         assert!(!pane.parsed(id, "another body", parse("", "another body")));
         assert!(pane.parsed(id, body, shown));
         assert!(pane.text(DESCRIPTION).is_some());
+    }
+
+    #[test]
+    fn a_failed_reload_after_a_push_keeps_the_old_list_and_says_it_is_old() {
+        let mut pane = loaded_pane();
+        assert!(!pane.files_stale());
+        let mut moved = detail(12);
+        moved.loaded_at = 20;
+        moved.summary.head = "h2".into();
+        pane.detail_loaded(Ok(moved));
+        let serial = pane.ask_files();
+        assert!(pane.files_loaded(serial, Err("cannot fetch".into())));
+        assert_eq!(pane.files().unwrap().len(), 2);
+        assert_eq!(pane.files_error(), Some("cannot fetch"));
+        assert!(pane.files_stale());
+        // Asked again: no error while it runs.
+        let serial = pane.ask_files();
+        assert_eq!(pane.files_error(), None);
+        let mut new = files(&["a.rs"]);
+        new.head = "h2".into();
+        assert!(pane.files_loaded(serial, Ok(new)));
+        assert!(!pane.files_stale());
+        // The files of one commit are the same at every head.
+        pane.show(Target::Commit("c1".into()));
+        let serial = pane.ask_files();
+        pane.files_loaded(serial, Ok(files(&["a.rs"])));
+        assert!(!pane.files_stale());
+    }
+
+    #[test]
+    fn answers_of_an_earlier_connection_are_dropped() {
+        let mut pane = loaded_pane();
+        let epoch = pane.epoch();
+        let files_serial = pane.ask_files();
+        let review_serial = pane.ask_review();
+        pane.reset();
+        // What the shell compares a `forge.pr` answer with.
+        assert_ne!(pane.epoch(), epoch);
+        assert!(!pane.files_loaded(files_serial, Ok(files(&["late.rs"]))));
+        assert!(!pane.review_loaded(
+            review_serial,
+            PrReview {
+                pr: pr(12),
+                summary: "late".into(),
+                verdict: Default::default(),
+                state: Default::default(),
+                message: None,
+                drafts: Vec::new(),
+                other_drafts: None,
+            }
+        ));
+        assert_eq!(pane.files().unwrap()[0].path, "a.rs");
+        assert!(pane.review().is_none());
+        assert!(pane.files_due());
+    }
+
+    #[test]
+    fn a_pane_loads_each_time_it_comes_on_screen() {
+        let mut pane = loaded_pane();
+        assert!(pane.on_screen(true));
+        assert!(!pane.on_screen(true));
+        assert!(!pane.on_screen(false));
+        assert!(pane.on_screen(true));
+        pane.reset();
+        assert!(pane.on_screen(true));
+    }
+
+    #[test]
+    fn a_pr_is_opened_once_until_its_leaf_is_there_or_failed() {
+        let (a, b) = (Ulid::from_parts(1, 1), Ulid::from_parts(1, 2));
+        let mut opening = Opening::default();
+        assert!(opening.begin(a, &pr(12), None));
+        assert!(!opening.begin(a, &pr(12), Some("t1".into())));
+        assert!(!opening.begin(a, &pr(12), None));
+        assert!(opening.begin(b, &pr(12), None));
+        assert!(opening.begin(a, &pr(13), None));
+        assert_eq!(opening.arrived(a, &pr(12)).as_deref(), Some("t1"));
+        assert!(opening.begin(a, &pr(12), None));
+        opening.failed(a);
+        assert!(opening.begin(a, &pr(13), None));
+        assert!(!opening.begin(b, &pr(12), None));
+        opening.clear();
+        assert!(opening.begin(b, &pr(12), None));
+    }
+
+    #[test]
+    fn closing_the_window_that_has_the_focused_pr_takes_it_back() {
+        let mut viewing = Viewing::default();
+        viewing.update(1, true, Some(&pr(12)));
+        assert_eq!(viewing.closed(2), None);
+        assert_eq!(viewing.closed(1), Some(None));
+        assert_eq!(viewing.closed(1), None);
+        assert_eq!(viewing.update(2, true, Some(&pr(12))), Some(Some(pr(12))));
     }
 
     #[test]

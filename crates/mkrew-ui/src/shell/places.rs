@@ -118,6 +118,7 @@ impl Shell {
         let key = leaf.key();
         let Some(tabs) = self.tabs.get(&project_id) else {
             self.toast_error("The tabs of this workspace are still loading", cx);
+            self.pr_opening.failed(project_id);
             return;
         };
         let resolution =

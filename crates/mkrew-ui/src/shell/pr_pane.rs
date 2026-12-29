@@ -2,8 +2,8 @@
 //! The rules are in `mkrew_ui::pr_view::pane`.
 
 use mkrew_protocol::{
-    CiState, ForgeDiffTarget, ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail, PrFiles,
-    PrRef, PrReview, PrState, PrThread, RepoRef, ReviewState,
+    AccountState, CiState, ForgeDiffTarget, ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail,
+    PrFiles, PrRef, PrReview, PrState, PrThread, RepoRef, ReviewState,
 };
 use mkrew_ui::db_view;
 use mkrew_ui::git_history;
@@ -28,8 +28,6 @@ pub(crate) struct PrPaneUi {
     commits: UniformListScrollHandle,
     /// What the tab says: number and title.
     title: String,
-    /// To be loaded when it is on screen.
-    stale: bool,
 }
 
 /// `#12 Add retry`, or `PR #12` before the title is known.
@@ -44,14 +42,6 @@ fn pane_title(kind: ForgeKind, pr: &PrRef, title: Option<&str>) -> String {
 /// Host text is untrusted: only web links open.
 fn web(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
-}
-
-impl PrPaneUi {
-    /// The connection is lost: what is shown stays and is loaded again.
-    pub(crate) fn reset(&mut self) {
-        self.model.reset();
-        self.stale = true;
-    }
 }
 
 impl Shell {
@@ -76,22 +66,23 @@ impl Shell {
             })
         });
         if let Some(id) = open {
-            // Asked again as it comes on screen (spec §7).
             if let Some(ui) = self.pr_panes.get_mut(&id) {
-                ui.stale = true;
-            }
-            if let Some(thread) = thread {
-                self.pr_thread = Some((id, thread));
-                self.apply_pr_thread(id, window, cx);
+                // Asked again as it comes on screen, also when it is there already (spec §7).
+                ui.model.on_screen(false);
+                if let Some(thread) = thread {
+                    ui.model.open_thread(thread);
+                    self.pr_show(id, window, cx);
+                }
             }
             return self.show_pane_in_workspace(project_id, PaneKey::Pr(id), window, cx);
         }
-        let id = Ulid::new();
-        self.pr_thread = thread.map(|thread| (id, thread));
+        if !self.pr_opening.begin(project_id, &pr, thread) {
+            return;
+        }
         let leaf = Leaf::Pr {
             pr,
             repo: at.repo,
-            id,
+            id: Ulid::new(),
         };
         self.place_new_leaf(leaf, None, Some(project_id), window, cx);
     }
@@ -132,7 +123,8 @@ impl Shell {
         let added = !new.is_empty();
         for (id, pr, at) in new {
             let kind = (self.prs.account(pr.account_id)).map_or(ForgeKind::Github, |a| a.kind);
-            let ui = PrPaneUi {
+            let thread = self.pr_opening.arrived(at.project_id, &pr);
+            let mut ui = PrPaneUi {
                 project: at.project_id,
                 title: pane_title(kind, &pr, None),
                 model: PrPane::new(pr, at),
@@ -140,13 +132,14 @@ impl Shell {
                 overview: ScrollHandle::new(),
                 files: UniformListScrollHandle::new(),
                 commits: UniformListScrollHandle::new(),
-                stale: true,
             };
+            if let Some(thread) = thread {
+                ui.model.open_thread(thread);
+            }
             if self.focused_key(window) == Some(PaneKey::Pr(id)) {
                 window.focus(&ui.focus, cx);
             }
             self.pr_panes.insert(id, ui);
-            self.apply_pr_thread(id, window, cx);
         }
         if added {
             self.retitle_pr_panes(cx);
@@ -154,12 +147,12 @@ impl Shell {
         if self.pr_panes.is_empty() || self.connection.is_none() {
             return;
         }
-        for id in self.prs_on_screen() {
-            if let Some(ui) = self.pr_panes.get_mut(&id)
-                && std::mem::take(&mut ui.stale)
-            {
-                self.load_pr_pane(id, window, cx);
-            }
+        let shown = self.prs_on_screen();
+        let arrived: Vec<Ulid> = (self.pr_panes.iter_mut())
+            .filter_map(|(id, ui)| ui.model.on_screen(shown.contains(id)).then_some(*id))
+            .collect();
+        for id in arrived {
+            self.load_pr_pane(id, window, cx);
         }
     }
 
@@ -195,17 +188,6 @@ impl Shell {
             .collect()
     }
 
-    /// The thread asked for with `open_pr`, once the pane is there.
-    fn apply_pr_thread(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(ui) = self.pr_panes.get_mut(&id) else {
-            return;
-        };
-        if let Some((_, thread)) = self.pr_thread.take_if(|(pane, _)| *pane == id) {
-            ui.model.open_thread(thread);
-            self.pr_show(id, window, cx);
-        }
-    }
-
     /// The cached pull request, drawn at once, then the host's, then the unsent review.
     fn load_pr_pane(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(ui) = self.pr_panes.get_mut(&id) {
@@ -236,7 +218,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(ui) = self.pr_panes.get(&id) else {
+        // Nobody can be asked for a pull request of a removed account.
+        let Some(ui) =
+            (self.pr_panes.get(&id)).filter(|ui| !self.prs.account_gone(ui.model.pr.account_id))
+        else {
             return;
         };
         let (pr, epoch) = (ui.model.pr.clone(), ui.model.epoch());
@@ -329,6 +314,7 @@ impl Shell {
             return;
         };
         let serial = ui.model.ask_files();
+        cx.notify();
         let (since, commit) = match ui.model.target() {
             Target::Whole => (None, None),
             Target::Since(sha) => (Some(sha.clone()), None),
@@ -379,8 +365,8 @@ impl Shell {
         );
     }
 
-    /// `forge.changed`: a PR on screen is asked from the daemon's cache, another one when it
-    /// comes on screen. A change of the account retries what could not be loaded.
+    /// `forge.changed`: a PR on screen is asked from the daemon's cache (another one is asked
+    /// when it comes on screen). A change of the account retries what could not be loaded.
     pub(crate) fn pr_panes_changed(
         &mut self,
         account_id: Ulid,
@@ -405,13 +391,10 @@ impl Shell {
             .map(|(id, _)| *id)
             .collect();
         for id in hit {
-            let Some(ui) = self.pr_panes.get_mut(&id) else {
+            if !shown.contains(&id) {
                 continue;
-            };
-            // A stale one loads in full when it is synced.
-            if ui.stale || !shown.contains(&id) {
-                ui.stale = true;
-            } else if pr.is_some() {
+            }
+            if pr.is_some() {
                 self.ask_pr_detail(
                     id,
                     false,
@@ -435,11 +418,24 @@ impl Shell {
         }
     }
 
+    /// A window closed: the pull request it had focused is not looked at any more.
+    pub(crate) fn pr_window_closed(&mut self, window: gpui::AnyWindowHandle) {
+        let sent = self.pr_viewing.closed(window.window_id().as_u64());
+        self.send_pr_viewing(sent);
+    }
+
+    fn send_pr_viewing(&self, changed: Option<Option<PrRef>>) {
+        if let (Some(connection), Some(pr)) = (&self.connection, changed) {
+            // Sent in call order; the answer says nothing.
+            drop(connection.request(Request::ForgeViewing(ForgeViewingParams { pr })));
+        }
+    }
+
     /// Tells the daemon which pull request the user looks at, when that changed.
     pub(crate) fn sync_pr_viewing(&mut self, window: &Window) {
-        let Some(connection) = self.connection.as_ref() else {
+        if self.connection.is_none() {
             return;
-        };
+        }
         let host = self.host_of(window);
         let detached = matches!(host, HostId::Detached(_));
         let focused = match self.focused_key(window) {
@@ -449,10 +445,8 @@ impl Shell {
             _ => None,
         };
         let window_id = window.window_handle().window_id().as_u64();
-        if let Some(pr) = (self.pr_viewing).update(window_id, window.is_window_active(), focused) {
-            // Sent in call order; the answer says nothing.
-            drop(connection.request(Request::ForgeViewing(ForgeViewingParams { pr })));
-        }
+        let changed = (self.pr_viewing).update(window_id, window.is_window_active(), focused);
+        self.send_pr_viewing(changed);
     }
 
     pub(crate) fn pr_title(&self, id: Ulid) -> &str {
@@ -572,6 +566,23 @@ impl Shell {
                     .child(message(theme, None, "Loading…".into(), None).size_full())
                     .into_any_element();
             };
+            // A signed-out account refreshes nothing until the user signs in (spec §9).
+            let button = match account.filter(|a| a.state == AccountState::SignedOut) {
+                Some(account) => {
+                    let account_id = account.id;
+                    primary_button("pr-pane-sign-in", "Sign in again", None, theme)
+                        .focus_stop_filled(theme)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            let to = ConnectTo::Account(account_id);
+                            shell.open_connect_forge(to, window, cx);
+                        }))
+                }
+                None => secondary_button("pr-pane-retry", "Try again", theme)
+                    .focusable_bordered(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.load_pr_pane(id, window, cx);
+                    })),
+            };
             return pane
                 .child(
                     empty_state(
@@ -582,14 +593,7 @@ impl Shell {
                         None,
                     )
                     .size_full()
-                    .child(
-                        secondary_button("pr-pane-retry", "Try again", theme)
-                            .mt(px(space::XS))
-                            .focusable_bordered(theme)
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.load_pr_pane(id, window, cx);
-                            })),
-                    ),
+                    .child(button.mt(px(space::XS))),
                 )
                 .into_any_element();
         };
@@ -714,6 +718,26 @@ impl Shell {
                 ),
             },
         };
+        // A list of an older head stays; why, and what to do about it.
+        let old = "This list is of an older commit.";
+        let outdated = (ui.model.files()).and_then(|_| match ui.model.files_error() {
+            Some(error) => {
+                let text = if ui.model.files_stale() {
+                    format!("{}. {old}", error.trim_end_matches('.'))
+                } else {
+                    error.to_owned()
+                };
+                let retry = row_action("pr-files-note-retry".into(), "Retry", theme)
+                    .text_color(rgb(theme.accent_text))
+                    .focus_stop(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.load_pr_files(id, window, cx);
+                    }));
+                Some(note_line(text, Some(retry), theme))
+            }
+            None => (ui.model.files_stale())
+                .then(|| meta_line(theme, format!("Loading… {old}").into()).px(px(space::M))),
+        });
         let body = match ui.model.files() {
             None => match ui.model.files_error() {
                 Some(error) => empty_state(theme, None, None, error.to_owned().into(), None)
@@ -791,6 +815,7 @@ impl Shell {
             .flex()
             .flex_col()
             .children(toolbar)
+            .children(outdated.map(|note| note.pt(px(space::S))))
             .child(body)
             .into_any_element()
     }

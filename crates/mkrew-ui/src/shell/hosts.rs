@@ -496,6 +496,7 @@ impl Shell {
             return;
         };
         self.windows.remove(&handle);
+        self.pr_window_closed(handle);
         self.forget_host(HostId::Detached(key), cx);
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| window.remove_window());

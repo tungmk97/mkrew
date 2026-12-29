@@ -611,7 +611,7 @@ impl Shell {
             scan_after_install: None,
             findings: HashMap::new(),
             pr_panes: HashMap::new(),
-            pr_thread: None,
+            pr_opening: Default::default(),
             pr_viewing: Default::default(),
             arrivals: Arrivals::default(),
             edits: Edits::default(),
@@ -1023,8 +1023,9 @@ impl Shell {
         self.security_status = None;
         self.prs.reset();
         for ui in self.pr_panes.values_mut() {
-            ui.reset();
+            ui.model.reset();
         }
+        self.pr_opening.clear();
         // The new connection has not been told.
         self.pr_viewing = Default::default();
         self.sidebar.set_reviews(HashMap::new());

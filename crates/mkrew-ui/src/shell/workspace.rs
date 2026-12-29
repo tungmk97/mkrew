@@ -224,6 +224,7 @@ impl Shell {
                     }
                     Err(error) => {
                         tracing::warn!(%project_id, "tab.create failed: {error:#}");
+                        shell.pr_opening.failed(project_id);
                         let error = format!("{error:#}");
                         if first {
                             shell.tabs_load_failed(project_id);

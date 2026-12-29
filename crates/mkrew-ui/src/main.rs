@@ -1093,8 +1093,8 @@ struct Shell {
     findings: HashMap<Ulid, shell::finding_pane::FindingUi>,
     /// The pull request panes, by leaf id.
     pr_panes: HashMap<Ulid, shell::pr_pane::PrPaneUi>,
-    /// The thread `open_pr` asked for, until its pane is there.
-    pr_thread: Option<(Ulid, String)>,
+    /// The pull requests `open_pr` is making a pane for.
+    pr_opening: mkrew_ui::pr_view::pane::Opening,
     /// The focused pull request the daemon was told of.
     pr_viewing: mkrew_ui::pr_view::pane::Viewing,
     /// The rows that just came into a list: they fade in.

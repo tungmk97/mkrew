@@ -719,18 +719,12 @@ impl Shell {
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let pick = row.pick();
-        let press = cx.listener(
-            move |shell: &mut Shell, event: &gpui::ClickEvent, window, cx| {
-                // The second click of a double click would ask for a second pane.
-                if event.click_count() > 1 {
-                    return;
-                }
-                if let Some(at) = pick.clone() {
-                    shell.prs.view_mut(project_id).typing = false;
-                    shell.pr_activate(project_id, at, window, cx);
-                }
-            },
-        );
+        let press = cx.listener(move |shell: &mut Shell, _: &gpui::ClickEvent, window, cx| {
+            if let Some(at) = pick.clone() {
+                shell.prs.view_mut(project_id).typing = false;
+                shell.pr_activate(project_id, at, window, cx);
+            }
+        });
         match row {
             PrRow::Pr(pr) => {
                 let kind =

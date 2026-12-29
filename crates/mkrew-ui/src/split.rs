@@ -1687,6 +1687,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pr_leaf_and_every_other_kind_are_never_read_as_each_other() {
+        let id = Ulid::from_parts(1, 3);
+        let pr = Leaf::Pr {
+            pr: PrRef {
+                account_id: Ulid::from_parts(1, 2),
+                path: "acme/shop".into(),
+                number: 12,
+            },
+            repo: "web".into(),
+            id,
+        };
+        let others = [
+            Leaf::session(id),
+            Leaf::file("a.rs"),
+            Leaf::diff(),
+            Leaf::web(""),
+            Leaf::db(id),
+            Leaf::e2e(None),
+            Leaf::e2e(Some(id)),
+            Leaf::Finding { finding: id },
+            Leaf::meeting(None),
+            Leaf::meeting(Some(id)),
+            Leaf::review(),
+        ];
+        for leaf in others.iter().chain([&pr]) {
+            let json = serde_json::to_value(leaf).unwrap();
+            let back: Leaf = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(&back, leaf, "{json}");
+            assert_eq!(matches!(back, Leaf::Pr { .. }), leaf == &pr, "{json}");
+        }
+    }
+
+    #[test]
     fn a_finding_leaf_keeps_its_finding_and_changes_in_place() {
         let (a, b) = (Ulid::new(), Ulid::new());
         let json = serde_json::to_value(Leaf::Finding { finding: a }).unwrap();
