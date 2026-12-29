@@ -17,7 +17,7 @@ use mkrew_ui::preview::{self, Flavor};
 use mkrew_ui::text_box::TextBox;
 use serde::de::IgnoredAny;
 
-use super::pr_files::NOT_CONNECTED;
+use super::pr_files::{ACCOUNT_GONE, NOT_CONNECTED};
 use super::pr_list::clock;
 use super::pr_pane::{PrPaneUi, web};
 use super::widgets::{DialogControl, field_frame};
@@ -340,6 +340,9 @@ impl Shell {
     pub(super) fn pr_write_blocked(&self, pr: &PrRef) -> Option<String> {
         if self.connection.is_none() {
             return Some(NOT_CONNECTED.to_owned());
+        }
+        if self.prs.account_gone(pr.account_id) {
+            return Some(ACCOUNT_GONE.to_owned());
         }
         let account = self.prs.account(pr.account_id)?;
         list::note(account, clock).map(|note| note.text)

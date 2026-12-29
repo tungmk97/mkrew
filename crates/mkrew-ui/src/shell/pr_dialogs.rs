@@ -6,6 +6,7 @@ use mkrew_ui::pr_view::draft::SENDING;
 use mkrew_ui::pr_view::submit::{self, ReviewBox, SubmitDialog, Tally};
 
 use super::pr_list::note_line;
+use super::pr_pane::PrPaneUi;
 use super::pr_threads::{Around, follow_caret};
 use super::widgets::{DialogControl, field_frame};
 use crate::*;
@@ -28,7 +29,14 @@ impl Shell {
     /// Whether the pane with the keyboard can open the dialog.
     pub(crate) fn pr_submit_offered(&self, window: &Window) -> bool {
         matches!(self.focused_key(window), Some(PaneKey::Pr(id))
-            if (self.pr_panes.get(&id)).is_some_and(|ui| ui.model.detail().is_some()))
+            if self.pr_submittable(id).is_some())
+    }
+
+    /// The pane, when its pull request is loaded and its account is still connected.
+    fn pr_submittable(&self, id: Ulid) -> Option<&PrPaneUi> {
+        (self.pr_panes.get(&id)).filter(|ui| {
+            ui.model.detail().is_some() && !self.prs.account_gone(ui.model.pr.account_id)
+        })
     }
 
     /// Opens the dialog, and asks `forge.review` for the comments on the host.
@@ -45,7 +53,7 @@ impl Shell {
                 shell.open_pr_submit(id, window, cx);
             });
         }
-        let Some(ui) = (self.pr_panes.get(&id)).filter(|ui| ui.model.detail().is_some()) else {
+        let Some(ui) = self.pr_submittable(id) else {
             return;
         };
         if self.modal_open() {

@@ -238,7 +238,8 @@ pub struct ReviewBox {
     /// It saw a review of the daemon: before that it may not know what the daemon holds, so
     /// it sends nothing.
     adopted: bool,
-    /// The summary of the last submit, until the daemon says what became of it.
+    /// The summary that went out with the last `forge.submit`, until the daemon says what became
+    /// of it.
     sent_text: Option<String>,
     /// What the running submit sends: taken from the screen at the press.
     pub params: Option<ForgeSubmitParams>,
@@ -331,6 +332,8 @@ impl ReviewBox {
                 self.saved = flight;
                 self.refused = None;
                 if self.phase == Phase::Set {
+                    // Nothing was typed since the save: the box holds what the submit sends.
+                    self.sent_text = Some(self.field.text().to_owned());
                     self.phase = Phase::Submit;
                     return Some(Next::Submit);
                 }
@@ -356,9 +359,6 @@ impl ReviewBox {
         }
         self.error = None;
         self.refused = None;
-        if !resume {
-            self.sent_text = Some(self.field.text().to_owned());
-        }
         self.phase = if resume { Phase::Resume } else { Phase::Drafts };
         true
     }
@@ -807,6 +807,36 @@ mod tests {
         review.sent();
         assert_eq!(review.text(), "Not saved yet.");
         assert!(review.saved().is_some());
+    }
+
+    #[test]
+    fn a_summary_that_never_went_out_with_a_submit_is_not_taken_for_published() {
+        for lost in [false, true] {
+            let mut review = typed("");
+            review.adopt(&partial(""), 1);
+            review.edit(|field| field.insert("New."));
+            review.press(false);
+            review.advance(Drafts::Settled);
+            if lost {
+                review.reconnected();
+            } else {
+                review.answered(Err("no".into()));
+            }
+            review.adopt(&partial(""), 2);
+            assert_eq!(review.text(), "New.", "lost: {lost}");
+        }
+    }
+
+    #[test]
+    fn check_and_finish_keeps_a_summary_that_was_never_saved() {
+        let mut review = typed("Newer.");
+        review.press(false);
+        review.advance(Drafts::Settled);
+        review.answered(Err("no".into()));
+        review.press(true);
+        review.advance(Drafts::Settled);
+        review.sent();
+        assert_eq!(review.text(), "Newer.");
     }
 
     #[test]

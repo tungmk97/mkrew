@@ -79,6 +79,16 @@ impl Shell {
                 let Some(ui) = shell.pr_panes.get(&pane) else {
                     return;
                 };
+                // A pane that shows the whole of it needs the list itself: one request.
+                if *ui.model.target() == Target::Whole {
+                    let then = move |shell: &mut Shell,
+                                     got,
+                                     window: &mut Window,
+                                     cx: &mut Context<'_, Shell>| {
+                        shell.pr_relisted(pane, got, window, cx);
+                    };
+                    return shell.load_pr_files_then(pane, then, window, cx);
+                }
                 let (target, epoch) = (diff_target(&ui.model, &Target::Whole), ui.model.epoch());
                 shell.forge_request::<PrFiles>(
                     Request::ForgeFiles(target),
@@ -88,21 +98,8 @@ impl Shell {
                         else {
                             return;
                         };
-                        match got {
-                            Ok(files) => {
-                                ui.model.whole_loaded(files);
-                                if let Some(dialog) =
-                                    shell.pr_submit.as_mut().filter(|d| d.pane == pane)
-                                {
-                                    dialog.relist = false;
-                                }
-                                shell.load_pr_review(pane, window, cx);
-                            }
-                            Err(error) => {
-                                tracing::warn!("forge.files failed: {error}");
-                                shell.pr_submit_heard(pane, Err(error), cx);
-                            }
-                        }
+                        let got = got.map(|files| ui.model.whole_loaded(files));
+                        shell.pr_relisted(pane, got, window, cx);
                         cx.notify();
                     },
                     window,
@@ -112,6 +109,28 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// The files of the whole pull request are listed, or could not be: then the review.
+    fn pr_relisted(
+        &mut self,
+        pane: Ulid,
+        got: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match got {
+            Ok(()) => {
+                if let Some(dialog) = self.pr_submit.as_mut().filter(|d| d.pane == pane) {
+                    dialog.relist = false;
+                }
+                self.load_pr_review(pane, window, cx);
+            }
+            Err(error) => {
+                tracing::warn!("forge.files failed: {error}");
+                self.pr_submit_heard(pane, Err(error), cx);
+            }
+        }
     }
 
     /// The review a submit or Unlock returned: everything shows it at once.

@@ -15,7 +15,7 @@ use mkrew_ui::pr_view::{noun, number};
 use mkrew_ui::preview::{self, Flavor};
 
 use super::pr_drafts::DraftCard;
-use super::pr_files::PrFilesUi;
+use super::pr_files::{ACCOUNT_GONE, PrFilesUi};
 use super::pr_list::{clock, note_line};
 use super::pr_threads::{CardUi, was_at};
 use super::widgets::DialogControl;
@@ -242,12 +242,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Nobody can be asked for a pull request of a removed account.
-        let Some(ui) =
-            (self.pr_panes.get(&id)).filter(|ui| !self.prs.account_gone(ui.model.pr.account_id))
-        else {
+        let Some(ui) = self.pr_panes.get(&id) else {
             return;
         };
+        // Nobody can be asked for a pull request of a removed account.
+        if self.prs.account_gone(ui.model.pr.account_id) {
+            return self.pr_submit_heard(id, Err(ACCOUNT_GONE.to_owned()), cx);
+        }
         let (pr, epoch) = (ui.model.pr.clone(), ui.model.epoch());
         self.forge_request::<PrDetail>(
             Request::ForgePr(ForgePrParams { pr, refresh }),
@@ -259,8 +260,9 @@ impl Shell {
                 if ui.model.detail_loaded(reply) {
                     shell.pr_detail_changed(id, cx);
                 }
-                shell.pr_show(id, window, cx);
+                // First: what it asks for, `pr_show` does not ask a second time.
                 then(shell, window, cx);
+                shell.pr_show(id, window, cx);
             },
             window,
             cx,
@@ -582,7 +584,7 @@ impl Shell {
                         theme,
                         Some(Icon::GitPullRequest),
                         None,
-                        "This account is not connected any more.".into(),
+                        ACCOUNT_GONE.into(),
                         None,
                     )
                     .size_full()

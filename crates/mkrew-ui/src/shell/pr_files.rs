@@ -47,6 +47,7 @@ impl PrFilesUi {
 
 /// Why nothing can be asked of the daemon.
 pub(super) const NOT_CONNECTED: &str = "Not connected to the daemon.";
+pub(super) const ACCOUNT_GONE: &str = "This account is not connected any more.";
 const NOT_CONNECTED_FILES: &str = "Not connected to the daemon. The files load when it is back.";
 const NOT_CONNECTED_FILE: &str = "Not connected to the daemon. The file loads when it is back.";
 
@@ -123,8 +124,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.load_pr_files_then(id, |_, _, _, _| {}, window, cx);
+    }
+
+    /// [`Self::load_pr_files`], and `then` once it is answered.
+    pub(super) fn load_pr_files_then(
+        &mut self,
+        id: Ulid,
+        then: impl FnOnce(&mut Shell, Result<(), String>, &mut Window, &mut Context<'_, Shell>)
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.connection.is_none() {
-            return;
+            return then(self, Err(NOT_CONNECTED.to_owned()), window, cx);
         }
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
@@ -139,12 +152,14 @@ impl Shell {
                 let Some(ui) = shell.pr_panes.get_mut(&id) else {
                     return;
                 };
+                let got = reply.as_ref().map(drop).map_err(String::clone);
                 if ui.model.files_loaded(serial, reply) {
                     cx.notify();
                     // A rewritten branch goes back to the whole pull request.
                     shell.pr_show(id, window, cx);
                     shell.note_lost_pr_draft(id, window, cx);
                 }
+                then(shell, got, window, cx);
             },
             window,
             cx,
