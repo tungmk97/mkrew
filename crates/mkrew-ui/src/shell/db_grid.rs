@@ -411,7 +411,11 @@ impl Shell {
             .border_color(rgb(theme.divider))
             .font_family(theme.terminal_font_family.clone())
             .text_size(font_size::META)
-            .text_color(rgb(theme.text_subtle))
+            .text_color(rgb(if picked {
+                theme.text
+            } else {
+                theme.text_subtle
+            }))
             .child((first_row + index as u64 + 1).to_string());
         let cells = columns
             .iter()
