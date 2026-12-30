@@ -1653,6 +1653,7 @@ Only edit this file. When done, for EACH comment run:
   open in the media view instead (below); any other file > 2 MB or binary: a read-only notice and "Open in Zed". A scroll bar on the right shows where the
   view is (only when the file is taller than the view): drag its thumb, or press the track to
   jump there.
+  In a Markdown file a line wider than the pane is wrapped, after a blank where there is one (ADR 0148): only its first row has the line number, ↑ / ↓ / PgUp / PgDn go by rows, and the file gets no line breaks. Other files scroll sideways.
 - **Closing and tabs** (ADR 0108, replaces the file tab strip of ADR 0080): a file's tab is a tab of the title bar (§10), so pinning, reordering, Ctrl+Tab, Ctrl+Alt+1-9, Rename, Close, Close others, Close to the right and the tab menu work as for terminal tabs.
   A file is closed with the tab's ×, the tab menu's Close pane, `Ctrl+W` or `Ctrl+Shift+X` (both close the focused file pane) or a middle click on its tab; each asks "Save / Don't save / Cancel" first for a file with unsaved text (Cancel closes nothing).
   The window's find bar belongs to the shown file pane: one find bar per file pane, searched on that file.
@@ -1678,10 +1679,9 @@ Only edit this file. When done, for EACH comment run:
   (Split goes to Preview), Ctrl+Alt+V toggles Split ↔ Source. The mode a file is switched to is
   the mode the next `.md` file opens in (`[ui] md_mode`, default `preview`). In Preview (ADR 0072) the text can be selected with the
   mouse across blocks (Shift+click extends, double-click takes a word, Ctrl+A selects the page,
-  Esc clears) and Ctrl+C copies it as shown (blocks and lines on their own lines, table cells
-  tab-separated, list markers `- ` / `N. ` / `[x] `, drawn diagrams copy nothing; a drag or
-  double-click adds no marker to the list item it starts in, items after it keep theirs, and
-  Ctrl+A copies every item with its marker). Hovering a top-level block shows ✎ at its top-right corner: its Markdown opens in a
+  Esc clears) and Ctrl+C copies it with its formatting (ADR 0148): as Markdown text, and on Windows
+  also as HTML for apps such as Word and Teams. Whole blocks give their own source; text inside one
+  code block, or in one style inside one block, has no marks in the text form. Hovering a top-level block shows ✎ at its top-right corner: its Markdown opens in a
   field in its place; Ctrl+Enter puts it back over the block's source lines (one undo step,
   unsaved like any edit), Esc or a click outside cancels; refused with a toast when the text
   changed since the field opened. The preview is built from

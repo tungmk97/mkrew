@@ -597,28 +597,25 @@ fn point(block: usize, byte: usize) -> Point {
 }
 
 #[test]
-fn a_drag_in_the_preview_copies_the_rendered_text() {
+fn a_drag_in_the_preview_copies_the_selection() {
     let mut docs = previewed("# Title\n\nold para\n\nend\n");
     let doc = doc_mut(&mut docs);
+    let copied = |doc: &Doc| doc.preview_copy().map(|copied| copied.text);
     doc.preview_click(point(1, 0), false, 1);
     doc.preview_drag(point(1, 3));
-    assert_eq!(doc.preview_copy().as_deref(), Some("old"));
+    assert_eq!(copied(doc).as_deref(), Some("old"));
     doc.preview_click(point(2, 3), true, 1);
     assert_eq!(
-        doc.preview_copy().as_deref(),
-        Some("old para\nend"),
+        copied(doc).as_deref(),
+        Some("old para\n\nend"),
         "Shift extends"
     );
     doc.preview_click(point(1, 5), false, 2);
-    assert_eq!(
-        doc.preview_copy().as_deref(),
-        Some("para"),
-        "double click: a word"
-    );
+    assert_eq!(copied(doc).as_deref(), Some("para"), "double click: a word");
     doc.preview_select_all();
-    assert_eq!(doc.preview_copy().as_deref(), Some("Title\nold para\nend"));
+    assert_eq!(copied(doc).as_deref(), Some("# Title\n\nold para\n\nend"));
     assert!(doc.clear_preview_selection());
-    assert_eq!(doc.preview_copy(), None);
+    assert_eq!(copied(doc), None);
 }
 
 #[test]

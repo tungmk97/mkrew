@@ -1786,6 +1786,8 @@ pub struct RowMarks {
     pub found: Vec<(Range<usize>, bool)>,
     /// The line's change against the git index (SPEC §12A gutter).
     pub change: Option<crate::gutter::Change>,
+    /// A lower row of a wrapped line: no line number.
+    pub continued: bool,
 }
 
 /// One row of the Files editor (SPEC §12A): its number, then `text` (tabs already spaces) in
@@ -1827,7 +1829,11 @@ pub fn code_row(
                 } else {
                     theme.text_subtle
                 }))
-                .child(gutter(index + 1, total))
+                .child(if marks.continued {
+                    " ".repeat(gutter(index + 1, total).len())
+                } else {
+                    gutter(index + 1, total)
+                })
                 .child(change_bar(marks.change, theme)),
         )
         .child(

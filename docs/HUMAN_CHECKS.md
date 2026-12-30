@@ -30,6 +30,14 @@ Checked on the sandbox with hosts that do not answer (screenshots `docs/screensh
 - [ ] **Edit with an unsaved file:** Settings → Machines → Edit while that window has an unsaved file: it asks first; kept open for more than a minute, it stays closed when you close it.
 - [ ] **Window per workspace:** the taskbar titles read `<workspace> - This computer - Mkrew`, and the other computer's name in its windows.
 
+### To verify - 2026-12-30 Notes: wrap and formatted copy (ADR 0148)
+
+Checked in the smoke sandbox (dark): a long line wraps, ↑ and Shift+Home select across rows, Ctrl+A and Ctrl+C in Preview give Markdown and HTML, and the paste into the note is the same Markdown.
+
+- [ ] **Paste into apps:** copy a note with a heading, bold text, a nested list and a table from Preview; paste it into Word, Teams and Outlook.
+- [ ] **Mouse:** click and drag on the lower rows of a wrapped line; the caret goes under the pointer.
+- [ ] **Split:** drag the divider: the rows are cut again, and the page still follows the scroll. Also in light.
+
 ### To verify - 2026-12-29 Audio, video and PDF preview (ADR 0146)
 
 Not built (drive C): the crate was type-checked only, and the formats were tried in headless Edge.

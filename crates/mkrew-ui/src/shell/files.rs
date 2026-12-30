@@ -266,12 +266,35 @@ impl Shell {
     /// Puts the caret on the line a link asked for and scrolls there, once the file is shown
     /// (after a request when it already was, after the read otherwise).
     pub(crate) fn show_pending_line(&mut self, project_id: Ulid, file: &FileKey) {
-        if let Some(line) =
-            (self.doc_mut(project_id, file)).and_then(documents::Doc::apply_pending_line)
-            && let Some(view) = self.doc_view(project_id, file)
-        {
+        let moved = (self.doc_mut(project_id, file)).and_then(documents::Doc::apply_pending_line);
+        if moved.is_some() {
+            self.reveal_caret_row(project_id, file, ScrollStrategy::Center);
+        }
+    }
+
+    /// The rows the editor of `path` draws (long lines of a Markdown file are wrapped).
+    pub(crate) fn editor_rows(&self, project_id: Ulid, path: &FileKey) -> Option<Rc<wrap::Rows>> {
+        self.doc_view(project_id, path)?
+            .rows(self.doc(project_id, path)?)
+    }
+
+    /// Scrolls the editor of `path` to the row its caret is on.
+    pub(crate) fn reveal_caret_row(
+        &self,
+        project_id: Ulid,
+        path: &FileKey,
+        strategy: ScrollStrategy,
+    ) {
+        let caret = (self.doc(project_id, path))
+            .and_then(documents::Doc::shown)
+            .map(|shown| shown.editor.cursor());
+        if let (Some(caret), Some(rows), Some(view)) = (
+            caret,
+            self.editor_rows(project_id, path),
+            self.doc_view(project_id, path),
+        ) {
             view.code_scroll
-                .scroll_to_item(line, ScrollStrategy::Center);
+                .scroll_to_item(rows.row_of(caret), strategy);
         }
     }
 
@@ -506,10 +529,7 @@ impl Shell {
         {
             let (start, end) = (found.range.start, found.range.end);
             editor.select(Pos::new(found.line, start)..Pos::new(found.line, end));
-            if let Some(view) = self.doc_view(project_id, path) {
-                view.code_scroll
-                    .scroll_to_item(found.line, ScrollStrategy::Center);
-            }
+            self.reveal_caret_row(project_id, path, ScrollStrategy::Center);
         }
         cx.notify();
     }
@@ -873,6 +893,18 @@ impl Shell {
             .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
             .flatten()
             .filter(|text| !text.is_empty());
+        // ↑ / ↓ go by the rows on screen: a wrapped line has several.
+        let vertical = match key {
+            EditKey::Move { motion, extend } => match motion {
+                editor::Motion::Up => Some((-1, extend)),
+                editor::Motion::Down => Some((1, extend)),
+                editor::Motion::PageUp => Some((-(page as isize), extend)),
+                editor::Motion::PageDown => Some((page as isize, extend)),
+                _ => None,
+            },
+            _ => None,
+        }
+        .and_then(|(by, extend)| Some((by, extend, self.editor_rows(project_id, &path)?)));
         let Some(editor) = (self.doc_mut(project_id, &path)).and_then(documents::Doc::editor_mut)
         else {
             return;
@@ -888,31 +920,33 @@ impl Shell {
                 None
             }
             key => {
-                editor.key(key, page);
+                match vertical {
+                    Some((by, extend, rows)) => editor.move_rows(&rows, by, extend),
+                    None => {
+                        editor.key(key, page);
+                    }
+                }
                 None
             }
         };
-        let (line, edited) = (editor.cursor().line, editor.version() != version);
+        let edited = editor.version() != version;
         if let Some(text) = copied {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        if let Some(view) = self.doc_view(project_id, &path) {
-            view.code_scroll
-                .scroll_to_item(line, ScrollStrategy::Nearest);
-        }
+        self.reveal_caret_row(project_id, &path, ScrollStrategy::Nearest);
         if edited {
             self.file_edited(project_id, &path, window, cx);
         }
         cx.notify();
     }
 
-    /// A click (or a drag, `extend`) at window x `x` on line `line` of the editor of `path`.
-    #[allow(clippy::too_many_arguments)] // The pane's file, the line, the pointer and the window.
+    /// A click (or a drag, `extend`) at window x `x` on row `row` of the editor of `path`.
+    #[allow(clippy::too_many_arguments)] // The pane's file, the row, the pointer and the window.
     pub(crate) fn click_file_text(
         &mut self,
         project_id: Ulid,
         path: &FileKey,
-        line: usize,
+        row: usize,
         x: Pixels,
         extend: bool,
         window: &mut Window,
@@ -927,15 +961,17 @@ impl Shell {
         };
         let cell_width = mkrew_ui::terminal::view::cell_size(window, cx.theme()).0;
         let cells = ((x - text_left) / cell_width).round().max(0.0) as usize;
+        let Some(rows) = self.editor_rows(project_id, path) else {
+            return;
+        };
         let Some(editor) = (self.doc_mut(project_id, path)).and_then(documents::Doc::editor_mut)
         else {
             return;
         };
-        let Some(text) = editor.lines().get(line) else {
+        let Some(pos) = rows.pos_at(editor.lines(), row, cells) else {
             return;
         };
-        let col = editor::byte_for_display_col(text, cells);
-        editor.set_cursor(Pos { line, col }, extend);
+        editor.set_cursor(pos, extend);
         cx.notify();
     }
 

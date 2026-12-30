@@ -18,7 +18,11 @@ use windows::Win32::Graphics::Gdi::{
     GetDIBits, ReleaseDC,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::DataExchange::{
+    COPYDATASTRUCT, CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
@@ -28,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::HSTRING;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE,
@@ -43,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COPYDATA,
     WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{Owned, PCWSTR, w};
 
 use super::escape_menu;
 use crate::status;
@@ -53,6 +57,48 @@ use crate::attention::{Icon, TrayMenu};
 use crate::exit::Way;
 use crate::glyph::{self, Bitmap};
 use crate::inbox;
+
+/// Puts `text` and its formatted form `html` on the clipboard in one go, so that a clipboard
+/// history sees both. `false` when that failed: the caller copies the plain text.
+pub fn copy_rich(text: &str, html: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    let text: Vec<u8> = (text.encode_utf16().chain(Some(0)))
+        .flat_map(u16::to_ne_bytes)
+        .collect();
+    let mut html = crate::rich_copy::cf_html(html).into_bytes();
+    html.push(0);
+    // SAFETY: the clipboard is closed again whatever `set_clipboard` answers.
+    let copied = unsafe {
+        OpenClipboard(None).and_then(|()| {
+            let set = EmptyClipboard()
+                .and_then(|()| set_clipboard(CF_UNICODETEXT, &text))
+                .and_then(|()| set_clipboard(RegisterClipboardFormatW(w!("HTML Format")), &html));
+            let _ = CloseClipboard();
+            set
+        })
+    };
+    copied
+        .inspect_err(|error| tracing::warn!("cannot copy formatted text: {error}"))
+        .is_ok()
+}
+
+/// Gives the open clipboard a copy of `bytes` as `format`.
+fn set_clipboard(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
+    // SAFETY: the block is as large as `bytes` and locked while they are written; it is freed
+    // here unless the clipboard took it.
+    unsafe {
+        let memory = Owned::new(GlobalAlloc(GMEM_MOVEABLE, bytes.len())?);
+        let at = GlobalLock(*memory);
+        if at.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), at.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(*memory);
+        SetClipboardData(format, Some(HANDLE(memory.0)))?;
+        std::mem::forget(memory);
+    }
+    Ok(())
+}
 
 /// An icon this process made; destroyed on drop.
 pub struct OwnedIcon(pub HICON);
