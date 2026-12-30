@@ -209,13 +209,14 @@ impl Shell {
             .into_any_element()
         });
         // A click puts the caret under the pointer, a drag selects (SPEC §13).
-        let field = caret_field(
+        let field = caret_area(
+            &cx.entity(),
             "ask-question",
             dialog.question.input(),
             "Ask anything…",
             self.dialog_focus.is_focused(window),
+            Some(&self.prompt_scroll),
             theme,
-            cx,
             |shell, caret| {
                 if let Some(dialog) = shell.ask.as_mut() {
                     dialog.question.click(caret.at, caret.extend, caret.clicks);
@@ -223,9 +224,7 @@ impl Shell {
             },
         )
         .h(px(theme::PROMPT_FIELD_HEIGHT))
-        .py(px(space::S))
-        .overflow_y_scroll()
-        .track_scroll(&self.prompt_scroll);
+        .py(px(space::S));
         let answer = match &dialog.state {
             ask::State::Idle => None,
             ask::State::Waiting(_) => Some(muted("◌ Thinking…".into()).into_any_element()),

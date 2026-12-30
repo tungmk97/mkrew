@@ -33,7 +33,7 @@ impl Shell {
                 machine.name.clone(),
                 mkrew_daemon::from_env(),
             )),
-            Target::Local | Target::Missing(_) => None,
+            Target::Local | Target::Missing { .. } => None,
         };
         let features = settings.features;
         let jira_on = !settings.jira.site.trim().is_empty();
@@ -339,7 +339,7 @@ impl Shell {
             .map(Launcher::new);
         let mut shell = Self {
             status: match &target {
-                Target::Missing(text) => Status::NoMachine(text.clone()),
+                Target::Missing { text, .. } => Status::NoMachine(text.clone()),
                 _ => Status::Connecting,
             },
             connection: None,
@@ -367,6 +367,8 @@ impl Shell {
             machines,
             launcher,
             machine_states: HashMap::new(),
+            machine_dialog: None,
+            machine_reopen: Vec::new(),
             connect_gen: 0,
             reconnect_attempts: 0,
             was_connected: false,
@@ -737,7 +739,7 @@ impl Shell {
             Target::Local => None,
             Target::Machine(machine) => Some(machine.clone()),
             // Nothing to connect to.
-            Target::Missing(_) => return,
+            Target::Missing { .. } => return,
         };
         self.connect_gen += 1;
         // Every completion below acts only while no newer attempt has started.
@@ -765,7 +767,7 @@ impl Shell {
                         Some(machine) => {
                             mkrew_ui::connect::connect_machine(&machine).map_err(|error| {
                                 match error {
-                                    MachineError::Unreachable { reason, hint } => {
+                                    MachineError::Unreachable { reason, hint, .. } => {
                                         Status::Unreachable { reason, hint }
                                     }
                                     MachineError::Version(message) => Status::Version(message),
@@ -1745,8 +1747,8 @@ impl Shell {
     /// The machine this window shows; `None` in this computer's window.
     pub(crate) fn machine_name(&self) -> Option<&str> {
         match &self.target {
-            Target::Machine(machine) => Some(&machine.name),
-            Target::Local | Target::Missing(_) => None,
+            Target::Machine(Machine { name, .. }) | Target::Missing { name, .. } => Some(name),
+            Target::Local => None,
         }
     }
 

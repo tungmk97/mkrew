@@ -599,7 +599,8 @@ impl Shell {
     }
 
     /// The Files editor (§12A, ADR 0028): the lines with the caret, selection, syntax colors
-    /// and find matches. A click places the caret; Shift+click and drag select.
+    /// and find matches. A click places the caret; Shift+click and drag select. A Markdown
+    /// file's long lines are wrapped at the pane's width (ADR 0148).
     pub(crate) fn render_shown_file(
         &self,
         project_id: Ulid,
@@ -617,12 +618,22 @@ impl Shell {
         let focused = view.editor_focus.is_focused(window);
         let cell_width = mkrew_ui::terminal::view::cell_size(window, theme).0;
         let total = shown.editor.lines().len();
+        let wraps = doc.is_markdown();
+        // What `code_row` puts left of the text, and the list's own padding.
+        let digits = total.to_string().len() as f32;
+        let beside = px(space::L * 3.0 + space::XS + theme::GIT_GUTTER_BAR_WIDTH);
+        let room = view.code_width.get() - beside - cell_width * digits;
+        view.wrap_cols
+            .set((wraps && room > px(0.0)).then(|| ((room / cell_width) as usize).max(1)));
+        let Some(rows) = view.rows(doc) else {
+            return div().into_any_element();
+        };
         // Widest row in screen cells, kept by the editor per text change.
         let longest = Some(shown.editor.longest_line());
         let text_left = Rc::clone(&view.text_left);
         let list = uniform_list(
             "file-code",
-            total,
+            rows.len(),
             cx.processor(move |shell, range: std::ops::Range<usize>, _, cx| {
                 let Some(doc) = shell.doc(project_id, &path_list) else {
                     return Vec::new();
@@ -634,17 +645,23 @@ impl Shell {
                 let (editor, code) = (&shown.editor, &shown.code);
                 let hits = doc.find.as_ref().map(TextFind::hits);
                 let (cursor, selection) = (editor.cursor(), editor.selection());
+                let caret_row = focused.then(|| rows.row_of(cursor));
                 range
-                    .filter_map(|index| {
+                    .filter_map(|row_index| {
+                        let row = rows.get(row_index)?;
+                        let index = row.line;
                         let line = editor.lines().get(index)?;
                         let text = editor::display_line(line);
+                        // The row's part of the drawn line.
+                        let part = editor::display_byte(line, row.range.start)
+                            ..editor::display_byte(line, row.range.end);
                         // Spans of an older text could point past the line: only when it matches.
                         let fresh = code.lines.get(index).is_some_and(|old| *old == *text);
                         let spans = (code.spans.get(index))
                             .filter(|_| fresh)
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
-                        let found = (hits.as_ref())
+                        let found: Vec<_> = (hits.as_ref())
                             .map(|hits| hits.on_line(index))
                             .unwrap_or_default()
                             .into_iter()
@@ -654,20 +671,23 @@ impl Shell {
                             })
                             .collect();
                         let marks = preview::RowMarks {
-                            caret: (focused && cursor.line == index)
-                                .then(|| editor::display_col(line, cursor.col)),
-                            selected: (selection.as_ref()).and_then(|selection| {
-                                editor::selected_cells(line, index, selection)
+                            caret: (caret_row == Some(row_index)).then(|| {
+                                editor::display_col(line, cursor.col)
+                                    - editor::display_col(line, row.range.start)
                             }),
-                            found,
+                            selected: (selection.as_ref()).and_then(|selection| {
+                                rows.selected(editor.lines(), row_index, selection)
+                            }),
+                            found: wrap::clip(&found, &part),
+                            continued: row.range.start > 0,
                             // Marks of an older text could sit on moved lines: only when it matches.
                             change: code.changes.get(index).copied().flatten().filter(|_| fresh),
                         };
                         let row = preview::code_row(
                             index,
                             total,
-                            text.into_owned(),
-                            spans,
+                            text.get(part.clone())?.to_owned(),
+                            &wrap::clip(spans, &part),
                             &marks,
                             cell_width,
                             &text_left,
@@ -680,7 +700,7 @@ impl Shell {
                                     let x = event.position.x;
                                     let extend = event.modifiers.shift;
                                     shell.click_file_text(
-                                        project_id, &path, index, x, extend, window, cx,
+                                        project_id, &path, row_index, x, extend, window, cx,
                                     );
                                 })
                             })
@@ -697,7 +717,7 @@ impl Shell {
                                     if dragging {
                                         let x = event.position.x;
                                         shell.click_file_text(
-                                            project_id, &path, index, x, true, window, cx,
+                                            project_id, &path, row_index, x, true, window, cx,
                                         );
                                     }
                                 })
@@ -707,16 +727,22 @@ impl Shell {
                     })
                     .collect()
             }),
-        )
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .with_width_from_item(longest)
-        .track_scroll(&view.code_scroll)
-        .flex_1()
-        .min_h_0()
-        .px(px(space::L))
-        .pb(px(space::L))
-        .font_family(theme.terminal_font_family.clone())
-        .text_size(px(theme.terminal_font_size));
+        );
+        let list = if wraps {
+            list
+        } else {
+            list.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .with_width_from_item(longest)
+        };
+        let list = list
+            .track_scroll(&view.code_scroll)
+            .flex_1()
+            .min_h_0()
+            .px(px(space::L))
+            .pb(px(space::L))
+            .font_family(theme.terminal_font_family.clone())
+            .text_size(px(theme.terminal_font_size));
+        let code_width = Rc::clone(&view.code_width);
         div()
             .id("file-editor")
             .relative()
@@ -735,6 +761,20 @@ impl Shell {
                 })
             })
             .child(self.typing(&view.editor_focus, Self::file_editor_key_down, cx))
+            // The rows are cut before the pane is laid out: a new width cuts them once more.
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let width = bounds.size.width;
+                        if code_width.replace(width) != width && wraps {
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(list)
             .child(scrollbar::bar(
                 scrollbar::Source::Handle(view.code_scroll.0.borrow().base_handle.clone()),

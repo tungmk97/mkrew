@@ -1,7 +1,7 @@
 # 0072 — Select, copy and edit blocks in the Files Markdown preview
 
 - Date: 2026-10-23
-- Status: accepted (SPEC §12A, §12)
+- Status: accepted (SPEC §12A, §12); copy amended by ADR 0148
 - Milestone: none (user request 2026-10-23)
 
 ## Context

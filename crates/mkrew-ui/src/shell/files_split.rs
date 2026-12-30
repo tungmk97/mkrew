@@ -238,8 +238,8 @@ impl Shell {
         }
     }
 
-    /// The first source line the editor shows (0-based), from its scroll offset.
-    fn file_code_top_line(view: &DocView, cx: &App) -> usize {
+    /// The first row the editor shows (0-based), from its scroll offset.
+    fn file_code_top_row(view: &DocView, cx: &App) -> usize {
         let theme = cx.theme();
         let row = theme.terminal_font_size * theme.code_line_height;
         let scrolled = -f32::from(view.code_scroll.0.borrow().base_handle.offset().y);
@@ -256,7 +256,11 @@ impl Shell {
         let Some(page) = doc.preview() else {
             return;
         };
-        let at = Some((doc.opening, Self::file_code_top_line(view, cx)));
+        let top = Self::file_code_top_row(view, cx);
+        let line = (view.rows(doc))
+            .and_then(|rows| rows.get(top).map(|row| row.line))
+            .unwrap_or(top);
+        let at = Some((doc.opening, line));
         let sync = &view.split_sync;
         if sync.followed.get() == at {
             return;
@@ -265,7 +269,6 @@ impl Shell {
         if sync.hold.replace(false) {
             return;
         }
-        let line = at.map_or(0, |(_, line)| line);
         // Shown first: a new opening resets the list, which would drop the scroll.
         view.page.show(doc.opening, page);
         let line = u32::try_from(line + 1).unwrap_or(u32::MAX);
@@ -284,7 +287,7 @@ impl Shell {
     ) {
         let rows = self.file_page_lines(project_id, path, cx);
         let Some(top) =
-            (self.doc_view(project_id, path)).map(|view| Self::file_code_top_line(view, cx))
+            (self.doc_view(project_id, path)).map(|view| Self::file_code_top_row(view, cx))
         else {
             return;
         };
@@ -297,12 +300,13 @@ impl Shell {
         let (Some(line), Some(editor)) = (line, doc.editor_mut()) else {
             return;
         };
-        editor.set_cursor(Pos::new(line, 0), false);
-        if !(top..top + rows).contains(&line)
+        let at = Pos::new(line, 0);
+        editor.set_cursor(at, false);
+        let row = (self.editor_rows(project_id, path)).map(|rows| rows.row_of(at));
+        if row.is_some_and(|row| !(top..top + rows).contains(&row))
             && let Some(view) = self.doc_view(project_id, path)
         {
-            view.code_scroll
-                .scroll_to_item(line, ScrollStrategy::Center);
+            self.reveal_caret_row(project_id, path, ScrollStrategy::Center);
             view.split_sync.hold.set(true);
         }
     }

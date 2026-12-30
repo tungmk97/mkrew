@@ -1,6 +1,7 @@
 //! Window chrome: the main area, title bar, branch-less workspace switcher.
 
 use crate::*;
+use mkrew_ui::machines::{menu_dot, switcher_list};
 use mkrew_ui::meeting_view;
 use mkrew_ui::window_mode::Cover;
 
@@ -21,7 +22,9 @@ impl Shell {
     }
 
     /// Every workspace (the shown one checked, one in another window marked ◳), then "Add
-    /// workspace…". A pick opens it the way the window mode says (`route_workspace`).
+    /// workspace…". A pick opens it the way the window mode says (`route_workspace`). In this
+    /// computer's window the other computers follow (a pick opens or raises that computer's
+    /// window), then "Connect to a computer…".
     pub(crate) fn switcher_rows(&self, project_id: Ulid) -> Rows {
         let mut rows: Rows = self
             .sidebar
@@ -58,6 +61,31 @@ impl Shell {
             )
             .row(),
         );
+        let computers = switcher_list(&self.machines, self.target.is_machine());
+        if let Some(computers) = computers {
+            rows.push(MenuRow::Separator);
+            if !computers.is_empty() {
+                rows.push(MenuRow::Heading("Other computers".into()));
+            }
+            rows.extend(computers.iter().map(|machine| {
+                let state = self.machine_states.get(&machine.name);
+                let name = machine.name.clone();
+                MenuItem::new(
+                    machine.name.clone(),
+                    act(move |shell, _, _| shell.open_machine(&name)),
+                )
+                .lead(Lead::Dot(menu_dot(state)))
+                .detail(state.map_or("Window closed", MachineState::short_label))
+                .row()
+            }));
+            rows.push(
+                MenuItem::new(
+                    "Connect to a computer…",
+                    act(|shell, window, cx| shell.open_machine_dialog(None, window, cx)),
+                )
+                .row(),
+            );
+        }
         rows
     }
 
@@ -286,7 +314,7 @@ impl Shell {
     }
 
     /// The title bar above everything (SPEC §10, ADR 0106), one `TITLE_BAR_HEIGHT` bar: on the
-    /// left (Space window) the machine chip, the sidebar toggle and the workspace switcher; the
+    /// left the computer chip, then (Space window) the sidebar toggle and the workspace switcher; the
     /// tab area (the terminal, file and Diff tabs, the `+` row); a drag area; on the right the
     /// voice status (only while the sidebar is hidden), the "need you" chip (a Space window in
     /// mode 2, ADR 0115), the limits chip (Space windows, only at 80% or more; it shows
@@ -294,10 +322,10 @@ impl Shell {
     /// update button, the Board and Docs icons,
     /// Split (while Terminals shows in a Space window, always in a detached one) and the panel
     /// toggle; on Windows minimize, maximize, close. A detached window (`host` is not a Space
-    /// window) has no left group, no workspace controls and no limits chip. A 1 px rule sets
+    /// window) has only the chip on the left, no workspace controls and no limits chip. A 1 px rule sets
     /// each group apart (left, tab area, right); the drag area sits
     /// between the last two. Every icon is gray: color is for status only. Without a workspace
-    /// only the sidebar toggle, the limits chip, the drag area and the controls show, so the
+    /// only the computer chip, the sidebar toggle, the limits chip, the drag area and the controls show, so the
     /// window can always be moved and closed.
     pub(crate) fn render_title_bar(
         &self,
@@ -318,9 +346,14 @@ impl Shell {
         let cover = self.cover(host);
         let covered = cover != Cover::Clear;
         // Never shrinks: the tab area gives way first.
-        let mut left = div().flex_none().flex().items_center().gap(px(space::S));
+        let mut left = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .child(self.computer_chip(theme));
         if main {
-            left = left.children(self.machine_chip(theme)).children(
+            left = left.children(
                 (self.window_mode == WindowMode::Single).then(|| self.sidebar_toggle(theme, cx)),
             );
         }
@@ -383,7 +416,7 @@ impl Shell {
             .child(left.when(covered, |el| el.relative().child(cover_layer(cover, cx))))
             // A rule sets the left group apart from the tabs (never a drag or press target,
             // the drag area stays its own sibling).
-            .when(main && has_tabs, |el| el.child(title_rule(theme)))
+            .when(has_tabs, |el| el.child(title_rule(theme)))
             .children(tab_area.map(|area| {
                 div()
                     .min_w_0()
@@ -584,45 +617,61 @@ impl Shell {
         )
     }
 
-    /// In a machine window, right after the logo: the server icon, the machine's name and a
+    /// First in the title bar of every window: the computer it works on. This computer is
+    /// muted without an outline; another one has the server icon, an accent outline and a
     /// status dot (green connected, amber connecting, red not reachable or another version).
-    /// Not clickable; the tooltip says the state in words, so the dot is never the only cue
+    /// Not clickable; the tooltip says the state in words, so color is never the only cue
     /// (§11). It stays while disconnected.
-    fn machine_chip(&self, theme: &Theme) -> Option<gpui::Stateful<gpui::Div>> {
-        let name = self.machine_name()?;
+    fn computer_chip(&self, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+        let machine = self.machine_name();
+        let name = machine.unwrap_or(mkrew_ui::machines::THIS_COMPUTER);
         let state = self.machine_state.as_ref();
-        let dot = super::machines::state_color(theme, state);
-        let label = state.map_or_else(|| MachineState::Connecting.label(), MachineState::label);
-        Some(
-            div()
-                .id("machine-chip")
-                .min_w_0()
-                .max_w(theme::rems_px(theme::TITLE_CHIP_MAX_WIDTH))
-                .flex()
-                .items_center()
-                .gap(px(space::XS))
-                .h(theme::rems_px(theme::PILL_HEIGHT))
-                .px(px(space::S))
-                .rounded(px(radius::PILL))
-                .bg(rgb(theme.well))
-                .whitespace_nowrap()
-                .text_size(font_size::META)
-                .text_color(rgb(theme.text_muted))
-                .tooltip(tooltip(theme, &format!("{name}: {label}"), ""))
-                .child(icon_svg(
+        let (glyph, fg, outline, tip) = match machine {
+            Some(name) => {
+                let label =
+                    state.map_or_else(|| MachineState::Connecting.label(), MachineState::label);
+                (
                     Icon::Server,
-                    theme::ICON_SIZE_SMALL,
-                    theme.text_muted,
-                ))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(name.to_owned()),
+                    theme.text,
+                    rgb(theme.accent),
+                    format!("{name}: {label}"),
                 )
-                .child(status_dot(dot, false)),
-        )
+            }
+            None => (
+                Icon::Monitor,
+                theme.text_muted,
+                gpui::transparent_black().into(),
+                "This window works on this computer".to_owned(),
+            ),
+        };
+        div()
+            .id("computer-chip")
+            .min_w_0()
+            .max_w(theme::rems_px(theme::TITLE_CHIP_MAX_WIDTH))
+            .flex()
+            .items_center()
+            .gap(px(space::XS))
+            .h(theme::rems_px(theme::PILL_HEIGHT))
+            .px(px(space::S))
+            .rounded(px(radius::PILL))
+            .bg(rgb(theme.well))
+            .border(px(theme::BORDER_WIDTH))
+            .border_color(outline)
+            .whitespace_nowrap()
+            .text_size(font_size::META)
+            .text_color(rgb(fg))
+            .tooltip(tooltip(theme, &tip, ""))
+            .child(icon_svg(glyph, theme::ICON_SIZE_SMALL, fg))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(name.to_owned()),
+            )
+            .children(
+                machine.map(|_| status_dot(super::machines::state_color(theme, state), false)),
+            )
     }
 
     /// The workspace name with ▾: opens a dropdown of every workspace (click switches) and

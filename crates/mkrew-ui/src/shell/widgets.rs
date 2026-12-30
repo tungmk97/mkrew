@@ -1382,24 +1382,33 @@ pub(crate) fn caret_field(
     cx: &Context<'_, Shell>,
     on_caret: impl Fn(&mut Shell, Caret) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    caret_field_for(
-        &cx.entity(),
-        id,
-        input,
+    let (text, layout) = caret_text(
+        input.as_str(),
+        input.cursor(),
+        input.selection(),
         placeholder,
         focused,
         theme,
+    );
+    caret_mouse(
+        field_frame(id, focused, theme).child(text),
+        &cx.entity(),
+        layout,
         on_caret,
     )
 }
 
-/// [`caret_field`] from outside a `Context` (a closure holding the view).
-pub(crate) fn caret_field_for(
+/// A [`caret_field`] of many lines: past the height the caller gives it (`h` / `max_h`) the text
+/// scrolls inside the frame. Never make the frame itself scroll: its focus halo is wider than it,
+/// so even an empty field would scroll and cut its first line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn caret_area(
     view: &Entity<Shell>,
     id: &'static str,
     input: &Input,
     placeholder: &'static str,
     focused: bool,
+    scroll: Option<&ScrollHandle>,
     theme: &Theme,
     on_caret: impl Fn(&mut Shell, Caret) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
@@ -1411,8 +1420,17 @@ pub(crate) fn caret_field_for(
         focused,
         theme,
     );
+    let text = div()
+        .id("text")
+        .min_h_0()
+        .overflow_y_scroll()
+        .when_some(scroll, |el, scroll| el.track_scroll(scroll))
+        .child(text);
     caret_mouse(
-        field_frame(id, focused, theme).child(text),
+        field_frame(id, focused, theme)
+            .flex()
+            .flex_col()
+            .child(text),
         view,
         layout,
         on_caret,

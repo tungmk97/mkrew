@@ -1105,10 +1105,10 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 - **Views per workspace:** Terminals (a click on any tab: terminal, file or diff), Board and Docs (icons in the title bar, only with `[features] docs` for Docs; a second click returns to Terminals).
   There is no Editor view and no Diff view: files and the diff are tabs and panes of Terminals (ADR 0108).
 - **Title bar** (44 px, ADR 0027, ADR 0034, ADR 0054, ADR 0106, ADR 0141), one bar across both columns, left to right:
-  in a machine window (ADR 0089) the machine chip (below); the sidebar toggle `◧`; the workspace avatar + name ▾ (a dropdown of the workspaces, click switches, plus "Add workspace…");
+  the computer chip (below); the sidebar toggle `◧`; the workspace avatar + name ▾ (a dropdown of the workspaces, click switches, plus "Add workspace…" and, in this computer's window, the other computers, below);
   the tab area; a drag space; the right group; on Windows the window controls.
   A 1 px rule (`title_rule`) sets the groups apart: between the left group and the tab area, between the `+` row and the drag space, and before the right group (the one before the window controls stays).
-  A rule is never a drag or press target; a detached window draws the rules where its groups exist (no rule for a missing left group).
+  A rule is never a drag or press target; a detached window draws the rules where its groups exist (its left group is the computer chip alone).
   - **Tab area:** the pinned tabs, a 1 px rule, the other tabs (terminal tabs, file tabs and the Diff tab alike), and the `+` row (below).
     The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a tab shrinks to `TAB_MIN_WIDTH` (`TAB_ACTIVE_MIN_WIDTH` for the active one) before the area scrolls, `TAB_MAX_WIDTH` (`TAB_ACTIVE_MAX_WIDTH` for the active one) is its maximum; the `+` row stays visible after the scrolled tabs.
     Only the drag space moves the window, so a click on a tab never does.
@@ -1134,11 +1134,17 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     **Windows:** double-click maximizes or restores, ─ □ ✕ at the right (hovering □ shows the Windows 11 Snap Layouts flyout), all edges resize; ✕ and Alt+F4 hide the window to the tray while `[ui] close_to_tray` is on (§20J); the controls are hidden in full screen.
     **macOS:** native traffic lights at the left, centered in the bar at any `[ui] font_size` (no gap is left for them in full screen), drag and double-click as the OS does.
     **Linux:** the OS title bar stays. Minimum window size 1100 × 560.
-    Without a workspace only the sidebar toggle, the limits chip, the drag space and the window controls show.
+    Without a workspace only the computer chip, the sidebar toggle, the limits chip, the drag space and the window controls show.
+- **Which computer (ADR 0147):** the **computer chip** is the first element of the title bar of every window (after the macOS inset), detached ones included, and never hides.
+  This computer: Lucide `monitor`, "This computer" in `text-muted`, no outline, no dot.
+  Another computer: Lucide `server`, the machine's name in `text`, an `accent` outline and a status dot.
+  It is not clickable; a long name is cut with `…` at `TITLE_CHIP_MAX_WIDTH`; the tooltip has the full name and the state in words (§11).
+  Every OS title (taskbar, Alt+Tab, Mission Control) names the computer too, `<computer>` being "This computer" or the machine's name: `Mkrew - <computer>`, a window per workspace `<workspace> - <computer> - Mkrew`, a detached window `<tab title> - <computer>`.
+- **Other computers in the switcher (ADR 0147, this computer's window only):** after "Add workspace…" a separator, the heading "Other computers" with a row per machine (state dot, name, short state in words; a click opens or raises its window), and last "Connect to a computer…" (§14).
+  Without machines only "Connect to a computer…" shows.
+  The switcher needs a workspace, so the sidebar's empty state has "Connect to a computer…" under "Add workspace".
 - **Machine windows** (ADR 0089, `mkrew-ui --machine <name>`; this computer's window is unchanged):
-  - The OS window title is `Mkrew - <name>`.
-    The **machine chip** is the first element of the bar (after the macOS inset): Lucide `server`, the machine name (cut with `…` at `TITLE_CHIP_MAX_WIDTH`) and a status dot.
-    It is not clickable; its tooltip says `<name>: <state>` in words (§11), and it stays while the window is disconnected.
+  - The computer chip's tooltip says `<name>: <state>`, and the chip stays while the window is disconnected.
     Dot: `status-done` connected, `status-needs-input` connecting or reconnecting, `status-exited` not reachable or another version.
   - **First connect:** the "Connecting…" screen names the machine.
     **Unreachable** (before the first `hello`, from ssh): the machine name, the reason, one hint (spec 2026-10-29 §4.4), the seconds to the next try (1, 2, 5, 10 s, then every 30 s) and **Try now**.
@@ -1390,7 +1396,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 ### Detached windows (ADR 0096)
 
 - A terminal tab moves into a window of its own by dragging its chip outside every Mkrew window (the new window opens at the pointer), with `Shift+F4`, or from the tab menu and the palette.
-- A detached window draws the same title bar (ADR 0106): its tabs as chips with the workspace name in front, Move all back, Split ▾ and the window controls; it has no workspace switcher, Board, Docs, Run pill or limits chip; it has the `+` row (a note goes to the window's workspace). Below it are the tab's panes.
+- A detached window draws the same title bar (ADR 0106): the computer chip, its tabs as chips with the workspace name in front, Move all back, Split ▾ and the window controls; it has no workspace switcher, Board, Docs, Run pill or limits chip; it has the `+` row (a note goes to the window's workspace). Below it are the tab's panes.
 - Tabs move between windows by dragging their chip onto another window (onto its strip: at the gap under the pointer) or with the tab menu's Move back / Move to window: `<tab> - <workspace>` (named by the tab that window shows).
   Move back and "Move all back" go to the Space window showing the tab's workspace; in a window per workspace, when no window shows it, a new one opens for it (ADR 0115).
 - Its keys act on its own tab only: tab and pane commands of §13, the palette (its commands only: also Window: Close and Window: Move all tabs back), the context menu, the composer. The `/` and `@` pickers and the prompt picker open in the window of their composer. Turns… opens in the Space window used last. Settings (Ctrl+, or ⌘,) opens in the Space window used last on every OS (not over another dialog, not while reconnecting).
@@ -1404,7 +1410,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 - Mode 1 looks and behaves as before.
 - Mode 2 has no sidebar: `◧` is hidden and the sidebar commands (Toggle sidebar, Toggle compact sidebar, Collapse / Expand all workspaces, Focus sidebar filter) are not in the palette and do nothing.
   The tabs and the palette's Sessions scope list the sessions, the Run pill (when shown) and the palette hold RUN, the "need you" chip and Ctrl+Shift+I replace the Inbox footer.
-- A mode 2 window shows its workspace in the OS title (`<workspace> - Mkrew`, so the taskbar and Alt+Tab name it); no color stripe (ADR 0115, amended).
+- A mode 2 window shows its workspace in the OS title (`<workspace> - <computer> - Mkrew`, so the taskbar and Alt+Tab name both); no color stripe (ADR 0115, amended).
 - The switcher lists every workspace; one that has a window ends with `◳`.
 - **Mode 1 to mode 2:** the palette "Window: Open each workspace in its own window…", the Settings row Windows, or the same row of the Split ▾ menu (mode 1, two or more workspaces).
   The picker "Open workspaces in windows" lists every workspace with a checkbox (avatar, name, working and needs-you counts); the shown one is ticked.
@@ -1650,6 +1656,7 @@ Only edit this file. When done, for EACH comment run:
   open in the media view instead (below); any other file > 2 MB or binary: a read-only notice and "Open in Zed". A scroll bar on the right shows where the
   view is (only when the file is taller than the view): drag its thumb, or press the track to
   jump there.
+  In a Markdown file a line wider than the pane is wrapped, after a blank where there is one (ADR 0148): only its first row has the line number, ↑ / ↓ / PgUp / PgDn go by rows, and the file gets no line breaks. Other files scroll sideways.
 - **Closing and tabs** (ADR 0108, replaces the file tab strip of ADR 0080): a file's tab is a tab of the title bar (§10), so pinning, reordering, Ctrl+Tab, Ctrl+Alt+1-9, Rename, Close, Close others, Close to the right and the tab menu work as for terminal tabs.
   A file is closed with the tab's ×, the tab menu's Close pane, `Ctrl+W` or `Ctrl+Shift+X` (both close the focused file pane) or a middle click on its tab; each asks "Save / Don't save / Cancel" first for a file with unsaved text (Cancel closes nothing).
   The window's find bar belongs to the shown file pane: one find bar per file pane, searched on that file.
@@ -1675,10 +1682,9 @@ Only edit this file. When done, for EACH comment run:
   (Split goes to Preview), Ctrl+Alt+V toggles Split ↔ Source. The mode a file is switched to is
   the mode the next `.md` file opens in (`[ui] md_mode`, default `preview`). In Preview (ADR 0072) the text can be selected with the
   mouse across blocks (Shift+click extends, double-click takes a word, Ctrl+A selects the page,
-  Esc clears) and Ctrl+C copies it as shown (blocks and lines on their own lines, table cells
-  tab-separated, list markers `- ` / `N. ` / `[x] `, drawn diagrams copy nothing; a drag or
-  double-click adds no marker to the list item it starts in, items after it keep theirs, and
-  Ctrl+A copies every item with its marker). Hovering a top-level block shows ✎ at its top-right corner: its Markdown opens in a
+  Esc clears) and Ctrl+C copies it with its formatting (ADR 0148): as Markdown text, and on Windows
+  also as HTML for apps such as Word and Teams. Whole blocks give their own source; text inside one
+  code block, or in one style inside one block, has no marks in the text form. Hovering a top-level block shows ✎ at its top-right corner: its Markdown opens in a
   field in its place; Ctrl+Enter puts it back over the block's source lines (one undo step,
   unsaved like any edit), Esc or a click outside cancels; refused with a toast when the text
   changed since the field opened. The preview is built from
@@ -2319,13 +2325,19 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The theme picker footer reads "↑↓ preview · ↵ save" and "esc restore".
   The `@` footer reads "↑↓ navigate · ↵ type its path" and "esc type @", under the title "Insert file · <workspace>".
 - Settings → Machines (ADR 0089, this computer's window; a machine window shows only "Machines are managed in This computer's window."):
-  one row per machine of `<config>/mkrew/machines.toml`: name, host (and the `mk` path), a status dot with its state in words (Connected, Connecting…, Reconnecting…, Not reachable: <reason>, Version differs: <message>, Window closed), **Open** (raises the window, or starts it) and **Remove** (confirms, closes that window, deletes the line).
-  **Add machine…** (a bordered button; the filled primary one while the list is empty) opens a card with Name, Host and "mk path (optional)"; a refused value shows under its field, Save writes the file and opens the window.
+  one row per machine of `<config>/mkrew/machines.toml`: name, host (and the `mk` path), a status dot with its state in words (Connected, Connecting…, Reconnecting…, Not reachable: <reason>, Version differs: <message>, Window closed), **Open** (raises the window, or starts it), **Edit** and **Remove** (confirms, closes that window, deletes the line).
+  **Connect to a computer…** (a bordered button; the filled primary one while the list is empty) and Edit open the dialog below.
   A `machines.toml` that does not parse shows its error with file and line instead of the rows (nothing is written), and is read again while the tab is open, so a fix by hand clears it.
   A line under the list: "The other computer needs Mkrew, an SSH server and this computer's SSH key."
-  Palette: "Machine: Add…" and "Machine: Open <name>".
+  Palette: "Connect to a computer…" and "Machine: Open <name>".
   The tray (Windows) has one item per machine, `<name> - <state>` (Connected, Connecting…, Reconnecting…, Not reachable, Version differs, Window closed), that opens or raises its window.
   In a machine window every Settings page starts with "Retention, features and other daemon settings are <name>'s own; change them on <name>. Notifications from this window follow this computer's settings."
+- Dialog "Connect to a computer" (ADR 0147; also "Edit <name>"): Host (focused), Name (follows Host without its `user@` until typed in) and, folded under Advanced, "mk path (optional)"; a refused value shows under its field.
+  **Connect** checks the connection with the same `ssh … mk proxy` as the window ("Connecting…", fields locked, Cancel stays), then writes `machines.toml`, closes and opens the window.
+  A failure keeps the dialog and its text and shows the reason and the hint; a missing `mk` opens Advanced; **Save anyway** then saves without a check, until a field changes.
+  Cancel or Esc drops a running check: its late answer saves and opens nothing.
+  Edit has **Save** for Connect and a read-only name (the window's files are stored under it).
+  An edited window that runs is asked to quit and opens again with the new address if it is gone within 60 s; one this launcher did not start gets the toast "Close and reopen <name> to use the new address."
 - Settings → Prompts (spec 2026-11-04, SPEC §20B.3): the prompt library `<config>/mkrew/prompts` without a file manager.
   The folder is read when the page opens and after every write; a prompt file that cannot be read shows its error in its own row.
   A machine window edits this computer's folder and says so in a line at the top.
@@ -2337,11 +2349,11 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   Renaming to another case of the same name is allowed.
   Switching prompt, New prompt and Esc ask "Save changes to …?" (Save, Don't save, Cancel) while the name or the text has unsaved changes; switching to another Settings page keeps the draft.
   Palette: "Global: Manage prompts…" (also in a machine window); the prompt picker's last row "Manage prompts…" opens the page too.
-- Machine chip and reconnect banner (ADR 0089) add no tokens; they reuse these.
-  Chip: `well` fill, `text-muted` icon and name, `radius::PILL`, `PILL_HEIGHT` (22), `ICON_SIZE_SMALL` (14), `META` text, `space::XS` between parts, `TITLE_CHIP_MAX_WIDTH` (160).
+- Computer chip and reconnect banner (ADR 0089, ADR 0147) add no tokens; they reuse these.
+  Chip: `well` fill, `text-muted` icon and name without an outline for this computer, `text` with an `accent` outline for another one, `radius::PILL`, `PILL_HEIGHT` (22), `ICON_SIZE_SMALL` (14), `META` text, `space::XS` between parts, `TITLE_CHIP_MAX_WIDTH` (160).
   Dot (`status_dot`, also on the Machines rows): `status-done` #57C78A / #23854F, `status-needs-input` #E4A452 / #8B570D, `status-exited` #EF7B6C / #C2412F, `text-muted` for a closed window.
   Banner: `warning-bg` #322B23 / #F4EDE2 fill, a `BORDER_WIDTH` bottom edge in `divider`, `space::M` x `space::S` padding, `META` text in `text` (the detail line in `text-muted`), **Try now** a primary button.
-  Machine rows are cards (ADR 0128): `space::L` / `space::M` padding, `radius::LARGE`, the `surface` fill and a `layer[1]` ring; the Add card keeps `space::S` / `space::M`, `radius::MEDIUM` and `surface-raised`; a broken file shows an `error_note`.
+  Machine rows are cards (ADR 0128): `space::L` / `space::M` padding, `radius::LARGE`, the `surface` fill and a `layer[1]` ring; a broken file shows an `error_note`.
 - Density: one "comfortable" density in v1 (a compact option is backlog).
 - Focused pane: a 1 px stripe of `pane-focus-stripe` at its top edge when its tab has two or more panes (needs-input and a pane color win); unfocused panes dimmed ~5%.
 - Focus ring (ADR 0085, amended by ADR 0117): a dialog control that has the keyboard shows a 1 px accent border, only while it was reached with the keyboard (`focus_visible`), in both themes; an accent-filled button shows a 1 px `focus-ring` (the text color) border instead, which reads on the fill. A text field, a search box, an open dropdown and the focused button of a confirm prompt add a 3 px ring of the accent at 18 % outside the border (`focus_ring`, an absolute child that never paints the interior).

@@ -575,6 +575,13 @@ impl Shell {
                         shell.add_workspace(window, cx);
                     })),
                 )
+                .children((!self.target.is_machine()).then(|| {
+                    secondary_button("connect-computer", "Connect to a computer…", theme).on_click(
+                        cx.listener(|shell, _, window, cx| {
+                            shell.open_machine_dialog(None, window, cx);
+                        }),
+                    )
+                }))
                 .into_any_element()
         } else {
             let filtering = self.sidebar.filtering();

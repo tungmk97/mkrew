@@ -95,14 +95,17 @@ impl Shell {
         }
         self.sync_pr_viewing(window);
         // Mode 2 (ADR 0115): no sidebar; the workspace's name in the OS title, so its taskbar
-        // button and Alt+Tab say which workspace it is.
+        // button and Alt+Tab say which workspace it is. Every title names the computer.
         let per_workspace = self.window_mode == WindowMode::PerWorkspace;
         let shown = (self.workspace_of(host))
             .and_then(|id| self.sidebar.projects().iter().find(|p| p.id == id));
-        let title = match shown {
-            Some(project) if per_workspace => format!("{} - Mkrew", project.name),
-            _ => "Mkrew".to_owned(),
-        };
+        let title = window_title(
+            match shown {
+                Some(project) if per_workspace => TitleOf::Workspace(&project.name),
+                _ => TitleOf::App,
+            },
+            self.machine_name(),
+        );
         if let Some(ui) = self.hosts.get_mut(&host)
             && ui.title != title
         {
@@ -254,6 +257,12 @@ impl Shell {
                             .as_ref()
                             .filter(|_| dialogs)
                             .map(|dialog| self.render_plan_path(dialog, window, &theme, cx)),
+                    )
+                    .children(
+                        self.machine_dialog
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .map(|dialog| self.render_machine_dialog(dialog, window, &theme, cx)),
                     )
                     .children(
                         (self.phone_open && dialogs).then(|| self.render_phone_access(&theme, cx)),

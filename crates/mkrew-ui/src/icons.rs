@@ -113,6 +113,7 @@ icons! {
         MessageSquareWarning => "message-square-warning",
         Minimize2 => "minimize-2",
         Minus => "minus",
+        Monitor => "monitor",
         Moon => "moon",
         NotebookPen => "notebook-pen",
         OctagonAlert => "octagon-alert",

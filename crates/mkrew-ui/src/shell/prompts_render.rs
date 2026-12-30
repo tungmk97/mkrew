@@ -64,7 +64,7 @@ impl Shell {
                 .iter()
                 .any(|p| selected == Some(p.name.as_str()));
 
-        // The filled button while the library is empty, like Machines' first "Add machine…".
+        // The filled button while the library is empty, like Machines' first "Connect to a computer…".
         let new_button = if empty {
             button("prompt-new", "New prompt", theme, true).focus_stop_filled(theme)
         } else {
@@ -236,13 +236,14 @@ impl Shell {
         }));
 
         // A click puts the caret under the pointer, a drag selects (SPEC §13).
-        let body_field = caret_field(
+        let body_field = caret_area(
+            &cx.entity(),
             "prompt-body",
             draft.body.input(),
             "Write the prompt…",
             body_focused,
+            Some(&self.prompts_body_scroll),
             theme,
-            cx,
             |shell, caret| {
                 let draft = (shell.settings_dialog.as_mut()).and_then(|d| d.prompts.draft.as_mut());
                 if let Some(draft) = draft {
@@ -260,9 +261,7 @@ impl Shell {
                 cx,
             );
         }))
-        .h(px(theme::SETTINGS_PROMPT_BODY_HEIGHT))
-        .overflow_y_scroll()
-        .track_scroll(&self.prompts_body_scroll);
+        .h(px(theme::SETTINGS_PROMPT_BODY_HEIGHT));
 
         let save = if draft.is_dirty() {
             button("prompt-save", "Save", theme, true)

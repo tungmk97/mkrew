@@ -49,6 +49,23 @@ The open items of "Pull requests engine" below are still open.
 - [ ] **A GitLab or test host on a custom port:** "Connect" on the empty PRs tab does not fill in the port. Type it by hand.
 - [ ] **Daemon restart with the UI open:** type a reply and a summary, restart the daemon, and the text is still there.
 
+### To verify - 2026-12-30 Connect to a computer (ADR 0147)
+
+Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.
+
+- [ ] **Connect:** workspace menu → Connect to a computer…, a reachable host: the button says Connecting…, the dialog closes and the computer's window opens with a green dot.
+- [ ] **No key / no `mk`:** a host without your key shows the reason and the SSH key hint; a host without `mk` on its PATH opens Advanced by itself.
+- [ ] **Edit with an unsaved file:** Settings → Machines → Edit while that window has an unsaved file: it asks first; kept open for more than a minute, it stays closed when you close it.
+- [ ] **Window per workspace:** the taskbar titles read `<workspace> - This computer - Mkrew`, and the other computer's name in its windows.
+
+### To verify - 2026-12-30 Notes: wrap and formatted copy (ADR 0148)
+
+Checked in the smoke sandbox (dark): a long line wraps, ↑ and Shift+Home select across rows, Ctrl+A and Ctrl+C in Preview give Markdown and HTML, and the paste into the note is the same Markdown.
+
+- [ ] **Paste into apps:** copy a note with a heading, bold text, a nested list and a table from Preview; paste it into Word, Teams and Outlook.
+- [ ] **Mouse:** click and drag on the lower rows of a wrapped line; the caret goes under the pointer.
+- [ ] **Split:** drag the divider: the rows are cut again, and the page still follows the scroll. Also in light.
+
 ### To verify - 2026-12-29 Audio, video and PDF preview (ADR 0146)
 
 Not built (drive C): the crate was type-checked only, and the formats were tried in headless Edge.
@@ -452,12 +469,12 @@ Screenshots: `docs/screenshots/ui-typography-<fake|split>-<dark|light>.png` (a f
 Screenshots: `docs/screenshots/window-modes-<view>-<dark|light>.png` (ask, window, picker, confirm, combined, need-you).
 
 - [ ] **Mode 1 is unchanged:** after the update the app opens as before (same window place, sidebar, workspace); `main-window.json` is read once and `windows.json` becomes version 2.
-- [ ] **Taskbar and Alt+Tab (Windows):** in a window per workspace each window has its own taskbar button and Alt+Tab entry named `<workspace> - Mkrew`; the Needs-you badge shows on every button; the flash stops when any Mkrew window gets the focus.
+- [ ] **Taskbar and Alt+Tab (Windows):** in a window per workspace each window has its own taskbar button and Alt+Tab entry named `<workspace> - This computer - Mkrew`; the Needs-you badge shows on every button; the flash stops when any Mkrew window gets the focus.
 - [ ] **Several screens:** windows dragged to other screens come back there after a restart; unplug a screen and restart: its windows come back on a connected one.
 - [ ] **Ctrl+click and Ctrl+Enter** (the smoke harness sends no modifier clicks): with a saved choice they take the other one; with "ask" they open a new window without asking.
 - [ ] **Close to tray with several windows:** ✕ of the last Space window hides every window (detached ones too); the tray's Open and a second launch show all of them again.
 - [ ] **macOS (needs a Mac):** the app menu (Quit, Check for updates, Settings) works from any window; a Dock click while hidden shows every window; full screen per window; Cmd+` cycles the windows.
-- [ ] **Linux:** the title bar is unchanged (OS title bar plus Mkrew's bar under it); the OS title of a mode 2 window is `<workspace> - Mkrew`.
+- [ ] **Linux:** the title bar is unchanged (OS title bar plus Mkrew's bar under it); the OS title of a mode 2 window is `<workspace> - This computer - Mkrew`.
 - [ ] **Look (dark + light):** the screenshots above; the workspace stripe on top of a mode 2 window in a few workspace colors; the "need you" chip and its menu next to the limits chip.
 
 ### To verify - 2026-11-25 pane render performance (ADR 0114)
@@ -1258,8 +1275,8 @@ Say so if one is wrong.
   Check the chip and the status screen in dark and light.
 - [ ] **Keep the screen while reconnecting:** with panes open, stop the daemon (this computer) or pull the network (machine window): the layout, sidebar and last frames stay, a banner reads "Connection to … lost. Next try in N s." (N is set per attempt, it does not tick) with the last reason under it and Try now (also after a version mismatch); typing and clicks do nothing; pressing Send/Save in an open dialog shows the toast "Not connected to …"; when the connection is back the same workspace shows and panes re-attach with their history; an open task dialog keeps its text and a Files tab with unsaved text is still there and saves.
   Check the banner in dark and light.
-- [ ] **Launcher and Machines page:** with two machines in Settings → Machines, starting Mkrew opens this computer's window and both machine windows; the page shows each state (Connected / Reconnecting… / Not reachable: … / Window closed); Add machine refuses a host starting with "-" or holding a space and an existing name, with the message under the field; Save opens the new window; Remove asks, closes that window and deletes the line; a broken machines.toml shows its error and line and the file is not rewritten; one tray icon only, listing the machines; tray Quit closes every window.
-  Check the page and the Add form in dark and light.
+- [ ] **Launcher and Machines page:** with two machines in Settings → Machines, starting Mkrew opens this computer's window and both machine windows; the page shows each state (Connected / Reconnecting… / Not reachable: … / Window closed); Connect to a computer… refuses a host starting with "-" or holding a space and an existing name, with the message under the field; Connect opens the new window; Remove asks, closes that window and deletes the line; a broken machines.toml shows its error and line and the file is not rewritten; one tray icon only, listing the machines; tray Quit closes every window.
+  Check the page in dark and light.
 - [ ] **Machine window, local-only actions:** Add workspace and Link plan ask for a path on the other computer (a wrong path shows the daemon's error); Open in Zed / Explorer / Follow / Open transcript toast "Opens files on this computer only; <name> is another computer."; Ctrl+Click on a URL opens the browser, file paths are not links; dropping files toasts and types nothing; a pasted screenshot is typed as a path on the other computer; "Copy path" in Files joins with the other computer's separators (`/home/me/repo/src/a.rs`); Settings shows the "Retention, features and other daemon settings are <name>'s own ... Notifications from this window follow this computer's settings." line.
   In Add workspace Tab walks Folder, Repository URL and Clone into, then the buttons; Enter in the folder field adds, in the others it clones.
   Check the Add workspace dialog, the Link plan dialog and the Settings line in dark and light.

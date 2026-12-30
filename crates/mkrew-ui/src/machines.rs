@@ -6,10 +6,12 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::menu::Dot;
+
 pub const MACHINES_FILE: &str = "machines.toml";
 /// The name of this computer's window; no machine may take it.
 pub const THIS_COMPUTER: &str = "This computer";
-const MAX_NAME: usize = 40;
+pub const MAX_NAME: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -126,6 +128,24 @@ impl Machines {
         Ok(())
     }
 
+    /// Replaces the machine `name` in its place, validated like [`Machines::add`]; nothing
+    /// changes when it is refused.
+    pub fn update(&mut self, name: &str, machine: Machine) -> Result<(), Invalid> {
+        let Some(at) = self.list.iter().position(|m| same_name(&m.name, name)) else {
+            return Err(Invalid {
+                field: Field::Name,
+                message: format!("{name} is no longer in the machine list."),
+            });
+        };
+        let mut others = self.clone();
+        others.list.remove(at);
+        others.add(machine)?;
+        if let Some(machine) = others.list.pop() {
+            self.list[at] = machine;
+        }
+        Ok(())
+    }
+
     /// Removes `name` (trimmed, compared like [`same_name`]); `false` when there is none.
     pub fn remove(&mut self, name: &str) -> bool {
         let name = name.trim();
@@ -143,6 +163,46 @@ impl Machines {
 /// machine's window ([`crate::launch::instance_id`]).
 pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
+}
+
+/// What a window shows, for its OS title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleOf<'a> {
+    /// The one window with every workspace, or a window with nothing to name yet.
+    App,
+    /// A window per workspace (ADR 0115).
+    Workspace(&'a str),
+    /// The active tab of a detached window.
+    Tab(&'a str),
+}
+
+/// The OS title (taskbar, Alt+Tab): it always names the computer, `None` = this one.
+pub fn window_title(of: TitleOf<'_>, machine: Option<&str>) -> String {
+    let computer = machine.unwrap_or(THIS_COMPUTER);
+    match of {
+        TitleOf::App => format!("Mkrew - {computer}"),
+        TitleOf::Workspace(name) => format!("{name} - {computer} - Mkrew"),
+        TitleOf::Tab(title) => format!("{title} - {computer}"),
+    }
+}
+
+/// The computers the workspace switcher lists: `None` in another computer's window, which does
+/// not manage them; none while the file is broken.
+pub fn switcher_list(
+    machines: &Result<Machines, String>,
+    machine_window: bool,
+) -> Option<&[Machine]> {
+    (!machine_window).then(|| machines.as_ref().map_or(&[][..], |m| m.list.as_slice()))
+}
+
+/// The dot of a computer in a menu; a window that never ran counts as closed.
+pub fn menu_dot(state: Option<&MachineState>) -> Dot {
+    match state {
+        Some(MachineState::Connected) => Dot::Running,
+        Some(MachineState::Connecting | MachineState::Reconnecting) => Dot::Waiting,
+        Some(MachineState::Unreachable(_) | MachineState::Version(_)) => Dot::Exited,
+        Some(MachineState::Closed) | None => Dot::Stopped,
+    }
 }
 
 /// `ssh` and its arguments for `machine` (spec §4.3).
@@ -169,6 +229,18 @@ pub fn ssh_command(machine: &Machine) -> (String, Vec<String>) {
     ("ssh".into(), args)
 }
 
+/// Whether ssh reached the computer but found no `mk` there (`stderr` in full; a refused login
+/// or host key is another cause, whatever else it says).
+pub fn mk_missing(stderr: &str) -> bool {
+    let text = stderr.to_lowercase();
+    !text.contains("permission denied")
+        && !text.contains("host key verification failed")
+        && text.contains("mk")
+        && ["not found", "not recognized", "no such file"]
+            .iter()
+            .any(|sign| text.contains(sign))
+}
+
 /// One line of advice for ssh's stderr, if a known failure.
 pub fn hint(stderr: &str, machine: &Machine) -> Option<String> {
     let text = stderr.to_lowercase();
@@ -187,9 +259,9 @@ pub fn hint(stderr: &str, machine: &Machine) -> Option<String> {
         Some(format!(
             "{name}'s host key changed. If that is expected, remove the old key with `ssh-keygen -R {host}`."
         ))
-    } else if has("mk") && (has("not found") || has("not recognized") || has("no such file")) {
+    } else if mk_missing(stderr) {
         Some(format!(
-            "Mkrew's `mk` is not on {name}'s PATH for SSH. Set the mk path for this machine in Settings → Machines."
+            "Mkrew's `mk` is not on {name}'s PATH for SSH. Set the mk path for this machine."
         ))
     } else if has("connection refused") {
         Some(format!(
@@ -305,6 +377,91 @@ pub fn daemon_settings_note(machine: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switcher_lists_computers_in_this_computers_window_only() {
+        let mut two = Machines::default();
+        two.add(machine("Home PC", "home")).unwrap();
+        two.add(machine("Work", "work")).unwrap();
+        let two = Ok(two);
+        assert_eq!(switcher_list(&two, false).unwrap().len(), 2);
+        assert_eq!(switcher_list(&two, true), None);
+        let empty = Ok(Machines::default());
+        assert_eq!(switcher_list(&empty, false), Some(&[][..]));
+        let broken = Err("machines.toml: bad".to_owned());
+        assert_eq!(
+            switcher_list(&broken, false),
+            Some(&[][..]),
+            "Connect still shows"
+        );
+
+        assert_eq!(menu_dot(None), Dot::Stopped);
+        assert_eq!(menu_dot(Some(&MachineState::Connected)), Dot::Running);
+        assert_eq!(menu_dot(Some(&MachineState::Reconnecting)), Dot::Waiting);
+        assert_eq!(
+            menu_dot(Some(&MachineState::Unreachable("x".into()))),
+            Dot::Exited
+        );
+    }
+
+    #[test]
+    fn an_update_keeps_the_order_and_checks_like_add() {
+        let mut machines = Machines::default();
+        machines.add(machine("Home PC", "home")).unwrap();
+        machines.add(machine("Work", "work")).unwrap();
+        machines
+            .update("Home PC", machine("Home PC", " me@home "))
+            .unwrap();
+        assert_eq!(machines.list[0].host, "me@home");
+        assert_eq!(machines.list[1].name, "Work");
+
+        let before = machines.clone();
+        let refused = machines.update("Home PC", machine("Home PC", "-oProxy"));
+        assert_eq!(refused.unwrap_err().field, Field::Host);
+        assert_eq!(machines, before, "a refused update changes nothing");
+        let gone = machines.update("Laptop", machine("Laptop", "l"));
+        assert_eq!(gone.unwrap_err().field, Field::Name);
+    }
+
+    #[test]
+    fn a_missing_mk_is_told_apart() {
+        assert!(mk_missing("bash: mk: command not found"));
+        assert!(mk_missing("'mk' is not recognized as an internal command"));
+        assert!(!mk_missing("Permission denied (publickey)."));
+        assert!(!mk_missing("Could not resolve hostname home"));
+        // Another cause wins, as in the hint: the path of a key names a user "mk" here.
+        assert!(!mk_missing(
+            "Warning: Identity file /home/mk/.ssh/id not accessible: No such file or directory.\n\
+             me@home: Permission denied (publickey)."
+        ));
+    }
+
+    #[test]
+    fn every_window_title_names_its_computer() {
+        let cases = [
+            (TitleOf::App, None, "Mkrew - This computer"),
+            (TitleOf::App, Some("Home PC"), "Mkrew - Home PC"),
+            (
+                TitleOf::Workspace("shop"),
+                None,
+                "shop - This computer - Mkrew",
+            ),
+            (
+                TitleOf::Workspace("shop"),
+                Some("Home PC"),
+                "shop - Home PC - Mkrew",
+            ),
+            (TitleOf::Tab("Fix login"), None, "Fix login - This computer"),
+            (
+                TitleOf::Tab("Fix login"),
+                Some("Home PC"),
+                "Fix login - Home PC",
+            ),
+        ];
+        for (of, machine, title) in cases {
+            assert_eq!(window_title(of, machine), title);
+        }
+    }
 
     #[test]
     fn the_short_label_drops_the_reason_and_the_long_one_keeps_it() {

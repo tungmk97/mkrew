@@ -146,9 +146,10 @@ impl Shell {
         let shell = cx.entity();
         let mode = cx.theme().mode;
         let ui_size = cx.global::<theme::Fonts>().ui_size;
+        let title = window_title(TitleOf::App, self.machine_name());
         cx.spawn(async move |this, cx| {
             let options =
-                space_window_options(placement.window_bounds(bounds), "Mkrew".into(), ui_size);
+                space_window_options(placement.window_bounds(bounds), title.into(), ui_size);
             let opened = cx.open_window(options, |window, cx| {
                 theme::refresh(mode, window, cx);
                 cx.new(|cx| SpaceWindow::new(shell, key, window, cx))

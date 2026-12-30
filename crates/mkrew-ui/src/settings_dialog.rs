@@ -15,7 +15,6 @@ use mkrew_core::settings_fields::{Kind, Page, SETTINGS, Setting};
 use crate::editor::Motion;
 use crate::icons::Icon;
 use crate::keymap::{Command, Keymap, KeymapError, Os, keys_label};
-use crate::machines::{Field, Invalid, Machine};
 use crate::palette::{self, match_ranges};
 use crate::prompts_page::{PromptAction, PromptsPage, Spot, Written};
 use crate::task_dialog::{DialogKey, dialog_key};
@@ -174,8 +173,6 @@ pub enum Focus {
     /// The Keyboard page's search box.
     Search,
     Row(usize),
-    /// A field of the Machines page's Add form.
-    Add(Field),
     /// A spot of the Prompts page.
     Prompts(Spot),
     /// A card of the theme gallery (Appearance); the whole gallery is one Tab stop and the
@@ -228,9 +225,6 @@ pub enum Effect {
         command: Command,
         keys: Option<String>,
     },
-    /// Save in the Add form: the shell adds it to the machine list and answers with
-    /// [`SettingsDialog::close_add`] or [`SettingsDialog::add_refused`].
-    AddMachine(Machine),
     /// A Prompts page action the shell runs: file reads and writes, the questions.
     Prompts(PromptAction),
     /// A gallery card was kept: the shell saves `name` to the slot of its own appearance
@@ -239,42 +233,6 @@ pub enum Effect {
         name: SharedString,
         dark: bool,
     },
-}
-
-/// The Machines page's "Add machine…" fields (spec §6.2).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct AddForm {
-    pub name: Input,
-    pub host: Input,
-    pub mk: Input,
-    /// Why the last Save was refused, shown under that field.
-    pub invalid: Option<Invalid>,
-}
-
-impl AddForm {
-    pub fn input(&self, field: Field) -> &Input {
-        match field {
-            Field::Name => &self.name,
-            Field::Host => &self.host,
-            Field::Mk => &self.mk,
-        }
-    }
-
-    pub fn input_mut(&mut self, field: Field) -> &mut Input {
-        match field {
-            Field::Name => &mut self.name,
-            Field::Host => &mut self.host,
-            Field::Mk => &mut self.mk,
-        }
-    }
-
-    fn machine(&self) -> Machine {
-        Machine {
-            name: self.name.to_string(),
-            host: self.host.to_string(),
-            mk: Some(self.mk.to_string()).filter(|mk| !mk.trim().is_empty()),
-        }
-    }
 }
 
 /// A setting that matches the global search.
@@ -374,8 +332,6 @@ pub struct SettingsDialog {
     /// The command waiting for its new keystroke.
     pub capture: Option<Command>,
     pub list_pick: Option<ListPick>,
-    /// The open Add form of the Machines page.
-    pub add: Option<AddForm>,
     /// The Prompts page (spec 2026-11-04 section 7.2); its draft outlives a switch of page.
     pub prompts: PromptsPage,
     /// The themes the slot lists pick from (ADR 0101); the shell hands over every new
@@ -407,7 +363,6 @@ impl SettingsDialog {
             hit_cache: RefCell::new(None),
             capture: None,
             list_pick: None,
-            add: None,
             prompts: PromptsPage::default(),
             catalog: ThemeCatalog::builtin(),
             gallery_at: 0,
@@ -755,7 +710,6 @@ impl SettingsDialog {
         }
         self.focus = Focus::Tabs;
         self.capture = None;
-        self.add = None;
         self.list_pick = None;
         self.end_preview();
         effect
@@ -765,9 +719,6 @@ impl SettingsDialog {
     fn activate(&mut self, keymap: &Keymap) -> Effect {
         if let Focus::Gallery(at) = self.focus {
             return self.keep_card(at);
-        }
-        if let Focus::Add(_) = self.focus {
-            return self.submit_add();
         }
         let Focus::Row(i) = self.focus else {
             return Effect::None;
@@ -885,9 +836,6 @@ impl SettingsDialog {
                     order.extend([Spot::Name, Spot::Body].map(Focus::Prompts));
                 }
             }
-            if self.add.is_some() {
-                order.extend([Field::Name, Field::Host, Field::Mk].map(Focus::Add));
-            }
         }
         order.extend((0..self.rows(keymap).len()).map(Focus::Row));
         let at = order.iter().position(|f| *f == self.focus).unwrap_or(0);
@@ -910,15 +858,11 @@ impl SettingsDialog {
             return self.focus == Focus::Tabs;
         }
         let rows = self.rows(keymap).len();
-        let plain_page = !self.searching()
-            && self.tab != Tab::Keyboard
-            && self.tab != Tab::Prompts
-            && self.add.is_none();
+        let plain_page = !self.searching() && self.tab != Tab::Keyboard && self.tab != Tab::Prompts;
         match self.focus {
             Focus::Row(i) => i + 1 >= rows,
             Focus::Find => rows == 0 && (self.searching() || plain_page),
             Focus::Search => rows == 0,
-            Focus::Add(field) => field == Field::Mk,
             Focus::Prompts(spot) => spot == self.prompts_last_spot(),
             // The search box always follows the page list.
             Focus::Tabs | Focus::Gallery(_) => false,
@@ -936,7 +880,6 @@ impl SettingsDialog {
         let last = match self.rows(keymap).len() {
             0 if self.searching() => Focus::Find,
             0 if self.tab == Tab::Keyboard => Focus::Search,
-            0 if self.add.is_some() => Focus::Add(Field::Mk),
             0 if self.tab == Tab::Prompts => Focus::Prompts(self.prompts_last_spot()),
             0 => Focus::Find,
             count => Focus::Row(count - 1),
@@ -1054,10 +997,6 @@ impl SettingsDialog {
                 if !self.find.is_empty() {
                     return self.clear_find();
                 }
-                if self.add.is_some() {
-                    self.close_add();
-                    return Effect::None;
-                }
                 if self.focus == Focus::Search && !self.search.is_empty() {
                     self.search = Input::default();
                     return Effect::None;
@@ -1099,18 +1038,16 @@ impl SettingsDialog {
                         Some(focus) => self.move_focus(focus, keymap),
                         None => Effect::None,
                     },
-                    Focus::Find
-                    | Focus::Search
-                    | Focus::Gallery(_)
-                    | Focus::Add(_)
-                    | Focus::Prompts(_) => Effect::None,
+                    Focus::Find | Focus::Search | Focus::Gallery(_) | Focus::Prompts(_) => {
+                        Effect::None
+                    }
                 }
             }
             DialogKey::Enter | DialogKey::Save => self.activate(keymap),
             DialogKey::Insert(text)
                 if text == " "
                     && self.draft.is_none()
-                    && !matches!(self.focus, Focus::Search | Focus::Find | Focus::Add(_)) =>
+                    && !matches!(self.focus, Focus::Search | Focus::Find) =>
             {
                 self.activate(keymap)
             }
@@ -1143,12 +1080,6 @@ impl SettingsDialog {
             edit(&mut self.find);
         } else if self.focus == Focus::Search {
             edit(&mut self.search);
-        } else if let Focus::Add(field) = self.focus
-            && let Some(form) = &mut self.add
-        {
-            // What was refused is being fixed.
-            form.invalid = None;
-            edit(form.input_mut(field));
         } else if let Some((_, input)) = &mut self.draft {
             edit(input);
         }
@@ -1165,8 +1096,6 @@ impl SettingsDialog {
             Some(&self.find)
         } else if self.focus == Focus::Search {
             Some(&self.search)
-        } else if let Focus::Add(field) = self.focus {
-            self.add.as_ref().map(|form| form.input(field))
         } else if let Focus::Prompts(spot) = self.focus {
             let draft = self.prompts.draft.as_ref();
             match spot {
@@ -1177,35 +1106,6 @@ impl SettingsDialog {
         } else {
             self.draft.as_ref().map(|(_, input)| input)
         }
-    }
-
-    /// "Add machine…": the empty form on the Machines page, the keyboard on its first field.
-    pub fn open_add(&mut self) {
-        self.tab = Tab::Machines;
-        self.capture = None;
-        self.list_pick = None;
-        self.add = Some(AddForm::default());
-        self.focus = Focus::Add(Field::Name);
-    }
-
-    /// `Machines::add` refused the machine: its message shows under the field, which takes the
-    /// keyboard.
-    pub fn add_refused(&mut self, invalid: Invalid) {
-        self.focus = Focus::Add(invalid.field);
-        if let Some(form) = &mut self.add {
-            form.invalid = Some(invalid);
-        }
-    }
-
-    /// Save in the form (its button, or Enter in a field).
-    pub fn submit_add(&self) -> Effect {
-        (self.add.as_ref()).map_or(Effect::None, |form| Effect::AddMachine(form.machine()))
-    }
-
-    /// The machine was saved, or Cancel: the form closes.
-    pub fn close_add(&mut self) {
-        self.add = None;
-        self.focus = Focus::Tabs;
     }
 
     /// "New prompt": an empty draft with the keyboard on its Name.
@@ -2211,94 +2111,18 @@ mod tests {
     }
 
     #[test]
-    fn the_machines_page_has_no_rows_and_its_add_form_takes_typing_including_spaces() {
+    fn the_machines_page_has_no_rows_and_esc_clears_the_query_before_it_closes() {
         let keymap = Keymap::defaults();
         let mut d = dialog();
         d.set_tab(Tab::Machines);
         assert!(d.rows(&keymap).is_empty());
-        d.open_add();
-        assert_eq!(d.focus, Focus::Add(Field::Name));
-        type_text(&mut d, "Home PC", &keymap);
         d.key(&key("tab"), None, &keymap);
-        assert_eq!(d.focus, Focus::Add(Field::Host));
-        type_text(&mut d, "me@home", &keymap);
-        // Enter in a field saves; the path is optional.
-        assert_eq!(
-            d.key(&key("enter"), None, &keymap),
-            Effect::AddMachine(Machine {
-                name: "Home PC".into(),
-                host: "me@home".into(),
-                mk: None,
-            })
-        );
-        d.key(&key("tab"), None, &keymap);
-        type_text(&mut d, "~/bin/mk", &keymap);
-        let Effect::AddMachine(machine) = d.key(&key("enter"), None, &keymap) else {
-            panic!("Enter saves");
-        };
-        assert_eq!(machine.mk.as_deref(), Some("~/bin/mk"));
-    }
-
-    #[test]
-    fn a_refused_machine_keeps_the_form_with_its_message_and_clears_it_when_edited() {
-        let keymap = Keymap::defaults();
-        let mut d = dialog();
-        d.open_add();
-        d.add_refused(Invalid {
-            field: Field::Host,
-            message: "A host has no spaces.".into(),
-        });
-        assert_eq!(d.focus, Focus::Add(Field::Host));
-        assert_eq!(
-            d.add.as_ref().and_then(|form| form.invalid.as_ref()),
-            Some(&Invalid {
-                field: Field::Host,
-                message: "A host has no spaces.".into()
-            })
-        );
-        type_text(&mut d, "x", &keymap);
-        assert_eq!(d.add.as_ref().unwrap().invalid, None);
-        d.close_add();
-        assert!(d.add.is_none());
-        assert_eq!(d.focus, Focus::Tabs);
-    }
-
-    #[test]
-    fn esc_closes_the_add_form_before_the_dialog_and_a_tab_change_drops_it() {
-        let keymap = Keymap::defaults();
-        let mut d = dialog();
-        d.open_add();
+        assert!(d.chain_edge(false, &keymap), "no rows: Tab leaves at once");
+        d.key(&key("ctrl-f"), None, &keymap);
+        type_text(&mut d, "theme", &keymap);
         assert_eq!(d.key(&key("escape"), None, &keymap), Effect::None);
-        assert!(d.add.is_none());
+        assert!(d.find.is_empty());
         assert_eq!(d.key(&key("escape"), None, &keymap), Effect::Close);
-        d.open_add();
-        d.set_tab(Tab::Keyboard);
-        assert!(d.add.is_none());
-    }
-
-    #[test]
-    fn tab_walks_the_add_fields_and_leaves_after_the_last() {
-        let keymap = Keymap::defaults();
-        let mut d = dialog();
-        d.set_tab(Tab::Machines);
-        d.key(&key("tab"), None, &keymap);
-        assert!(
-            d.chain_edge(false, &keymap),
-            "no rows and no form: Tab leaves at once"
-        );
-        d.open_add();
-        assert!(!d.chain_edge(false, &keymap));
-        d.key(&key("tab"), None, &keymap);
-        d.key(&key("tab"), None, &keymap);
-        assert_eq!(d.focus, Focus::Add(Field::Mk));
-        assert!(
-            d.chain_edge(false, &keymap),
-            "Tab from the last field leaves"
-        );
-        d.enter(false, &keymap);
-        assert_eq!(d.focus, Focus::Add(Field::Mk), "Shift+Tab from the buttons");
-        d.enter(true, &keymap);
-        assert_eq!(d.focus, Focus::Tabs);
     }
 
     fn library(names: &[&str]) -> PromptLibrary {
@@ -2651,24 +2475,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn esc_clears_the_query_before_it_closes_the_machines_add_form() {
-        let keymap = Keymap::defaults();
-        let mut d = dialog();
-        d.open_add();
-        d.key(&key("tab"), None, &keymap);
-        type_text(&mut d, "box1", &keymap);
-        d.key(&key("ctrl-f"), None, &keymap);
-        type_text(&mut d, "theme", &keymap);
-        assert!(d.searching());
-        assert_eq!(d.key(&key("escape"), None, &keymap), Effect::None);
-        assert!(d.find.is_empty(), "query cleared first");
-        let form = d.add.as_ref().expect("the Add form stays open");
-        assert_eq!(form.host.to_string(), "box1");
-        assert_eq!(d.key(&key("escape"), None, &keymap), Effect::None);
-        assert!(d.add.is_none(), "then the form closes");
     }
 
     #[test]
