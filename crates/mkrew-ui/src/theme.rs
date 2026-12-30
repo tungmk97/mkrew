@@ -539,6 +539,8 @@ pub const TOOLS_LABEL_WIDTH: f32 = 96.0;
 pub const TOOLS_NUMBER_WIDTH: f32 = 72.0;
 /// A tool runs this long after the last keystroke.
 pub const TOOLS_RUN_DELAY: Duration = Duration::from_millis(150);
+/// How often "3 minutes ago" is brought up to date while it is on screen.
+pub const TOOLS_TICK: Duration = Duration::from_secs(1);
 /// How long a Copy button says "Copied".
 pub const TOOLS_COPIED: Duration = Duration::from_millis(1500);
 

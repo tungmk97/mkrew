@@ -37,23 +37,25 @@ pub fn escape(text: &str) -> String {
 
 /// The text of one JSON string, with or without its outer quotes.
 pub fn unescape(text: &str) -> Result<String, ToolError> {
-    let text = text.trim();
-    if text.len() > 1 && text.starts_with('"') && text.ends_with('"') {
-        return serde_json::from_str(text).map_err(|error| problem(&error, text));
-    }
-    let quoted = format!("\"{text}\"");
-    serde_json::from_str(&quoted).map_err(|error| {
-        let mut error = problem(&error, &quoted);
-        // The quote added in front is not in the user's text.
-        if let Some((1, column)) = &mut error.at {
-            *column = column.saturating_sub(1).max(1);
-        }
-        error
+    let string = text.trim();
+    let lead = text.len() - text.trim_start().len();
+    let quoted;
+    // `before`: how many bytes of what is parsed are not the user's.
+    let (parsed, before) = if string.len() > 1 && string.starts_with('"') && string.ends_with('"') {
+        (string, 0)
+    } else {
+        quoted = format!("\"{string}\"");
+        (quoted.as_str(), 1)
+    };
+    serde_json::from_str(parsed).map_err(|error| {
+        let (message, at) = problem(&error, parsed);
+        let at = (lead + at).saturating_sub(before);
+        ToolError::in_text(message, text, at.min(lead + string.len()))
     })
 }
 
-/// `serde_json`'s error without its own place, which counts bytes.
-fn problem(error: &serde_json::Error, text: &str) -> ToolError {
+/// `serde_json`'s message without its place, and the byte of `text` it is about.
+fn problem(error: &serde_json::Error, text: &str) -> (String, usize) {
     let message = error.to_string();
     let message = message.split(" at line ").next().unwrap_or_default();
     let mut chars = message.chars();
@@ -63,14 +65,26 @@ fn problem(error: &serde_json::Error, text: &str) -> ToolError {
         .unwrap_or_default();
     let before = text.split_inclusive('\n').take(error.line().max(1) - 1);
     let start: usize = before.map(str::len).sum();
-    ToolError::in_text(message, text, start + error.column().saturating_sub(1))
+    // Column 0 is the line break before the line.
+    let at = (start + error.column()).saturating_sub(1);
+    // For a control character the reader stands on it or right before it.
+    let control = |at: &usize| text.as_bytes().get(*at).is_some_and(|byte| *byte < 0x20);
+    let at = if message.starts_with("Control character") {
+        [at, at + 1].into_iter().find(control).unwrap_or(at)
+    } else {
+        at
+    };
+    (message, at)
 }
 
 /// Checks `text`, then writes its tokens with the white space of `indent` (`None`: none).
 fn lay_out(text: &str, indent: Option<&str>) -> Result<String, ToolError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     // `IgnoredAny` skips values without recursion: a deep text cannot overflow the stack.
-    serde_json::from_str::<IgnoredAny>(text).map_err(|error| problem(&error, text))?;
+    serde_json::from_str::<IgnoredAny>(text).map_err(|error| {
+        let (message, at) = problem(&error, text);
+        ToolError::in_text(message, text, at)
+    })?;
     let bytes = text.as_bytes();
     let next_token = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
@@ -182,6 +196,8 @@ mod tests {
         assert_eq!(at("{\"é\": x}"), Some((1, 7)));
         assert_eq!(at("{\n  \"é\": 1,\n  \"b\" 2\n}"), Some((3, 7)));
         assert_eq!(at("[1] [2]"), Some((1, 5)));
+        assert_eq!(at("[\"a\tb\"]"), Some((1, 4)));
+        assert_eq!(at("[\"a\nb\"]"), Some((1, 4)));
         assert!(at("[1,").is_some());
         assert!(at("").is_some());
         assert!(at("{} // note").is_some());
@@ -206,5 +222,8 @@ mod tests {
         assert_eq!(unescape("{\\\"a\\\":1}").unwrap(), "{\"a\":1}");
         assert_eq!(unescape("").unwrap(), "");
         assert_eq!(unescape("ab\\q").unwrap_err().at, Some((1, 4)));
+        assert_eq!(unescape("\n\n  ab\\q").unwrap_err().at, Some((3, 6)));
+        assert_eq!(unescape(" \"ab\\q\"").unwrap_err().at, Some((1, 6)));
+        assert_eq!(unescape("a\nb").unwrap_err().at, Some((1, 2)));
     }
 }

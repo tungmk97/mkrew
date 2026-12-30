@@ -143,7 +143,7 @@ pub struct Options {
     pub padding: bool,
     pub url_decode: bool,
     pub form: bool,
-    /// Hash the lines with CRLF ends.
+    /// Hash and encoders: the lines end in CRLF. The editor itself knows only LF.
     pub crlf: bool,
     pub kind: Kind,
     pub secret: SecretFormat,
@@ -179,6 +179,10 @@ impl Options {
     /// The controls of `tool` as things are now.
     pub fn controls(self, tool: Tool) -> Vec<Control> {
         let control = |id, choices| Control { id, choices };
+        let line_ends = |id| {
+            let ends = |name, crlf| (name, Options { crlf, ..self });
+            control(id, vec![ends("LF", false), ends("CRLF", true)])
+        };
         match tool {
             Tool::Json => {
                 let mode = |name, json| (name, Options { json, ..self });
@@ -201,6 +205,9 @@ impl Options {
                             indent("Tab", Indent::Tab),
                         ],
                     ));
+                }
+                if self.json == JsonMode::Escape {
+                    controls.push(line_ends("tool-json-lines"));
                 }
                 controls
             }
@@ -228,13 +235,14 @@ impl Options {
                         "tool-base64-padding",
                         vec![padding("Padding", true), padding("No padding", false)],
                     ));
+                    controls.push(line_ends("tool-base64-lines"));
                 }
                 controls
             }
             Tool::Url => {
                 let direction = |name, url_decode| (name, Options { url_decode, ..self });
                 let form = |name, form| (name, Options { form, ..self });
-                vec![
+                let mut controls = vec![
                     control(
                         "tool-url-direction",
                         vec![direction("Encode", false), direction("Decode", true)],
@@ -243,16 +251,14 @@ impl Options {
                         "tool-url-form",
                         vec![form("Component", false), form("Form", true)],
                     ),
-                ]
+                ];
+                if !self.url_decode {
+                    controls.push(line_ends("tool-url-lines"));
+                }
+                controls
             }
             Tool::Jwt => Vec::new(),
-            Tool::Hash => {
-                let ends = |name, crlf| (name, Options { crlf, ..self });
-                vec![control(
-                    "tool-hash-lines",
-                    vec![ends("LF", false), ends("CRLF", true)],
-                )]
-            }
+            Tool::Hash => vec![line_ends("tool-hash-lines")],
             Tool::Generate => {
                 let kind = |name, kind| (name, Options { kind, ..self });
                 let secret = |name, secret| (name, Options { secret, ..self });
@@ -339,6 +345,15 @@ pub struct Output {
     pub note: Option<String>,
     /// The text is a view of bytes: it cannot be the next input.
     binary: bool,
+    clock: Option<Clock>,
+}
+
+/// The times whose distance to now is in the rows.
+enum Clock {
+    /// `iat`, `nbf` and `exp`, in seconds.
+    Token(Vec<(&'static str, i64)>),
+    /// Milliseconds, one for each "Relative" row.
+    Moments(Vec<i64>),
 }
 
 impl Output {
@@ -348,11 +363,14 @@ impl Output {
         }
         Ok(Output {
             text: Some(Editor::new(&raw)),
-            code: json.then(|| highlight::fenced(Some("json"), &raw)),
+            // Over the highlight limits there are no colors, and nothing big to copy around.
+            code: (json.then(|| highlight::fenced(Some("json"), &raw)))
+                .filter(|code| code.syntax.is_some()),
             raw,
             rows: Vec::new(),
             note: None,
             binary: false,
+            clock: None,
         })
     }
 
@@ -364,6 +382,33 @@ impl Output {
             rows,
             note,
             binary: false,
+            clock: None,
+        }
+    }
+
+    /// Brings the distances to now up to date; `true` when one reads differently.
+    fn refresh<Tz: TimeZone>(&mut self, now_ms: i64, tz: &Tz) -> bool
+    where
+        Tz::Offset: std::fmt::Display,
+    {
+        match &self.clock {
+            None => false,
+            Some(Clock::Token(times)) => {
+                let rows = jwt::time_rows(times, now_ms, tz);
+                let changed = rows != self.rows;
+                self.rows = rows;
+                changed
+            }
+            Some(Clock::Moments(moments)) => {
+                let mut changed = false;
+                let rows = (self.rows.iter_mut()).filter(|row| row.label == time::RELATIVE);
+                for (row, at) in rows.zip(moments) {
+                    let value = time::distance(*at, now_ms);
+                    changed |= value != row.value;
+                    row.value = value;
+                }
+                changed
+            }
         }
     }
 }
@@ -387,12 +432,15 @@ where
     if text.len() > INPUT_LIMIT {
         return Err(ToolError::new("The input is over 5 MiB."));
     }
+    // The editor's lines end in LF.
+    let changed = options.crlf.then(|| text.replace('\n', "\r\n"));
+    let with_ends = changed.as_deref().unwrap_or(text);
     match job.tool {
         Tool::Json => {
             let result = match options.json {
                 JsonMode::Format => json::format(text, options.indent)?,
                 JsonMode::Minify => json::minify(text)?,
-                JsonMode::Escape => json::escape(text),
+                JsonMode::Escape => json::escape(with_ends),
                 JsonMode::Unescape => json::unescape(text)?,
             };
             Output::of_text(result, options.json != JsonMode::Unescape)
@@ -413,41 +461,41 @@ where
             }
         },
         Tool::Base64 => {
-            let result = encode::base64_encode(text, options.url_safe, options.padding);
+            let result = encode::base64_encode(with_ends, options.url_safe, options.padding);
             Output::of_text(result, false)
         }
         Tool::Url if options.url_decode => {
             Output::of_text(encode::url_decode(text, options.form)?, false)
         }
-        Tool::Url => Output::of_text(encode::url_encode(text, options.form), false),
+        Tool::Url => Output::of_text(encode::url_encode(with_ends, options.form), false),
         Tool::Jwt => {
             let token = jwt::decode(text)?;
             let (body, note) = match &token.payload {
                 Some(payload) => (
                     format!("// Header\n{}\n\n// Payload\n{payload}", token.header),
-                    "Signature not verified.",
+                    None,
                 ),
                 None => (
                     format!("// Header\n{}", token.header),
-                    "The payload is encrypted. Signature not verified.",
+                    Some("The payload is encrypted.".to_owned()),
                 ),
             };
             Ok(Output {
                 rows: jwt::time_rows(&token.times, now_ms, tz),
-                note: Some(note.to_owned()),
+                note,
+                clock: Some(Clock::Token(token.times)),
                 ..Output::of_text(body, true)?
             })
         }
         Tool::Hash => {
-            // The editor's lines end in LF.
-            let changed = options.crlf.then(|| text.replace('\n', "\r\n"));
-            let text = changed.as_deref().unwrap_or(text);
+            let text = with_ends;
             let ends = match (text.contains('\n'), options.crlf) {
                 (false, _) => "no line ends",
                 (true, false) => "LF line ends",
                 (true, true) => "CRLF line ends",
             };
-            let note = format!("{} bytes of UTF-8, {ends}.", text.len());
+            let plural = if text.len() == 1 { "" } else { "s" };
+            let note = format!("{} byte{plural} of UTF-8, {ends}.", text.len());
             Ok(Output::of_rows(hash::digests(text.as_bytes()), Some(note)))
         }
         Tool::Generate => {
@@ -495,8 +543,12 @@ where
                 }),
                 _ => None,
             };
+            let clock = Clock::Moments(moments.iter().map(|moment| moment.at_ms).collect());
             let rows = moments.into_iter().flat_map(|moment| moment.rows);
-            Ok(Output::of_rows(rows.collect(), note))
+            Ok(Output {
+                clock: Some(clock),
+                ..Output::of_rows(rows.collect(), note)
+            })
         }
     }
 }
@@ -527,7 +579,7 @@ impl ToolState {
     }
 
     fn is_blank(&self) -> bool {
-        self.input.lines().iter().all(String::is_empty)
+        matches!(self.input.lines(), [line] if line.is_empty())
     }
 }
 
@@ -657,12 +709,30 @@ impl ToolsPane {
         Some(line)
     }
 
-    /// Whether `extra` more bytes still fit in the input.
-    pub fn fits(&self, extra: usize) -> bool {
-        let used = self.input().map_or(0, |input| {
-            input.lines().iter().map(|line| line.len() + 1).sum()
-        });
-        used + extra <= INPUT_LIMIT
+    /// Whether `pasted` fits in the input in place of what is selected.
+    pub fn fits(&self, pasted: &str) -> bool {
+        let Some(input) = self.input() else {
+            return false;
+        };
+        let text: usize = input.lines().iter().map(String::len).sum();
+        let used = text + input.lines().len() - 1;
+        let replaced = input.selected_text().map_or(0, |text| text.len());
+        // A line end is one byte in the editor.
+        let new = pasted.len() - pasted.matches("\r\n").count();
+        used - replaced.min(used) + new <= INPUT_LIMIT
+    }
+
+    /// Whether the result says how far a time is from now.
+    pub fn has_clock(&self) -> bool {
+        self.output().is_some_and(|output| output.clock.is_some())
+    }
+
+    /// Brings those distances up to date; `true` when one reads differently.
+    pub fn refresh<Tz: TimeZone>(&mut self, now_ms: i64, tz: &Tz) -> bool
+    where
+        Tz::Offset: std::fmt::Display,
+    {
+        (self.output_mut()).is_some_and(|output| output.refresh(now_ms, tz))
     }
 
     /// The text or a choice of the shown tool changed. An empty text has no result.
@@ -767,12 +837,16 @@ impl ToolsPane {
 
     /// Turns the tool around; a result that is a text becomes the input.
     pub fn swap(&mut self) {
-        let Some(options) = self.tool.and_then(|tool| self.options.swapped(tool)) else {
+        let Some(mut options) = self.tool.and_then(|tool| self.options.swapped(tool)) else {
             return;
         };
         let text = (self.current())
             .filter(|output| !output.binary && output.raw.len() <= INPUT_LIMIT)
             .map(|output| output.raw.clone());
+        if let Some(text) = &text {
+            // The input keeps the lines, the choice keeps how they end.
+            options.crlf = text.contains("\r\n");
+        }
         if let (Some(text), Some(input)) = (text, self.input_mut()) {
             input.select_all();
             input.insert(&text);
@@ -826,6 +900,19 @@ impl ToolsPane {
     pub fn step(&mut self, by: isize) {
         let last = self.rows().len().saturating_sub(1);
         self.picked = self.picked.saturating_add_signed(by).min(last);
+    }
+
+    /// The place of the picked row among the drawn ones: without a search each group has a title.
+    pub fn picked_at(&self) -> usize {
+        if !self.search.as_str().trim().is_empty() {
+            return self.picked;
+        }
+        let rows = self.rows();
+        let shown = rows.get(..=self.picked).unwrap_or_default();
+        let titles = (shown.iter().enumerate())
+            .filter(|(at, tool)| *at == 0 || shown[at - 1].group() != tool.group())
+            .count();
+        self.picked + titles
     }
 
     /// The search text changed: the best match is picked.
@@ -1089,9 +1176,79 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_over_the_limit_does_not_fit() {
-        let pane = pane(Tool::Json, "abc");
-        assert!(pane.fits(1000));
-        assert!(!pane.fits(INPUT_LIMIT));
+    fn a_paste_fits_by_what_the_input_would_hold() {
+        let mut pane = pane(Tool::Json, "abc\nd");
+        assert!(pane.fits(&"x".repeat(INPUT_LIMIT - 5)));
+        assert!(!pane.fits(&"x".repeat(INPUT_LIMIT - 4)));
+        assert!(pane.fits(&format!("{}\r\n", "x".repeat(INPUT_LIMIT - 6))));
+        pane.input_mut().unwrap().select_all();
+        assert!(pane.fits(&"x".repeat(INPUT_LIMIT)));
+        assert!(!pane.fits(&"x".repeat(INPUT_LIMIT + 1)));
+    }
+
+    #[test]
+    fn distances_follow_the_clock_and_the_rest_stays() {
+        let utc = &chrono::Utc;
+        let mut time = pane(Tool::Time, "1700000000");
+        go(&mut time);
+        assert!(time.has_clock());
+        assert_eq!(time.copy_row(4).unwrap(), "now");
+        assert!(!time.refresh(1_700_000_000_000, utc));
+        assert!(time.refresh(1_700_000_120_000, utc));
+        assert_eq!(time.copy_row(4).unwrap(), "2 minutes ago");
+        assert_eq!(time.copy_row(0).unwrap(), "1700000000");
+        // {"exp":1700000060}
+        let mut token = pane(Tool::Jwt, "e30.eyJleHAiOjE3MDAwMDAwNjB9.");
+        go(&mut token);
+        let note = |pane: &ToolsPane| pane.output().unwrap().rows[0].note.clone().unwrap();
+        assert_eq!(note(&token), "expires in 1 minute");
+        assert!(token.refresh(1_700_000_120_000, utc));
+        assert_eq!(note(&token), "expired 1 minute ago");
+        let mut hash = pane(Tool::Hash, "a");
+        go(&mut hash);
+        assert!(!hash.has_clock() && !hash.refresh(0, utc));
+    }
+
+    #[test]
+    fn line_ends_are_a_choice_and_survive_a_swap() {
+        let decode = Options {
+            base64_decode: true,
+            ..Options::default()
+        };
+        // "a\r\nb"
+        let mut pane = pane(Tool::Base64, "YQ0KYg==");
+        pane.choose(decode);
+        go(&mut pane);
+        assert_eq!(pane.copy_text().unwrap(), "a\r\nb");
+        pane.swap();
+        assert!(pane.options.crlf);
+        go(&mut pane);
+        assert_eq!(pane.copy_text().unwrap(), "YQ0KYg==");
+        // A text of only a line break is a text.
+        let mut hash = ToolsPane::new(Some(Tool::Hash));
+        hash.set_input("\n");
+        go(&mut hash);
+        assert!(
+            hash.output()
+                .unwrap()
+                .note
+                .as_ref()
+                .unwrap()
+                .starts_with("1 byte ")
+        );
+    }
+
+    #[test]
+    fn the_picked_row_counts_the_group_titles_above_it() {
+        let mut pane = ToolsPane::new(None);
+        assert_eq!(pane.picked_at(), 1);
+        pane.step(2);
+        assert_eq!(pane.picked(), Some(Tool::Url));
+        assert_eq!(pane.picked_at(), 4);
+        pane.step(-9);
+        assert_eq!(pane.picked_at(), 1);
+        pane.search.insert("uuid");
+        pane.searched();
+        assert_eq!(pane.picked_at(), 0);
     }
 }

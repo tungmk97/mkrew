@@ -78,7 +78,7 @@ pub fn read<Tz: TimeZone>(text: &str, unit: Option<Unit>, now_ms: i64, tz: &Tz) 
 pub fn distance(from_ms: i64, now_ms: i64) -> String; // "3 hours ago", "in 20 minutes", "now"
 ```
 
-- [ ] **Step 1: Write the tests** in each file. The cases that matter:
+- [x] **Step 1: Write the tests** in each file. The cases that matter:
 
 ```rust
 assert_eq!(minify("{ \"b\" : 12345678901234567890.10, \"b\":1 }").unwrap(), "{\"b\":12345678901234567890.10,\"b\":1}");
@@ -90,12 +90,12 @@ assert_eq!(minify(&deep).unwrap(), deep);
 assert_eq!(digests(b"abc")[0].value, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 ```
 
-- [ ] **Step 2: Implement.** JSON: `serde_json` reads the text as `IgnoredAny` (it skips values without recursion), then one pass over the bytes copies strings and scalars as they are and writes its own white space.
+- [x] **Step 2: Implement.** JSON: `serde_json` reads the text as `IgnoredAny` (it skips values without recursion), then one pass over the bytes copies strings and scalars as they are and writes its own white space.
   A deep text indents quadratically, so `format` stops with an error once the output passes `OUTPUT_LIMIT`.
   Secrets of letters and digits drop random bytes of 248 or more, so each of the 62 characters is equally likely.
   Times without an offset go through `tz.from_local_datetime`: `None` is an error, `Ambiguous` gives two moments.
-- [ ] **Step 3: Run** `cargo test -p mkrew-core tools`. Expected: all pass.
-- [ ] **Step 4: Commit** `feat(core): add the logic of the small developer tools`.
+- [x] **Step 3: Run** `cargo test -p mkrew-core tools`. Expected: all pass.
+- [x] **Step 4: Commit** `feat(core): add the logic of the small developer tools`.
 
 ### Task 2: One plain editor for two panes
 
@@ -116,10 +116,10 @@ impl Shell {
 }
 ```
 
-- [ ] **Step 1:** Move `render_sql_editor`, the key body, `sql_page_lines` and `click_sql_text` there, reading the editor through the slot.
+- [x] **Step 1:** Move `render_sql_editor`, the key body, `sql_page_lines` and `click_sql_text` there, reading the editor through the slot.
   The Database pane keeps its save, highlight and focus rules in `db_execute.rs`.
-- [ ] **Step 2: Run** `cargo test -p mkrew-ui db` and clippy for the crate. Expected: pass, with no changed assertion.
-- [ ] **Step 3: Commit** `refactor(ui): share the SQL editor's view`.
+- [x] **Step 2: Run** `cargo test -p mkrew-ui db` and clippy for the crate. Expected: pass, with no changed assertion.
+- [x] **Step 3: Commit** `refactor(ui): share the SQL editor's view`.
 
 ### Task 3: State of a pane
 
@@ -145,10 +145,10 @@ impl ToolsPane {
 }
 ```
 
-- [ ] **Step 1: Write the tests:** an older result never replaces a newer one; a broken input keeps the old output, marks it, and `copy_text` is `None`; text and options stay after switching tools; an empty input clears the output; ids round-trip and an unknown one is `None`; the search finds `jwt`, `uuid`, `minify`.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Run** `cargo test -p mkrew-ui tools_view`. Expected: pass.
-- [ ] **Step 4: Commit** `feat(ui): add the state of a Tools pane`.
+- [x] **Step 1: Write the tests:** an older result never replaces a newer one; a broken input keeps the old output, marks it, and `copy_text` is `None`; text and options stay after switching tools; an empty input clears the output; ids round-trip and an unknown one is `None`; the search finds `jwt`, `uuid`, `minify`.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Run** `cargo test -p mkrew-ui tools_view`. Expected: pass.
+- [x] **Step 4: Commit** `feat(ui): add the state of a Tools pane`.
 
 ### Task 4: The pane kind and its entries
 
@@ -157,9 +157,9 @@ impl ToolsPane {
 
 **Interfaces (Produces):** `Leaf::Tools { tools: String, id: Ulid }`, `Leaf::tools(Option<Tool>)`, `PaneKey::Tools(Ulid)`, `PaneIcon::Tools`, `tools_label(&Tab) -> Option<Ulid>`, `tools_pane_of(&Tab) -> Option<Ulid>`, `NewKind::Tools`, `RowItem::Tools`, `Command::{ToolsOpen, ToolsCopy}`, `TOOLS_CONTEXT`, `palette::Action::OpenTool(Tool)`, `palette::tool_entries(&Context)`.
 
-- [ ] **Step 1: Write the tests:** the leaf round-trips with a tool and with `""`; a session, web, meeting and E2E leaf still read as before; the `+` row has Tools after Database; palette entries need a workspace and act in a detached window; `ToolsCopy` shares its keys with the terminal's Copy without a conflict.
-- [ ] **Step 2: Implement.** `tools_copy` is `ctrl-shift-c` (`cmd-shift-c` on macOS) in `TOOLS_CONTEXT`; `tools_open` has no default key.
-- [ ] **Step 3: Commit** together with Task 5, because the shell's matches need the pane.
+- [x] **Step 1: Write the tests:** the leaf round-trips with a tool and with `""`; a session, web, meeting and E2E leaf still read as before; the `+` row has Tools after Database; palette entries need a workspace and act in a detached window; `ToolsCopy` shares its keys with the terminal's Copy without a conflict.
+- [x] **Step 2: Implement.** `tools_copy` is `ctrl-shift-c` (`cmd-shift-c` on macOS) in `TOOLS_CONTEXT`; `tools_open` has no default key.
+- [x] **Step 3: Commit** together with Task 5, because the shell's matches need the pane.
 
 ### Task 5: Drawing, keys and runs
 
@@ -167,16 +167,16 @@ impl ToolsPane {
 - Create: `shell/tools.rs`, `shell/tools_pane.rs`
 - Modify: `main.rs`, `shell.rs`, `theme.rs`, `icons.rs` and the wiring points of the E2E pane (`connection`, `focus`, `places`, `tabs`, `pane_drop`, `pane_render`, `plus_row`, `chrome`, `navigation`, `sessions`, `detached_actions`, `detached_render`, `hosts`)
 
-- [ ] **Step 1:** `sync_tools` keeps one `ToolsUi` per leaf, as `sync_e2es` does, and never drops the state of tabs that are loading.
-- [ ] **Step 2:** `open_tools(tool, at)`: with `at`, a new pane there; else the Tools pane of the shown tab; else a split right of the focused pane; else a new tab.
-- [ ] **Step 3:** `run_tool(id, delayed)`: waits 150 ms when `delayed` and stops if the serial moved, then runs `tools_view::run` on the background executor and calls `finish`.
-- [ ] **Step 4:** Draw the list and the tool page; side by side from `TOOLS_NARROW_WIDTH` (640 px).
-- [ ] **Step 5: Run** `cargo clippy -p mkrew-core -p mkrew-ui --all-targets -- -D warnings` and `cargo test -p mkrew-core -p mkrew-ui`.
-- [ ] **Step 6: Commit** `feat(ui): add the Tools pane`.
+- [x] **Step 1:** `sync_tools` keeps one `ToolsUi` per leaf, as `sync_e2es` does, and never drops the state of tabs that are loading.
+- [x] **Step 2:** `open_tools(tool, at)`: with `at`, a new pane there; else the Tools pane of the shown tab; else a split right of the focused pane; else a new tab.
+- [x] **Step 3:** `run_tool(id, delayed)`: waits 150 ms when `delayed` and stops if the serial moved, then runs `tools_view::run` on the background executor and calls `finish`.
+- [x] **Step 4:** Draw the list and the tool page; side by side from `TOOLS_NARROW_WIDTH` (640 px).
+- [x] **Step 5: Run** `cargo clippy -p mkrew-core -p mkrew-ui --all-targets -- -D warnings` and `cargo test -p mkrew-core -p mkrew-ui`.
+- [x] **Step 6: Commit** `feat(ui): add the Tools pane`.
 
 ### Task 6: See it, document it, review it
 
-- [ ] **Step 1:** `scripts/smoke.ps1` on the hidden desktop, dark and light: the list, JSON (good, broken, empty), Hash and a pane under 640 px.
-- [ ] **Step 2:** SPEC §5, §10, §13 and new §20T; an ADR; README; HUMAN_CHECKS; PROGRESS.
-- [ ] **Step 3:** One `final-reviewer` over the whole branch; fix what it finds.
-- [ ] **Step 4:** Full verify, then commit `docs: describe the Tools pane`.
+- [x] **Step 1:** `scripts/smoke.ps1` on the hidden desktop, dark and light: the list, JSON (good, broken, empty), Hash and a pane under 640 px.
+- [x] **Step 2:** SPEC §5, §10, §13 and new §20T; an ADR; README; HUMAN_CHECKS; PROGRESS.
+- [x] **Step 3:** One `final-reviewer` over the whole branch; fix what it finds.
+- [x] **Step 4:** Full verify, then commit `docs: describe the Tools pane`.

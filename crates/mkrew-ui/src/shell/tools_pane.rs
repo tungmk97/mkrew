@@ -39,6 +39,12 @@ impl Shell {
                 .size_full()
                 .into_any_element();
         };
+        // The fields share the pane's focus: what the input method was composing in one must not
+        // be erased from the other.
+        let field = (ui.model.tool(), ui.model.field);
+        if ui.typed_in.replace(field) != field {
+            self.ime_marked.forget();
+        }
         let page = match ui.model.tool() {
             None => self.tools_list(id, ui, theme, window, cx),
             Some(tool) => self.tool_page(id, ui, tool, width, theme, window, cx),
@@ -57,6 +63,9 @@ impl Shell {
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
                 shell.tools_key_down(id, event, window, cx);
             }))
+            // A press moves the caret, leaves the field or changes its text: what was being
+            // composed is done.
+            .capture_any_mouse_down(cx.listener(|shell, _, _, _| shell.ime_marked.forget()))
             .child(page)
             .into_any_element()
     }
@@ -220,7 +229,8 @@ impl Shell {
                         segment((control.id, index), next == options, theme)
                             .focus_stop(theme)
                             .child(name)
-                            .on_click(cx.listener(move |shell, _, window, cx| {
+                            .on_click(cx.listener(move |shell, event, window, cx| {
+                                shell.after_tool_click(id, event, window, cx);
                                 shell.change_tool(id, |model| model.choose(next), window, cx);
                             })),
                     )
@@ -344,11 +354,9 @@ impl Shell {
         let act = |name: &'static str, label: &'static str, change: fn(&mut ToolsPane)| {
             quiet_button(name, label, theme)
                 .focus_stop(theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
+                .on_click(cx.listener(move |shell, event, window, cx| {
+                    shell.after_tool_click(id, event, window, cx);
                     shell.change_tool(id, change, window, cx);
-                    if let Some(ui) = shell.tools.get(&id) {
-                        window.focus(&ui.focus, cx);
-                    }
                 }))
         };
         let head = section_head("Input", theme)
@@ -498,7 +506,8 @@ impl Shell {
                             "Make new values",
                             mkrew_ui::os_text!("Ctrl+Enter", "⌘↵"),
                         ))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
+                        .on_click(cx.listener(move |shell, event, window, cx| {
+                            shell.after_tool_click(id, event, window, cx);
                             shell.change_tool(id, ToolsPane::changed, window, cx);
                         })),
                 ),
@@ -534,13 +543,22 @@ impl Shell {
                     "Copy the result",
                     self.keymap.label(Command::ToolsCopy),
                 ))
-                .on_click(cx.listener(move |shell, _, _, cx| shell.copy_tool(id, None, cx)))
+                .on_click(cx.listener(move |shell, event, window, cx| {
+                    shell.after_tool_click(id, event, window, cx);
+                    shell.copy_tool(id, None, cx);
+                }))
         } else {
             disabled_button("tools-copy", label, theme, true)
         };
         let head = section_head("Output", theme)
             .when(old, |el| el.child(muted("From the earlier input", theme)))
             .child(copy);
+        let unverified = (tool == Tool::Jwt).then(|| {
+            muted("Signature not verified.", theme)
+                .flex_none()
+                .px(px(space::L))
+                .pb(px(space::S))
+        });
         let body = match output {
             None => message(theme, None, tool.hint().into(), None)
                 .flex_1()
@@ -571,7 +589,7 @@ impl Shell {
                 })
                 .into_any_element(),
         };
-        part.child(head).child(body)
+        part.child(head).children(unverified).child(body)
     }
 
     fn tool_rows(
@@ -583,47 +601,47 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let same = ui.model.compared().flatten();
-        let rows =
-            output.rows.iter().enumerate().map(|(index, row)| {
-                let copied = ui.copied == Some(Some(index));
-                let glyph = if copied { Icon::Check } else { Icon::Copy };
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(space::S))
-                    .px(px(space::S))
-                    .py(px(space::XS))
-                    .rounded(px(radius::MEDIUM))
-                    .when(same == Some(index), |el| el.bg(gpui::rgba(theme.layer[0])))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(theme::TOOLS_LABEL_WIDTH))
-                            .text_color(rgb(theme.text_muted))
-                            .child(row.label.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .font_family(theme.terminal_font_family.clone())
-                                    .child(row.value.clone()),
-                            )
-                            .children(row.note.clone().map(|note| muted(note, theme))),
-                    )
-                    .child(
-                        small_icon_button(("tools-copy-row", index), glyph, theme)
-                            .focus_stop(theme)
-                            .tooltip(tooltip(theme, &format!("Copy {}", row.label), ""))
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.copy_tool(id, Some(index), cx)
-                            })),
-                    )
-            });
+        let rows = output.rows.iter().enumerate().map(|(index, row)| {
+            let copied = ui.copied == Some(Some(index));
+            let glyph = if copied { Icon::Check } else { Icon::Copy };
+            div()
+                .flex()
+                .items_start()
+                .gap(px(space::S))
+                .px(px(space::S))
+                .py(px(space::XS))
+                .rounded(px(radius::MEDIUM))
+                .when(same == Some(index), |el| el.bg(gpui::rgba(theme.layer[0])))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(theme::TOOLS_LABEL_WIDTH))
+                        .text_color(rgb(theme.text_muted))
+                        .child(row.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .font_family(theme.terminal_font_family.clone())
+                                .child(row.value.clone()),
+                        )
+                        .children(row.note.clone().map(|note| muted(note, theme))),
+                )
+                .child(
+                    small_icon_button(("tools-copy-row", index), glyph, theme)
+                        .focus_stop(theme)
+                        .tooltip(tooltip(theme, &format!("Copy {}", row.label), ""))
+                        .on_click(cx.listener(move |shell, event, window, cx| {
+                            shell.after_tool_click(id, event, window, cx);
+                            shell.copy_tool(id, Some(index), cx);
+                        })),
+                )
+        });
         div()
             .id("tools-rows")
             // Next to a text the rows take their own height; alone they scroll.

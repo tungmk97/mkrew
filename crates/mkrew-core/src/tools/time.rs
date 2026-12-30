@@ -2,7 +2,9 @@
 
 use std::fmt::Display;
 
-use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
+use chrono::{
+    DateTime, LocalResult, NaiveDate, NaiveDateTime, Offset as _, SecondsFormat, TimeZone, Utc,
+};
 
 use super::{Row, ToolError};
 
@@ -50,8 +52,13 @@ impl Unit {
 pub struct Moment {
     /// The unit a number was read in; `None` for a date.
     pub unit: Option<Unit>,
+    /// Unix milliseconds.
+    pub at_ms: i64,
     pub rows: Vec<Row>,
 }
+
+/// The row that says how far a moment is from now.
+pub const RELATIVE: &str = "Relative";
 
 /// Reads a Unix time (`unit`, else by its size) or a date. A local time that a clock change
 /// repeats has two moments.
@@ -65,7 +72,7 @@ where
     Tz::Offset: Display,
 {
     let text = text.trim();
-    let range = || ToolError::new("This time is outside the range of dates.");
+    let range = out_of_range;
     let digits = text.strip_prefix('-').unwrap_or(text);
     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
         let number: i64 = text.parse().map_err(|_| range())?;
@@ -76,11 +83,11 @@ where
             .ok()
             .and_then(|nanos| DateTime::from_timestamp(number.div_euclid(per), nanos))
             .ok_or_else(range)?;
-        return Ok(vec![moment(at, Some(unit), now_ms, tz)]);
+        return Ok(vec![moment(at, Some(unit), now_ms, tz)?]);
     }
     let text = text.replacen(' ', "T", 1);
     if let Ok(at) = DateTime::parse_from_rfc3339(&text) {
-        return Ok(vec![moment(at.to_utc(), None, now_ms, tz)]);
+        return Ok(vec![moment(at.to_utc(), None, now_ms, tz)?]);
     }
     let local = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
         .iter()
@@ -101,19 +108,31 @@ where
             ));
         }
     };
-    Ok(found
-        .into_iter()
+    (found.into_iter())
         .map(|at| moment(at.to_utc(), None, now_ms, tz))
-        .collect())
+        .collect()
 }
 
-fn moment<Tz: TimeZone>(at: DateTime<Utc>, unit: Option<Unit>, now_ms: i64, tz: &Tz) -> Moment
+fn out_of_range() -> ToolError {
+    ToolError::new("This time is outside the range of dates.")
+}
+
+fn moment<Tz: TimeZone>(
+    at: DateTime<Utc>,
+    unit: Option<Unit>,
+    now_ms: i64,
+    tz: &Tz,
+) -> Result<Moment, ToolError>
 where
     Tz::Offset: Display,
 {
+    // At the ends of the range the local time can be past it, and writing it would panic.
+    let offset = tz.offset_from_utc_datetime(&at.naive_utc()).fix();
+    (at.naive_utc().checked_add_offset(offset)).ok_or_else(out_of_range)?;
     let ms = at.timestamp_millis();
-    Moment {
+    Ok(Moment {
         unit,
+        at_ms: ms,
         rows: vec![
             Row::new("Seconds", at.timestamp().to_string()),
             Row::new("Milliseconds", ms.to_string()),
@@ -123,9 +142,9 @@ where
                 at.with_timezone(tz)
                     .to_rfc3339_opts(SecondsFormat::AutoSi, false),
             ),
-            Row::new("Relative", distance(ms, now_ms)),
+            Row::new(RELATIVE, distance(ms, now_ms)),
         ],
-    }
+    })
 }
 
 /// How far `at_ms` is from now, in its largest unit: "3 hours ago", "in 20 minutes".
@@ -224,6 +243,18 @@ mod tests {
             assert!(!error.message.contains("secret"));
         }
         assert!(read("9000000000000000000", Some(Unit::Seconds), NOW, &Berlin).is_err());
+        // The last UTC second is a time in UTC and past the range in Vietnam; the first one is
+        // the other way round in the Americas.
+        let (first, last) = (DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC);
+        for (at, zone) in [
+            (last, chrono_tz::Asia::Ho_Chi_Minh),
+            (first, chrono_tz::America::New_York),
+        ] {
+            let text = at.timestamp().to_string();
+            let seconds = Some(Unit::Seconds);
+            assert!(read(&text, seconds, NOW, &zone).is_err());
+            assert!(read(&text, seconds, NOW, &Utc).is_ok());
+        }
     }
 
     #[test]

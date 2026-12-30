@@ -22,6 +22,10 @@ pub(crate) struct ToolsUi {
     copies: u64,
     /// The last paste was over the input limit.
     pub(crate) refused: bool,
+    /// The field that was drawn last, for the input method.
+    pub(crate) typed_in: Cell<(Option<Tool>, ToolField)>,
+    /// The timer that keeps "3 minutes ago" true is running.
+    ticking: bool,
 }
 
 impl ToolsUi {
@@ -80,9 +84,12 @@ impl Shell {
                 ui.project = project;
                 continue;
             }
+            let model = ToolsPane::new(tool);
             let ui = ToolsUi {
                 project,
-                model: ToolsPane::new(tool),
+                typed_in: Cell::new((model.tool(), model.field)),
+                ticking: false,
+                model,
                 focus: cx.focus_handle(),
                 input: EditorView::new(),
                 output: EditorView::new(),
@@ -94,6 +101,52 @@ impl Shell {
             };
             self.tools.insert(id, ui);
             self.run_tool(id, false, window, cx);
+        }
+        // Panes that came on screen: their distances to now stood still meanwhile.
+        let shown: Vec<Ulid> = self.tools.keys().copied().collect();
+        for id in shown {
+            self.tick_tool(id, cx);
+        }
+    }
+
+    /// Keeps the distances to now of the shown result true while the pane is on screen.
+    fn tick_tool(&mut self, id: Ulid, cx: &mut Context<'_, Self>) {
+        let shown = self.keys_on_screen().contains(&PaneKey::Tools(id));
+        let Some(ui) = self.tools.get_mut(&id) else {
+            return;
+        };
+        if ui.ticking || !shown || !ui.model.has_clock() {
+            return;
+        }
+        ui.ticking = true;
+        if ui.model.refresh(status::now_ms(), &chrono::Local) {
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(theme::TOOLS_TICK).await;
+            let _ = this.update(cx, |shell, cx| {
+                if let Some(ui) = shell.tools.get_mut(&id) {
+                    ui.ticking = false;
+                    shell.tick_tool(id, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A click on one of the pane's buttons gives the keyboard back to the field; a button
+    /// pressed with the keyboard keeps it.
+    pub(crate) fn after_tool_click(
+        &self,
+        id: Ulid,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !event.is_keyboard()
+            && let Some(ui) = self.tools.get(&id)
+        {
+            window.focus(&ui.focus, cx);
         }
     }
 
@@ -155,6 +208,7 @@ impl Shell {
             self.save_layout(project, write, window, cx);
         }
         self.run_tool(id, false, window, cx);
+        self.tick_tool(id, cx);
         cx.notify();
     }
 
@@ -267,6 +321,7 @@ impl Shell {
                     if ui.model.tool() == Some(tool) {
                         ui.output.code = ui.model.output().and_then(|output| output.code.clone());
                     }
+                    shell.tick_tool(id, cx);
                     cx.notify();
                     again
                 });
@@ -364,6 +419,7 @@ impl Shell {
             match key {
                 "up" | "down" if plain => {
                     ui.model.step(if key == "up" { -1 } else { 1 });
+                    ui.list_scroll.scroll_to_item(ui.model.picked_at());
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -408,7 +464,7 @@ impl Shell {
         let pastes = editor::edit_key(keystroke) == Some(EditKey::Paste);
         if pastes && field == ToolField::Input {
             let text = cx.read_from_clipboard().and_then(|item| item.text());
-            ui.refused = text.is_some_and(|text| !ui.model.fits(text.len()));
+            ui.refused = text.is_some_and(|text| !ui.model.fits(&text));
             if ui.refused {
                 cx.stop_propagation();
                 cx.notify();
@@ -418,6 +474,7 @@ impl Shell {
         if self.plain_editor_key(slot, event, cx) == Some(true) {
             if let Some(ui) = self.tools.get_mut(&id) {
                 ui.model.changed();
+                ui.refused = false;
             }
             self.run_tool(id, !pastes, window, cx);
         }

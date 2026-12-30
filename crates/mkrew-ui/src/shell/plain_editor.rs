@@ -153,10 +153,22 @@ impl Shell {
                 let focused = plain.typing && plain.focus.is_focused(window);
                 let code = plain.view.code.as_ref();
                 let (cursor, selection) = (plain.editor.cursor(), plain.editor.selection());
+                let (from, shown) = {
+                    let handle = &plain.view.scroll.0.borrow().base_handle;
+                    let cells = |width: Pixels| (width / cell_width).ceil().max(0.0) as usize;
+                    (cells(-handle.offset().x), cells(handle.bounds().size.width))
+                };
                 range
                     .filter_map(|index| {
                         let line = plain.editor.lines().get(index)?;
-                        let text = editor::display_line(line);
+                        let (part, text) = if line.len() > editor::LONG_LINE {
+                            // Before the first frame the width is not known.
+                            let (skip, text) = editor::part_on_screen(line, from, shown.max(200));
+                            let all = editor::display_col(line, line.len());
+                            (Some((skip, all)), text.into())
+                        } else {
+                            (None, editor::display_line(line))
+                        };
                         // Spans of an older text could point past the line: only when it matches.
                         let fresh = code.is_some_and(|code| {
                             code.lines.get(index).is_some_and(|old| *old == *text)
@@ -172,6 +184,7 @@ impl Shell {
                             selected: (selection.as_ref()).and_then(|selection| {
                                 editor::selected_cells(line, index, selection)
                             }),
+                            part,
                             ..preview::RowMarks::default()
                         };
                         let row = preview::code_row(
