@@ -1340,12 +1340,10 @@ fn start(world: &Arc<Mutex<World>>, kind: Kind) -> Host {
         }
         let slow = world.slow;
         let say = world.answer(kind, asked, path, query);
-        // Not under the lock: the other requests go on.
-        drop(world);
-        if slow {
-            std::thread::sleep(SLOW);
+        match slow {
+            true => Say::Late(SLOW, Box::new(say)),
+            false => say,
         }
-        say
     })
 }
 
@@ -1654,6 +1652,13 @@ mod tests {
         let started = std::time::Instant::now();
         open();
         assert!(started.elapsed() >= SLOW);
+        // Two at once each take their 2 s, not one after the other.
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(open);
+            open();
+        });
+        assert!(started.elapsed() < SLOW * 2, "{:?}", started.elapsed());
         act("/_do/fast");
         let started = std::time::Instant::now();
         open();

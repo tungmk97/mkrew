@@ -20,6 +20,9 @@ pub enum Say {
     /// Answers, and stops listening before the answer goes out: the next request finds no host.
     Away(u16, serde_json::Value),
     Cut(#[allow(dead_code, reason = "says what was lost; never sent")] serde_json::Value),
+    /// Answers as `.1` after `.0`; the script answers other requests meanwhile.
+    #[allow(dead_code, reason = "of the sandbox's fake hosts only")]
+    Late(std::time::Duration, Box<Say>),
 }
 
 type Script = dyn FnMut(&Asked) -> Say + Send;
@@ -111,8 +114,13 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<Asked>>, script: &Mutex<Box<Script>
         headers,
         body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
     };
-    let say = (script.lock().unwrap())(&asked);
+    let mut say = (script.lock().unwrap())(&asked);
     log.lock().unwrap().push(asked);
+    // The lock of the script is let go by now.
+    while let Say::Late(wait, then) = say {
+        std::thread::sleep(wait);
+        say = *then;
+    }
     let (status, extra, value) = match say {
         Say::Json(status, value) => (status, Vec::new(), value),
         Say::Head(status, extra, value) => (status, extra, value),
@@ -126,6 +134,7 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<Asked>>, script: &Mutex<Box<Script>
             (status, Vec::new(), value)
         }
         Say::Cut(_) => return,
+        Say::Late(..) => unreachable!("waited for above"),
     };
     let text = value.to_string();
     let mut out = format!(

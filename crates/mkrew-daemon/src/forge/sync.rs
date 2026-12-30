@@ -217,6 +217,24 @@ pub fn repos(accounts: &Accounts, project: &Project) -> Result<Vec<ForgeRepo>> {
     Ok(found.into_iter().map(|(repo, _)| repo).collect())
 }
 
+/// The names of the remotes of the repository `at`, from git alone; `None` when the project
+/// has no such repository.
+pub fn remote_names(
+    accounts: &Accounts,
+    project: &Project,
+    at: &RepoRef,
+) -> Result<Option<Vec<String>>> {
+    let root = Path::new(&project.path);
+    if !repos_of(&*accounts.hub.git, root).contains(&at.repo) {
+        return Ok(None);
+    }
+    let found = remotes::of(&*accounts.hub.git, &accounts.aliases, &root.join(&at.repo))
+        .map_err(|e| ForgeError::Refused(format!("could not read the remotes: {e}")))?;
+    Ok(Some(
+        found.into_iter().map(|(remote, _)| remote.name).collect(),
+    ))
+}
+
 /// The repository `at` of `project`; `None` when the project has no such repository.
 pub fn repo(accounts: &Accounts, project: &Project, at: RepoRef) -> Result<Option<ForgeRepo>> {
     let root = Path::new(&project.path);

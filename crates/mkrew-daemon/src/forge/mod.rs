@@ -614,10 +614,8 @@ impl Accounts {
         let identity = build(kind, &base_url, token.clone(), String::new(), None)?
             .identity()
             .map_err(|error| match error {
-                // There is no sign-in to repeat yet: the token is the answer's subject.
-                ForgeError::SignedOut(host) => {
-                    ForgeError::Refused(format!("{host} did not accept this token."))
-                }
+                // There is no account to sign in again yet.
+                ForgeError::SignedOut(host) => ForgeError::Refused(refused_sign_in(&host, source)),
                 other => other,
             })?;
 
@@ -730,4 +728,29 @@ pub(crate) fn unwanted_in_a_title(c: char) -> bool {
 /// RFC 3339 to Unix ms; 0 when it does not parse.
 pub(super) fn time(text: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(text).map_or(0, |t| t.timestamp_millis())
+}
+
+/// What a refused first sign-in says.
+fn refused_sign_in(host: &str, source: TokenSource) -> String {
+    match source {
+        TokenSource::Gh => format!("Run gh auth login for {host}, then try again."),
+        _ => format!("{host} did not accept this token."),
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_gh_sign_in_says_how_to_sign_in_again() {
+        assert_eq!(
+            refused_sign_in("github.com", TokenSource::Gh),
+            "Run gh auth login for github.com, then try again."
+        );
+        assert_eq!(
+            refused_sign_in("git.example.com", TokenSource::Keyring),
+            "git.example.com did not accept this token."
+        );
+    }
 }

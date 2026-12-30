@@ -283,6 +283,34 @@ fn a_choice_asks_no_host_of_another_repository() {
 }
 
 #[test]
+fn a_choice_asks_its_host_only_once() {
+    let env = Env::new();
+    // It takes the sign-in; a question about a repository fails, so no answer is kept.
+    let host = fake::Host::start(|asked| {
+        if asked.path.starts_with("/api/v4/projects/") {
+            fake::Say::Json(500, json!({}))
+        } else {
+            gitlab(asked)
+        }
+    });
+    let (_daemon, mut client) = start(&env);
+    let project = client.add_project(&repo_on(&env, &host.url));
+    connect(&mut client, &host.url);
+
+    let before = host.asked().len();
+    let request = Request::ForgeLink(ForgeLinkParams {
+        at: RepoRef {
+            project_id: project.id,
+            repo: String::new(),
+        },
+        remote: Some("origin".into()),
+        account_id: None,
+    });
+    let _: ForgeRepo = client.call(request).into_result().unwrap();
+    assert_eq!(host.asked().len() - before, 1);
+}
+
+#[test]
 fn a_repository_shows_its_remote_and_account_and_takes_a_choice() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);

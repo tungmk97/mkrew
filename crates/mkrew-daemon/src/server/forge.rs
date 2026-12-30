@@ -838,13 +838,13 @@ fn link(accounts: &Accounts, params: mkrew_protocol::ForgeLinkParams) -> Outcome
         Err(refused) => return refused,
     };
     let no_repo = || Outcome::error(ErrorCode::NotFound, "the workspace has no such repository");
-    let repo = match sync::repo(accounts, &project, params.at.clone()) {
-        Ok(Some(repo)) => repo,
+    let remotes = match sync::remote_names(accounts, &project, &params.at) {
+        Ok(Some(remotes)) => remotes,
         Ok(None) => return no_repo(),
         Err(e) => return outcome::<()>(Err(e)),
     };
     if let Some(name) = &params.remote
-        && !repo.remotes.iter().any(|r| &r.name == name)
+        && !remotes.contains(name)
     {
         return invalid("The repository has no such remote.");
     }
