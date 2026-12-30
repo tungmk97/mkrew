@@ -686,19 +686,21 @@ impl Shell {
             Some((ui, detail, thread))
         });
         // As wide as the pane also when unwrapped lines make the list wider.
+        // Inside a box of its own: the list drops the margin of an item itself.
+        let left = self.pr_card_left(id);
         let row = div()
+            .ml(left)
             .w(px(width.min(theme::PR_TEXT_WIDTH + 2.0 * space::L)))
-            .ml(self.pr_card_left(id))
             .px(px(space::L))
             .py(px(space::S))
             .whitespace_normal();
-        row.children(found.map(|(ui, detail, thread)| {
+        div().child(row.children(found.map(|(ui, detail, thread)| {
             let now = status::now_ms();
             // Without lines in the diff a current thread is not outdated: only where it is.
             let at = (lost.then_some(thread.anchor.as_ref()).flatten())
                 .map(|anchor| was_at(anchor, thread.outdated || lines));
             self.pr_card(id, ui, detail, thread, at, now, theme, window, cx)
-        }))
+        })))
     }
 
     /// The typed reply of a thread the host does not have any more: its text, Copy, Discard.

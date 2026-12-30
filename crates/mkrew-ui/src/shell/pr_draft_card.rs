@@ -26,9 +26,11 @@ impl Shell {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
+        // Inside a box of its own: the list drops the margin of an item itself.
+        let left = self.pr_card_left(id);
         let row = div()
+            .ml(left)
             .w(px(width.min(theme::PR_TEXT_WIDTH + 2.0 * space::L)))
-            .ml(self.pr_card_left(id))
             .px(px(space::L))
             .py(px(space::S))
             .whitespace_normal();
@@ -36,9 +38,9 @@ impl Shell {
             let found = self.prs.draft(&ui.model.pr, draft)?;
             Some((ui, found))
         });
-        row.children(
+        div().child(row.children(
             found.map(|(ui, found)| self.pr_draft_card(id, ui, found, lost, theme, window, cx)),
-        )
+        ))
     }
 
     /// A draft as a card with a dashed accent border: where it was when its line is not shown,
