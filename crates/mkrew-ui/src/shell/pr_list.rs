@@ -29,6 +29,35 @@ pub(crate) struct PrRepoMenu {
     pub(crate) position: Point<Pixels>,
 }
 
+/// How a CI state is shown: icon, color, the word beside a job and the words for the whole.
+pub(super) fn ci_look(
+    ci: CiState,
+    theme: &Theme,
+) -> Option<(Icon, u32, &'static str, &'static str)> {
+    let (glyph, color, word, words) = match ci {
+        CiState::None => return None,
+        CiState::Passed => (
+            Icon::CircleCheck,
+            theme.success_text,
+            "Passed",
+            "Checks passed",
+        ),
+        CiState::Failed => (
+            Icon::CircleAlert,
+            theme.danger_text,
+            "Failed",
+            "Checks failed",
+        ),
+        CiState::Running => (
+            Icon::LoaderCircle,
+            theme.status_needs_input,
+            "Running",
+            "Checks running",
+        ),
+    };
+    Some((glyph, color, word, words))
+}
+
 /// One row of a list of pull requests: number and title, then author and age, with the CI mark
 /// and the open threads at the right.
 pub(crate) fn pr_row(
@@ -39,16 +68,6 @@ pub(crate) fn pr_row(
     now: i64,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let ci = match pr.ci {
-        CiState::None => None,
-        CiState::Passed => Some((Icon::CircleCheck, theme.success_text, "Checks passed")),
-        CiState::Failed => Some((Icon::CircleAlert, theme.danger_text, "Checks failed")),
-        CiState::Running => Some((
-            Icon::LoaderCircle,
-            theme.status_needs_input,
-            "Checks running",
-        )),
-    };
     let title = div()
         .id(SharedString::from(format!("{id}-title")))
         .min_w_0()
@@ -102,7 +121,7 @@ pub(crate) fn pr_row(
         .pl(px(space::S))
         .pr(px(space::S))
         .child(text)
-        .children(ci.map(|(icon, color, words)| {
+        .children(ci_look(pr.ci, theme).map(|(icon, color, _, words)| {
             div()
                 .id(marks)
                 .flex_none()

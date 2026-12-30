@@ -2,8 +2,8 @@
 //! The rules are in `mkrew_ui::pr_view::pane`.
 
 use mkrew_protocol::{
-    AccountState, CiState, ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail, PrRef, PrReview,
-    PrState, RepoRef, ReviewState,
+    AccountState, ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail, PrRef, PrReview, PrState,
+    RepoRef, ReviewState,
 };
 use mkrew_ui::db_view;
 use mkrew_ui::git_history;
@@ -16,7 +16,7 @@ use mkrew_ui::preview::{self, Flavor};
 
 use super::pr_drafts::DraftCard;
 use super::pr_files::{ACCOUNT_GONE, PrFilesUi};
-use super::pr_list::{clock, note_line};
+use super::pr_list::{ci_look, clock, note_line};
 use super::pr_merge::{CHECKING_OUT, MERGING, WORKSPACE_REPO_ONLY};
 use super::pr_threads::{CardUi, was_at};
 use super::widgets::DialogControl;
@@ -798,7 +798,7 @@ impl Shell {
                     .items_center()
                     .gap(px(space::S))
                     .child(div().min_w_0().truncate().child(job.name.clone()))
-                    .children(ci_look(job.state, theme).map(|(glyph, color, word)| {
+                    .children(ci_look(job.state, theme).map(|(glyph, color, word, _)| {
                         icon_text(glyph, word, color)
                             .flex_none()
                             .text_color(rgb(color))
@@ -936,15 +936,6 @@ impl Shell {
     }
 }
 
-fn ci_look(ci: CiState, theme: &Theme) -> Option<(Icon, u32, &'static str)> {
-    match ci {
-        CiState::None => None,
-        CiState::Passed => Some((Icon::CircleCheck, theme.success_text, "Passed")),
-        CiState::Failed => Some((Icon::CircleAlert, theme.danger_text, "Failed")),
-        CiState::Running => Some((Icon::LoaderCircle, theme.status_needs_input, "Running")),
-    }
-}
-
 /// Number and title with the actions, then author, branches, age and checks.
 fn pr_header(
     id: Ulid,
@@ -1006,10 +997,8 @@ fn pr_header(
                 .flex_none()
                 .ml(px(space::S))
         }))
-        .children(ci_look(summary.ci, theme).map(|(glyph, color, word)| {
-            icon_text(glyph, format!("Checks {}", word.to_lowercase()), color)
-                .flex_none()
-                .ml(px(space::S))
+        .children(ci_look(summary.ci, theme).map(|(glyph, color, _, words)| {
+            icon_text(glyph, words, color).flex_none().ml(px(space::S))
         }));
     div()
         .flex_none()
