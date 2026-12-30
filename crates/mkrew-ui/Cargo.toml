@@ -41,6 +41,8 @@ mkrew-daemon = { version = "0.15.0", path = "../mkrew-daemon" }
 mkrew-protocol = { version = "0.15.0", path = "../mkrew-protocol" }
 # Docs preview render model (SPEC §12); no html renderer / CLI needed.
 pulldown-cmark = { version = "0.13.4", default-features = false }
+# Checks an agent's ```svg block before gpui draws it (ADR 0021); the same crate gpui parses with.
+usvg = { version = "0.46.0", default-features = false }
 # QR code of the phone link (spec 2026-10-12-phone-access-ui-design.md): pure Rust, no
 # dependencies; `phone.rs` draws the matrix as an SVG.
 qrcodegen = "1.8.0"

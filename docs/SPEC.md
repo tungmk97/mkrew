@@ -1582,6 +1582,8 @@ Off unless `[features] docs = true` (§20.0, ADR 0046): no Docs rail tab, comman
   highlighted by their fence language (syntect, as in the Editor); the text uses the doc
   typography of §14 (ADR 0021). ```` ```mermaid ```` blocks are drawn as diagrams (pure Rust
   renderer, theme colors); a block that cannot be drawn shows its source and the reason.
+  ```` ```svg ```` blocks are drawn on the same card once `</svg>` has arrived: `currentColor` and the variables `--fg`, `--muted`, `--border`, `--surface`, `--accent`, `--success`, `--warning`, `--error` and `--c1` to `--c6` take the theme's colors.
+  An SVG that is broken, larger than 4 million square px, or links to a picture outside itself shows its source and the reason (ADR 0021 addendum).
   ```` ```csv ```` and ```` ```tsv ```` blocks are drawn as tables on the code card (label `csv · N rows`, Copy copies the source; ADR 0021 addendum).
   The first record is the head; quoted fields may hold separators, quotes (`""`) and line breaks; short records are padded; a column whose body cells are all numbers is right-aligned; each column's width follows its longest text (4 to 40 characters).
   At most 200 rows are drawn, then "N more rows"; a block that cannot be read (an unclosed quote, no rows) shows its source and the reason.

@@ -882,7 +882,7 @@ mod tests {
             let marked = lines.iter().find(|l| l.marked).unwrap();
             assert_eq!(marked.number, shown.place.start_line);
         }
-        for cwe in SECRET_CWES {
+        for cwe in [259, 321, 522, 798] {
             let mut f = f.clone();
             f.detail = Detail::Source {
                 rules: vec![],
