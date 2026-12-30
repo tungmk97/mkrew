@@ -568,13 +568,31 @@ impl Shell {
                 .py(px(space::S))
                 .child(meta_line(theme, text).flex_1().min_w_0())
         };
+        // As the pane draws a problem: the icon, and words that read on the tint.
+        let warning = |text: SharedString| {
+            div()
+                .flex_none()
+                .flex()
+                .items_start()
+                .gap(px(space::S))
+                .px(px(space::L))
+                .py(px(space::S))
+                .bg(rgb(theme.warning_bg))
+                .text_size(font_size::META)
+                .text_color(rgb(theme.text))
+                .child(icon_svg(
+                    Icon::CircleAlert,
+                    theme::ICON_SIZE_SMALL,
+                    theme.status_needs_input,
+                ))
+                .child(div().flex_1().min_w_0().child(text))
+        };
         meeting_float::notices(self.connection.is_some(), live, float.exposed, problem)
             .into_iter()
             .map(|notice| match notice {
                 Notice::NotConnected => line("Not connected".into()).into_any_element(),
                 Notice::Exposed => {
-                    line("People can see this window if you share your screen.".into())
-                        .bg(rgb(theme.warning_bg))
+                    warning("People can see this window if you share your screen.".into())
                         .into_any_element()
                 }
                 Notice::Ended => line("Meeting ended".into())
@@ -588,8 +606,7 @@ impl Shell {
                             ),
                     )
                     .into_any_element(),
-                Notice::Problem(text) => line(text.into())
-                    .bg(rgb(theme.warning_bg))
+                Notice::Problem(text) => warning(text.into())
                     .id("meeting-float-problem")
                     .focus_stop(theme)
                     .pressable_on(Look::Row, theme.warning_bg, theme)
