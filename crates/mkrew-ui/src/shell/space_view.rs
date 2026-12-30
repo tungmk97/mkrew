@@ -53,6 +53,10 @@ impl SpaceWindow {
                     cx.set_reduce_motion(mkrew_ui::desktop::reduce_motion());
                     let _ = this.shell.update(cx, |shell, cx| {
                         shell.activated(host);
+                        // Mode 2: coming to a window is using its workspace.
+                        if let Some(project_id) = shell.workspace_of(host) {
+                            shell.mark_used(project_id);
+                        }
                         shell.viewed.activated();
                         shell.desktop.flash(false);
                         cx.notify();

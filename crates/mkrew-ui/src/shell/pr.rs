@@ -11,8 +11,8 @@ use serde::de::DeserializeOwned;
 use crate::*;
 
 impl Shell {
-    /// Ctrl+Shift+9: the right panel on the pull requests tab, whose list gets the keyboard; from
-    /// a view without the panel, Terminals first.
+    /// The right panel on the pull requests tab, whose list gets the keyboard; from a view
+    /// without the panel, Terminals first. The first step of `Ctrl+Shift+9` (`pr_shortcut`).
     pub(crate) fn show_pr_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(project_id) = self.workspace_in(window) else {
             return;
@@ -233,10 +233,8 @@ impl Shell {
                     (Err(error), Some(project_id)) => {
                         shell.prs.list_failed(project_id, error, stamp)
                     }
-                    (Err(error), None) => {
-                        tracing::warn!("forge.list failed: {error}");
-                        return;
-                    }
+                    // Under the nil id: the page's.
+                    (Err(error), None) => shell.prs.list_failed(Ulid::nil(), error, stamp),
                 };
                 shell.pr_apply(change, cx);
             },

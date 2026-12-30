@@ -655,7 +655,9 @@ impl Shell {
             windows_save_failed: false,
             legacy_main_path,
             saved_spaces,
-            pending_jump: jump,
+            // The serial of a new `Intent`: nothing was asked for yet.
+            pending_jump: jump.map(|jump| (0, jump)),
+            intent: Default::default(),
         };
         if let Status::NoMachine(text) = &shell.status {
             // The launcher would show "Connecting…" for ever without a line.
@@ -1227,7 +1229,10 @@ impl Shell {
                             }
                         }
                         // After the default workspace, so the pane a toast asked for wins.
-                        if let Some(jump) = shell.pending_jump.take() {
+                        if let Some((serial, jump)) = shell.pending_jump.take()
+                            && shell.intent.due(serial, true) == mkrew_ui::launch::Due::Now
+                        {
+                            // `jump` checks the workspace itself, and says so when it is gone.
                             shell.jump(jump, window, cx);
                         }
                         // The saved windows open once, after the first listing.

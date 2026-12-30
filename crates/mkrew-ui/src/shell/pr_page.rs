@@ -6,11 +6,10 @@ use mkrew_core::forge::host_of;
 use mkrew_core::link::PrLink;
 use mkrew_protocol::files::ProjectRef;
 use mkrew_protocol::{ForgeKind, ForgeRepo, PrRef};
-use mkrew_ui::launch::Jump;
-use mkrew_ui::pr_view::list::{self, NoteAction};
+use mkrew_ui::launch::{Due, Jump};
 use mkrew_ui::pr_view::page::{self, Line, Section, Step};
 
-use super::pr_list::{clock, note_line, pr_row};
+use super::pr_list::{PrShown, pr_row};
 use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
@@ -38,12 +37,13 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.restore_window(window, cx);
+        let serial = self.intent.raise();
         if !matches!(self.status, Status::Connected) {
-            self.pending_jump = Some(Jump::Pr(link));
+            self.pending_jump = Some((serial, Jump::Pr(link)));
             return;
         }
         let project_id = link.project;
-        if !self.sidebar.projects().iter().any(|p| p.id == project_id) {
+        if !self.listed(project_id) {
             self.open_pr_page(window, cx);
             return self.toast_error(NO_WORKSPACE, cx);
         }
@@ -51,14 +51,22 @@ impl Shell {
             return self.open_pr_page(window, cx);
         };
         // Which of the workspace's repositories it is of; the daemon knows before the lists
-        // are read.
+        // are read. It answers in the order it is asked, so the accounts are here by then.
         self.forge_request::<Vec<ForgeRepo>>(
             Request::ForgeRepos(ProjectRef { project_id }),
             move |shell, reply, window, cx| {
-                let failed = match reply.map(|repos| page::repo_of(&repos, &pr)) {
-                    Ok(Some(at)) => return shell.open_pr(at, pr, link.thread, window, cx),
-                    Ok(None) => NO_ACCOUNT.to_owned(),
-                    Err(error) => format!("Cannot open the pull request: {error}"),
+                let found = reply.map(|repos| {
+                    let account = shell.prs.account(pr.account_id)?;
+                    page::repo_of(&repos, &pr, &account.base_url)
+                });
+                let failed = match (shell.intent.due(serial, shell.listed(project_id)), found) {
+                    (Due::Old, _) => return,
+                    (Due::Gone, _) => NO_WORKSPACE.to_owned(),
+                    (Due::Now, Ok(Some(at))) => {
+                        return shell.open_pr(at, pr, link.thread, window, cx);
+                    }
+                    (Due::Now, Ok(None)) => NO_ACCOUNT.to_owned(),
+                    (Due::Now, Err(error)) => format!("Cannot open the pull request: {error}"),
                 };
                 shell.open_pr_page(window, cx);
                 shell.toast_error(failed, cx);
@@ -66,6 +74,11 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// The workspace is there and not archived: the sidebar lists no other.
+    pub(crate) fn listed(&self, project_id: Ulid) -> bool {
+        self.sidebar.projects().iter().any(|p| p.id == project_id)
     }
 
     /// `Ctrl+Shift+9`: the tab, then the page, then back.
@@ -109,14 +122,16 @@ impl Shell {
 
     /// Opens the pull request of a row in the workspace that has its repository: the one on
     /// screen, else the last used one.
-    fn pr_page_open(&mut self, pr: PrRef, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn pr_page_open(
+        &mut self,
+        pr: PrRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.prs.page_mut().picked = Some(pr.clone());
         let current = self.workspace_in(window);
-        let at = (list::by_repo(self.prs.lists()).into_iter())
-            .find(|repo| repo.account_id == pr.account_id && repo.path == pr.path)
-            .and_then(|repo| {
-                list::pick_project(&repo.places, current, &self.workspace_used).cloned()
-            });
+        let used = &self.workspace_used;
+        let at = page::place_of(self.prs.lists(), &pr, current, used, |id| self.listed(id));
         if let Some(at) = at {
             self.open_pr(at, pr, None, window, cx);
         }
@@ -125,7 +140,7 @@ impl Shell {
 
     /// The line the keyboard is on: the picked one while it is listed, else the first while the
     /// page has the keyboard.
-    fn pr_page_at(&self, focused: bool) -> Option<PrRef> {
+    pub(super) fn pr_page_at(&self, focused: bool) -> Option<PrRef> {
         let view = self.prs.page();
         let listed = |at: &PrRef| {
             (view.lines().iter()).any(|line| matches!(line, Line::Pr(pr) if pr.pr == *at))
@@ -137,76 +152,6 @@ impl Shell {
                 Line::Repo { .. } => None,
             }
         })
-    }
-
-    fn pr_page_field_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.pr_page_key_down(event, window, cx);
-    }
-
-    /// As in the tab: ↑ ↓ and `j` `k` move, Enter opens, `/` goes to the filter, Esc clears it,
-    /// Tab walks the buttons.
-    fn pr_page_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
-        let plain = !modifiers.modified();
-        // Keys also bubble up from the page's buttons: those keep Enter and Space.
-        let on_root = self.pr_page_focus.is_focused(window);
-        let typing = self.prs.page().typing && on_root;
-        match key {
-            "tab" if !(modifiers.control || modifiers.alt || modifiers.platform) => {
-                self.prs.page_mut().typing = false;
-                if modifiers.shift {
-                    window.focus_prev(cx);
-                } else {
-                    window.focus_next(cx);
-                }
-            }
-            "up" | "down" | "j" | "k" if plain && !(typing && matches!(key, "j" | "k")) => {
-                let at = self.pr_page_at(on_root);
-                let view = self.prs.page_mut();
-                let down = matches!(key, "down" | "j");
-                if let Some(next) = page::step(view.lines(), at.as_ref(), down)
-                    && let Line::Pr(pr) = &view.lines()[next]
-                {
-                    let picked = pr.pr.clone();
-                    view.picked = Some(picked);
-                    view.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-                }
-            }
-            "enter" if plain && on_root => {
-                let Some(at) = self.pr_page_at(true) else {
-                    return;
-                };
-                self.pr_page_open(at, window, cx);
-            }
-            "escape" if plain && (typing || !self.prs.page().filter.as_str().is_empty()) => {
-                self.prs.change_page(|view| {
-                    view.filter.clear();
-                    view.typing = false;
-                });
-            }
-            "/" if plain && on_root && !typing => self.prs.page_mut().typing = true,
-            _ if typing => {
-                let Some(edit) = field_edit(&event.keystroke, cx) else {
-                    return;
-                };
-                self.prs
-                    .change_page(|view| edit.apply(&mut view.filter, cx));
-            }
-            _ => return,
-        }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     pub(crate) fn render_pr_page(
@@ -226,7 +171,7 @@ impl Shell {
             .gap(px(space::S))
             .pt(px(space::M))
             .children(connected.then(|| self.pr_page_header(focused, theme, cx)))
-            .children(self.pr_page_notes(theme, cx))
+            .children(self.pr_account_notes(PrShown::Page, self.prs.accounts().iter(), theme, cx))
             .child(self.pr_page_body(now, focused, theme, cx));
         div()
             .id("pr-page")
@@ -236,7 +181,7 @@ impl Shell {
             .px(px(space::L))
             .track_focus(&self.pr_page_focus)
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
-                shell.pr_page_key_down(event, window, cx);
+                shell.pr_key_down(PrShown::Page, event, window, cx);
             }))
             .child(column)
             .into_any_element()
@@ -286,7 +231,11 @@ impl Shell {
             },
         )
         .when(typing, |el| {
-            el.child(self.typing(&self.pr_page_focus, Self::pr_page_field_key, cx))
+            el.child(self.typing(
+                &self.pr_page_focus,
+                |shell, event, window, cx| shell.pr_key_down(PrShown::Page, event, window, cx),
+                cx,
+            ))
         });
         let refresh = if self.prs.refreshing(Ulid::nil()) {
             disabled_icon_button("pr-page-refresh", Icon::RotateCw, theme.text_subtle, theme)
@@ -316,35 +265,6 @@ impl Shell {
             .child(refresh)
     }
 
-    /// Every account that does not answer: why, and what to do.
-    fn pr_page_notes(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Vec<gpui::Div> {
-        (self.prs.accounts().iter())
-            .filter_map(|account| Some((account.id, list::note(account, clock)?)))
-            .map(|(id, note)| {
-                let action = note.action.map(|action| {
-                    let words = match action {
-                        NoteAction::Retry => "Retry",
-                        NoteAction::SignIn => "Sign in again",
-                    };
-                    row_action(
-                        SharedString::from(format!("pr-page-note-{id}")),
-                        words,
-                        theme,
-                    )
-                    .text_color(rgb(theme.accent_text))
-                    .focus_stop(theme)
-                    .on_click(cx.listener(move |shell, _, window, cx| match action {
-                        NoteAction::Retry => shell.refresh_pr_lists(None, true, window, cx),
-                        NoteAction::SignIn => {
-                            shell.open_connect_forge(ConnectTo::Account(id), window, cx);
-                        }
-                    }))
-                });
-                note_line(note.text, action, theme)
-            })
-            .collect()
-    }
-
     /// The blocks, or the one sentence that says why there is none.
     fn pr_page_body(
         &self,
@@ -353,9 +273,9 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
-        let state = |sentence: &'static str| {
+        let state = |sentence: SharedString| {
             let glyph = Some(Icon::GitPullRequest);
-            empty_state(theme, glyph, None, sentence.into(), None).flex_1()
+            empty_state(theme, glyph, None, sentence, None).flex_1()
         };
         let loading = || {
             message(theme, None, "Loading…".into(), None)
@@ -367,7 +287,7 @@ impl Shell {
             if busy {
                 return loading();
             }
-            return state("Connect GitHub or GitLab to see your pull requests.")
+            return state("Connect GitHub or GitLab to see your pull requests.".into())
                 .child(
                     primary_button("pr-page-connect", "Connect", None, theme)
                         .mt(px(space::XS))
@@ -384,13 +304,29 @@ impl Shell {
             if busy && self.prs.lists().is_empty() {
                 return loading();
             }
+            let filtered = !view.filter.as_str().trim().is_empty();
+            // A failed list is not an empty one.
+            let error =
+                (self.prs.page_error()).filter(|_| !filtered || self.prs.lists().is_empty());
+            if let Some(error) = error {
+                return state(error.to_owned().into())
+                    .child(
+                        secondary_button("pr-page-try", "Try again", theme)
+                            .mt(px(space::XS))
+                            .focusable_bordered(theme)
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.pr_retry(PrShown::Page, window, cx);
+                            })),
+                    )
+                    .into_any_element();
+            }
             let sentence = match view.section {
-                _ if !view.filter.as_str().trim().is_empty() => "Nothing matches.",
+                _ if filtered => "Nothing matches.",
                 Section::NeedsReview => "Nothing needs your review.",
                 Section::Mine => "You have no open pull requests.",
                 Section::All => "No open pull requests.",
             };
-            return state(sentence).into_any_element();
+            return state(sentence.into()).into_any_element();
         }
         uniform_list(
             "pr-page-list",

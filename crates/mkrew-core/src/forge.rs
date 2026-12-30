@@ -66,6 +66,20 @@ pub fn host_of(base_url: &str) -> &str {
     rest.split(['/', ':']).next().unwrap_or(rest)
 }
 
+/// The path the API knows: an http remote of an install below a folder starts with the folder.
+/// An SSH path never does.
+pub fn api_path<'a>(base_url: &str, path: &'a str, ssh: bool) -> &'a str {
+    if ssh {
+        return path;
+    }
+    let folder = base_url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'));
+    folder
+        .and_then(|(_, folder)| path.strip_prefix(folder)?.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
 /// The user's choice, else `upstream`, else `origin`, else the first by name.
 pub fn pick_remote<'a>(
     remotes: &'a [ForgeRemote],

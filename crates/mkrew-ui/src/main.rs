@@ -412,8 +412,8 @@ impl Target {
     }
 }
 
-/// What `main` hands the first window: where it connects, its single-instance id and the
-/// session a toast link points at.
+/// What `main` hands the first window: where it connects, its single-instance id and what a
+/// `mkrew://` link asked to see.
 pub(crate) struct Opening {
     target: Target,
     id: String,
@@ -545,7 +545,9 @@ struct Shell {
     reveal: Option<Ulid>,
     /// What a `mkrew://` link asked for before the daemon was there (ADR 0079); shown after
     /// the next listing.
-    pending_jump: Option<mkrew_ui::launch::Jump>,
+    pending_jump: Option<(u64, mkrew_ui::launch::Jump)>,
+    /// What the user asked for last: a jump that waited does nothing once it is old.
+    intent: mkrew_ui::launch::Intent,
     /// Workspaces already warned about their running sessions (`lifecycle::running_alert`).
     running_warned: HashSet<Ulid>,
     /// The kind of pane `session.spawn` is starting (large agent exes can take seconds on a
@@ -1104,7 +1106,7 @@ struct Shell {
     pr_focus: FocusHandle,
     pr_page_focus: FocusHandle,
     /// A pull request to open once the tabs of its workspace are there.
-    pr_reveal: Option<(RepoRef, PrRef, Option<String>)>,
+    pr_reveal: Option<(u64, RepoRef, PrRef, Option<String>)>,
     /// When each workspace was last shown, by a count that only grows: where a repository of
     /// several workspaces opens. Kept in memory only.
     workspace_used: HashMap<Ulid, u64>,

@@ -25,6 +25,39 @@ impl Jump {
     }
 }
 
+/// The latest thing the user asked to see, by a serial: a link, a notice, a pull request, a
+/// workspace, a session or a view. What waits for an answer keeps the serial it was made with,
+/// so it never acts over something asked for later.
+#[derive(Debug, Default)]
+pub struct Intent(u64);
+
+/// Whether something that waited may still be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Due {
+    Now,
+    /// Its workspace was removed or archived meanwhile.
+    Gone,
+    /// The user asked for something else since.
+    Old,
+}
+
+impl Intent {
+    /// The user asked for something: everything older is void. Returns its serial.
+    pub fn raise(&mut self) -> u64 {
+        self.0 += 1;
+        self.0
+    }
+
+    /// `listed`: the workspace is still there.
+    pub fn due(&self, made: u64, listed: bool) -> Due {
+        match (made == self.0, listed) {
+            (false, _) => Due::Old,
+            (true, false) => Due::Gone,
+            (true, true) => Due::Now,
+        }
+    }
+}
+
 /// The [`Jump`] of `link`, with the parsers of `mkrew_core::link`.
 pub fn parse_link(link: &str) -> Option<Jump> {
     if link.len() > MAX_LINK {
@@ -192,6 +225,25 @@ mod tests {
         };
         assert_eq!(parse_link(&pr_link(&long)), None);
         assert_eq!(parse(&[pr_link(&long)]), nowhere);
+    }
+
+    #[test]
+    fn only_the_latest_thing_asked_for_is_shown() {
+        let mut intent = Intent::default();
+        // A link that started the UI waits for the first listing.
+        assert_eq!(intent.due(0, true), Due::Now);
+        // Two jumps in a row, their answers in either order.
+        let (first, second) = (intent.raise(), intent.raise());
+        assert_eq!(intent.due(second, true), Due::Now);
+        assert_eq!(intent.due(first, true), Due::Old);
+        // The user clicked something while an answer was on its way.
+        let jump = intent.raise();
+        intent.raise();
+        assert_eq!(intent.due(jump, true), Due::Old);
+        // The workspace was removed or archived meanwhile; an old one says nothing about it.
+        let jump = intent.raise();
+        assert_eq!(intent.due(jump, false), Due::Gone);
+        assert_eq!(intent.due(first, false), Due::Old);
     }
 
     #[test]

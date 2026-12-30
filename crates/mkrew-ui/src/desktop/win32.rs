@@ -920,6 +920,9 @@ mod tests {
         // `SendMessageTimeoutW` returns once the tray thread handled it: no polling needed.
         assert!(raise(&key, Some(&jump)));
         assert_eq!(events.try_recv().ok(), Some(TrayEvent::Jump(jump)));
+        let jump = Jump::Pr(pr_link_to(Some("d1".into())));
+        assert!(raise(&key, Some(&jump)));
+        assert_eq!(events.try_recv().ok(), Some(TrayEvent::Jump(jump)));
         tray.remove();
     }
 

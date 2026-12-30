@@ -460,3 +460,14 @@ fn a_draft_that_is_not_outdated_has_the_counters_of_its_lines() {
         );
     }
 }
+
+#[test]
+fn the_folder_of_an_install_is_stripped_from_http_paths_only() {
+    let base = "https://example.com/gitlab";
+    assert_eq!(api_path(base, "gitlab/acme/shop", false), "acme/shop");
+    assert_eq!(api_path(base, "acme/shop", false), "acme/shop");
+    let root = "https://example.com";
+    assert_eq!(api_path(root, "acme/shop", false), "acme/shop");
+    // A group may have the folder's name; SSH knows no folder.
+    assert_eq!(api_path(base, "gitlab/shop", true), "gitlab/shop");
+}

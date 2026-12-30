@@ -1,11 +1,14 @@
 //! The page of all pull requests: which lines it shows, where the keyboard goes, what
 //! `Ctrl+Shift+9` does and where a linked pull request opens.
 
+use std::collections::HashMap;
+
 use gpui::UniformListScrollHandle;
+use mkrew_core::forge::api_path;
 use mkrew_protocol::{ForgeRepo, PrList, PrRef, PrSummary, RepoRef};
 use ulid::Ulid;
 
-use super::list::{by_repo, grouped};
+use super::list::{by_repo, grouped, pick_project};
 use crate::board::View;
 use crate::text_box::Input;
 
@@ -131,19 +134,39 @@ pub fn shortcut(view: View, tab_on_screen: bool) -> Step {
     }
 }
 
-/// The repository of `repos` that `pr` is of, through the remote and account in use.
-pub fn repo_of(repos: &[ForgeRepo], pr: &PrRef) -> Option<RepoRef> {
+/// The repository of `repos` that `pr` is of, through the remote and account in use;
+/// `base_url` is that account's. A remote does not say whether it is SSH, so the folder of an
+/// install may or may not be at the start of its path.
+pub fn repo_of(repos: &[ForgeRepo], pr: &PrRef, base_url: &str) -> Option<RepoRef> {
+    let is_of = |path: &str| path == pr.path || api_path(base_url, path, false) == pr.path;
     (repos.iter())
         .find(|repo| {
             repo.account_id == Some(pr.account_id)
                 && (repo.remotes.iter())
-                    .any(|r| Some(&r.name) == repo.remote.as_ref() && r.path == pr.path)
+                    .any(|r| Some(&r.name) == repo.remote.as_ref() && is_of(&r.path))
         })
         .map(|repo| repo.at.clone())
 }
 
+/// Where a row of the page opens: of the listed workspaces that have its repository, the one on
+/// screen, else the last used one.
+pub fn place_of(
+    lists: &[PrList],
+    pr: &PrRef,
+    current: Option<Ulid>,
+    used: &HashMap<Ulid, u64>,
+    listed: impl Fn(Ulid) -> bool,
+) -> Option<RepoRef> {
+    let mut repo = (by_repo(lists).into_iter())
+        .find(|repo| repo.account_id == pr.account_id && repo.path == pr.path)?;
+    repo.places.retain(|at| listed(at.project_id));
+    pick_project(&repo.places, current, used).cloned()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use mkrew_protocol::{
         CiState, ForgeRemote, ForgeRepo, PrList, PrRef, PrState, PrSummary, RepoRef,
     };
@@ -255,37 +278,91 @@ mod tests {
         assert_eq!(shortcut(View::PullRequests, false), Step::Back);
     }
 
-    #[test]
-    fn a_linked_pr_opens_in_the_repository_that_has_it() {
-        let repo = |name: &str, path: &str, account: Option<u64>| ForgeRepo {
+    fn hosted(name: &str, path: &str, account: Option<u64>) -> ForgeRepo {
+        ForgeRepo {
             at: RepoRef {
                 project_id: Ulid::from_parts(1, 1),
                 repo: name.into(),
             },
-            remotes: vec![
-                ForgeRemote {
-                    name: "fork".into(),
+            remotes: ["fork", "origin"]
+                .into_iter()
+                .map(|remote| ForgeRemote {
+                    name: remote.into(),
                     host: "git.example.com".into(),
-                    path: "lan/shop".into(),
-                },
-                ForgeRemote {
-                    name: "origin".into(),
-                    host: "git.example.com".into(),
-                    path: path.into(),
-                },
-            ],
+                    path: if remote == "origin" { path } else { "lan/shop" }.into(),
+                })
+                .collect(),
             remote: Some("origin".into()),
             accounts: Vec::new(),
             account_id: account.map(|n| Ulid::from_parts(1, n.into())),
-        };
+        }
+    }
+
+    const ROOT: &str = "https://git.example.com";
+
+    #[test]
+    fn a_linked_pr_opens_in_the_repository_that_has_it() {
         let repos = [
-            repo("lib", "acme/lib", Some(1)),
-            repo("web", "acme/shop", Some(1)),
+            hosted("lib", "acme/lib", Some(1)),
+            hosted("web", "acme/shop", Some(1)),
         ];
         let linked = pr("acme/shop", 12, |_| ()).pr;
-        assert_eq!(repo_of(&repos, &linked), Some(repos[1].at.clone()));
+        assert_eq!(repo_of(&repos, &linked, ROOT), Some(repos[1].at.clone()));
         // The account is gone, or another one is in use now.
-        assert_eq!(repo_of(&[repo("web", "acme/shop", None)], &linked), None);
-        assert_eq!(repo_of(&[repo("web", "acme/shop", Some(2))], &linked), None);
+        let gone = [hosted("web", "acme/shop", None)];
+        assert_eq!(repo_of(&gone, &linked, ROOT), None);
+        let other = [hosted("web", "acme/shop", Some(2))];
+        assert_eq!(repo_of(&other, &linked, ROOT), None);
+    }
+
+    /// An install below a folder: an HTTP remote starts with it, an SSH one does not.
+    #[test]
+    fn the_folder_of_an_install_does_not_hide_the_repository() {
+        let base = "https://git.example.com/gitlab";
+        let linked = pr("acme/shop", 12, |_| ()).pr;
+        for (path, base) in [
+            ("gitlab/acme/shop", base),
+            ("acme/shop", base),
+            ("acme/shop", ROOT),
+        ] {
+            let repos = [hosted("web", path, Some(1))];
+            assert_eq!(
+                repo_of(&repos, &linked, base),
+                Some(repos[0].at.clone()),
+                "{path} on {base}"
+            );
+        }
+        for path in [
+            "gitlab/acme/shop-api",
+            "gitlab/team/acme/shop",
+            "acme/shop2",
+        ] {
+            assert_eq!(
+                repo_of(&[hosted("web", path, Some(1))], &linked, base),
+                None
+            );
+        }
+        // Without a folder `gitlab` is a group like any other.
+        let grouped = [hosted("web", "gitlab/acme/shop", Some(1))];
+        assert_eq!(repo_of(&grouped, &linked, ROOT), None);
+    }
+
+    #[test]
+    fn a_row_opens_only_in_a_workspace_that_is_still_listed() {
+        let lists = lists();
+        let linked = pr("acme/shop", 12, |_| ()).pr;
+        let (one, two) = (Ulid::from_parts(1, 1), Ulid::from_parts(1, 2));
+        let used = HashMap::from([(one, 1), (two, 2)]);
+        let at = |listed: &[Ulid]| {
+            place_of(&lists, &linked, None, &used, |id| listed.contains(&id))
+                .map(|at| at.project_id)
+        };
+        assert_eq!(at(&[one, two]), Some(two));
+        assert_eq!(
+            at(&[one]),
+            Some(one),
+            "the last used one is archived or gone"
+        );
+        assert_eq!(at(&[]), None);
     }
 }

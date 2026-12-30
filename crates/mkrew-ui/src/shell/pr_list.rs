@@ -2,14 +2,25 @@
 //! and their rows.
 
 use mkrew_core::forge::host_of;
-use mkrew_protocol::{CiState, ForgeKind, ForgeLinkParams, ForgeRepo, PrSummary, RepoRef};
+use mkrew_protocol::{
+    CiState, ForgeAccount, ForgeKind, ForgeLinkParams, ForgeRepo, PrSummary, RepoRef,
+};
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::data::PrView;
 use mkrew_ui::pr_view::list::{self, NoteAction, Pick, Row as PrRow};
 use mkrew_ui::pr_view::number;
+use mkrew_ui::pr_view::page::{self, Line};
+use mkrew_ui::text_box::Input;
 
 use crate::shell::pr_connect::ConnectTo;
 use crate::*;
+
+/// A list of pull requests on screen: a workspace's tab, or the page of all.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PrShown {
+    Tab(Ulid),
+    Page,
+}
 
 /// The open "Remote and account" menu of a workspace's repositories.
 #[derive(Debug, Clone, Copy)]
@@ -199,15 +210,83 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(project_id) = self.workspace_in(window) {
-            self.pr_key_down(project_id, event, window, cx);
+            self.pr_key_down(PrShown::Tab(project_id), event, window, cx);
         }
     }
 
-    /// ↑ ↓ and `j` `k` move, Enter opens, `/` goes to the filter, Esc clears it, Tab walks the
-    /// buttons.
-    fn pr_key_down(
+    fn pr_typing(&mut self, on: PrShown) -> &mut bool {
+        match on {
+            PrShown::Tab(project_id) => &mut self.prs.view_mut(project_id).typing,
+            PrShown::Page => &mut self.prs.page_mut().typing,
+        }
+    }
+
+    fn pr_filter_text(&self, on: PrShown) -> &str {
+        match on {
+            PrShown::Tab(project_id) => {
+                (self.prs.view(project_id)).map_or("", |view| view.filter.as_str())
+            }
+            PrShown::Page => self.prs.page().filter.as_str(),
+        }
+    }
+
+    fn change_pr_filter(&mut self, on: PrShown, change: impl FnOnce(&mut Input, &mut bool)) {
+        match on {
+            PrShown::Tab(project_id) => (self.prs).change_view(project_id, |view| {
+                change(&mut view.filter, &mut view.typing)
+            }),
+            PrShown::Page => {
+                (self.prs).change_page(|view| change(&mut view.filter, &mut view.typing));
+            }
+        }
+    }
+
+    /// One row up or down from where the keyboard is.
+    fn pr_step(&mut self, on: PrShown, down: bool, on_root: bool) {
+        match on {
+            PrShown::Tab(project_id) => {
+                let rows = self.prs.rows(project_id);
+                let at = self.pr_at(rows, project_id, on_root);
+                if let Some(next) = list::step(rows, at.as_ref(), down) {
+                    let picked = rows[next].pick();
+                    let view = self.prs.view_mut(project_id);
+                    view.picked = picked;
+                    view.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                }
+            }
+            PrShown::Page => {
+                let at = self.pr_page_at(on_root);
+                let view = self.prs.page_mut();
+                if let Some(next) = page::step(view.lines(), at.as_ref(), down)
+                    && let Line::Pr(pr) = &view.lines()[next]
+                {
+                    let picked = pr.pr.clone();
+                    view.picked = Some(picked);
+                    view.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                }
+            }
+        }
+    }
+
+    /// Enter on the list; `false`: it has no row.
+    fn pr_enter(&mut self, on: PrShown, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        match on {
+            PrShown::Tab(project_id) => {
+                let at = self.pr_at(self.prs.rows(project_id), project_id, true);
+                at.map(|at| self.pr_activate(project_id, at, window, cx))
+                    .is_some()
+            }
+            PrShown::Page => (self.pr_page_at(true))
+                .map(|at| self.pr_page_open(at, window, cx))
+                .is_some(),
+        }
+    }
+
+    /// The keys of the tab and of the page: ↑ ↓ and `j` `k` move, Enter opens, `/` goes to the
+    /// filter, Esc clears it, Tab walks the buttons.
+    pub(crate) fn pr_key_down(
         &mut self,
-        project_id: Ulid,
+        on: PrShown,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -215,13 +294,16 @@ impl Shell {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let plain = !modifiers.modified();
-        // Keys also bubble up from the tab's buttons: those keep Enter and Space.
-        let on_root = self.pr_focus.is_focused(window);
-        let view = self.prs.view_mut(project_id);
-        let typing = view.typing && on_root;
+        // Keys also bubble up from the buttons: those keep Enter and Space.
+        let on_root = match on {
+            PrShown::Tab(_) => &self.pr_focus,
+            PrShown::Page => &self.pr_page_focus,
+        }
+        .is_focused(window);
+        let typing = *self.pr_typing(on) && on_root;
         match key {
             "tab" if !(modifiers.control || modifiers.alt || modifiers.platform) => {
-                view.typing = false;
+                *self.pr_typing(on) = false;
                 if modifiers.shift {
                     window.focus_prev(cx);
                 } else {
@@ -229,36 +311,25 @@ impl Shell {
                 }
             }
             "up" | "down" | "j" | "k" if plain && !(typing && matches!(key, "j" | "k")) => {
-                let down = matches!(key, "down" | "j");
-                let rows = self.prs.rows(project_id);
-                let at = self.pr_at(rows, project_id, on_root);
-                let next = list::step(rows, at.as_ref(), down);
-                if let Some(next) = next {
-                    let picked = rows[next].pick();
-                    let view = self.prs.view_mut(project_id);
-                    view.picked = picked;
-                    view.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-                }
+                self.pr_step(on, matches!(key, "down" | "j"), on_root);
             }
             "enter" if plain && on_root => {
-                let Some(at) = self.pr_at(self.prs.rows(project_id), project_id, true) else {
+                if !self.pr_enter(on, window, cx) {
                     return;
-                };
-                self.pr_activate(project_id, at, window, cx);
+                }
             }
-            "escape" if plain && (typing || !view.filter.as_str().is_empty()) => {
-                self.prs.change_view(project_id, |view| {
-                    view.filter.clear();
-                    view.typing = false;
+            "escape" if plain && (typing || !self.pr_filter_text(on).is_empty()) => {
+                self.change_pr_filter(on, |filter, typing| {
+                    filter.clear();
+                    *typing = false;
                 });
             }
-            "/" if plain && on_root && !typing => view.typing = true,
+            "/" if plain && on_root && !typing => *self.pr_typing(on) = true,
             _ if typing => {
                 let Some(edit) = field_edit(&event.keystroke, cx) else {
                     return;
                 };
-                self.prs
-                    .change_view(project_id, |view| edit.apply(&mut view.filter, cx));
+                self.change_pr_filter(on, |filter, _| edit.apply(filter, cx));
             }
             _ => return,
         }
@@ -336,7 +407,7 @@ impl Shell {
             .gap(px(space::S))
             .track_focus(&self.pr_focus)
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
-                shell.pr_key_down(project_id, event, window, cx);
+                shell.pr_key_down(PrShown::Tab(project_id), event, window, cx);
             }))
             .child(header)
             .children(self.pr_repo_row(project_id, theme, cx))
@@ -569,29 +640,60 @@ impl Shell {
             .collect();
         used.sort_unstable();
         used.dedup();
-        used.into_iter()
-            .filter_map(|id| self.prs.account(id))
-            .filter_map(|account| Some((account, list::note(account, clock)?)))
-            .map(|(account, note)| {
+        let accounts = used.into_iter().filter_map(|id| self.prs.account(id));
+        self.pr_account_notes(PrShown::Tab(project_id), accounts, theme, cx)
+    }
+
+    /// Those of `accounts` that do not answer: why, and what to do.
+    pub(crate) fn pr_account_notes<'a>(
+        &self,
+        on: PrShown,
+        accounts: impl Iterator<Item = &'a ForgeAccount>,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<gpui::Div> {
+        accounts
+            .filter_map(|account| Some((account.id, list::note(account, clock)?)))
+            .map(|(id, note)| {
                 let action = note.action.map(|action| {
-                    let label = account.id;
                     let words = match action {
                         NoteAction::Retry => "Retry",
                         NoteAction::SignIn => "Sign in again",
                     };
-                    row_action(SharedString::from(format!("pr-note-{label}")), words, theme)
+                    let name = match on {
+                        PrShown::Tab(_) => format!("pr-note-{id}"),
+                        PrShown::Page => format!("pr-page-note-{id}"),
+                    };
+                    row_action(SharedString::from(name), words, theme)
                         .text_color(rgb(theme.accent_text))
                         .focus_stop(theme)
                         .on_click(cx.listener(move |shell, _, window, cx| match action {
-                            NoteAction::Retry => shell.pr_came_on_screen(project_id, window, cx),
+                            NoteAction::Retry => shell.pr_retry(on, window, cx),
                             NoteAction::SignIn => {
-                                shell.open_connect_forge(ConnectTo::Account(label), window, cx);
+                                shell.open_connect_forge(ConnectTo::Account(id), window, cx);
                             }
                         }))
                 });
                 note_line(note.text, action, theme)
             })
             .collect()
+    }
+
+    /// Retry and "Try again": the host is asked now.
+    pub(crate) fn pr_retry(
+        &mut self,
+        on: PrShown,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match on {
+            PrShown::Tab(project_id) => self.pr_came_on_screen(project_id, window, cx),
+            PrShown::Page => {
+                // The button goes when the answer is there: the keyboard must not go with it.
+                window.focus(&self.pr_page_focus, cx);
+                self.refresh_pr_lists(None, true, window, cx);
+            }
+        }
     }
 
     /// The list, or the one sentence that says why there is none.

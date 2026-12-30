@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mkrew_core::forge::{News, detail_news, host_of, list_news, pick_remote};
+use mkrew_core::forge::{News, api_path, detail_news, host_of, list_news, pick_remote};
 use mkrew_protocol::{
     Event, ForgeAccount, ForgeChangedEvent, ForgeRemote, ForgeRepo, PrDetail, PrList, PrRef,
     PrSummary, Project, RepoRef,
@@ -68,20 +68,6 @@ pub fn repos_of(git: &dyn GitBackend, root: &Path) -> Vec<String> {
         repos.insert(0, String::new());
     }
     repos
-}
-
-/// The path the API knows: an http remote of an install below a folder starts with the folder.
-/// An SSH path never does.
-fn api_path<'a>(base_url: &str, path: &'a str, ssh: bool) -> &'a str {
-    if ssh {
-        return path;
-    }
-    let folder = base_url
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split_once('/'));
-    folder
-        .and_then(|(_, folder)| path.strip_prefix(folder)?.strip_prefix('/'))
-        .unwrap_or(path)
 }
 
 /// The remote and account of a repository, and its path on that account's host. `may_ask` says

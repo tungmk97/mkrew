@@ -558,6 +558,19 @@ impl PrData {
             .map(String::as_str)
     }
 
+    /// Why the page may miss pull requests: the list of every workspace failed, or that of a
+    /// workspace which has none to show.
+    pub fn page_error(&self) -> Option<&str> {
+        (self.list_errors.get(&Ulid::nil()))
+            .or_else(|| {
+                (self.list_errors.iter())
+                    .filter(|&(&id, _)| of(&self.lists, id).next().is_none())
+                    .min_by_key(|&(&id, _)| id)
+                    .map(|(_, error)| error)
+            })
+            .map(String::as_str)
+    }
+
     pub fn reviews(&self, project_id: Ulid) -> usize {
         self.reviews.get(&project_id).copied().unwrap_or(0)
     }
@@ -1068,6 +1081,27 @@ mod tests {
         assert!(data.busy(WS));
         data.end_list(Some(WS), false, stamp);
         assert!(!data.busy(WS));
+    }
+
+    #[test]
+    fn the_page_says_that_a_list_failed() {
+        let mut data = connected();
+        assert_eq!(data.page_error(), None);
+        // The request for every workspace.
+        data.list_failed(Ulid::nil(), "offline".into(), data.stamp());
+        assert_eq!(data.page_error(), Some("offline"));
+        data.set_lists(None, Vec::new(), data.stamp());
+        assert_eq!(data.page_error(), None);
+        // One workspace's: only while it has no list to show.
+        data.list_failed(WS, "no answer".into(), data.stamp());
+        assert_eq!(data.page_error(), Some("no answer"));
+        data.set_lists(
+            Some(WS),
+            vec![list(WS, "", "acme/shop", &[1])],
+            data.stamp(),
+        );
+        data.list_failed(WS, "late".into(), data.stamp());
+        assert_eq!(data.page_error(), None);
     }
 
     #[test]

@@ -162,7 +162,7 @@ impl Shell {
                             if let Some(project) = project {
                                 // As if it switched there: tabs, Git and Files load.
                                 shell.hosts.entry(HostId::Space(key)).or_default().workspace = None;
-                                shell.activate_workspace(HostId::Space(key), project, window, cx);
+                                shell.show_workspace(HostId::Space(key), project, window, cx);
                             }
                             if let Some(then) = then {
                                 then(shell, window, cx);
@@ -328,6 +328,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.intent.raise();
         let host = self.space_host(window);
         let spaces: Vec<(SpaceKey, Option<Ulid>)> = self.spaces_shown().collect();
         // An empty window (no workspace yet) takes it without a question.
@@ -374,7 +375,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.in_host(host, window, cx, move |shell, window, cx| match then {
-            Then::Nothing => shell.activate_workspace(host, project, window, cx),
+            Then::Nothing => shell.show_workspace(host, project, window, cx),
             Then::Session(session) => shell.show_session_here(project, session, window, cx),
         });
     }
@@ -421,7 +422,7 @@ impl Shell {
         } else {
             self.reveal = Some(session);
         }
-        self.activate_workspace(self.space_host(window), project_id, window, cx);
+        self.show_workspace(self.space_host(window), project_id, window, cx);
     }
 
     /// Runs `f` in `host`'s window: at once when that is `window`, else after activating it.
@@ -466,6 +467,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
         f: impl FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>) + 'static,
     ) {
+        self.intent.raise();
         let here = self.space_host(window);
         let host = match self.space_of(project) {
             Some(key) => HostId::Space(key),
@@ -480,7 +482,7 @@ impl Shell {
         };
         self.in_host(host, window, cx, move |shell, window, cx| {
             if shell.workspace_of(host) != Some(project) {
-                shell.activate_workspace(host, project, window, cx);
+                shell.show_workspace(host, project, window, cx);
             }
             f(shell, window, cx);
         });

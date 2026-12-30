@@ -70,10 +70,12 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let project_id = at.project_id;
+        self.intent.raise();
         // A workspace whose tabs are not there yet: they come first.
         if !self.tabs.contains_key(&project_id) {
-            self.pr_reveal = Some((at, pr, thread));
             self.in_workspace(project_id, window, cx, |_, _, _| {});
+            // After its own step there, which counts as the user's.
+            self.pr_reveal = Some((self.intent.raise(), at, pr, thread));
             return self.load_tabs(project_id, cx);
         }
         let open = (self.tabs.get(&project_id)).and_then(|tabs| {

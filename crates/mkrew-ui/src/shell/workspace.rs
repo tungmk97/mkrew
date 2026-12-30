@@ -29,7 +29,7 @@ impl Shell {
         match project {
             Some(project_id) => {
                 self.fill_empty_tab(project_id, window, cx);
-                self.activate_workspace(host, project_id, window, cx);
+                self.show_workspace(host, project_id, window, cx);
             }
             None => {
                 self.hosts.entry(host).or_default().workspace = None;
@@ -38,8 +38,27 @@ impl Shell {
         }
     }
 
-    /// Shows the tabs of `project_id` in Space window `host`, loading them the first time.
+    /// The user switches `host` to `project_id`: what still waits to be shown is void. A step of
+    /// something already asked for calls [`Self::show_workspace`].
     pub(crate) fn activate_workspace(
+        &mut self,
+        host: HostId,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.intent.raise();
+        self.show_workspace(host, project_id, window, cx);
+    }
+
+    /// `project_id` was just looked at: a repository of several workspaces opens there.
+    pub(crate) fn mark_used(&mut self, project_id: Ulid) {
+        let used = self.workspace_used.values().max().map_or(1, |at| at + 1);
+        self.workspace_used.insert(project_id, used);
+    }
+
+    /// Shows the tabs of `project_id` in Space window `host`, loading them the first time.
+    pub(crate) fn show_workspace(
         &mut self,
         host: HostId,
         project_id: Ulid,
@@ -49,8 +68,7 @@ impl Shell {
         let before = self.workspace_of(host);
         let switched = before != Some(project_id);
         self.hosts.entry(host).or_default().workspace = Some(project_id);
-        let used = self.workspace_used.values().max().map_or(1, |at| at + 1);
-        self.workspace_used.insert(project_id, used);
+        self.mark_used(project_id);
         self.workspace_switcher = false;
         // The preview shows a file of the workspace that left this window.
         let closed = switched
@@ -275,8 +293,9 @@ impl Shell {
         }
         self.fill_empty_tab(project_id, window, cx);
         self.sync_panes(window, cx);
-        if let Some((at, pr, thread)) =
-            (self.pr_reveal).take_if(|(at, ..)| at.project_id == project_id)
+        if let Some((serial, at, pr, thread)) =
+            (self.pr_reveal).take_if(|(_, at, ..)| at.project_id == project_id)
+            && self.intent.due(serial, self.listed(project_id)) == mkrew_ui::launch::Due::Now
         {
             self.open_pr(at, pr, thread, window, cx);
         }
@@ -294,7 +313,7 @@ impl Shell {
     pub(crate) fn tabs_load_failed(&mut self, project_id: Ulid) {
         self.loading_tabs.remove(&project_id);
         self.pr_reveal
-            .take_if(|(at, ..)| at.project_id == project_id);
+            .take_if(|(_, at, ..)| at.project_id == project_id);
         // A click on the meeting chip does not wait for a later load.
         if self.meeting_reveal == Some(project_id) {
             self.meeting_reveal = None;
@@ -346,6 +365,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.intent.raise();
         let held = self.tab_of_session(session);
         if let Some((project, tab_id)) = held
             && let Some(host @ HostId::Detached(key)) = self.terminal_host(project, tab_id)
@@ -377,6 +397,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.restore_window(window, cx);
+        self.intent.raise();
         let (projects, sessions) = (self.sidebar.projects(), self.sidebar.sessions());
         match inbox::jump(projects, sessions, session, project_id) {
             Some(Jump::Session(session)) => self.open_session(session, window, cx),
@@ -557,6 +578,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.intent.raise();
         let host = self.space_host(window);
         let Some(project_id) = self.workspace_of(host) else {
             return;
