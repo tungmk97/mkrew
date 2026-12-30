@@ -42,10 +42,15 @@ pub(crate) struct DbPaneUi {
     pub(crate) focus: FocusHandle,
     pub(crate) grid_scroll: UniformListScrollHandle,
     pub(crate) grid_drag: scrollbar::Drag,
+    /// The Browse grid's sideways scroll and its bar.
+    pub(crate) grid_side: ScrollHandle,
+    pub(crate) grid_side_drag: scrollbar::Drag,
     pub(crate) sql_scroll: UniformListScrollHandle,
     pub(crate) sql_drag: scrollbar::Drag,
     pub(crate) result_scroll: UniformListScrollHandle,
     pub(crate) result_drag: scrollbar::Drag,
+    pub(crate) result_side: ScrollHandle,
+    pub(crate) result_side_drag: scrollbar::Drag,
     /// Left edge of the text of the field being typed in, for the IME and the caret.
     pub(crate) text_left: Rc<Cell<Pixels>>,
     /// Bumped by every change of the saved state; a save sent 1 s later runs only if it is
@@ -60,6 +65,11 @@ pub(crate) struct DbPaneUi {
     pub(crate) page_offset: u64,
     /// A `db.page` request, or a filter timer that will send one, is out: jumps wait.
     pub(crate) page_pending: bool,
+    /// The `epoch` of the `db.page` the daemon is still answering. One at a time: the engine
+    /// runs them in order, so a slow page would hold up every newer filter or sort behind it.
+    pub(crate) page_flight: Option<u64>,
+    /// The view changed while a page was in flight: load it once that one answers.
+    pub(crate) page_again: bool,
     /// Characters per column of the page on screen, counted once per page.
     pub(crate) col_widths: Vec<usize>,
     /// A `db.write` is out: no new edit may start, so `written()` cannot clear a later one.
@@ -292,16 +302,22 @@ impl Shell {
                     focus: cx.focus_handle(),
                     grid_scroll: UniformListScrollHandle::new(),
                     grid_drag: scrollbar::Drag::default(),
+                    grid_side: ScrollHandle::new(),
+                    grid_side_drag: scrollbar::Drag::default(),
                     sql_scroll: UniformListScrollHandle::new(),
                     sql_drag: scrollbar::Drag::default(),
                     result_scroll: UniformListScrollHandle::new(),
                     result_drag: scrollbar::Drag::default(),
+                    result_side: ScrollHandle::new(),
+                    result_side_drag: scrollbar::Drag::default(),
                     text_left: Rc::new(Cell::new(px(0.0))),
                     save_serial: 0,
                     goto: Input::default(),
                     goto_row: None,
                     page_offset: 0,
                     page_pending: false,
+                    page_flight: None,
+                    page_again: false,
                     col_widths: Vec::new(),
                     writing: false,
                     sql_code: None,
@@ -685,7 +701,8 @@ impl Shell {
 
     /// `db.page` for the pane's table, filters, sort and offset. Every call bumps the model's
     /// `seq`, so an older reply (or a pending filter timer) is dropped; a reply of a replaced
-    /// daemon connection is dropped by the epoch.
+    /// daemon connection is dropped by the epoch. While a page is in flight nothing is sent: its
+    /// reply loads the newest view (`page_again`).
     pub(crate) fn load_db_page(
         &mut self,
         id: Ulid,
@@ -705,6 +722,7 @@ impl Shell {
             connection: ui.connection,
         };
         let Some(params) = ui.model.page_params(target) else {
+            ui.page_pending = false;
             return;
         };
         let (seq, epoch, offset) = (ui.model.next_seq(), ui.epoch, ui.model.offset);
@@ -713,12 +731,17 @@ impl Shell {
         if !matches!(ui.model.page, Load::Ready(_)) {
             ui.model.page = Load::Loading;
         }
-        let call = connection.call::<DbPage>(Request::DbPage(params));
         cx.notify();
+        ui.page_again = ui.page_flight == Some(epoch);
+        if ui.page_again {
+            return;
+        }
+        ui.page_flight = Some(epoch);
+        let call = connection.call::<DbPage>(Request::DbPage(params));
         cx.spawn_in(window, async move |this, cx| {
             let got = call.await.map_err(|error| format!("{error:#}"));
-            let _ = Shell::answer(&this, cx, |shell, _, cx| {
-                shell.db_page_loaded(id, (seq, epoch, offset), got, cx);
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                shell.db_page_loaded(id, (seq, epoch, offset), got, window, cx);
             });
         })
         .detach();
@@ -729,12 +752,21 @@ impl Shell {
         id: Ulid,
         (seq, epoch, offset): (u64, u64, u64),
         got: Result<DbPage, String>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(ui) = self.dbs.get_mut(&id) else {
             return;
         };
-        if ui.epoch != epoch || !ui.model.accepts(seq) {
+        if ui.epoch != epoch {
+            return;
+        }
+        ui.page_flight = None;
+        if !ui.model.accepts(seq) {
+            // Else a filter timer is running, and it loads.
+            if std::mem::take(&mut ui.page_again) {
+                self.load_db_page(id, window, cx);
+            }
             return;
         }
         ui.page_pending = false;
@@ -744,8 +776,13 @@ impl Shell {
                 ui.page_offset = offset;
                 ui.model.page = Load::Ready(page);
                 ui.col_widths = ui.model.column_widths(theme::DB_COLUMN_MAX_CHARS);
-                for chars in &mut ui.col_widths {
-                    *chars = (*chars).max(theme::DB_COLUMN_MIN_CHARS);
+                let names = (ui.model.page.ready())
+                    .map(|page| page.columns.as_slice())
+                    .unwrap_or_default();
+                for (chars, name) in ui.col_widths.iter_mut().zip(names) {
+                    let head = name.chars().take(theme::DB_COLUMN_MAX_CHARS).count()
+                        + theme::DB_SORT_MARK_CHARS;
+                    *chars = (*chars).max(theme::DB_COLUMN_MIN_CHARS).max(head);
                 }
                 // A cell being edited belongs to the rows that were just replaced.
                 ui.model.editing = None;
@@ -781,6 +818,8 @@ impl Shell {
             ui.model.offset = 0;
             ui.model.selected = None;
             ui.goto_row = None;
+            // Other rows come: they are read from the first one.
+            ui.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.load_db_page(id, window, cx);
         self.save_db_pane_state(id, cx);
@@ -803,6 +842,8 @@ impl Shell {
         ui.model.selected = None;
         ui.goto_row = None;
         ui.page_pending = true;
+        // The timer loads (and saves) this view, not the reply of a page in flight.
+        ui.page_again = false;
         let seq = ui.model.next_seq();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(theme::DB_FILTER_DELAY).await;
@@ -830,6 +871,7 @@ impl Shell {
         if ui.model.table.as_ref() != Some(&table) {
             ui.model.select_table(table);
             ui.model.focus = DbFocus::Grid;
+            ui.grid_side.set_offset(gpui::Point::default());
             self.db_browse_changed(id, window, cx);
         }
     }
@@ -896,6 +938,7 @@ impl Shell {
         ui.model.offset = db_grid::jump_offset(jump, ui.page_offset, shown, total, truncated);
         ui.model.selected = None;
         ui.goto_row = None;
+        ui.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load_db_page(id, window, cx);
     }
 

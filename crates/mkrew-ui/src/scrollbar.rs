@@ -1,20 +1,22 @@
 //! A vertical scroll bar over the right edge of a scrolling view (SPEC §12A): the Files
 //! editor (a `uniform_list`) and the Markdown preview (a `list`). gpui-pre 0.3.7 has no scroll
 //! bar element. The thumb maths ([`thumb`], [`offset_for`]) are pure and tested; [`bar`] draws
-//! the thumb and turns presses and drags into scroll offsets.
+//! the thumb and turns presses and drags into scroll offsets. [`bar_x`] is the same bar along
+//! the bottom edge of a view that scrolls sideways (the Database grid).
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollHandle, canvas, div, fill, point, px, rgb, size,
+    Along, Axis, Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollHandle, canvas, div, fill, point, px, rgb,
+    size,
 };
 
 use crate::theme::{self, Theme, radius};
 
-/// How far a view scrolls, in px.
+/// How far a view scrolls along the bar, in px (written for a vertical one).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics {
     /// Height of the visible part.
@@ -60,15 +62,15 @@ pub enum Source {
 }
 
 impl Source {
-    /// From the last layout; all zero before the first one.
-    fn metrics(&self) -> Metrics {
+    /// From the last layout; all zero before the first one. A `list` scrolls only vertically.
+    fn metrics(&self, axis: Axis) -> Metrics {
         match self {
             Source::Handle(handle) => {
-                let viewport = f32::from(handle.bounds().size.height);
+                let viewport = f32::from(handle.bounds().size.along(axis));
                 Metrics {
                     viewport,
-                    content: viewport + f32::from(handle.max_offset().y),
-                    offset: -f32::from(handle.offset().y),
+                    content: viewport + f32::from(handle.max_offset().along(axis)),
+                    offset: -f32::from(handle.offset().along(axis)),
                 }
             }
             Source::List(list) => {
@@ -82,9 +84,11 @@ impl Source {
         }
     }
 
-    fn scroll_to(&self, offset: f32) {
+    fn scroll_to(&self, offset: f32, axis: Axis) {
         match self {
-            Source::Handle(handle) => handle.set_offset(point(handle.offset().x, px(-offset))),
+            Source::Handle(handle) => {
+                handle.set_offset(handle.offset().apply_along(axis, |_| px(-offset)));
+            }
             Source::List(list) => list.set_offset_from_scrollbar(point(px(0.), px(-offset))),
         }
     }
@@ -102,7 +106,7 @@ impl Source {
     }
 }
 
-/// Where the thumb was grabbed (px below its top) while it is dragged. The view keeps one per
+/// Where the thumb was grabbed (px past its start) while it is dragged. The view keeps one per
 /// bar, because the element is rebuilt every frame.
 pub type Drag = Rc<Cell<Option<f32>>>;
 
@@ -112,93 +116,107 @@ pub type Drag = Rc<Cell<Option<f32>>>;
 /// scrolls; pressing the track jumps the thumb's middle there. The wheel still scrolls the
 /// view below, and presses on the bar never reach it (no caret move, no selection).
 pub fn bar(source: Source, drag: Drag, theme: &Theme) -> Div {
+    bar_along(Axis::Vertical, source, drag, theme)
+}
+
+/// [`bar`] over the bottom edge of its `relative` parent, for a view that scrolls sideways.
+pub fn bar_x(handle: ScrollHandle, drag: Drag, theme: &Theme) -> Div {
+    bar_along(Axis::Horizontal, Source::Handle(handle), drag, theme)
+}
+
+fn bar_along(axis: Axis, source: Source, drag: Drag, theme: &Theme) -> Div {
     let (idle, held) = (gpui::rgba(theme.layer[2]), rgb(theme.text_subtle));
     let measured = source.clone();
-    div()
-        .absolute()
-        .top_0()
-        .right_0()
-        .bottom_0()
-        .w(px(theme::SCROLLBAR_WIDTH))
-        .child(
-            canvas(
-                move |bounds, window, _| {
-                    let metrics = measured.metrics();
-                    let thumb = thumb(metrics, f32::from(bounds.size.height));
-                    let hitbox: Option<Hitbox> = thumb.map(|_| {
-                        window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll)
-                    });
-                    (metrics, thumb, hitbox)
-                },
-                move |bounds, (metrics, thumb, hitbox), window, _| {
-                    let (Some((top, height)), Some(hitbox)) = (thumb, hitbox) else {
-                        return;
-                    };
-                    let track = f32::from(bounds.size.height);
-                    let inset = (theme::SCROLLBAR_WIDTH - theme::SCROLLBAR_THUMB_WIDTH) / 2.0;
-                    let shape = Bounds::new(
-                        point(bounds.left() + px(inset), bounds.top() + px(top)),
-                        size(px(theme::SCROLLBAR_THUMB_WIDTH), px(height)),
-                    );
-                    let color = if drag.get().is_some() { held } else { idle };
-                    window.paint_quad(fill(shape, color).corner_radii(px(radius::SMALL)));
-                    let origin = bounds.top();
-                    window.on_mouse_event({
-                        let (source, drag) = (source.clone(), Rc::clone(&drag));
-                        move |event: &MouseDownEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble
-                                || event.button != MouseButton::Left
-                                || !hitbox.is_hovered(window)
-                            {
-                                return;
-                            }
-                            let y = f32::from(event.position.y - origin);
-                            let grab = if (top..top + height).contains(&y) {
-                                y - top
-                            } else {
-                                height / 2.0
-                            };
-                            source.hold(true);
-                            source.scroll_to(offset_for(y - grab, metrics, track));
-                            drag.set(Some(grab));
-                            cx.stop_propagation();
-                            window.refresh();
+    let edge = div().absolute().right_0().bottom_0();
+    let edge = match axis {
+        Axis::Vertical => edge.top_0().w(px(theme::SCROLLBAR_WIDTH)),
+        Axis::Horizontal => edge.left_0().h(px(theme::SCROLLBAR_WIDTH)),
+    };
+    edge.child(
+        canvas(
+            move |bounds, window, _| {
+                let metrics = measured.metrics(axis);
+                let thumb = thumb(metrics, f32::from(bounds.size.along(axis)));
+                let hitbox: Option<Hitbox> = thumb
+                    .map(|_| window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll));
+                (metrics, thumb, hitbox)
+            },
+            move |bounds, (metrics, thumb, hitbox), window, _| {
+                let (Some((start, length)), Some(hitbox)) = (thumb, hitbox) else {
+                    return;
+                };
+                let track = f32::from(bounds.size.along(axis));
+                let inset = (theme::SCROLLBAR_WIDTH - theme::SCROLLBAR_THUMB_WIDTH) / 2.0;
+                let shape = match axis {
+                    Axis::Vertical => Bounds::new(
+                        point(bounds.left() + px(inset), bounds.top() + px(start)),
+                        size(px(theme::SCROLLBAR_THUMB_WIDTH), px(length)),
+                    ),
+                    Axis::Horizontal => Bounds::new(
+                        point(bounds.left() + px(start), bounds.top() + px(inset)),
+                        size(px(length), px(theme::SCROLLBAR_THUMB_WIDTH)),
+                    ),
+                };
+                let color = if drag.get().is_some() { held } else { idle };
+                window.paint_quad(fill(shape, color).corner_radii(px(radius::SMALL)));
+                let origin = bounds.origin.along(axis);
+                window.on_mouse_event({
+                    let (source, drag) = (source.clone(), Rc::clone(&drag));
+                    move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble
+                            || event.button != MouseButton::Left
+                            || !hitbox.is_hovered(window)
+                        {
+                            return;
                         }
-                    });
-                    // While held, every move in the window scrolls, even off the bar, and
-                    // nothing below sees it (the editor would drag-select).
-                    window.on_mouse_event({
-                        let (source, drag) = (source.clone(), Rc::clone(&drag));
-                        move |event: &MouseMoveEvent, phase, window, cx| {
-                            let Some(grab) = drag.get() else {
-                                return;
-                            };
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            // Released outside the window: no mouse-up came.
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                drag.set(None);
-                                source.hold(false);
-                                window.refresh();
-                                return;
-                            }
-                            let y = f32::from(event.position.y - origin);
-                            source.scroll_to(offset_for(y - grab, source.metrics(), track));
-                            cx.stop_propagation();
-                            window.refresh();
+                        let at = f32::from(event.position.along(axis) - origin);
+                        let grab = if (start..start + length).contains(&at) {
+                            at - start
+                        } else {
+                            length / 2.0
+                        };
+                        source.hold(true);
+                        source.scroll_to(offset_for(at - grab, metrics, track), axis);
+                        drag.set(Some(grab));
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                });
+                // While held, every move in the window scrolls, even off the bar, and
+                // nothing below sees it (the editor would drag-select).
+                window.on_mouse_event({
+                    let (source, drag) = (source.clone(), Rc::clone(&drag));
+                    move |event: &MouseMoveEvent, phase, window, cx| {
+                        let Some(grab) = drag.get() else {
+                            return;
+                        };
+                        if phase != DispatchPhase::Capture {
+                            return;
                         }
-                    });
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
-                        if phase == DispatchPhase::Capture && drag.take().is_some() {
+                        // Released outside the window: no mouse-up came.
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            drag.set(None);
                             source.hold(false);
                             window.refresh();
+                            return;
                         }
-                    });
-                },
-            )
-            .size_full(),
+                        let at = f32::from(event.position.along(axis) - origin);
+                        let offset = offset_for(at - grab, source.metrics(axis), track);
+                        source.scroll_to(offset, axis);
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture && drag.take().is_some() {
+                        source.hold(false);
+                        window.refresh();
+                    }
+                });
+            },
         )
+        .size_full(),
+    )
 }
 
 #[cfg(test)]

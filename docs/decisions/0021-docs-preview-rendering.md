@@ -43,6 +43,20 @@ links, inline images, per-depth bullet glyphs, horizontal scrolling of code (lon
   - Blocks that do not parse or use an unsupported diagram type show their source with the
     reason.
 
+## SVG blocks (addendum, 2026-12-30)
+
+- **Context:** omp invites agents to draw diagrams as ```` ```svg ```` blocks, and Mkrew showed only their source.
+- **Decision:** `diagram::svg` turns a ```` ```svg ```` block into the same `Diagram` a Mermaid block becomes, so Docs, the Files preview, Chat and omp's native surface all draw it, with Expand.
+  The CSS variables omp names and `currentColor` take the theme's colors, one image per appearance.
+  A missing `xmlns` is added, because agents often leave it out.
+- **Safety:** `usvg` opens an image `href` that is not a data URL as a file path.
+  The text comes from an agent, so a block with such a link is refused before gpui sees it.
+  A document type declaration is refused, and an SVG over 4 million square px is not drawn.
+- **Consequences:**
+  - `usvg` is a direct dependency; it was in the tree already, through gpui.
+  - A block without `</svg>` shows its source, with no reason, because it may still be arriving.
+  - The terminal mode of an agent does not draw images: the terminal has no image protocol.
+
 ## CSV and TSV tables (addendum, 2026-11-25)
 
 - **Context:** Agents answer with data as ```` ```csv ```` blocks in Chat; the user wants to read them as tables, as Mermaid blocks are read as diagrams.

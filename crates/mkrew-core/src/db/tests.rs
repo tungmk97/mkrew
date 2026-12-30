@@ -253,7 +253,7 @@ fn a_plain_page_selects_the_key_first_and_orders_by_it() {
     let pg = page_sql(Dialect::Postgres, &t, &page(&t)).unwrap();
     assert_eq!(
         pg.text,
-        format!(r#"{PG_USERS} ORDER BY "id" LIMIT $1 OFFSET $2"#)
+        format!(r#"{PG_USERS} ORDER BY "users"."id" LIMIT $1 OFFSET $2"#)
     );
     assert_eq!(pg.params, [Param::Int(500), Param::Int(0)]);
     let lite = page_sql(Dialect::Sqlite, &t, &page(&t)).unwrap();
@@ -275,7 +275,7 @@ fn filters_sort_and_paging_come_in_that_order_with_numbered_params() {
     assert_eq!(
         pg.text,
         format!(
-            r#"{PG_USERS} WHERE "name"::text ILIKE $1 AND "age" BETWEEN CAST($2::text AS integer) AND CAST($3::text AS integer) ORDER BY "name" DESC, "id" LIMIT $4 OFFSET $5"#
+            r#"{PG_USERS} WHERE "name"::text ILIKE $1 AND "age" BETWEEN CAST($2::text AS integer) AND CAST($3::text AS integer) ORDER BY "users"."name" DESC, "users"."id" LIMIT $4 OFFSET $5"#
         )
     );
     assert_eq!(
@@ -477,7 +477,7 @@ fn a_composite_key_orders_every_key_column_after_the_sort_column() {
     let pg = page_sql(Dialect::Postgres, &lines, &p).unwrap();
     assert_eq!(
         pg.text,
-        r#"SELECT "a"::text, "b"::text, left("a"::text, 16385), left("b"::text, 16385), left("c"::text, 16385) FROM "lines" ORDER BY "c" ASC, "a", "b" LIMIT $1 OFFSET $2"#
+        r#"SELECT "a"::text, "b"::text, left("a"::text, 16385), left("b"::text, 16385), left("c"::text, 16385) FROM "lines" ORDER BY "lines"."c" ASC, "lines"."a", "lines"."b" LIMIT $1 OFFSET $2"#
     );
     // Sorting on a key column does not list it twice.
     p.sort = Some(("a".into(), DbSort::Desc));
@@ -561,7 +561,7 @@ fn hostile_names_are_quoted_in_every_clause() {
     let pg = page_sql(Dialect::Postgres, &items, &p).unwrap();
     assert_eq!(
         pg.text,
-        r#"SELECT "select"::text, left("select"::text, 16385), left("a""b"::text, 16385) FROM "Order Items" WHERE "a""b"::text ILIKE $1 ORDER BY "a""b" ASC, "select" LIMIT $2 OFFSET $3"#
+        r#"SELECT "select"::text, left("select"::text, 16385), left("a""b"::text, 16385) FROM "Order Items" WHERE "a""b"::text ILIKE $1 ORDER BY "Order Items"."a""b" ASC, "Order Items"."select" LIMIT $2 OFFSET $3"#
     );
     assert_eq!(pg.params, [text("%x%"), Param::Int(500), Param::Int(0)]);
     let lite = page_sql(Dialect::Sqlite, &items, &p).unwrap();
@@ -582,7 +582,7 @@ fn mixed_case_and_non_ascii_names_keep_their_exact_spelling() {
         page_sql(Dialect::Postgres, &accounts, &page(&accounts))
             .unwrap()
             .text,
-        r#"SELECT "UserId"::text, left("UserId"::text, 16385), left("DisplayName"::text, 16385) FROM "Sales"."UserAccounts" ORDER BY "UserId" LIMIT $1 OFFSET $2"#
+        r#"SELECT "UserId"::text, left("UserId"::text, 16385), left("DisplayName"::text, 16385) FROM "Sales"."UserAccounts" ORDER BY "Sales"."UserAccounts"."UserId" LIMIT $1 OFFSET $2"#
     );
     let viet = table(None, "bảng", vec![key("mã", "integer"), col("tên", "text")]);
     let mut p = page(&viet);
@@ -590,7 +590,7 @@ fn mixed_case_and_non_ascii_names_keep_their_exact_spelling() {
     let pg = page_sql(Dialect::Postgres, &viet, &p).unwrap();
     assert_eq!(
         pg.text,
-        r#"SELECT "mã"::text, left("mã"::text, 16385), left("tên"::text, 16385) FROM "bảng" WHERE "tên"::text ILIKE $1 ORDER BY "mã" LIMIT $2 OFFSET $3"#
+        r#"SELECT "mã"::text, left("mã"::text, 16385), left("tên"::text, 16385) FROM "bảng" WHERE "tên"::text ILIKE $1 ORDER BY "bảng"."mã" LIMIT $2 OFFSET $3"#
     );
     assert_eq!(pg.params[0], text("%ạ%"));
     let lite = page_sql(Dialect::Sqlite, &viet, &p).unwrap();

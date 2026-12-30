@@ -437,6 +437,9 @@ pub const TEXT_CARD_HEIGHT: f32 = 320.0;
 /// delay of a tooltip).
 pub const MEDIA_HOVER_DELAY: Duration = Duration::from_millis(400);
 pub const MEDIA_CARD_DELAY: Duration = Duration::from_millis(500);
+/// The floating preview builds the page of an audio, video or PDF file after this, so a double
+/// click still lands on Mkrew (ADR 0146).
+pub const MEDIA_PLAY_DELAY: Duration = Duration::from_millis(300);
 /// A toast's shortest box, and the alpha of an error toast's `status_exited` ring.
 pub const TOAST_MIN_HEIGHT: f32 = 40.0;
 pub const TOAST_ERROR_RING_ALPHA: f32 = 0.4;
@@ -496,6 +499,9 @@ pub const DB_COLUMN_MAX_CHARS: usize = 40;
 
 /// A Browse column is at least this many mono characters wide, so its filter field shows its placeholder.
 pub const DB_COLUMN_MIN_CHARS: usize = 7;
+
+/// Room a Browse column keeps beside its name for the sort arrow, in mono characters.
+pub const DB_SORT_MARK_CHARS: usize = 2;
 
 /// Width of the table picker, the "Filter in any column" box, the "Go to row" field and the password field.
 pub const DB_PICKER_WIDTH: f32 = 220.0;

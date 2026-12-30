@@ -1,4 +1,4 @@
-//! An expanded Mermaid diagram of a Markdown preview (Docs, Files): the "Expand" of a diagram
+//! An expanded Mermaid or SVG diagram of a Markdown preview (Docs, Files, Chat, omp): the "Expand" of a diagram
 //! card shows it large in a dialog; Esc or Close closes it.
 
 use crate::*;

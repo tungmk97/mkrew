@@ -1,15 +1,16 @@
 //! A media file's hover card in the Files tree (SPEC §12A, ADR 0122): the image at most
 //! `MEDIA_THUMB_SIZE` px, its size, and the row's git status. A Markdown or HTML file's card
-//! shows the file's start instead (Markdown rendered, HTML as highlighted source). The shell
-//! draws it beside the tree, so it never covers the hovered row or the rows below.
+//! shows the file's start instead (Markdown rendered, HTML as highlighted source), an audio,
+//! video or PDF file's the picture Explorer has of it (ADR 0146). The shell draws it beside the
+//! tree, so it never covers the hovered row or the rows below.
 
 use crate::shell::media_pane::failure_sentence;
 use crate::*;
-use gpui::{ImageSource, deferred, img};
+use gpui::{ImageSource, RenderImage, deferred, img};
 use mkrew_protocol::FsBytes;
-use mkrew_ui::media::{self, Failure, State, TextKind};
+use mkrew_ui::media::{self, Failure, Kind, State, TextKind};
 
-/// The start of a hovered Markdown or HTML file, for its card.
+/// What the card of a hovered Markdown, HTML, audio, video or PDF file shows.
 pub(crate) struct TextCard {
     key: media::Key,
     peek: Peek,
@@ -20,6 +21,8 @@ enum Peek {
     /// The file's size and its start, parsed.
     Markdown(u64, Shown),
     Html(u64, Code),
+    /// The file's size and Explorer's picture of it.
+    Page(u64, Option<Arc<RenderImage>>),
     Failed(Failure),
 }
 
@@ -79,8 +82,10 @@ impl Shell {
                     && shell.media_hover_shown().as_ref() == Some(&read)
                 {
                     match TextKind::of(&read.1.path) {
-                        Some(kind) => shell.read_text_card(read, kind, window, cx),
-                        None => shell.want_media(read.0, &read.1, window, cx),
+                        None if Kind::of(&read.1.path) != Some(Kind::Page) => {
+                            shell.want_media(read.0, &read.1, window, cx);
+                        }
+                        kind => shell.read_text_card(read, kind, window, cx),
                     }
                 }
             });
@@ -100,36 +105,48 @@ impl Shell {
     /// the preview, a closed tree): no hover, no card.
     pub(crate) fn end_media_hover(&mut self, cx: &mut Context<'_, Self>) {
         self.media_hover = None;
-        self.text_card = None;
+        self.set_text_card(None, cx);
         if self.media_card.take().is_some() {
             cx.notify();
         }
     }
 
-    /// Reads the start of a hovered text file and parses it off the UI thread; the answer is
-    /// kept only while that file is still the hovered one.
+    /// Replaces the text card, freeing the picture of the old one.
+    fn set_text_card(&mut self, card: Option<TextCard>, cx: &mut Context<'_, Self>) {
+        let old = std::mem::replace(&mut self.text_card, card);
+        if let Some(Peek::Page(_, Some(image))) = old.map(|card| card.peek) {
+            // Deferred: the window being updated now is out of `drop_image`'s reach.
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+    }
+
+    /// Reads the start of a hovered text file and parses it, or (`kind` `None`) the size and
+    /// picture of a file the web view shows, off the UI thread; the answer is kept only while
+    /// that file is still the hovered one.
     fn read_text_card(
         &mut self,
         key: media::Key,
-        kind: TextKind,
+        kind: Option<TextKind>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(connection) = self.connection.clone() else {
-            self.text_card = Some(TextCard {
-                key,
-                peek: Peek::Failed(Failure::Read("Not connected.".into())),
-            });
+            let peek = Peek::Failed(Failure::Read("Not connected.".into()));
+            self.set_text_card(Some(TextCard { key, peek }), cx);
             return cx.notify();
         };
-        let call = connection.call::<FsBytes>(Request::FsReadBytes(Self::bytes_params(
-            &key,
-            (0, media::TEXT_CARD_BYTES),
-        )));
-        self.text_card = Some(TextCard {
+        let len = kind.map_or(0, |_| media::TEXT_CARD_BYTES);
+        let call =
+            connection.call::<FsBytes>(Request::FsReadBytes(Self::bytes_params(&key, (0, len))));
+        let card = TextCard {
             key: key.clone(),
             peek: Peek::Loading,
-        });
+        };
+        self.set_text_card(Some(card), cx);
+        // The files of a machine window are on the other computer: no picture.
+        let local = (kind.is_none() && self.machine_name().is_none())
+            .then(|| self.target_file(key.0, key.1.task, &key.1.path))
+            .flatten();
         cx.spawn_in(window, async move |this, cx| {
             let got = call.await.map_err(|error| format!("{error:#}"));
             let peek = cx
@@ -138,6 +155,17 @@ impl Shell {
                     let got = match got {
                         Ok(got) => got,
                         Err(error) => return Peek::Failed(Failure::of_error(error)),
+                    };
+                    let Some(kind) = kind else {
+                        let picture = local
+                            .and_then(|path| {
+                                mkrew_ui::thumbnail::of(&path, theme::MEDIA_THUMB_SIZE as i32)
+                            })
+                            .and_then(|(w, h, bgra)| image::RgbaImage::from_raw(w, h, bgra))
+                            .map(|frame| {
+                                Arc::new(RenderImage::new(vec![image::Frame::new(frame)]))
+                            });
+                        return Peek::Page(got.size, picture);
                     };
                     let whole = got.data.len() as u64 >= got.size;
                     let text = media::text_head(&got.data, whole);
@@ -205,6 +233,18 @@ impl Shell {
                     .whitespace_nowrap()
                     .child(preview::code_view(code, theme));
                 (Some(body.into_any_element()), size_label(*size))
+            }
+            Peek::Page(size, picture) => {
+                let picture = picture.as_ref().map(|image| {
+                    let shown = image.size(0);
+                    let longest = shown.width.0.max(shown.height.0).max(1) as f32;
+                    let scale = (theme::MEDIA_THUMB_SIZE / longest).min(1.0);
+                    img(ImageSource::Render(Arc::clone(image)))
+                        .w(px(shown.width.0 as f32 * scale))
+                        .h(px(shown.height.0 as f32 * scale))
+                        .into_any_element()
+                });
+                (picture, format!("{} · Click to open", size_label(*size)))
             }
             Peek::Failed(failure) => (None, failure_sentence(failure)),
         }
@@ -280,8 +320,9 @@ impl Shell {
                 .child(text)
         };
         let text = TextKind::of(&card.key.1.path).is_some();
+        let page = Kind::of(&card.key.1.path) == Some(Kind::Page);
         let (picture, line) = match self.media.state(&card.key) {
-            _ if text => {
+            _ if text || page => {
                 let (body, line) = self.text_card_body(&card.key, theme);
                 (body, meta(line))
             }
@@ -316,6 +357,8 @@ impl Shell {
             .map(|el| {
                 if text {
                     el.w(px(theme::TEXT_CARD_WIDTH))
+                } else if page {
+                    el.w(px(theme::TOOLTIP_MAX_WIDTH))
                 } else {
                     el.max_w(px(theme::TOOLTIP_MAX_WIDTH))
                 }

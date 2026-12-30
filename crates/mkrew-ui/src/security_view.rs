@@ -1,8 +1,10 @@
 //! The Security tab and the Finding pane (SPEC §20Q): the parts without GPUI.
 
+use std::collections::BTreeSet;
+
 use mkrew_protocol::security::{
-    Confidence, Detail, Finding, Handling, Impact, ImpactBasis, RULES_COVER, Scan, Scanner,
-    ScannerRun, ScannerState, SecurityList, SecurityStatus, Severity,
+    Confidence, Detail, Finding, Fix, FixState, Handling, Impact, ImpactBasis, RULES_COVER, Scan,
+    Scanner, ScannerRun, ScannerState, SecurityList, SecurityStatus, Severity,
 };
 use ulid::Ulid;
 
@@ -14,8 +16,6 @@ const CONTEXT: u32 = 3;
 const MAX_MARKED: u32 = 30;
 /// Stands for every line of a file that holds a secret.
 pub const MASK: &str = "••••••••";
-/// Weaknesses whose line holds a password or a key.
-const SECRET_CWES: [u32; 4] = [259, 321, 522, 798];
 
 /// Which findings the list shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub struct SecurityView {
     pub show: Show,
     /// The row under the keyboard; it follows the finding, not the position.
     pub selected: Option<Ulid>,
+    /// The open findings picked for a fix, also those the filter hides.
+    pub marked: BTreeSet<Ulid>,
     /// The names of the files that were not read are open.
     pub details: bool,
     /// Git reported a change after the last scan ended.
@@ -70,6 +72,7 @@ impl SecurityView {
             filter: Input::default(),
             show: Show::Open,
             selected: None,
+            marked: BTreeSet::new(),
             details: false,
             code_changed: false,
         }
@@ -87,7 +90,81 @@ impl SecurityView {
             self.details = false;
         }
         self.list = Some(list);
+        let open: BTreeSet<Ulid> = (self.found().into_iter())
+            .flat_map(|list| &list.findings)
+            .filter(|f| shows(Show::Open, f))
+            .map(|f| f.id)
+            .collect();
+        self.marked.retain(|id| open.contains(id));
         Ok(())
+    }
+
+    /// Picks the selected row; one that the filter hides stays as it is.
+    pub fn toggle_selected(&mut self) {
+        let shown = self.shown_in(None);
+        if let Some(id) = self.selected.filter(|id| shown.contains(id)) {
+            self.toggle_mark(id);
+        }
+    }
+
+    pub fn toggle_mark(&mut self, id: Ulid) {
+        if !self.marked.remove(&id) {
+            self.marked.insert(id);
+        }
+    }
+
+    /// The open findings under the filter, of the group `title` or of all.
+    fn shown_in(&self, title: Option<&str>) -> Vec<Ulid> {
+        let Some(list) = self.found().filter(|_| self.show == Show::Open) else {
+            return Vec::new();
+        };
+        let mut here = true;
+        (self.rows().into_iter())
+            .filter_map(|row| match row {
+                Row::Heading(heading, _) => {
+                    here = title.is_none_or(|title| title == heading);
+                    None
+                }
+                Row::Finding(at) => here.then(|| list.findings[at].id),
+            })
+            .collect()
+    }
+
+    /// Every shown finding of the group `title` is picked.
+    pub fn group_marked(&self, title: &str) -> bool {
+        let shown = self.shown_in(Some(title));
+        !shown.is_empty() && shown.iter().all(|id| self.marked.contains(id))
+    }
+
+    /// Picks the shown findings of a group (`None` = of all), or none when all are picked.
+    pub fn mark_shown(&mut self, title: Option<&str>) {
+        let shown = self.shown_in(title);
+        if shown.iter().all(|id| self.marked.contains(id)) {
+            for id in &shown {
+                self.marked.remove(id);
+            }
+        } else {
+            self.marked.extend(shown);
+        }
+    }
+
+    /// What "Fix with agent" takes: the picks, else the selected row; the worst first.
+    pub fn to_fix(&self) -> Vec<Finding> {
+        let wanted = |f: &&Finding| {
+            if self.marked.is_empty() {
+                self.selected == Some(f.id)
+            } else {
+                self.marked.contains(&f.id)
+            }
+        };
+        let mut found: Vec<Finding> = (self.found().into_iter())
+            .flat_map(|list| &list.findings)
+            .filter(|f| shows(Show::Open, f))
+            .filter(wanted)
+            .cloned()
+            .collect();
+        found.sort_by_key(|f| std::cmp::Reverse(f.severity));
+        found
     }
 
     pub fn found(&self) -> Option<&SecurityList> {
@@ -362,6 +439,16 @@ pub fn confidence_word(confidence: Confidence) -> &'static str {
     }
 }
 
+/// How far a fix is. `running`: its agent works or asks something.
+pub fn fix_word(fix: &Fix, running: bool) -> &'static str {
+    match fix.state {
+        _ if running => "Fixing…",
+        FixState::Unchecked => "Fix not checked",
+        FixState::StillThere => "Still there after the fix",
+        FixState::Fixed => "Fixed in task",
+    }
+}
+
 /// `export.py:42`; a package has only its lockfile.
 pub fn place_label(f: &Finding) -> String {
     let name = f.place.path.rsplit('/').next().unwrap_or(&f.place.path);
@@ -467,15 +554,7 @@ pub fn code(text: &str, f: &Finding, all: &[Finding]) -> Option<Vec<CodeLine>> {
 
 /// The file of `f` holds a secret, so its text is not shown.
 fn hidden(f: &Finding, all: &[Finding]) -> bool {
-    (all.iter()).any(|other| other.place.path == f.place.path && holds_secret(&other.detail))
-}
-
-fn holds_secret(detail: &Detail) -> bool {
-    match detail {
-        Detail::Secret { .. } => true,
-        Detail::Source { cwe, .. } => cwe.is_some_and(|cwe| SECRET_CWES.contains(&cwe)),
-        Detail::Dependency { .. } => false,
-    }
+    (all.iter()).any(|other| other.place.path == f.place.path && other.detail.holds_secret())
 }
 
 /// `0:42`, `3:05`.
@@ -516,6 +595,7 @@ mod tests {
             new_in_branch: new,
             first_seen: 0,
             last_seen: 0,
+            fix: None,
         }
     }
 
@@ -588,6 +668,41 @@ mod tests {
         view.filter = Input::default();
         view.show = Show::Ignored;
         assert_eq!(paths(&view), ["Ignored 1", "z.py:1"]);
+    }
+
+    #[test]
+    fn picks_follow_the_open_findings() {
+        let a = source("a.py", 1, Severity::High, Some(true));
+        let b = source("b.py", 1, Severity::Critical, Some(false));
+        let mut view = view(vec![a.clone(), b.clone()]);
+        let ids =
+            |view: &SecurityView| -> Vec<Ulid> { view.to_fix().iter().map(|f| f.id).collect() };
+        assert!(ids(&view).is_empty());
+        view.selected = Some(a.id);
+        assert_eq!(ids(&view), [a.id], "without a pick, the selected row");
+        view.mark_shown(None);
+        assert_eq!(ids(&view), [b.id, a.id], "the worst first");
+        view.mark_shown(Some("Existing"));
+        assert_eq!(ids(&view), [a.id]);
+        assert!(view.group_marked("New in this branch"));
+        assert!(!view.group_marked("Existing"));
+        // A pick that the filter hides stays.
+        view.filter.insert("b.py");
+        view.mark_shown(None);
+        assert_eq!(ids(&view), [b.id, a.id]);
+        view.toggle_mark(a.id);
+        assert_eq!(ids(&view), [b.id]);
+
+        let mut fixed = b.clone();
+        fixed.handling = Handling::Fixed;
+        let list = SecurityList {
+            active: None,
+            last: Some(scan([ScannerState::Done; 3])),
+            findings: vec![a, fixed],
+        };
+        view.selected = None;
+        view.loaded(Ok(list)).unwrap();
+        assert!(ids(&view).is_empty());
     }
 
     #[test]
@@ -767,7 +882,7 @@ mod tests {
             let marked = lines.iter().find(|l| l.marked).unwrap();
             assert_eq!(marked.number, shown.place.start_line);
         }
-        for cwe in SECRET_CWES {
+        for cwe in [259, 321, 522, 798] {
             let mut f = f.clone();
             f.detail = Detail::Source {
                 rules: vec![],

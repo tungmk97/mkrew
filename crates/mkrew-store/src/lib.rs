@@ -59,6 +59,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0029_forge.sql"),
     include_str!("../migrations/0030_tab_group.sql"),
     include_str!("../migrations/0031_agent_review.sql"),
+    include_str!("../migrations/0032_security_fix.sql"),
 ];
 
 /// Columns of [`RawProject::from_row`], in its order.
@@ -882,6 +883,10 @@ impl Store {
         )?;
         tx.execute(
             "DELETE FROM security_scan WHERE task_id = ?1",
+            [id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM security_fix WHERE task_id = ?1",
             [id.to_string()],
         )?;
         tx.execute("DELETE FROM task WHERE id = ?1", [id.to_string()])?;

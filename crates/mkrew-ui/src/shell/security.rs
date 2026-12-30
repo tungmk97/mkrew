@@ -344,6 +344,8 @@ impl Shell {
             }
             "escape" if plain && typing => ui.typing = false,
             "/" if plain && on_root && !typing => ui.typing = true,
+            "space" if plain && on_root && !typing => ui.view.toggle_selected(),
+            "a" if modifiers.secondary() && on_root && !typing => ui.view.mark_shown(None),
             _ if typing => match field_edit(&event.keystroke, cx) {
                 Some(edit) => edit.apply(&mut ui.view.filter, cx),
                 None => return,
@@ -642,11 +644,19 @@ impl Shell {
                     let found = view.found().map_or(&[][..], |list| &list.findings);
                     range
                         .filter_map(|at| match *rows.get(at)? {
-                            Row::Heading(title, n) => Some(group_row(title, n, theme)),
+                            Row::Heading(title, n) => {
+                                let mark =
+                                    (view.show == Show::Open).then(|| view.group_marked(title));
+                                Some(group_row(project_id, title, n, mark, theme, cx))
+                            }
                             Row::Finding(f) => {
                                 let f = found.get(f)?;
                                 let picked = view.selected == Some(f.id);
-                                Some(finding_row(project_id, f, picked, theme, cx))
+                                let open = view.show == Show::Open;
+                                let mark = open.then(|| view.marked.contains(&f.id));
+                                let fix = (f.fix.as_ref().filter(|_| open))
+                                    .map(|fix| security_view::fix_word(fix, shell.fix_runs(fix)));
+                                Some(finding_row(project_id, f, picked, mark, fix, theme, cx))
                             }
                         })
                         .collect()
@@ -699,6 +709,7 @@ impl Shell {
                     .child(search_box(field, None, typing, theme)),
             )
             .child(content)
+            .children(self.pick_bar(project_id, view.marked.len(), theme, cx))
             .children(self.security_footer(project_id, view, theme, cx))
     }
 
@@ -875,17 +886,67 @@ fn scan_progress(scan: &Scan, theme: &Theme) -> gpui::Div {
         }))
 }
 
+/// The check box that picks a finding, or a group of them, for a fix.
+fn pick_box(
+    id: String,
+    on: bool,
+    tip: &str,
+    theme: &Theme,
+    cx: &Context<'_, Shell>,
+    pick: impl Fn(&mut Shell) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex_none()
+        .p(px(space::XS))
+        .rounded(px(radius::SMALL))
+        .pressable(Look::Icon, true, theme)
+        .tooltip(tooltip(theme, tip, ""))
+        .on_press(
+            true,
+            cx.listener(move |shell, _, _, cx| {
+                // The row under it opens the finding.
+                cx.stop_propagation();
+                pick(shell);
+                cx.notify();
+            }),
+        )
+        .child(check_box("pick", on, theme))
+}
+
 /// A heading of the list. As tall as a finding (`uniform_list`), so the room above it parts the
-/// groups.
-fn group_row(title: &'static str, n: usize, theme: &Theme) -> gpui::AnyElement {
+/// groups. `mark`: whether the whole group is picked; `None` where nothing can be picked.
+fn group_row(
+    project_id: Ulid,
+    title: &'static str,
+    n: usize,
+    mark: Option<bool>,
+    theme: &Theme,
+    cx: &Context<'_, Shell>,
+) -> gpui::AnyElement {
     div()
         .h(theme::rems_px(theme::FINDING_ROW_HEIGHT))
         .flex()
         .items_end()
+        .gap(px(space::S))
         .px(px(space::M))
         .pb(px(space::XS))
+        .children(mark.map(|on| {
+            let tip = if on {
+                "Clear this group"
+            } else {
+                "Pick the whole group"
+            };
+            pick_box(format!("pick-{title}"), on, tip, theme, cx, move |shell| {
+                if let Some(ui) = shell.security.get_mut(&project_id) {
+                    ui.view.mark_shown(Some(title));
+                }
+            })
+        }))
         .child(
             div()
+                // Level with the check box.
+                .when(mark.is_some(), |el| el.pb(px(space::XS)))
                 .text_size(font_size::META)
                 .font_weight(FontWeight(weight::MEDIUM))
                 .text_color(rgb(theme.text_subtle))
@@ -898,6 +959,9 @@ fn finding_row(
     project_id: Ulid,
     f: &Finding,
     picked: bool,
+    // In the list for a fix; `None` where nothing can be picked.
+    mark: Option<bool>,
+    fix: Option<&'static str>,
     theme: &Theme,
     cx: &Context<'_, Shell>,
 ) -> gpui::AnyElement {
@@ -912,6 +976,14 @@ fn finding_row(
         // Room for the line number at the panel's default width.
         .pl(px(space::S))
         .pr(px(space::XS))
+        .children(mark.map(|on| {
+            let tip = "Pick for a fix (Space)";
+            pick_box(format!("pick-{id}"), on, tip, theme, cx, move |shell| {
+                if let Some(ui) = shell.security.get_mut(&project_id) {
+                    ui.view.toggle_mark(id);
+                }
+            })
+        }))
         .child(icon_svg(icon, theme::ICON_SIZE_SMALL, color))
         .child(
             div()
@@ -940,12 +1012,19 @@ fn finding_row(
                         })
                         .child(part(format!("Impact: {impact}")))
                         .child(part("·".to_owned()))
+                        // Cut before severity and impact in a narrow panel; the tooltip has it.
+                        .children(
+                            fix.map(|word| div().min_w_0().truncate().child(format!("{word} ·"))),
+                        )
                         .child(div().min_w_0().truncate().child(place)),
                 ),
         )
         .tooltip(tooltip(
             theme,
-            &format!("{title}\n{}", security_view::place_path(f)),
+            &match fix {
+                Some(word) => format!("{title}\n{}\n{word}", security_view::place_path(f)),
+                None => format!("{title}\n{}", security_view::place_path(f)),
+            },
             "",
         ))
         .on_click(cx.listener(move |shell, _, window, cx| {

@@ -566,6 +566,7 @@ impl Shell {
             Command::ConnectForge => self.open_connect_forge(ConnectTo::Any, window, cx),
             Command::SecurityScan => self.security_command(true, window, cx),
             Command::SecurityStop => self.security_command(false, window, cx),
+            Command::SecurityFix => self.fix_command(window, cx),
             Command::ShowDiff => {
                 if let Some(project_id) = self.workspace_in(window) {
                     self.open_diff(project_id, documents::Place::NewTab, window, cx);

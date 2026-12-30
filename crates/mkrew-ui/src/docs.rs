@@ -57,7 +57,7 @@ pub struct Shown {
     pub lines: Vec<String>,
     /// Every code block, highlighted, by its first source line (ADR 0021).
     pub code: HashMap<u32, Code>,
-    /// Every ```mermaid block drawn (or why not), by its first source line (ADR 0021).
+    /// Every ```mermaid and ```svg block drawn (or why not), by its first source line (ADR 0021).
     pub diagrams: HashMap<u32, Result<Diagram, String>>,
     /// Every ```csv / ```tsv block read as a table (or why not), by its first source line.
     pub tables: HashMap<u32, Result<markdown::Delimited, String>>,
@@ -85,6 +85,11 @@ impl Shown {
                 let lang = lang.as_deref().unwrap_or("");
                 if lang.eq_ignore_ascii_case("mermaid") {
                     diagrams.insert(start, diagram::render(text));
+                } else if lang.eq_ignore_ascii_case("svg") {
+                    // Still being written: the source, not an error on every update.
+                    if text.trim_end().ends_with("</svg>") {
+                        diagrams.insert(start, diagram::svg(text));
+                    }
                 } else if let Some(sep) = markdown::delimiter(lang) {
                     tables.insert(start, markdown::delimited(text, sep, block.lines));
                 }
@@ -437,6 +442,18 @@ mod tests {
             shown.code.contains_key(&1),
             "the source stays for a failed drawing"
         );
+    }
+
+    #[test]
+    fn svg_blocks_are_drawn_once_they_are_whole() {
+        let doc = "```SVG\n<svg viewBox=\"0 0 9 9\"></svg>\n```\n\n```svg\n<svg><g></svg>\n```\n";
+        let whole = shown("a.md", doc, "h");
+        assert!(matches!(whole.diagrams.get(&1), Some(Ok(_))));
+        assert!(matches!(whole.diagrams.get(&5), Some(Err(_))));
+        // An answer still being written shows its source, not an error per update.
+        let partial = shown("a.md", "```svg\n<svg viewBox=\"0 0 9 9\">\n<rect", "h");
+        assert!(partial.diagrams.is_empty());
+        assert!(partial.code.contains_key(&1));
     }
 
     #[test]

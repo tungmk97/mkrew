@@ -8,5 +8,6 @@ pub mod finding;
 pub mod impact;
 pub mod osv;
 pub mod parse;
+pub mod prompt;
 pub mod severity;
 pub mod version;

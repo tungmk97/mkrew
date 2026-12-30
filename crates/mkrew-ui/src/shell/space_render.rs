@@ -337,6 +337,10 @@ impl Shell {
                         },
                     ))
                     .children(
+                        (self.fix_dialog.as_ref().filter(|_| dialogs))
+                            .map(|dialog| self.render_fix(dialog, &theme, cx)),
+                    )
+                    .children(
                         self.diagram_dialog
                             .as_ref()
                             .filter(|_| dialogs)

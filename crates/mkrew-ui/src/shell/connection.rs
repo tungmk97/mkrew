@@ -190,7 +190,8 @@ impl Shell {
                     let transcribing = matches!(shell.voice, voice::State::Transcribing);
                     let jira_busy = shell.jira.values().any(JiraView::busy);
                     let db_busy = (shell.dbs.values()).any(|ui| {
-                        matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
+                        ui.page_pending
+                            || matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
                     });
                     // A running E2E run's elapsed time and mark.
                     let e2e_busy = !shell.e2es.is_empty()
@@ -568,6 +569,7 @@ impl Shell {
             history: None,
             history_pane: None,
             doc_dialog: None,
+            fix_dialog: None,
             diagram_dialog: None,
             floating: None,
             palette: None,
@@ -1024,6 +1026,7 @@ impl Shell {
         self.history = None;
         self.history_pane = None;
         self.doc_dialog = None;
+        self.fix_dialog = None;
         self.diagram_dialog = None;
         self.slash_cache.clear();
         // Typed drafts outlive the connection too (spec §8): a card's follow-up, a Docs comment

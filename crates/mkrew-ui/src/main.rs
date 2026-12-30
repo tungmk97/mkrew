@@ -999,6 +999,8 @@ struct Shell {
     history_pane: Option<Entity<TerminalPane>>,
     /// The open Docs "Send to agent" / "View changes" dialog (modal).
     doc_dialog: Option<DocDialog>,
+    /// The open "Fix with agent" dialog of the Security tab (modal).
+    fix_dialog: Option<mkrew_ui::fix_dialog::FixDialog>,
     /// The Mermaid diagram of a Markdown preview shown large (modal).
     diagram_dialog: Option<Diagram>,
     /// The floating media preview (SPEC §12A, ADR 0122).

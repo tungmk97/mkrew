@@ -49,6 +49,7 @@ pub(crate) mod media_card;
 pub(crate) mod media_float;
 mod media_load;
 pub(crate) mod media_pane;
+pub(crate) mod media_play;
 mod picking;
 mod send_dialog;
 
@@ -107,6 +108,7 @@ mod run;
 mod schedule_dialog;
 mod schedules;
 pub(crate) mod security;
+mod security_fix;
 mod sessions;
 mod settings;
 mod slash;

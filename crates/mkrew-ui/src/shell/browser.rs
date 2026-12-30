@@ -91,7 +91,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(browser) = self.browsers.get_mut(&id) else {
-            return;
+            return self.player_event(id, event, cx);
         };
         match event {
             PageEvent::Started => browser.page.loading = true,
@@ -377,6 +377,11 @@ impl Shell {
     /// An overlay above the panes is open: every page hides so it shows (spec 7.2).
     /// ponytail: one rule for every window; a palette in one window hides pages in all.
     pub(crate) fn browser_overlay(&self, cx: &App) -> bool {
+        self.floating.is_some() || self.page_covered(cx)
+    }
+
+    /// [`Self::browser_overlay`] for the page inside the floating preview.
+    pub(crate) fn page_covered(&self, cx: &App) -> bool {
         self.modal_open()
             || self.menu_open()
             || self.peek.is_some()
@@ -392,6 +397,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.prepare_players(host, window, cx);
         if self.browsers.is_empty() {
             return;
         }
@@ -446,7 +452,7 @@ impl Shell {
                                     &parent,
                                     id,
                                     &url,
-                                    &keys,
+                                    mkrew_ui::browser::keys::init_script(&keys),
                                     dark,
                                     Some(&data_dir),
                                     events,
@@ -935,7 +941,7 @@ fn is_web(url: &str) -> bool {
 }
 
 /// Whether `host`'s window is the OS's active one: real clicks and keys reach a page only then.
-fn host_active(
+pub(crate) fn host_active(
     host: HostId,
     spaces: &HashMap<SpaceKey, gpui::AnyWindowHandle>,
     handles: &HashMap<WindowKey, gpui::AnyWindowHandle>,

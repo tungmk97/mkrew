@@ -31,6 +31,23 @@ fn requests_have_their_names_and_stay_off_the_phone_page() {
             Request::SecurityReopen(FindingRef { id, task_id: None }),
             "security.reopen",
         ),
+        (
+            Request::SecurityFixCheck(FixCheckParams {
+                project_id: id,
+                finding_ids: vec![id],
+            }),
+            "security.fix_check",
+        ),
+        (
+            Request::SecurityFix(FixParams {
+                project_id: id,
+                finding_ids: vec![id],
+                agent_profile: None,
+                worktree: true,
+                allow_secrets: false,
+            }),
+            "security.fix",
+        ),
     ] {
         assert!(request.is_security(), "{method}");
         let message = Message::Request { id: 1, request };

@@ -302,3 +302,71 @@ fn old_scans_and_bases_go_but_findings_stay() {
         (None, Some(vec!["x".into()]))
     );
 }
+
+#[test]
+fn only_a_scan_changes_the_state_of_a_fix() {
+    let db = db();
+    let task = db
+        .store
+        .create_task(db.project, "t", "", None, None, true)
+        .unwrap()
+        .id;
+    db.store
+        .set_task_worktree(task, Some(("C:/wt", "mkrew/t")))
+        .unwrap();
+    let state = || db.only().fix.map(|fix| (fix.task_id, fix.state));
+    db.scan(None, 1, &[source("a")], &[]);
+    let id = db.only().id;
+    assert_eq!(state(), None);
+    assert!(!db.store.is_security_fix(task).unwrap());
+
+    db.store.start_security_fix(task, &[id], 2).unwrap();
+    assert!(db.store.is_security_fix(task).unwrap());
+    assert_eq!(state(), Some((task, FixState::Unchecked)));
+    // Neither seen nor proven gone: the scan could not read the file.
+    db.scan(Some(task), 3, &[], &[]);
+    assert_eq!(state(), Some((task, FixState::Unchecked)));
+    db.scan(Some(task), 4, &[source("a")], &[]);
+    assert_eq!(state(), Some((task, FixState::StillThere)));
+
+    let mut added = source("b");
+    added.place.path = "api/new.py".into();
+    db.scan(Some(task), 5, &[added], &[id]);
+    let f = db.only();
+    let fix = f.fix.unwrap();
+    assert_eq!((fix.state, f.handling), (FixState::Fixed, Handling::Open));
+    assert_eq!(fix.added.len(), 1);
+    assert_eq!(fix.added[0].path, "api/new.py");
+    // The workspace has it until the merge.
+    db.scan(None, 6, &[source("a")], &[]);
+    assert_eq!(state(), Some((task, FixState::Fixed)));
+
+    db.store.uncheck_security_fix(task).unwrap();
+    assert_eq!(state(), Some((task, FixState::Unchecked)));
+
+    db.store.delete_task(task).unwrap();
+    assert_eq!(state(), None);
+}
+
+#[test]
+fn a_fix_in_the_workspace_is_judged_by_its_scan() {
+    let db = db();
+    let task = db
+        .store
+        .create_task(db.project, "t", "", None, None, false)
+        .unwrap()
+        .id;
+    db.scan(None, 1, &[source("a")], &[]);
+    let id = db.only().id;
+    db.store.start_security_fix(task, &[id], 5).unwrap();
+    // Started before the fix.
+    db.scan(None, 4, &[source("a")], &[]);
+    assert_eq!(db.only().fix.unwrap().state, FixState::Unchecked);
+    db.scan(None, 6, &[source("a")], &[]);
+    assert_eq!(db.only().fix.unwrap().state, FixState::StillThere);
+    db.scan(None, 7, &[], &[id]);
+    assert_eq!(db.only().handling, Handling::Fixed);
+    // It came back: the old fix says nothing about it.
+    db.scan(None, 8, &[source("a")], &[]);
+    assert_eq!(db.only().fix, None);
+}

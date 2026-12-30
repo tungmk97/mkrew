@@ -3,7 +3,7 @@
 //! which pins another gpui). A native view paints above everything GPUI draws and stays on
 //! screen until hidden: the Shell hides it (spec 7.2).
 
-use super::{PageEvent, keys, parse_ipc};
+use super::{PageEvent, parse_ipc};
 use gpui::{
     App, Bounds, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
     IntoElement, LayoutId, MouseDownEvent, Pixels, Size, Style, Window,
@@ -50,13 +50,13 @@ pub struct NativeView {
 
 impl NativeView {
     /// Builds the page of browser pane `id` on `url` as a child of `parent` (hidden until its
-    /// surface is drawn). Events go to `events` with the pane's id. Runs the message loop: call
-    /// it with nothing of GPUI borrowed (see [`Parent`]).
+    /// surface is drawn), `script` run before the page's own. Events go to `events` with the
+    /// pane's id. Runs the message loop: call it with nothing of GPUI borrowed (see [`Parent`]).
     pub fn build(
         parent: &Parent,
         id: Ulid,
         url: &str,
-        keys: &[String],
+        script: String,
         dark: bool,
         data_dir: Option<&Path>,
         events: async_channel::Sender<(Ulid, PageEvent)>,
@@ -70,7 +70,7 @@ impl NativeView {
             .with_url(url)
             .with_visible(false)
             .with_devtools(true)
-            .with_initialization_script(keys::init_script(keys))
+            .with_initialization_script(script)
             .with_on_page_load_handler(move |event, url| {
                 on_load(match event {
                     PageLoadEvent::Started => PageEvent::Started,

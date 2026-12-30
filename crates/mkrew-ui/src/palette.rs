@@ -763,6 +763,7 @@ pub fn title(command: Command) -> String {
         Command::ConnectForge => "Pull requests: Connect a host".into(),
         Command::SecurityScan => "Security: Scan".into(),
         Command::SecurityStop => "Security: Stop the scan".into(),
+        Command::SecurityFix => "Security: Fix with agent".into(),
         Command::ShowDiff => "View: Diff".into(),
         Command::ToggleDocSource => "Docs: Toggle preview / source".into(),
         Command::AddComment => "Comments: Comment on selected lines".into(),
@@ -891,6 +892,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::ShowPullRequests
         | Command::SecurityScan
         | Command::SecurityStop
+        | Command::SecurityFix
         | Command::SearchInFiles
         | Command::QuickOpen
         | Command::ToggleInspector

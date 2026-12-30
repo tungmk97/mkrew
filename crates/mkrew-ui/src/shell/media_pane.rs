@@ -1,6 +1,8 @@
 //! The media view (SPEC §12A, ADR 0122): an image or SVG in a tab's pane or in the floating
-//! preview, with its header, states, zoom and pan.
+//! preview, with its header, states, zoom and pan. `media_play.rs` has the body of audio,
+//! video and PDF.
 
+use crate::shell::media_play::Player;
 use crate::*;
 use gpui::{
     ClipboardItem, CursorStyle, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -37,6 +39,8 @@ pub(crate) struct MediaPane {
     /// An SVG rendered sharper than gpui's 2x, with its scale (Task 5).
     pub(crate) svg: Option<(f32, Arc<RenderImage>)>,
     pub(crate) svg_pending: bool,
+    /// The page of an audio, video or PDF file (`prepare_players`).
+    pub(crate) player: Option<Player>,
 }
 
 impl MediaPane {
@@ -49,6 +53,7 @@ impl MediaPane {
             size: None,
             svg: None,
             svg_pending: false,
+            player: None,
         }
     }
 
@@ -120,7 +125,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(pane) = self.media_panes.remove(slot) {
+        if let Some(mut pane) = self.media_panes.remove(slot) {
+            if let Some(player) = &mut pane.player {
+                player.give_keys_back();
+            }
             self.free_images(pane.svg.map(|(_, image)| image), window, cx);
         }
     }
@@ -217,6 +225,9 @@ impl Shell {
             _ => None,
         };
         let body = match state {
+            _ if media::Kind::of(&file.path) == Some(media::Kind::Page) => {
+                self.render_player(&slot, pane, theme, cx)
+            }
             None | Some(State::Loading) => message(theme, None, "Loading…".into(), None)
                 .flex_1()
                 .into_any_element(),

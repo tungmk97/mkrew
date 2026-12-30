@@ -56,6 +56,7 @@ pub(crate) use resume::replace_session;
 mod run;
 mod schedule;
 mod security;
+mod security_fix;
 mod session_read;
 mod slash;
 mod target;
@@ -182,6 +183,9 @@ impl Daemon {
         let security = Arc::clone(&self.security);
         // Awaited: a scan must not start in a folder that is being deleted.
         let _ = tokio::task::spawn_blocking(move || security.clean()).await;
+        // Before the sessions: it learns from their events which ones work.
+        let events = self.hub.events.subscribe();
+        let fixes = tokio::spawn(Arc::clone(&self).watch_fixes(events));
         self.resume_sessions().await;
         self.autostart_runs().await;
         let schedules = tokio::spawn(Arc::clone(&self).run_schedules(schedule_notifier));
@@ -204,6 +208,7 @@ impl Daemon {
         if let Some(task) = notifications {
             task.abort();
         }
+        fixes.abort();
         self.security.shutdown().await;
         self.meetings.shutdown().await;
         self.hub.shutdown().await;
@@ -476,6 +481,8 @@ impl Daemon {
             Request::SecurityGet(p) => (self.security_get(p), After::Continue),
             Request::SecurityIgnore(p) => (self.security_ignore(p), After::Continue),
             Request::SecurityReopen(p) => (self.security_reopen(p), After::Continue),
+            Request::SecurityFixCheck(p) => (self.security_fix_check(p).await, After::Continue),
+            Request::SecurityFix(p) => (self.security_fix(p).await, After::Continue),
             Request::TaskCreate(params) => (self.task_create(params), After::Continue),
             Request::TaskUpdate(params) => (self.task_update(params), After::Continue),
             Request::TaskMove(params) => {
@@ -1322,6 +1329,7 @@ impl Daemon {
     /// Deletes the task (refused while it has a live session or a worktree, SPEC §20E.1) and
     /// announces `task.deleted`.
     fn task_delete(&self, task_id: Ulid) -> Outcome {
+        let fixes = self.store().is_security_fix(task_id).unwrap_or(false);
         let deleted = {
             // One lock for check and delete.
             let store = self.store();
@@ -1341,6 +1349,9 @@ impl Daemon {
                     project_id: task.project_id,
                 };
                 let _ = self.hub.events.send(Event::TaskDeleted(event));
+                if fixes {
+                    self.security_changed(task.project_id);
+                }
                 ok(&())
             }
             Err(e) => store_outcome::<()>(Err(e)),

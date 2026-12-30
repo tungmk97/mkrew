@@ -52,7 +52,9 @@ fn main() {
 }
 
 fn real_main() -> Result<i32> {
-    if let Some(folder) = std::env::var_os(scanner::ENV) {
+    // An agent session inherits the variable from the daemon, but not a scanner's arguments.
+    let scans = matches!(std::env::args().nth(1).as_deref(), Some("scan" | "dir"));
+    if let Some(folder) = std::env::var_os(scanner::ENV).filter(|_| scans) {
         return scanner::run(Path::new(&folder), std::env::args().skip(1).collect());
     }
     let args = parse_args(std::env::args().skip(1))?;

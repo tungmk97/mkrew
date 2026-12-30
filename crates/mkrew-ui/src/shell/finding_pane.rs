@@ -3,12 +3,14 @@
 
 use chrono::TimeZone as _;
 use mkrew_protocol::security::{
-    Advisory, Detail, Finding, FindingIgnoreParams, FindingRef, Handling, Impact, Place,
+    Advisory, Detail, Finding, FindingIgnoreParams, FindingRef, Fix, FixState, Handling, Impact,
+    Place,
 };
 use mkrew_ui::security_view::{self, CodeLine};
 use mkrew_ui::text_box::Input;
 
 use super::security::severity_look;
+use super::security_fix::agent_label;
 use super::widgets::DialogControl;
 use crate::*;
 
@@ -361,9 +363,20 @@ impl Shell {
             .flex()
             .flex_wrap()
             .gap(px(space::S))
-            .child(
-                button("finding-open-file", "Open file", theme, true)
+            .children((f.handling == Handling::Open).then(|| {
+                let finding = f.clone();
+                if f.fix.as_ref().is_some_and(|fix| self.fix_runs(fix)) {
+                    return disabled_button("finding-fix", "Fixing…", theme, true);
+                }
+                button("finding-fix", agent_label(theme), theme, true)
                     .focus_stop_filled(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.open_fix(project_id, vec![finding.clone()], window, cx);
+                    }))
+            }))
+            .child(
+                secondary_button("finding-open-file", "Open file", theme)
+                    .focusable_bordered(theme)
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.open_place(project_id, &place, window, cx);
                     })),
@@ -534,11 +547,96 @@ impl Shell {
         if let Some(reason) = &f.ignore_reason {
             history = history.child(format!("Ignored: {reason}"));
         }
-        let mut sections = vec![problem];
+        let mut sections: Vec<gpui::Div> = (f.fix.iter())
+            .map(|fix| self.fix_section(project_id, fix, f.handling, theme, cx))
+            .collect();
+        sections.push(problem);
         sections.extend(code);
         sections.extend(text.fix.map(|fix| section("Fix", theme).child(fix)));
         sections.extend([impact, history]);
         sections
+    }
+
+    /// The newest agent that was asked to fix this, and what a scan says about its work.
+    fn fix_section(
+        &self,
+        project_id: Ulid,
+        fix: &Fix,
+        handling: Handling,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let task_id = fix.task_id;
+        let running = self.fix_runs(fix);
+        let task = self.board.task(task_id);
+        let target = task.and_then(|t| t.worktree_path.is_some().then_some(task_id));
+        let session = (self.sidebar.sessions().iter())
+            .filter(|s| s.task_id == Some(task_id))
+            .max_by_key(|s| s.started_at)
+            .map(|s| s.id);
+        // The workspace itself no longer has it: nothing is left to merge.
+        let gone = handling == Handling::Fixed;
+        let word = match security_view::fix_word(fix, running) {
+            _ if gone && !running => "Fixed",
+            word => word,
+        };
+        let state = match fix.state {
+            _ if running => icon_text(Icon::Bot, word, theme.text_muted),
+            _ if gone => icon_text(Icon::CircleCheck, word, theme.status_done),
+            FixState::Fixed => icon_text(Icon::CircleCheck, word, theme.status_done),
+            FixState::StillThere => icon_text(Icon::TriangleAlert, word, theme.status_needs_input),
+            FixState::Unchecked => icon_text(Icon::CircleHelp, word, theme.text_muted),
+        };
+        let next = match fix.state {
+            _ if running => "Mkrew scans again when the agent ends its turn.",
+            _ if gone => "A scan of the workspace no longer finds it.",
+            FixState::Fixed => "Merge the task, then scan the workspace.",
+            FixState::StillThere => "Read what the agent says, or start another fix.",
+            FixState::Unchecked => "No scan has confirmed the result yet.",
+        };
+        let added: Vec<_> = (fix.added.iter().enumerate())
+            .map(|(at, place)| {
+                let path = place.path.clone();
+                let line = Some(place.start_line);
+                row_action(
+                    SharedString::from(format!("fix-added-{at}")),
+                    format!("{path}:{}", place.start_line),
+                    theme,
+                )
+                .focus_stop(theme)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.open_file_at(project_id, target, path.clone(), line, window, cx);
+                }))
+            })
+            .collect();
+        section("Agent fix", theme)
+            .child(state)
+            .child(meta_line(theme, next.into()))
+            .children(task.map(|task| meta_line(theme, format!("Task: {}", task.title).into())))
+            .when(!added.is_empty(), |el| {
+                el.child(icon_text(
+                    Icon::TriangleAlert,
+                    "New problems in the task",
+                    theme.status_needs_input,
+                ))
+                .child(
+                    div()
+                        .ml(px(-space::XS))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .children(added),
+                )
+            })
+            .children(session.map(|session| {
+                div().flex().child(
+                    secondary_button("finding-fix-session", "Open session", theme)
+                        .focusable_bordered(theme)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.open_session_of(project_id, session, window, cx);
+                        })),
+                )
+            }))
     }
 
     /// One step of a data path: opens the file there.

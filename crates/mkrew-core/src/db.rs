@@ -495,12 +495,20 @@ fn column_select(dialect: Dialect, column: &DbColumn) -> String {
 }
 
 /// The ORDER BY items: the sort column, then the key (or `rowid`) so pages are stable.
+/// PostgreSQL reads a bare name as the output column first, and the page selects its keys as
+/// `"id"::text` (named `id`): the rows would sort as text (1, 10, 2) and miss the key's index.
+/// So its columns are qualified with the table.
 // ponytail: a table or view without any key and without a sort has no ORDER BY, so its pages may
 // repeat or skip rows when it changes meanwhile; order by `ctid` (PostgreSQL) when that shows up.
 fn order_sql(
+    dialect: Dialect,
     table: &DbTable,
     sort: &Option<(String, DbSort)>,
 ) -> Result<Option<String>, BuildError> {
+    let order_name = |name: &str| match dialect {
+        Dialect::Postgres => format!("{}.{}", table_sql(&table.table), quote_ident(name)),
+        Dialect::Sqlite => quote_ident(name),
+    };
     let mut parts = Vec::new();
     let mut sorted = None;
     if let Some((name, direction)) = sort {
@@ -509,7 +517,7 @@ fn order_sql(
             DbSort::Asc => "ASC",
             DbSort::Desc => "DESC",
         };
-        parts.push(format!("{} {direction}", quote_ident(name)));
+        parts.push(format!("{} {direction}", order_name(name)));
         sorted = Some(name.as_str());
     }
     if table.rowid {
@@ -518,7 +526,7 @@ fn order_sql(
         parts.extend(
             key_columns(table)
                 .filter(|c| Some(c.name.as_str()) != sorted)
-                .map(|c| quote_ident(&c.name)),
+                .map(|c| order_name(&c.name)),
         );
     }
     Ok((!parts.is_empty()).then(|| parts.join(", ")))
@@ -539,7 +547,7 @@ pub fn page_sql(dialect: Dialect, table: &DbTable, page: &DbPageParams) -> Resul
         text.push_str(" WHERE ");
         text.push_str(&conditions);
     }
-    if let Some(order) = order_sql(table, &page.sort)? {
+    if let Some(order) = order_sql(dialect, table, &page.sort)? {
         text.push_str(" ORDER BY ");
         text.push_str(&order);
     }

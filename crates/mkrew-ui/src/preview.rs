@@ -1407,7 +1407,7 @@ fn plain_lines(text: &str, theme: &Theme) -> gpui::Div {
 #[action(namespace = mkrew, no_json)]
 pub struct ExpandDiagram(pub Diagram);
 
-/// A drawn Mermaid diagram on a bordered card, at its natural size, at most as wide as the
+/// A drawn Mermaid or SVG diagram on a bordered card, at its natural size, at most as wide as the
 /// preview; "Expand" on hover shows it large ([`ExpandDiagram`]). `start` is its first source
 /// line (the button's id).
 fn diagram_view(diagram: &Diagram, start: u32, theme: &Theme) -> gpui::Div {

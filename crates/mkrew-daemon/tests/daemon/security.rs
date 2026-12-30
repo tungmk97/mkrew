@@ -321,6 +321,15 @@ fn a_submodule_is_scanned_as_a_repo_of_its_own() {
     assert_eq!(states(&list), [ScannerState::Done; 3], "{list:?}");
     assert_eq!(list.findings.len(), 4, "{list:?}");
     assert_eq!(at(&list, "libs/deep/pkg/in.py").handling, Handling::Open);
+    // A new worktree leaves the folder of a submodule empty: that is not a fix.
+    let check: FixCheck = client
+        .call(Request::SecurityFixCheck(FixCheckParams {
+            project_id: target.project_id,
+            finding_ids: vec![at(&list, "libs/deep/pkg/in.py").id],
+        }))
+        .into_result()
+        .unwrap();
+    assert_eq!(check.missing, ["libs/deep/pkg/in.py"]);
     bench.write("libs/deep/pkg/in.py", "run(good)\n");
     let list = scan(&mut client, target);
     assert_eq!(at(&list, "libs/deep/pkg/in.py").handling, Handling::Fixed);
@@ -448,4 +457,166 @@ fn without_scanners_a_scan_says_so() {
         task_id: None,
     }));
     assert_eq!(error_code(refused), ErrorCode::InvalidState);
+}
+
+impl Bench {
+    /// An agent that repairs `api/old.py`, ends its turn and waits.
+    fn fixer(&self, id: &str, steps: &str) {
+        let scenario = self.env.dir.path().join(format!("{id}.toml"));
+        std::fs::write(&scenario, steps).unwrap();
+        let args = format!("['--scenario', '{}']", scenario.display());
+        self.env.write_fake_profile_as(id, &args);
+        let path = self.env.dir.path().join(format!("config/agents/{id}.toml"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text
+            .replace("prompt_mode = \"none\"", "prompt_mode = \"arg\"")
+            .replace("mode = \"screen\"", "mode = \"hook+screen\"");
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+const REPAIR: &str = r#"
+[[step]]
+action = "hook"
+event = "busy"
+[[step]]
+action = "write_file"
+path = "api/old.py"
+content = "run(good)\n"
+[[step]]
+action = "hook"
+event = "done"
+[[step]]
+action = "ask"
+"#;
+
+const WORK: &str = "[[step]]\naction = \"hook\"\nevent = \"busy\"\n\
+                    [[step]]\naction = \"sleep\"\nms = 60000\n";
+
+fn fix(target: SecurityTarget, ids: &[Ulid], agent: &str, worktree: bool) -> FixParams {
+    FixParams {
+        project_id: target.project_id,
+        finding_ids: ids.to_vec(),
+        agent_profile: Some(agent.into()),
+        worktree,
+        allow_secrets: false,
+    }
+}
+
+/// Lists until the fix of `path` has a state other than `Unchecked`.
+fn wait_judged(client: &mut Client, target: SecurityTarget, path: &str) -> SecurityList {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let list = list(client, target);
+        let fix = at(&list, path).fix.as_ref();
+        if fix.is_some_and(|fix| fix.state != FixState::Unchecked) {
+            return list;
+        }
+        assert!(Instant::now() < deadline, "not judged: {list:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn one_agent_fixes_several_findings_and_a_scan_says_which() {
+    let bench = Bench::new();
+    bench.fixer("fixer", REPAIR);
+    let (_daemon, mut client, target) = bench.start();
+    let found = scan(&mut client, target);
+    let ids = [
+        at(&found, "api/old.py").id,
+        at(&found, "package-lock.json").id,
+    ];
+    let params = fix(target, &ids, "fixer", true);
+    let started: FixStarted = client
+        .call(Request::SecurityFix(params))
+        .into_result()
+        .unwrap();
+
+    let task = wait_task(&mut client, started.task_id, |t| t.worktree_path.is_some());
+    assert_eq!(task.title, "Fix 2 security findings");
+    assert!(task.prompt.contains("api/old.py:1"), "{}", task.prompt);
+    assert!(task.prompt.contains("lodash"), "{}", task.prompt);
+    assert!(!task.prompt.contains(MARKER));
+
+    let list = wait_judged(&mut client, target, "api/old.py");
+    let state = |path| at(&list, path).fix.as_ref().unwrap().state;
+    assert_eq!(state("api/old.py"), FixState::Fixed);
+    assert_eq!(state("package-lock.json"), FixState::StillThere);
+    // The workspace keeps the problem until the merge.
+    assert_eq!(at(&list, "api/old.py").handling, Handling::Open);
+    let text = std::fs::read_to_string(bench.repo.join("api/old.py")).unwrap();
+    assert!(text.contains("BAD"));
+    client.stop();
+}
+
+#[test]
+fn a_worktree_is_refused_for_code_it_would_not_hold() {
+    let bench = Bench::new();
+    bench.fixer("fixer", REPAIR);
+    bench.write("api/new.py", "run(BAD)\n");
+    let (_daemon, mut client, target) = bench.start();
+    let found = scan(&mut client, target);
+    let (old, new) = (at(&found, "api/old.py").id, at(&found, "api/new.py").id);
+    let check: FixCheck = client
+        .call(Request::SecurityFixCheck(FixCheckParams {
+            project_id: target.project_id,
+            finding_ids: vec![old, new],
+        }))
+        .into_result()
+        .unwrap();
+    assert!(check.worktree);
+    assert_eq!(check.missing, ["api/new.py"]);
+    let refused = client.call(Request::SecurityFix(fix(
+        target,
+        &[old, new],
+        "fixer",
+        true,
+    )));
+    assert_eq!(error_code(refused), ErrorCode::InvalidState);
+
+    // In the workspace it works, and its scan sets Fixed.
+    let params = fix(target, &[old, new], "fixer", false);
+    let _: FixStarted = client
+        .call(Request::SecurityFix(params))
+        .into_result()
+        .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while at(&list(&mut client, target), "api/old.py").handling != Handling::Fixed {
+        assert!(Instant::now() < deadline, "not scanned after the turn");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(bench.worktrees(), 1);
+    client.stop();
+}
+
+#[test]
+fn a_finding_is_fixed_by_one_agent_at_a_time() {
+    let bench = Bench::new();
+    bench.fixer("worker", WORK);
+    let (_daemon, mut client, target) = bench.start();
+    let found = scan(&mut client, target);
+    let (code, secret) = (at(&found, "api/old.py").id, at(&found, "keys.txt").id);
+    let call = |client: &mut Client, params| client.call(Request::SecurityFix(params));
+
+    let none = call(&mut client, fix(target, &[], "worker", true));
+    assert_eq!(error_code(none), ErrorCode::InvalidRequest);
+    let asked = call(&mut client, fix(target, &[secret], "worker", true));
+    assert_eq!(error_code(asked), ErrorCode::InvalidRequest);
+    let gone = call(&mut client, fix(target, &[Ulid::new()], "worker", true));
+    assert_eq!(error_code(gone), ErrorCode::NotFound);
+
+    let started = call(&mut client, fix(target, &[code, code], "worker", true));
+    let started: FixStarted = started.into_result().unwrap();
+    client.wait_state(started.session_id, SessionState::Working);
+    let twice = call(&mut client, fix(target, &[code], "worker", true));
+    assert_eq!(error_code(twice), ErrorCode::InvalidState);
+    let project_id = Some(target.project_id);
+    let listed = Request::TaskList(TaskListParams {
+        project_id,
+        status: None,
+    });
+    let tasks: Vec<Task> = client.call(listed).into_result().unwrap();
+    assert_eq!(tasks.len(), 1, "a refused fix leaves no card");
+    client.stop();
 }
