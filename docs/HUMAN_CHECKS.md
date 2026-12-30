@@ -186,6 +186,14 @@ Restart the daemon and the UI together after installing (protocol 73).
 - [ ] **After an update** of Mkrew, an ignored finding is still ignored.
 - [ ] **macOS and Linux:** install and one scan. Only Windows was tried.
 
+### To verify - 2026-12-30 Forgotten meeting (ADR 0132, SPEC §20O item 4)
+
+The automated tests use short times, a fake audio device and a fake provider.
+
+- [ ] **Forgotten:** start a real meeting, say a sentence, close the window and stay silent: a Windows notification comes after 10 minutes, and after 15 the meeting is ended with its text saved.
+- [ ] **Room noise:** the same with a fan or typing near the microphone; Soniox gives no text for it.
+- [ ] **Speech after the warning:** the meeting goes on.
+
 ### To verify - 2026-12-26 Meeting summary, audio file and copy (ADR 0133)
 
 Defaults chosen while you were away: the summary starts with a button (not by itself), it is in English, the audio is off by default and saved as WAV.

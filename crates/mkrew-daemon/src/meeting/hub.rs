@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use mkrew_protocol::{
@@ -18,11 +18,13 @@ use tokio::task::{AbortHandle, JoinHandle};
 use ulid::Ulid;
 
 use super::audio::{self, Audio, Devices};
-use super::live::{self, Command, Setup, Sink};
+use super::live::{self, Alert, Command, LIMITS, Limits, Setup, Sink};
 use super::recorder::Recorder;
 use super::stream;
 use crate::db::secret::{SONIOX, SecretStore};
+use crate::notify::{Notice, Notifier};
 use crate::session::Hub;
+use crate::settings::SettingsHolder;
 
 const PROBE_LEASE: Duration = Duration::from_secs(10);
 const PROBE_EVERY: Duration = Duration::from_millis(200);
@@ -76,12 +78,17 @@ struct State {
     closing: bool,
 }
 
+/// Where OS notifications go, and the settings with their sound; empty = none are shown.
+type Notices = Arc<OnceLock<(Arc<dyn Notifier>, Arc<SettingsHolder>)>>;
+
 pub struct Meetings {
     hub: Arc<Hub>,
     secrets: Arc<dyn SecretStore>,
     devices: Arc<dyn Devices>,
     url: String,
     state: Arc<Mutex<State>>,
+    notices: Notices,
+    limits: Limits,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,8 +106,27 @@ fn set_status(hub: &Hub, state: &mut State, status: MeetingStatus) {
 struct Out {
     hub: Arc<Hub>,
     state: Arc<Mutex<State>>,
+    notices: Notices,
     meeting: Ulid,
     project: Ulid,
+}
+
+fn show(notices: &Notices, project_id: Ulid, title: String, body: &str) {
+    let Some((notifier, settings)) = notices.get() else {
+        return;
+    };
+    let notice = Notice {
+        session_id: None,
+        project_id,
+        title,
+        body: body.to_owned(),
+        sound: settings.current().notify.sound,
+        machine: None,
+        pr: None,
+        state: None,
+    };
+    // No link and no session: a click has nothing to report.
+    notifier.show(notice, unbounded_channel().0);
 }
 
 impl Sink for Out {
@@ -124,6 +150,33 @@ impl Sink for Out {
             set_status(&self.hub, &mut lock(&self.state), status.clone());
         }
         let _ = self.hub.events.send(event);
+    }
+
+    // The times in the texts are those of `LIMITS`.
+    fn alert(&self, alert: Alert, title: &str) {
+        let body = match alert {
+            Alert::Quiet => "No speech for 10 minutes. It ends in 5 minutes if nobody speaks.",
+            Alert::Long => "It has run for 4 hours. End it if the call is over.",
+            Alert::End => {
+                let (hub, state) = (Arc::clone(&self.hub), Arc::clone(&self.state));
+                let (notices, project) = (Arc::clone(&self.notices), self.project);
+                let (id, title) = (self.meeting, format!("Meeting \"{title}\" ended"));
+                // Its own task: the live one must go on to answer the stop.
+                tokio::spawn(async move {
+                    match end(&hub, &state, Some(id)).await {
+                        Ok(_) => {
+                            let body = "No speech for 15 minutes. The transcript is saved.";
+                            show(&notices, project, title, body);
+                        }
+                        // The user ended it at the same moment, or `end` has logged why.
+                        Err(e) => tracing::warn!("a quiet meeting was not ended cleanly: {e}"),
+                    }
+                });
+                return;
+            }
+        };
+        let title = format!("Meeting \"{title}\" is still live");
+        show(&self.notices, self.project, title, body);
     }
 }
 
@@ -154,7 +207,14 @@ impl Meetings {
             devices: audio::open_devices(),
             url: stream::provider_url(),
             state: Arc::default(),
+            notices: Arc::default(),
+            limits: LIMITS,
         }
+    }
+
+    /// From now on a meeting that looks forgotten is said with `notifier`.
+    pub fn notify_with(&self, notifier: Arc<dyn Notifier>, settings: Arc<SettingsHolder>) {
+        let _ = self.notices.set((notifier, settings));
     }
 
     pub fn status(&self) -> MeetingStatus {
@@ -322,6 +382,7 @@ impl Meetings {
         let out = Out {
             hub: Arc::clone(&self.hub),
             state: Arc::clone(&self.state),
+            notices: Arc::clone(&self.notices),
             meeting: meeting.id,
             project: meeting.project_id,
         };
@@ -337,6 +398,7 @@ impl Meetings {
             url: self.url.clone(),
             key,
             recorder,
+            limits: self.limits,
         };
         set_status(&self.hub, &mut state, MeetingStatus { live: Some(live) });
         state.running = Some(Running {
@@ -424,41 +486,7 @@ impl Meetings {
     }
 
     pub async fn stop(&self) -> Result<Meeting, MeetingError> {
-        let (done, stopped) = oneshot::channel();
-        let id = {
-            let mut state = lock(&self.state);
-            if state.busy {
-                return Err(refused(CHANGING));
-            }
-            let running = state
-                .running
-                .as_ref()
-                .ok_or_else(|| refused(NO_MEETING_LIVE))?;
-            let id = running.meeting.id;
-            let _ = running.commands.send(Command::Stop(done));
-            state.busy = true;
-            id
-        };
-        let _busy = Busy(&self.state);
-        // No answer means the task ended early, so text may be missing.
-        let saved = stopped.await.unwrap_or(false);
-        {
-            let mut state = lock(&self.state);
-            state.running = None;
-            set_status(&self.hub, &mut state, MeetingStatus::default());
-        }
-        // If this fails, the row stays live until the next daemon start marks it interrupted.
-        // The user gets the error; that is accepted.
-        let ended = (self.hub.store()).end_meeting(id, crate::server::now_ms());
-        let _ = (self.hub.events).send(Event::MeetingStatus(MeetingStatus::default()));
-        let ended = ended?;
-        if !saved {
-            tracing::error!("a meeting ended, but its last text could not be saved");
-            return Err(refused(
-                "The meeting ended, but its last text could not be saved.",
-            ));
-        }
-        Ok(ended)
+        end(&self.hub, &self.state, None).await
     }
 
     /// The daemon stops: final text is saved, and the next start marks the meeting interrupted.

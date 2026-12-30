@@ -7,6 +7,8 @@ use tokio::net::TcpListener;
 use super::*;
 use crate::db::secret::MemoryStore;
 use crate::meeting::audio::FakeDevices;
+use crate::meeting::live::tests::{Act, HELLO, provider};
+use crate::notify::Clicked;
 
 /// Fake devices whose `open` waits until the test lets it through.
 #[derive(Default)]
@@ -78,6 +80,8 @@ fn setup(url: &str) -> Setup {
         devices: Arc::clone(&gate) as Arc<dyn Devices>,
         url: url.into(),
         state: Arc::default(),
+        notices: Arc::default(),
+        limits: LIMITS,
     };
     Setup {
         meetings: Arc::new(meetings),
@@ -115,6 +119,55 @@ impl Setup {
         };
         tokio::spawn(async move { meetings.probe(params).await })
     }
+}
+
+#[derive(Default)]
+struct Toasts(Mutex<Vec<Notice>>);
+
+impl Notifier for Toasts {
+    fn show(&self, notice: Notice, _: Clicked) {
+        lock(&self.0).push(notice);
+    }
+}
+
+#[tokio::test]
+async fn a_forgotten_meeting_warns_and_then_ends_saved() {
+    let mut setup = setup(&provider(vec![Act::Say(HELLO)]).await);
+    let toasts = Arc::new(Toasts::default());
+    let settings = SettingsHolder::load(setup.dir.path().join("settings.toml"));
+    setup
+        .meetings
+        .notify_with(Arc::clone(&toasts) as Arc<dyn Notifier>, Arc::new(settings));
+    Arc::get_mut(&mut setup.meetings).unwrap().limits = Limits {
+        quiet: Duration::from_secs(1),
+        end: Duration::from_secs(2),
+        long: Duration::from_secs(3_600),
+    };
+    setup.gate.open.store(true, SeqCst);
+    let meeting = setup.start().await.unwrap().unwrap();
+    let hub = &setup.meetings.hub;
+
+    // The end of an older meeting does not touch this one.
+    let other = end(hub, &setup.meetings.state, Some(Ulid::new())).await;
+    assert!(other.is_err() && setup.meetings.status().live.is_some());
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while lock(&toasts.0).len() < 2 {
+        assert!(Instant::now() < deadline, "the meeting was not ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let titles: Vec<String> = lock(&toasts.0).iter().map(|n| n.title.clone()).collect();
+    assert_eq!(
+        titles,
+        ["Meeting \"t\" is still live", "Meeting \"t\" ended"]
+    );
+    assert!(setup.meetings.status().live.is_none());
+    let rows = hub.store().meetings(setup.project, None).unwrap();
+    assert_eq!(
+        (rows[0].id, rows[0].state),
+        (meeting.id, MeetingState::Ended)
+    );
+    assert_eq!(Arc::strong_count(&setup.gate.held), 1, "a device is open");
 }
 
 #[tokio::test]

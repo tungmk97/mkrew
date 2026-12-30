@@ -3624,6 +3624,10 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
    `project.archive` of the live meeting's workspace is refused ("End the meeting first."), and no meeting starts for a removed workspace.
    A new version installed by hand while a meeting goes on cuts it as a daemon stop does; its saved text stays.
    A daemon stop or crash leaves it `interrupted`, ending at its last saved row; recording never starts again by itself.
+   **Forgotten meeting:** silence is streamed and paid for too, so the daemon looks for new text from either source.
+   After 10 minutes without any it shows an OS notification, and after 15 minutes it ends the meeting as End does and says so.
+   Time counts only while the provider hears the meeting: an outage, a refused key and a sleeping computer do not count.
+   After 4 hours one notification reminds the user; a meeting with speech is never ended by itself.
 5. **Keywords.**
    They belong to the workspace: a description and terms, each with an optional Vietnamese term; at most 8,000 characters as sent.
 6. **Privacy.**

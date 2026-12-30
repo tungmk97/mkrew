@@ -16,11 +16,14 @@ use super::audio::{Audio, BLOCK_MS, Block, Devices, rms};
 use super::recorder::Recorder;
 use super::stream::{self, Input, Output, Spec};
 use lane::{Backlog, Feed, Lane, RETRY_FIRST, has_sound};
+use watch::Watch;
+pub use watch::{Alert, LIMITS, Limits};
 
 mod lane;
+mod watch;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const TICK: Duration = Duration::from_millis(20);
 const LEVEL_EVERY: Duration = Duration::from_millis(200);
@@ -42,6 +45,8 @@ pub trait Sink: Send + 'static {
     /// `false` keeps the rows for the next try.
     fn save(&self, segments: &[Segment]) -> bool;
     fn event(&self, event: Event);
+    /// The meeting called `title` looks forgotten. [`Alert::End`] asks for a `Stop`.
+    fn alert(&self, alert: Alert, title: &str);
 }
 
 pub struct Setup {
@@ -57,6 +62,7 @@ pub struct Setup {
     pub key: Secret,
     /// `None`: the audio is not saved.
     pub recorder: Option<Recorder>,
+    pub limits: Limits,
 }
 
 pub enum Command {
@@ -90,6 +96,7 @@ struct Live<S> {
     recorder: Option<Recorder>,
     /// Why the audio is no longer saved.
     recording_error: Option<String>,
+    watch: Watch,
     feeds: HashMap<u32, Feed>,
     next_stream: u32,
     next_seq: u32,
@@ -143,6 +150,7 @@ pub async fn run<S: Sink>(setup: Setup, sink: S, mut commands: UnboundedReceiver
                 let now = Instant::now();
                 if stopping.is_none() {
                     live.pull(now);
+                    live.look_forgotten(now);
                     if now >= level_at {
                         level_at = now + LEVEL_EVERY;
                         let [client, me] = &live.lanes;
@@ -197,6 +205,7 @@ impl<S: Sink> Live<S> {
             ],
             recorder: setup.recorder,
             recording_error: None,
+            watch: Watch::new(setup.limits, started),
             feeds: HashMap::new(),
             next_stream: 0,
             next_seq: 0,
@@ -678,6 +687,7 @@ impl<S: Sink> Live<S> {
             lane.pending = pending;
         }
         if pending_changed || !changed.is_empty() {
+            self.watch.heard();
             self.publish(changed);
         }
     }

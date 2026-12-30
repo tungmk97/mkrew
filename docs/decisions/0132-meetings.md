@@ -56,6 +56,14 @@ The pane (plan `docs/superpowers/plans/2026-12-24-meetings-ui.md`):
 - Notes typed over a reconnect get their pane's focus back before any other pane does.
 - Mkrew stores no sound, so the app's text never says "recording".
 
+Amendment 2026-12-30, a forgotten meeting (SPEC §20O item 4):
+
+- Nothing ended a meeting that the user forgot: silence is streamed too, a stream is replaced after 290 minutes, and the computer stays awake.
+- The daemon warns after 10 minutes without new text, ends the meeting after 15, and reminds once after 4 hours.
+- New text decides, not loudness, because a fan would keep a meeting alive for ever.
+  Music or a video with words still does; only the 4 hour reminder covers that.
+- The times are fixed, without a setting.
+
 ## Measured latency
 
 Three runs of 2 minutes, loopback from Bluetooth headphones, two Windows voices (spec section 5).
