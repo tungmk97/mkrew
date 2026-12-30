@@ -94,6 +94,7 @@ pub(crate) mod pr_list;
 mod pr_merge;
 mod pr_page;
 pub(crate) mod pr_pane;
+mod pr_pane_view;
 mod pr_submit;
 mod pr_threads;
 mod pr_tree;
