@@ -144,6 +144,8 @@ pub struct PrData {
     /// List requests on their way, by workspace.
     asked: HashMap<Ulid, u32>,
     removing: HashSet<Ulid>,
+    /// Accounts removed here: a list of them asked for before the removal is late.
+    removed_accounts: HashSet<Ulid>,
     /// Address and login of every account that was listed, also of those that are gone.
     seen_accounts: HashMap<Ulid, (String, String)>,
     /// The reply field of each thread: outside the panes, so what was typed stays.
@@ -184,6 +186,9 @@ impl PrData {
             draft.reconnected();
         }
         let removed_drafts = std::mem::take(&mut self.removed_drafts);
+        // A removal prompt can stay open over the reconnect.
+        let removing = std::mem::take(&mut self.removing);
+        let removed_accounts = std::mem::take(&mut self.removed_accounts);
         let seen_accounts = std::mem::take(&mut self.seen_accounts);
         let mut reviews_of = std::mem::take(&mut self.reviews_of);
         for review in reviews_of.values_mut() {
@@ -199,6 +204,8 @@ impl PrData {
             drafts,
             removed_drafts,
             reviews_of,
+            removing,
+            removed_accounts,
             seen_accounts,
             tick: self.tick,
             generation: self.generation + 1,
@@ -552,6 +559,11 @@ impl PrData {
         self.accounts.iter().find(|a| a.id == id)
     }
 
+    /// The accounts were read on this connection.
+    pub fn listed(&self) -> bool {
+        self.listed
+    }
+
     /// Whether `id` is known not to be connected.
     pub fn account_gone(&self, id: Ulid) -> bool {
         self.listed && self.account(id).is_none()
@@ -768,7 +780,8 @@ impl PrData {
 
     /// Also whether these are the first accounts since the start or the reconnect. Lists of
     /// accounts that are gone go too.
-    pub fn set_accounts(&mut self, accounts: Vec<ForgeAccount>) -> (Change, bool) {
+    pub fn set_accounts(&mut self, mut accounts: Vec<ForgeAccount>) -> (Change, bool) {
+        accounts.retain(|a| !self.removed_accounts.contains(&a.id));
         for a in &accounts {
             let at = (a.base_url.clone(), a.login.clone());
             self.seen_accounts.insert(a.id, at);
@@ -796,6 +809,7 @@ impl PrData {
 
     /// The account was removed: it goes at once, and no late answer brings it back.
     pub fn removed(&mut self, id: Ulid) -> Change {
+        self.removed_accounts.insert(id);
         let rest = (self.accounts.iter())
             .filter(|a| a.id != id)
             .cloned()
@@ -1492,6 +1506,16 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_does_not_show_a_removed_account() {
+        let mut data = PrData::default();
+        data.set_accounts(vec![account()]);
+        data.removed(ACCOUNT);
+        data.set_accounts(vec![account()]);
+        assert!(data.account(ACCOUNT).is_none());
+        assert!(data.account_gone(ACCOUNT));
+    }
+
+    #[test]
     fn a_removed_account_is_replaced_by_the_one_of_its_host_and_login() {
         let mut data = PrData::default();
         data.set_accounts(vec![account()]);
@@ -1513,6 +1537,14 @@ mod tests {
         };
         data.set_accounts(vec![other]);
         assert_eq!(data.replacement(ACCOUNT), None);
+    }
+
+    #[test]
+    fn a_reconnect_keeps_the_guard_of_a_removal() {
+        let mut data = PrData::default();
+        assert!(data.begin_remove(ACCOUNT));
+        data.reset();
+        assert!(data.removing(ACCOUNT));
     }
 
     #[test]

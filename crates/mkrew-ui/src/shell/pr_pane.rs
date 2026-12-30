@@ -60,13 +60,6 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let project_id = at.project_id;
-        // Placing the pane sets the view by hand: a right panel coming back with it would not
-        // load its repositories.
-        if self.workspace_in(window) == Some(project_id)
-            && self.view(self.space_host(window)) == View::PullRequests
-        {
-            self.show_view(View::Terminals, window, cx);
-        }
         self.intent.raise();
         // A workspace whose tabs are not there yet: they come first.
         if !self.tabs.contains_key(&project_id) {

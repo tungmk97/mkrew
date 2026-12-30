@@ -625,6 +625,25 @@ impl Shell {
         }
     }
 
+    /// The terminals of `project_id` come up by hand, not through [`Self::show_view`]: the
+    /// user acted all the same, and the PRs tab the panel brings back loads.
+    pub(crate) fn terminals_by_hand(
+        &mut self,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.intent.raise();
+        let host = self.space_host(window);
+        let shown = self.views.insert(project_id, View::Terminals);
+        if shown.unwrap_or_default() != View::Terminals
+            && self.workspace_of(host) == Some(project_id)
+            && self.pr_shown(host)
+        {
+            self.pr_came_on_screen(project_id, window, cx);
+        }
+    }
+
     /// Gives the daemon back the file watchers no window shows anything for any more
     /// (`watch.release`, [`watches`]). Cheap: it compares two small sets.
     pub(crate) fn sync_watches(&mut self, cx: &mut Context<'_, Self>) {

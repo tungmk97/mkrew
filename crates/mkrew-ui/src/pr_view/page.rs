@@ -136,15 +136,17 @@ pub fn shortcut(view: View, tab_on_screen: bool) -> Step {
 
 /// The repository of `repos` that `pr` is of, through the remote and account in use;
 /// `base_url` is that account's. A remote does not say whether it is SSH, so the folder of an
-/// install may or may not be at the start of its path.
+/// install may or may not be at the start of its path: a remote with the exact path wins.
 pub fn repo_of(repos: &[ForgeRepo], pr: &PrRef, base_url: &str) -> Option<RepoRef> {
-    let is_of = |path: &str| path == pr.path || api_path(base_url, path, false) == pr.path;
-    (repos.iter())
-        .find(|repo| {
+    let found = |is_of: &dyn Fn(&str) -> bool| {
+        (repos.iter()).find(|repo| {
             repo.account_id == Some(pr.account_id)
                 && (repo.remotes.iter())
                     .any(|r| Some(&r.name) == repo.remote.as_ref() && is_of(&r.path))
         })
+    };
+    found(&|path| path == pr.path)
+        .or_else(|| found(&|path| api_path(base_url, path, false) == pr.path))
         .map(|repo| repo.at.clone())
 }
 
@@ -157,8 +159,9 @@ pub fn place_of(
     used: &HashMap<Ulid, u64>,
     listed: impl Fn(Ulid) -> bool,
 ) -> Option<RepoRef> {
-    let mut repo = (by_repo(lists).into_iter())
-        .find(|repo| repo.account_id == pr.account_id && repo.path == pr.path)?;
+    let mut repo = (by_repo(lists).into_iter()).find(|repo| {
+        repo.account_id == pr.account_id && repo.path.eq_ignore_ascii_case(&pr.path)
+    })?;
     repo.places.retain(|at| listed(at.project_id));
     pick_project(&repo.places, current, used).cloned()
 }
@@ -313,6 +316,17 @@ mod tests {
         assert_eq!(repo_of(&gone, &linked, ROOT), None);
         let other = [hosted("web", "acme/shop", Some(2))];
         assert_eq!(repo_of(&other, &linked, ROOT), None);
+    }
+
+    #[test]
+    fn the_exact_path_wins_over_one_under_the_folder_of_the_install() {
+        let repos = [
+            hosted("folder", "gitlab/acme/shop", Some(1)),
+            hosted("exact", "acme/shop", Some(1)),
+        ];
+        let linked = pr("acme/shop", 12, |_| ()).pr;
+        let base = "https://git.example.com/gitlab";
+        assert_eq!(repo_of(&repos, &linked, base), Some(repos[1].at.clone()));
     }
 
     /// An install below a folder: an HTTP remote starts with it, an SSH one does not.

@@ -130,22 +130,24 @@ impl Shell {
         self.load_pr_files_then(id, |_, _, _, _| {}, window, cx);
     }
 
-    /// [`Self::load_pr_files`], and `then` once it is answered.
+    /// [`Self::load_pr_files`], and `then` once it is answered: `None` when another request
+    /// overtook this one, so that its answer says nothing.
     pub(super) fn load_pr_files_then(
         &mut self,
         id: Ulid,
-        then: impl FnOnce(&mut Shell, Result<(), String>, &mut Window, &mut Context<'_, Shell>)
+        then: impl FnOnce(&mut Shell, Option<Result<(), String>>, &mut Window, &mut Context<'_, Shell>)
         + 'static,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.connection.is_none() {
-            return then(self, Err(NOT_CONNECTED.to_owned()), window, cx);
+            return then(self, Some(Err(NOT_CONNECTED.to_owned())), window, cx);
         }
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
         let serial = ui.model.ask_files();
+        let epoch = ui.model.epoch();
         ui.files.files_asked_at = Some(Instant::now());
         let target = diff_target(&ui.model, ui.model.target());
         self.pr_slow_timer(cx);
@@ -155,6 +157,13 @@ impl Shell {
                 let Some(ui) = shell.pr_panes.get_mut(&id) else {
                     return;
                 };
+                // One of a lost connection is of no interest to anyone.
+                if ui.model.epoch() != epoch {
+                    return;
+                }
+                if !ui.model.files_current(serial) {
+                    return then(shell, None, window, cx);
+                }
                 let got = reply.as_ref().map(drop).map_err(String::clone);
                 if ui.model.files_loaded(serial, reply) {
                     cx.notify();
@@ -162,7 +171,7 @@ impl Shell {
                     shell.pr_show(id, window, cx);
                     shell.note_lost_pr_draft(id, window, cx);
                 }
-                then(shell, got, window, cx);
+                then(shell, Some(got), window, cx);
             },
             window,
             cx,

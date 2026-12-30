@@ -334,8 +334,43 @@ mod tests {
     use mkrew_protocol::PrRef;
 
     use crate::pr_view::draft::{DraftBox, Save};
+    use crate::pr_view::submit::{Drafts, Next};
 
     use super::*;
+
+    /// What a crash leaves of a summary: before `forge.submit` is sent and from then on.
+    #[test]
+    fn a_crash_keeps_a_summary_the_daemon_lacks_and_none_that_was_sent() {
+        let pr = PrRef {
+            account_id: Ulid::from_parts(1, 1),
+            path: "acme/shop".into(),
+            number: 12,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replies.json");
+        let restart = || {
+            let mut back = PrData::default();
+            Unsent::open(path.clone(), &mut back);
+            back.review_box(&pr).map(|r| r.text().to_owned())
+        };
+        let mut data = PrData::default();
+        let mut file = Unsent::open(path.clone(), &mut data);
+        let review = data.review_box_mut(&pr);
+        review.edit(|field| field.insert("Looks good."));
+        assert!(review.press(false));
+        assert!(matches!(
+            review.advance(Drafts::Settled),
+            Some(Next::Set(..))
+        ));
+        // `forge.review_set` is on its way.
+        file.save(&mut data).unwrap();
+        assert_eq!(restart().as_deref(), Some("Looks good."));
+        // It is answered: the file is written before the submit goes out.
+        let next = data.review_box_mut(&pr).answered(Ok(()));
+        assert_eq!(next, Some(Next::Submit));
+        file.save(&mut data).unwrap();
+        assert_eq!(restart(), None);
+    }
 
     fn typed(text: &str) -> ReplyBox {
         ReplyBox {

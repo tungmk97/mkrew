@@ -181,6 +181,10 @@ impl Shell {
                         tracing::warn!("cannot open a window: {error:#}");
                         shell.hosts.remove(&HostId::Space(key));
                         shell.windows_dirty = true;
+                        // What was to open there is not on its way any more.
+                        if let Some(project) = project {
+                            shell.pr_opening.failed(project);
+                        }
                         let name = project.map_or("Mkrew", |id| shell.workspace_name(id));
                         let text = format!("Cannot open a window for {name}: {error:#}");
                         shell.toast_error(text, cx);
@@ -416,7 +420,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.views.insert(project_id, View::Terminals);
+        self.terminals_by_hand(project_id, window, cx);
         if self.tabs.contains_key(&project_id) {
             self.place_session(project_id, session, None, Axis::Vertical, window, cx);
         } else {

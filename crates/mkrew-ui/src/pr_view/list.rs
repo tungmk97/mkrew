@@ -204,7 +204,7 @@ pub fn by_repo(lists: &[PrList]) -> Vec<RepoGroup<'_>> {
     for list in lists {
         match out
             .iter_mut()
-            .find(|g| g.account_id == list.account_id && g.path == list.path)
+            .find(|g| g.account_id == list.account_id && g.path.eq_ignore_ascii_case(&list.path))
         {
             Some(group) => group.places.push(list.at.clone()),
             None => out.push(RepoGroup {
@@ -484,6 +484,12 @@ mod tests {
             loaded_at: 0,
         };
         let lists = [list(a), list(b)];
+        // Hosts ignore case in a path, and so does a remote typed by hand.
+        let typed = PrList {
+            path: "Acme/Shop".into(),
+            ..list(b)
+        };
+        assert_eq!(by_repo(&[list(a), typed]).len(), 1);
         let groups = by_repo(&lists);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].places.len(), 2);

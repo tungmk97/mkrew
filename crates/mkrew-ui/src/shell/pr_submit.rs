@@ -87,10 +87,14 @@ impl Shell {
                 // A pane that shows the whole of it needs the list itself: one request.
                 if *ui.model.target() == Target::Whole {
                     let then = move |shell: &mut Shell,
-                                     got,
+                                     got: Option<Result<(), String>>,
                                      window: &mut Window,
                                      cx: &mut Context<'_, Shell>| {
-                        shell.pr_relisted(pane, got, window, cx);
+                        match got {
+                            Some(got) => shell.pr_relisted(pane, got, window, cx),
+                            // Another list was asked for meanwhile: this one is asked again.
+                            None => shell.relist_pr(pane, window, cx),
+                        }
                     };
                     return shell.load_pr_files_then(pane, then, window, cx);
                 }
@@ -311,6 +315,9 @@ impl Shell {
             return;
         };
         let head = params.head.clone();
+        // On disk before it goes out. The daemon has the summary by now, so the file drops it:
+        // after a crash it cannot come back as unsaved when the host has published it.
+        self.save_replies_now();
         let stamp = self.prs.stamp();
         let asked = self.prs.tick();
         self.forge_request::<PrReview>(

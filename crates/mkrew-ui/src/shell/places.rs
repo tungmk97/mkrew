@@ -56,7 +56,7 @@ impl Shell {
             *leaf_md = md;
         }
         // Terminals show the panes: Board, Docs and the Diff give way.
-        self.views.insert(project_id, View::Terminals);
+        self.terminals_by_hand(project_id, window, cx);
         if self.workspace_in(window) != Some(project_id) {
             self.activate_workspace(self.space_host(window), project_id, window, cx);
         }
@@ -93,7 +93,7 @@ impl Shell {
                         shell.place_new_leaf(leaf, None, Some(project_id), window, cx);
                     });
                 }
-                self.views.insert(project_id, View::Terminals);
+                self.terminals_by_hand(project_id, window, cx);
                 if self.workspace_in(window) != Some(project_id) {
                     self.activate_workspace(self.space_host(window), project_id, window, cx);
                 }
@@ -237,7 +237,7 @@ impl Shell {
                     shell.show_pane_in_workspace(project_id, key, window, cx);
                 });
             }
-            self.views.insert(project_id, View::Terminals);
+            self.terminals_by_hand(project_id, window, cx);
             if self.workspace_in(window) != Some(project_id) {
                 self.activate_workspace(self.space_host(window), project_id, window, cx);
             }

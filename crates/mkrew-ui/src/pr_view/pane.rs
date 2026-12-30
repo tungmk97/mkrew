@@ -759,6 +759,11 @@ impl PrPane {
         self.files_serial
     }
 
+    /// Whether no other request for the files went out since `serial`.
+    pub fn files_current(&self, serial: u64) -> bool {
+        serial == self.files_serial
+    }
+
     /// The answer of `forge.files`; returns whether something drawn changed.
     pub fn files_loaded(&mut self, serial: u64, got: Result<PrFiles, String>) -> bool {
         if serial != self.files_serial {

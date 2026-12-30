@@ -5,7 +5,7 @@
 use mkrew_core::forge::host_of;
 use mkrew_core::link::PrLink;
 use mkrew_protocol::files::ProjectRef;
-use mkrew_protocol::{ForgeKind, ForgeRepo, PrRef};
+use mkrew_protocol::{ForgeAccount, ForgeKind, ForgeRepo, PrRef};
 use mkrew_ui::launch::{Due, Jump};
 use mkrew_ui::pr_view::page::{self, Line, Section, Step};
 
@@ -50,20 +50,53 @@ impl Shell {
         let Some(pr) = link.pr else {
             return self.open_pr_page(window, cx);
         };
-        // Which of the workspace's repositories it is of; the daemon knows before the lists
-        // are read. It answers in the order it is asked, so the accounts are here by then.
+        if self.prs.listed() {
+            return self.find_pr_repo(serial, project_id, pr, link.thread, None, window, cx);
+        }
+        // A cold start: the accounts are not read yet, and the daemon need not answer
+        // `forge.repos` after a `forge.accounts` asked before it.
+        self.forge_request::<Vec<ForgeAccount>>(
+            Request::ForgeAccounts,
+            move |shell, reply, window, cx| {
+                let base_url = (reply.ok().into_iter().flatten())
+                    .find(|account| account.id == pr.account_id)
+                    .map(|account| account.base_url);
+                shell.find_pr_repo(serial, project_id, pr, link.thread, base_url, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Asks which of the workspace's repositories `pr` is of, which the daemon knows before the
+    /// lists are read, and opens it there. `base_url` is its account's, when it was asked for
+    /// before the accounts were listed.
+    #[allow(clippy::too_many_arguments)]
+    fn find_pr_repo(
+        &mut self,
+        serial: u64,
+        project_id: Ulid,
+        pr: PrRef,
+        thread: Option<String>,
+        base_url: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.forge_request::<Vec<ForgeRepo>>(
             Request::ForgeRepos(ProjectRef { project_id }),
             move |shell, reply, window, cx| {
                 let found = reply.map(|repos| {
-                    let account = shell.prs.account(pr.account_id)?;
-                    page::repo_of(&repos, &pr, &account.base_url)
+                    let listed = shell.prs.account(pr.account_id);
+                    let base_url = listed
+                        .map(|a| a.base_url.as_str())
+                        .or(base_url.as_deref())?;
+                    page::repo_of(&repos, &pr, base_url)
                 });
                 let failed = match (shell.intent.due(serial, shell.listed(project_id)), found) {
                     (Due::Old, _) => return,
                     (Due::Gone, _) => NO_WORKSPACE.to_owned(),
                     (Due::Now, Ok(Some(at))) => {
-                        return shell.open_pr(at, pr, link.thread, window, cx);
+                        return shell.open_pr(at, pr, thread, window, cx);
                     }
                     (Due::Now, Ok(None)) => NO_ACCOUNT.to_owned(),
                     (Due::Now, Err(error)) => format!("Cannot open the pull request: {error}"),
