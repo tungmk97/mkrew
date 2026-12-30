@@ -15,6 +15,7 @@ fn context(view: View) -> Context {
         tabs: 2,
         web_pane: false,
         db_pane: false,
+        tools_pane: false,
         meetings: false,
         meeting_notes: false,
         meeting_live: false,
@@ -190,6 +191,26 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     assert_eq!(title(Command::MeetingKeywords), "Meeting: Keywords");
     assert_eq!(title(Command::MeetingOpen), "Meeting: Open");
     assert_eq!(title(Command::MeetingToggle), "Meeting: Start / end");
+}
+
+#[test]
+fn every_tool_has_an_entry_in_a_workspace_also_in_a_detached_window() {
+    let mut context = context(View::Terminals);
+    let listed = tool_entries(&context);
+    assert_eq!(listed.len(), Tool::ALL.len());
+    for (query, tool) in [("format json", Tool::Json), ("uuid", Tool::Generate)] {
+        let best = (listed.iter())
+            .filter_map(|entry| Some((fuzzy(query, &entry.title)?.0, &entry.action)))
+            .max_by_key(|(score, _)| *score);
+        assert_eq!(best.unwrap().1, &Action::OpenTool(tool), "{query}");
+    }
+    assert!(acts_in_detached_window(&listed[0].action));
+    assert!(commands(&context).contains(&Command::ToolsOpen));
+    assert!(!commands(&context).contains(&Command::ToolsCopy));
+    context.tools_pane = true;
+    assert!(commands(&context).contains(&Command::ToolsCopy));
+    context.workspace = false;
+    assert!(tool_entries(&context).is_empty());
 }
 
 #[test]
@@ -409,7 +430,8 @@ fn commands(context: &Context) -> Vec<Command> {
             | Action::OpenFile { .. }
             | Action::OpenSearchHit { .. }
             | Action::Checkout { .. }
-            | Action::ShowCommit { .. } => None,
+            | Action::ShowCommit { .. }
+            | Action::OpenTool(_) => None,
         })
         .collect()
 }
@@ -1141,7 +1163,8 @@ fn palette_only_actions_follow_the_view_and_state() {
             Action::OpenFile { .. }
             | Action::OpenSearchHit { .. }
             | Action::Checkout { .. }
-            | Action::ShowCommit { .. } => 7,
+            | Action::ShowCommit { .. }
+            | Action::OpenTool(_) => 7,
         })
         .collect();
     assert!(kinds.is_sorted(), "{kinds:?}");

@@ -460,6 +460,9 @@ impl Shell {
             Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
                 self.e2e_command(command, window, cx);
             }
+            Command::ToolsOpen | Command::ToolsCopy => {
+                self.tools_command(command, window, cx);
+            }
             Command::Layout(preset) => self.apply_layout(preset, window, cx),
             Command::EqualizePanes | Command::Resize(_) => {
                 let write = match command {

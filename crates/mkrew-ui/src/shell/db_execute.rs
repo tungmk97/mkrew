@@ -1,20 +1,11 @@
 //! The Execute area of the Database pane: SQL tabs, the editor, the results grid and the log.
 
-use std::ops::Range;
-
 use super::db_grid::{GridBody, GridColumn, GridKind, GridSpec};
+use super::plain_editor::EditorSlot;
 use crate::*;
-use gpui::ClipboardItem;
 use mkrew_protocol::{DbCancelParams, DbPaneSaveParams, DbQueryParams, DbQueryReply, DbTarget};
 use mkrew_ui::db_execute::{self, Log};
 use mkrew_ui::db_view::{Area, ConnState, Focus as DbFocus, Load};
-
-/// The highlighted lines of the shown SQL tab. Spans of an older text are used only for lines
-/// that still read the same (see `render_sql_editor`).
-pub(crate) struct SqlCode {
-    pub(crate) tab: usize,
-    pub(crate) code: Code,
-}
 
 impl Shell {
     /// Tabs, toolbar, editor, results and log of the Execute area.
@@ -32,7 +23,13 @@ impl Shell {
             .flex_col()
             .child(self.db_tabs_row(id, theme, cx))
             .child(self.db_execute_toolbar(id, theme, cx))
-            .child(self.render_sql_editor(id, theme, window, cx))
+            .child(self.render_plain_editor(
+                EditorSlot::Sql(id),
+                Self::db_key_down,
+                theme,
+                window,
+                cx,
+            ))
             .child(self.db_results(id, theme, window, cx))
             .child(self.db_log(id, theme))
             .into_any_element()
@@ -160,150 +157,8 @@ impl Shell {
             .children(stop)
     }
 
-    /// The editor of the shown tab: `Editor` rows through `preview::code_row`, SQL colors from
-    /// `highlight::fenced` (computed off the UI thread), a vertical scroll bar.
-    fn render_sql_editor(
-        &self,
-        id: Ulid,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> gpui::AnyElement {
-        let Some(ui) = self.dbs.get(&id) else {
-            return div().into_any_element();
-        };
-        let Some(tab) = ui.model.tabs.get(ui.model.current) else {
-            return div().into_any_element();
-        };
-        let focused = ui.focus.is_focused(window) && ui.model.focus == DbFocus::Sql;
-        let cell_width = mkrew_ui::terminal::view::cell_size(window, theme).0;
-        let total = tab.editor.lines().len();
-        // Widest row in screen cells, kept by the editor per text change.
-        let longest = Some(tab.editor.longest_line());
-        let list = uniform_list(
-            "db-sql",
-            total,
-            cx.processor(move |shell, range: Range<usize>, window, cx| {
-                let Some(ui) = shell.dbs.get(&id) else {
-                    return Vec::new();
-                };
-                let Some(tab) = ui.model.tabs.get(ui.model.current) else {
-                    return Vec::new();
-                };
-                let theme = cx.theme();
-                let focused = ui.focus.is_focused(window) && ui.model.focus == DbFocus::Sql;
-                let code = (ui.sql_code.as_ref())
-                    .filter(|sql| sql.tab == ui.model.current)
-                    .map(|sql| &sql.code);
-                let (cursor, selection) = (tab.editor.cursor(), tab.editor.selection());
-                range
-                    .filter_map(|index| {
-                        let line = tab.editor.lines().get(index)?;
-                        let text = editor::display_line(line);
-                        // Spans of an older text could point past the line: only when it matches.
-                        let fresh = code.is_some_and(|code| {
-                            code.lines.get(index).is_some_and(|old| *old == *text)
-                        });
-                        let spans = code
-                            .filter(|_| fresh)
-                            .and_then(|code| code.spans.get(index))
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        let marks = preview::RowMarks {
-                            caret: (focused && cursor.line == index)
-                                .then(|| editor::display_col(line, cursor.col)),
-                            selected: (selection.as_ref()).and_then(|selection| {
-                                editor::selected_cells(line, index, selection)
-                            }),
-                            ..preview::RowMarks::default()
-                        };
-                        let row = preview::code_row(
-                            index,
-                            total,
-                            text.into_owned(),
-                            spans,
-                            &marks,
-                            cell_width,
-                            &ui.text_left,
-                            theme,
-                        );
-                        Some(
-                            row.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
-                                    shell.click_sql_text(
-                                        id,
-                                        index,
-                                        event.position.x,
-                                        event.modifiers.shift,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(
-                                move |shell, event: &MouseMoveEvent, window, cx| {
-                                    let dragging = event.pressed_button == Some(MouseButton::Left)
-                                        && shell.dbs.get(&id).is_some_and(|ui| {
-                                            ui.focus.is_focused(window)
-                                                && ui.model.focus == DbFocus::Sql
-                                        });
-                                    if dragging {
-                                        shell.click_sql_text(
-                                            id,
-                                            index,
-                                            event.position.x,
-                                            true,
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                },
-                            ))
-                            .into_any_element(),
-                        )
-                    })
-                    .collect()
-            }),
-        )
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .with_width_from_item(longest)
-        .track_scroll(&ui.sql_scroll)
-        .flex_1()
-        .min_h_0()
-        .px(px(space::L))
-        .pb(px(space::S))
-        .font_family(theme.terminal_font_family.clone())
-        .text_size(px(theme.terminal_font_size));
-        div()
-            .id("db-sql-editor")
-            .relative()
-            .flex_1()
-            .min_h(px(theme::DB_EDITOR_MIN_HEIGHT))
-            .flex()
-            .flex_col()
-            .bg(rgb(theme.code_bg))
-            // Below the last line too: a click there gives the editor the keyboard.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |shell, _, window, cx| {
-                    shell.db_focus_field(id, DbFocus::Sql, window, cx);
-                }),
-            )
-            .when(focused, |el| {
-                el.child(self.typing(&ui.focus, Self::db_key_down, cx))
-            })
-            .child(list)
-            .child(scrollbar::bar(
-                scrollbar::Source::Handle(ui.sql_scroll.0.borrow().base_handle.clone()),
-                Rc::clone(&ui.sql_drag),
-                theme,
-            ))
-            .into_any_element()
-    }
-
-    /// Keys of the SQL editor: the Files editor's (`editor::edit_key`), on the shown tab. Keys the
-    /// editor does not take (Ctrl+Enter, window shortcuts) go on to the keymap.
+    /// Keys of the SQL editor. Keys the editor does not take (Ctrl+Enter, window shortcuts) go on
+    /// to the keymap.
     pub(crate) fn sql_key_down(
         &mut self,
         id: Ulid,
@@ -311,87 +166,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(key) = editor::edit_key(&event.keystroke) else {
-            return;
-        };
-        cx.stop_propagation();
-        let page = self.sql_page_lines(id, cx);
-        // An empty clipboard pastes nothing (no empty undo step).
-        let pasted = (key == EditKey::Paste)
-            .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-            .flatten()
-            .filter(|text| !text.is_empty());
-        let Some(ui) = self.dbs.get_mut(&id) else {
-            return;
-        };
-        let current = ui.model.current;
-        let Some(tab) = ui.model.tabs.get_mut(current) else {
-            return;
-        };
-        let version = tab.editor.version();
-        let copied = match key {
-            EditKey::Copy => tab.editor.selected_text(),
-            EditKey::Cut => tab.editor.cut(),
-            EditKey::Paste => {
-                if let Some(text) = pasted {
-                    tab.editor.insert(&text);
-                }
-                None
-            }
-            key => {
-                tab.editor.key(key, page);
-                None
-            }
-        };
-        let (line, edited) = (tab.editor.cursor().line, tab.editor.version() != version);
-        ui.sql_scroll.scroll_to_item(line, ScrollStrategy::Nearest);
-        if let Some(text) = copied {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-        if edited {
+        if self.plain_editor_key(EditorSlot::Sql(id), event, cx) == Some(true) {
             // The highlight follows once typing pauses; the state is saved a second later.
             self.highlight_sql(id, true, window, cx);
             self.save_db_pane_state(id, cx);
         }
-        cx.notify();
-    }
-
-    /// Lines the editor shows at once (PageUp / PageDown).
-    fn sql_page_lines(&self, id: Ulid, cx: &App) -> usize {
-        let theme = cx.theme();
-        let row = px(theme.terminal_font_size * theme.code_line_height);
-        let shown = (self.dbs.get(&id)).and_then(|ui| ui.sql_scroll.0.borrow().last_item_size);
-        shown
-            .map_or(1, |size| (size.item.height / row).floor() as usize)
-            .max(1)
-    }
-
-    /// A click (or a drag, `extend`) at window x `x` on line `line` of the shown tab.
-    pub(crate) fn click_sql_text(
-        &mut self,
-        id: Ulid,
-        line: usize,
-        x: Pixels,
-        extend: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let cell_width = mkrew_ui::terminal::view::cell_size(window, cx.theme()).0;
-        let Some(ui) = self.dbs.get_mut(&id) else {
-            return;
-        };
-        ui.model.focus = DbFocus::Sql;
-        window.focus(&ui.focus, cx);
-        let cells = ((x - ui.text_left.get()) / cell_width).round().max(0.0) as usize;
-        let current = ui.model.current;
-        if let Some(tab) = ui.model.tabs.get_mut(current) {
-            let col = (tab.editor.lines().get(line))
-                .map(|text| editor::byte_for_display_col(text, cells));
-            if let Some(col) = col {
-                tab.editor.set_cursor(Pos { line, col }, extend);
-            }
-        }
-        cx.notify();
     }
 
     /// Highlights the shown tab's SQL off the UI thread; `delayed` waits for typing to pause.
@@ -430,7 +209,7 @@ impl Shell {
                         .get(tab)
                         .is_some_and(|t| t.editor.version() == version);
                 if same {
-                    ui.sql_code = Some(SqlCode { tab, code });
+                    ui.sql.code = Some(code);
                     cx.notify();
                 }
             });

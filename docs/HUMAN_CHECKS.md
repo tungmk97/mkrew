@@ -21,6 +21,17 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-30 Tools pane (ADR 0151)
+
+Checked in the smoke sandbox (screenshots `docs/screenshots/tools-*`): palette, list, search, JSON good and broken, Hash with compare, Generate, JWT, Timestamp, Tab, a pane under 640 px, dark and light.
+The sandbox shares your clipboard, so copy and paste were not tried.
+
+- [ ] **Paste and copy:** paste JSON with Ctrl+V: the result is there at once; Ctrl+Shift+C and the Copy button copy it, and the button says "Copied".
+- [ ] **Big text:** paste a JSON file of about 4 MB, also a minified one (one line), and scroll it sideways: the window stays usable and the text follows; one over 5 MiB is refused with a message.
+- [ ] **Move:** drag the pane to another tab and to its own window: the text is still there.
+- [ ] **Database pane:** its SQL editor now shares its code with Tools: type, select with the mouse, paste, undo, switch SQL tabs, Ctrl+Enter.
+- [ ] **Vietnamese typing:** type with Unikey in the input and in the search.
+
 ### To verify - 2026-12-30 Connect to a computer (ADR 0147)
 
 Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.

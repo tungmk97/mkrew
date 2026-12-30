@@ -210,6 +210,8 @@ Run `mk integration install claude` again after updating Mkrew to get the status
   If an agent's CLI is not recognised, set `cli = "claude"` (or `codex`, `omp`, `copilot`) in its profile; `[slash] hide` and `[[slash.add]]` fix single rows.
   Prompts: Settings → Prompts (`Ctrl+,`, or the palette's "Global: Manage prompts…") adds, edits, renames and deletes your prompt library.
   Insert one from the composer's Prompts menu or the New task dialog's "From prompt…".
+- **Tools**: small developer tools in a pane: JSON format and check, Base64, URL encode, JWT decode, hashes, UUID, ULID and secrets, timestamps.
+  Open one from the palette (`Tools: …`) or the `+` row. They work without a network, and nothing you type there is saved.
 - **Shortcuts**: `Ctrl+,` opens Settings; its Keyboard page lists every command and rebinds it, applied at once.
   Your choices are saved in `keymap.toml` in the config directory.
   Defaults: [SPEC §13](docs/SPEC.md#13-ui-keyboard-shortcuts).
