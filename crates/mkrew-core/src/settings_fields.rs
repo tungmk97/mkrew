@@ -229,6 +229,15 @@ pub const SETTINGS: &[Setting] = &[
     ),
     row(
         General,
+        "Meetings",
+        "meeting",
+        "hide_from_sharing",
+        Bool,
+        "Hide the floating transcript from sharing",
+        "People who watch your shared screen do not see it. Your own screenshots do not show it either.",
+    ),
+    row(
+        General,
         "Terminal",
         "terminal",
         "option_as_meta",

@@ -66,6 +66,9 @@ pub struct MeetingSettings {
     /// Where the audio goes: a full path; empty = `<data>/recordings`. Set in Settings, not by
     /// the form.
     pub recording_folder: String,
+    /// Others do not see the floating transcript on a shared screen (ADR 0150). Set in
+    /// Settings, not by the form.
+    pub hide_from_sharing: bool,
 }
 
 impl Default for MeetingSettings {
@@ -76,6 +79,7 @@ impl Default for MeetingSettings {
             translate: true,
             record: false,
             recording_folder: String::new(),
+            hide_from_sharing: true,
         }
     }
 }
@@ -749,7 +753,8 @@ pub fn write_jira_layout(path: &Path, layout: JiraLayout) -> Result<(), Settings
     write_value(path, "jira", "layout", &format!("\"{}\"", layout.name()))
 }
 
-/// Saves the form's choices in `[meeting]`, not `recording_folder`; see [`write_value`].
+/// Saves the form's choices in `[meeting]`, not `recording_folder` or `hide_from_sharing`; see
+/// [`write_value`].
 pub fn write_meeting(path: &Path, meeting: &MeetingSettings) -> Result<(), SettingsError> {
     let text = |value: &str| toml::Value::from(value).to_string();
     write_values(
@@ -910,12 +915,14 @@ pub fn template() -> &'static str {
      # empty is the Windows default. The speech service key is kept in the OS keyring, not here.\n\
      # recording_folder: where the audio of a recorded meeting goes, a full path; empty is\n\
      # Mkrew's data folder.\n\
+     # hide_from_sharing: people who watch your shared screen do not see the floating transcript.\n\
      [meeting]\n\
      # output_device = \"\"\n\
      # input_device = \"\"\n\
      # translate = true\n\
      # record = false\n\
      # recording_folder = \"\"\n\
+     # hide_from_sharing = true\n\
      \n\
      # The security scan. Package names and versions go to osv.dev unless osv_offline is true.\n\
      # rules_dir: a folder with more Opengrep rules. opengrep, osv_scanner, gitleaks: your own\n\
@@ -1289,6 +1296,18 @@ push = true
     }
 
     #[test]
+    fn the_new_meeting_form_does_not_show_the_floating_transcript_to_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        assert!(parse(&path, "").unwrap().meeting.hide_from_sharing);
+        std::fs::write(&path, "[meeting]\nhide_from_sharing = false\n").unwrap();
+        write_meeting(&path, &MeetingSettings::default()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept = parse(&path, &text).unwrap().meeting.hide_from_sharing;
+        assert!(!kept, "the form leaves the user's choice alone");
+    }
+
+    #[test]
     fn meeting_choices_are_written_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1298,7 +1317,7 @@ push = true
             input_device: String::new(),
             translate: false,
             record: true,
-            recording_folder: String::new(),
+            ..MeetingSettings::default()
         };
         write_meeting(&path, &wanted).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

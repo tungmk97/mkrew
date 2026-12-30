@@ -1392,8 +1392,8 @@ impl Shell {
             input_device: choices.input,
             translate: choices.translate,
             record: choices.record,
-            // The form does not write it.
-            recording_folder: String::new(),
+            // The form does not write the others.
+            ..MeetingSettings::default()
         };
         if let Err(error) = mkrew_core::settings::write_meeting(&self.settings_file, &saved) {
             self.settings_write_failed("the meeting's devices", error, cx);
