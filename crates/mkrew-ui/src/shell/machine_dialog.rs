@@ -106,14 +106,32 @@ impl Shell {
         cx.notify();
     }
 
+    /// The machine list as the file has it now, for the open dialog. A broken file is said
+    /// there, so the typed text stays; `None` then.
+    fn dialog_machines(&mut self) -> Option<Machines> {
+        if let Some(machines) = self.reload_machines() {
+            self.machines = Ok(machines.clone());
+            return Some(machines);
+        }
+        if let (Some(dialog), Err(text)) = (self.machine_dialog.as_mut(), &self.machines) {
+            dialog.failed(Failure::plain(text.clone()));
+        }
+        None
+    }
+
     /// Connect / Save: tries the address off the UI thread, then saves it.
     fn check_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let (Some(dialog), Ok(machines)) = (self.machine_dialog.as_mut(), &self.machines) else {
+        if (self.machine_dialog.as_ref()).is_none_or(MachineDialog::checking) {
             return;
-        };
-        let begun = dialog.begin(machines);
+        }
+        let machines = self.dialog_machines();
+        let begun = (self.machine_dialog.as_mut())
+            .zip(machines)
+            .and_then(|(dialog, machines)| dialog.begin(&machines));
         cx.notify();
         let Some((id, machine)) = begun else {
+            // The refused field takes the keyboard, also after a click on the button.
+            window.focus(&self.dialog_focus, cx);
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -141,22 +159,26 @@ impl Shell {
 
     /// "Save anyway": without a check, for a computer that is off now.
     fn save_machine_unchecked(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let (Some(dialog), Ok(machines)) = (self.machine_dialog.as_mut(), &self.machines) else {
-            return;
-        };
-        match dialog.validate(machines) {
+        let machines = self.dialog_machines();
+        let machine = (self.machine_dialog.as_mut())
+            .zip(machines)
+            .and_then(|(dialog, machines)| dialog.validate(&machines));
+        match machine {
             Some(machine) => self.save_machine(machine, window, cx),
-            None => cx.notify(),
+            None => {
+                window.focus(&self.dialog_focus, cx);
+                cx.notify();
+            }
         }
     }
 
     /// Writes `machine` into the file as it is now, closes the dialog and opens the window (an
     /// edit starts a running one again).
     fn save_machine(&mut self, machine: Machine, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(mut machines) = self.reload_machines() else {
-            // Broken meanwhile: the Machines page says where.
-            self.machine_dialog = None;
-            return self.show_machines_page(window, cx);
+        // Read again: a check takes seconds.
+        let Some(mut machines) = self.dialog_machines() else {
+            cx.notify();
+            return;
         };
         let Some(dialog) = self.machine_dialog.as_mut() else {
             return;
@@ -176,10 +198,9 @@ impl Shell {
             return;
         }
         if let Err(error) = machines.save(&self.config_dir) {
-            dialog.failed(Failure {
-                reason: format!("Cannot write machines.toml: {error}"),
-                hint: None,
-            });
+            dialog.failed(Failure::plain(format!(
+                "Cannot write machines.toml: {error}"
+            )));
             cx.notify();
             return;
         }

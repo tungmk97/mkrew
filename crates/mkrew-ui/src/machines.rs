@@ -229,10 +229,13 @@ pub fn ssh_command(machine: &Machine) -> (String, Vec<String>) {
     ("ssh".into(), args)
 }
 
-/// Whether ssh reached the computer but found no `mk` there.
-pub fn mk_missing(text: &str) -> bool {
-    let text = text.to_lowercase();
-    text.contains("mk")
+/// Whether ssh reached the computer but found no `mk` there (`stderr` in full; a refused login
+/// or host key is another cause, whatever else it says).
+pub fn mk_missing(stderr: &str) -> bool {
+    let text = stderr.to_lowercase();
+    !text.contains("permission denied")
+        && !text.contains("host key verification failed")
+        && text.contains("mk")
         && ["not found", "not recognized", "no such file"]
             .iter()
             .any(|sign| text.contains(sign))
@@ -426,6 +429,11 @@ mod tests {
         assert!(mk_missing("'mk' is not recognized as an internal command"));
         assert!(!mk_missing("Permission denied (publickey)."));
         assert!(!mk_missing("Could not resolve hostname home"));
+        // Another cause wins, as in the hint: the path of a key names a user "mk" here.
+        assert!(!mk_missing(
+            "Warning: Identity file /home/mk/.ssh/id not accessible: No such file or directory.\n\
+             me@home: Permission denied (publickey)."
+        ));
     }
 
     #[test]

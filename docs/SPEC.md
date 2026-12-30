@@ -2340,10 +2340,10 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   Switching prompt, New prompt and Esc ask "Save changes to …?" (Save, Don't save, Cancel) while the name or the text has unsaved changes; switching to another Settings page keeps the draft.
   Palette: "Global: Manage prompts…" (also in a machine window); the prompt picker's last row "Manage prompts…" opens the page too.
 - Computer chip and reconnect banner (ADR 0089, ADR 0147) add no tokens; they reuse these.
-  Chip: `well` fill, `text-muted` icon and name, `radius::PILL`, `PILL_HEIGHT` (22), `ICON_SIZE_SMALL` (14), `META` text, `space::XS` between parts, `TITLE_CHIP_MAX_WIDTH` (160).
+  Chip: `well` fill, `text-muted` icon and name without an outline for this computer, `text` with an `accent` outline for another one, `radius::PILL`, `PILL_HEIGHT` (22), `ICON_SIZE_SMALL` (14), `META` text, `space::XS` between parts, `TITLE_CHIP_MAX_WIDTH` (160).
   Dot (`status_dot`, also on the Machines rows): `status-done` #57C78A / #23854F, `status-needs-input` #E4A452 / #8B570D, `status-exited` #EF7B6C / #C2412F, `text-muted` for a closed window.
   Banner: `warning-bg` #322B23 / #F4EDE2 fill, a `BORDER_WIDTH` bottom edge in `divider`, `space::M` x `space::S` padding, `META` text in `text` (the detail line in `text-muted`), **Try now** a primary button.
-  Machine rows are cards (ADR 0128): `space::L` / `space::M` padding, `radius::LARGE`, the `surface` fill and a `layer[1]` ring; the Add card keeps `space::S` / `space::M`, `radius::MEDIUM` and `surface-raised`; a broken file shows an `error_note`.
+  Machine rows are cards (ADR 0128): `space::L` / `space::M` padding, `radius::LARGE`, the `surface` fill and a `layer[1]` ring; a broken file shows an `error_note`.
 - Density: one "comfortable" density in v1 (a compact option is backlog).
 - Focused pane: a 1 px stripe of `pane-focus-stripe` at its top edge when its tab has two or more panes (needs-input and a pane color win); unfocused panes dimmed ~5%.
 - Focus ring (ADR 0085, amended by ADR 0117): a dialog control that has the keyboard shows a 1 px accent border, only while it was reached with the keyboard (`focus_visible`), in both themes; an accent-filled button shows a 1 px `focus-ring` (the text color) border instead, which reads on the fill. A text field, a search box, an open dropdown and the focused button of a confirm prompt add a 3 px ring of the accent at 18 % outside the border (`focus_ring`, an absolute child that never paints the interior).

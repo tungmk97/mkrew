@@ -724,7 +724,7 @@ impl Shell {
                         Some(machine) => {
                             mkrew_ui::connect::connect_machine(&machine).map_err(|error| {
                                 match error {
-                                    MachineError::Unreachable { reason, hint } => {
+                                    MachineError::Unreachable { reason, hint, .. } => {
                                         Status::Unreachable { reason, hint }
                                     }
                                     MachineError::Version(message) => Status::Version(message),

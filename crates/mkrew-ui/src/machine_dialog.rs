@@ -6,7 +6,7 @@ use ulid::Ulid;
 
 use crate::base_dialog::Key;
 use crate::connect::MachineError;
-use crate::machines::{Field, Invalid, MAX_NAME, Machine, Machines, mk_missing};
+use crate::machines::{Field, Invalid, MAX_NAME, Machine, Machines};
 use crate::text_box::Input;
 
 /// Why a check or a save did not work.
@@ -14,13 +14,34 @@ use crate::text_box::Input;
 pub struct Failure {
     pub reason: String,
     pub hint: Option<String>,
+    /// The other computer has no `mk` on its PATH: the mk path is what to fill in.
+    pub mk_missing: bool,
+}
+
+impl Failure {
+    /// A failure without advice (the machine list, another version).
+    pub fn plain(reason: String) -> Self {
+        Self {
+            reason,
+            hint: None,
+            mk_missing: false,
+        }
+    }
 }
 
 impl From<MachineError> for Failure {
     fn from(error: MachineError) -> Self {
         match error {
-            MachineError::Unreachable { reason, hint } => Self { reason, hint },
-            MachineError::Version(reason) => Self { reason, hint: None },
+            MachineError::Unreachable {
+                reason,
+                hint,
+                mk_missing,
+            } => Self {
+                reason,
+                hint,
+                mk_missing,
+            },
+            MachineError::Version(reason) => Self::plain(reason),
         }
     }
 }
@@ -255,9 +276,10 @@ impl MachineDialog {
     /// The check or the save did not work: the text stays and can be corrected.
     pub fn failed(&mut self, failure: Failure) {
         self.check = None;
-        if mk_missing(&failure.reason) {
+        if failure.mk_missing {
             self.advanced = true;
         }
+        self.invalid = None;
         self.failure = Some(failure);
     }
 
@@ -270,6 +292,7 @@ impl MachineDialog {
         if self.editing.is_none() || invalid.field != Field::Name {
             self.field = invalid.field;
         }
+        self.failure = None;
         self.invalid = Some(invalid);
     }
 }
@@ -289,6 +312,7 @@ mod tests {
         Failure {
             reason: reason.into(),
             hint: None,
+            mk_missing: false,
         }
     }
 
@@ -338,7 +362,10 @@ mod tests {
     #[test]
     fn a_missing_mk_opens_advanced() {
         let mut d = MachineDialog::connect(false);
-        d.failed(unreachable("bash: mk: command not found"));
+        d.failed(Failure {
+            mk_missing: true,
+            ..unreachable("CategoryInfo : ObjectNotFound: (mk:String) [], CommandNotFoundException")
+        });
         assert!(d.advanced);
         d.toggle_advanced();
         assert_eq!((d.advanced, d.field), (false, Field::Host));
@@ -362,6 +389,11 @@ mod tests {
         assert!(d.begin(&machines).is_none());
         assert_eq!(d.invalid.as_ref().unwrap().field, Field::Name);
         assert!(!d.checking());
+        // One message at a time: the newest.
+        d.failed(unreachable("machines.toml: broken"));
+        assert_eq!(d.invalid, None);
+        assert!(d.begin(&machines).is_none());
+        assert_eq!(d.failure, None);
     }
 
     #[test]

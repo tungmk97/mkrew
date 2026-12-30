@@ -216,6 +216,8 @@ pub enum MachineError {
     Unreachable {
         reason: String,
         hint: Option<String>,
+        /// The computer answered, but has no `mk` where ssh looks for it.
+        mk_missing: bool,
     },
     /// Show the message; do not retry by itself.
     Version(String),
@@ -237,23 +239,31 @@ pub fn connect_machine(machine: &Machine) -> Result<Connection, MachineError> {
     };
     Err(match error.downcast_ref::<OpenError>() {
         Some(OpenError::Version { message }) => MachineError::Version(message.clone()),
-        Some(OpenError::Ended { stderr }) => MachineError::Unreachable {
-            reason: last_lines(stderr, 3)
-                .unwrap_or_else(|| "The connection ended before it was ready.".into()),
-            hint: crate::machines::hint(stderr, machine),
-        },
+        Some(OpenError::Ended { stderr }) => ended(stderr, machine),
         Some(OpenError::Spawn { source, .. }) => MachineError::Unreachable {
             reason: format!("Cannot run ssh: {source}."),
             hint: Some(
                 "Install the OpenSSH client (Windows: Settings → System → Optional features)."
                     .into(),
             ),
+            mk_missing: false,
         },
         None => MachineError::Unreachable {
             reason: format!("{error:#}"),
             hint: None,
+            mk_missing: false,
         },
     })
+}
+
+/// ssh ended with `stderr`: its last lines are shown, but the cause is looked for in all of it.
+fn ended(stderr: &str, machine: &Machine) -> MachineError {
+    MachineError::Unreachable {
+        reason: last_lines(stderr, 3)
+            .unwrap_or_else(|| "The connection ended before it was ready.".into()),
+        hint: crate::machines::hint(stderr, machine),
+        mk_missing: crate::machines::mk_missing(stderr),
+    }
 }
 
 /// The last `count` non-empty lines joined with a space; `None` when there are none.
@@ -288,6 +298,31 @@ mod tests {
     fn last_lines_keeps_the_last_non_empty_lines() {
         assert_eq!(last_lines("a\n\n b \nc\nd\n", 3).as_deref(), Some("b c d"));
         assert_eq!(last_lines(" \n", 3), None);
+    }
+
+    #[test]
+    fn a_missing_mk_is_seen_in_the_whole_error_not_only_in_its_last_lines() {
+        let machine = Machine {
+            name: "Home PC".into(),
+            host: "home".into(),
+            mk: None,
+        };
+        // Windows PowerShell as the login shell: the cause is in the first line.
+        let stderr = "mk : The term 'mk' is not recognized as the name of a cmdlet, function,\n\
+                      script file, or operable program.\n\
+                      At line:1 char:1\n\
+                      + mk proxy\n\
+                      + ~~\n\
+                      + CategoryInfo : ObjectNotFound: (mk:String) [], CommandNotFoundException\n\
+                      + FullyQualifiedErrorId : CommandNotFoundException\n";
+        let MachineError::Unreachable {
+            hint, mk_missing, ..
+        } = ended(stderr, &machine)
+        else {
+            panic!("ssh ended: not reachable");
+        };
+        assert!(mk_missing);
+        assert!(hint.is_some_and(|hint| hint.contains("mk path")));
     }
 
     #[test]

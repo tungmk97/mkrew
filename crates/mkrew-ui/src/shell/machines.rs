@@ -156,6 +156,9 @@ impl Shell {
             Restart::NotRunning => {}
             Restart::Asked => {
                 let until = Instant::now() + REOPEN_WITHIN;
+                // A second edit before the window answered: one reopening, not two.
+                (self.machine_reopen)
+                    .retain(|(reopen, _)| !mkrew_ui::machines::same_name(reopen, name));
                 self.machine_reopen.push((name.to_owned(), until));
             }
             Restart::Elsewhere => {
