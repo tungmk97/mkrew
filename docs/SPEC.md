@@ -2134,7 +2134,7 @@ The dark grounds were softened by ADR 0128.
 | `control-border` (l3) | #38383B | #DBDCDD |
 | `divider` (l1) | #252528 | #EDEEEE |
 | `terminal-bg` | #151518 | #FBFBFA |
-| `pane-gap` (the frame behind the panes, the sidebar and the title bar) | #0B0B0D | #EFEFEC |
+| `pane-gap` (the frame behind the panes, the sidebar, the right panel and the title bar) | #0B0B0D | #EFEFEC |
 | `tab-active` | #252526 | #D6D6D4 |
 | `text` (t1) | #EDEDED | #1B1C20 |
 | `text-dim` | #C7C7C7 | #383A40 |
@@ -2213,7 +2213,10 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The sidebar's agent rows use the same pill at full width, 4 px apart, in `Theme::card_tab()`: the tab colors moved to the `card` ground.
 - Pane (ADR 0106, ADR 0108, ADR 0109): no header and no border.
   Panes fill the tab area edge to edge with square corners: no gap between them and none at the area's edge, so they touch the sidebar, the right panel and the title bar.
-  Two panes meet at a 1 px `divider` line; the right panel keeps the same line, the sidebar has none (it sits on `pane_gap`, the title bar's ground, so the step to `bg` sets it apart, ADR 0117).
+  Two panes meet at a 1 px `divider` line.
+  The sidebar and the right panel have no line to the panes: both sit on `pane_gap`, the title bar's ground, so the step to `bg` sets them apart (ADR 0117, ADR 0149).
+  With the panel on the left, a 1 px `divider` line parts it from the sidebar.
+  The panel's tab row has no line under it.
   A stripe runs along the pane's full top edge: 2 px (`PANE_ACCENT_WIDTH`) for needs input and a pane color, 1 px (`BORDER_WIDTH`) for the focus.
   Its color, first match wins: `status-needs-input` while a session pane needs input, the pane's own color, `pane-focus-stripe` while the pane is focused and its tab has two or more panes, else no stripe.
   A lone pane has no stripe unless it needs input or has a color.
@@ -2224,7 +2227,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   A pane in a split tab has a drag handle at the centre of its top edge (ADR 0110): while the pointer is over the pane a `PANE_GRIP_BAR_WIDTH` × `PANE_GRIP_BAR_HEIGHT` (32 × 4) muted bar shows; over the handle it becomes a `PANE_GRIP_WIDTH` × `PANE_GRIP_HEIGHT` (40 × 20) `surface_raised` chip with a `grip-horizontal` icon (two rows of three dots), and dragging it moves the pane. Only the handle takes the mouse.
   Floating badges (`pane_badges`: `surface_raised` fill, 1 px `layer[1]` ring, pill radius, META text) sit in its top-right corner `space::S` from the edges, at most `PANE_BADGE_MAX_WIDTH` wide.
   The media preview (ADR 0122) uses `MEDIA_THUMB_SIZE` (240, the longest side of the hover card, which with `space::L` padding fits `TOOLTIP_MAX_WIDTH`), `MEDIA_THUMB_LOADING_HEIGHT` (180, the grey box while the card's image is read), `MEDIA_HOVER_DELAY` (400 ms before a hovered row is read), `MEDIA_CARD_DELAY` (500 ms before its card shows, the delay of a tooltip), `FLOATING_PANE_FRACTION` (0.8) and the checkerboard (`MEDIA_CHECKER`, 8 px squares, colors `media_checker_a` / `media_checker_b`: dark `#1E1E22` / `#2A2A30`, light `#FFFFFF` / `#EDEDEA`).
-  The title bar uses `pane-gap` instead of `chrome`; the sidebar and the right panel keep their colors.
+  The title bar uses `pane-gap` instead of `chrome`, like the sidebar and the right panel.
   The `+` row (§10) is a row of 32 px `Look::Icon` buttons: the `+` button, then the default agent's logo, `square-terminal`, `notebook-pen` and `chevron-down`, `space::XS` apart, growing in 150 ms ease-out (shown at once with reduce motion).
   The title bar's pane toggles are 32 px icon buttons (`toggle_icon_button`).
 - One look per kind of control (ADR 0128): a row or check row you can click has `radius::CHIP`; a small label chip or count has `radius::TAG`;
