@@ -1,14 +1,18 @@
 //! This computer's window as the launcher (spec 2026-10-29 §4.5, §6.2): the machine windows it
-//! starts, the states they report, and the Settings → Machines page that lists, opens, removes
-//! and adds them. The tray and palette entries read the same list.
+//! starts, the states they report, and the Settings → Machines page that lists, opens, edits and
+//! removes them. The tray and palette entries read the same list.
 
 use crate::*;
-use mkrew_ui::machines::{Field, Invalid};
-use mkrew_ui::settings_dialog::{Effect, Focus, Tab};
+use mkrew_ui::launcher::Restart;
+use mkrew_ui::settings_dialog::Tab;
 
 /// Key of the Machines page's own error in the dialog's `errors` (a file that cannot be
 /// written).
 const PAGE_ERROR: &str = "machines";
+
+/// How long after an edit a closing window opens again. Past this the user kept it open to
+/// work, and closing it means closing it.
+const REOPEN_WITHIN: Duration = Duration::from_secs(60);
 
 /// The blocks around the machine cards sit `space::S` in, like the titles of the other Settings
 /// pages.
@@ -41,6 +45,7 @@ impl Shell {
     /// Asks every machine window this one started to quit (Quit, update install, closing this
     /// window): each asks about its own unsaved Files changes and exits by itself.
     pub(crate) fn close_machines(&mut self) {
+        self.machine_reopen.clear();
         if let Some((launcher, _)) = self.launcher.as_mut() {
             launcher.close_all();
         }
@@ -55,6 +60,16 @@ impl Shell {
     pub(crate) fn poll_machines(&mut self, cx: &mut Context<'_, Self>) {
         if self.launcher.is_none() {
             return;
+        }
+        if let Some((launcher, _)) = self.launcher.as_mut() {
+            let now = Instant::now();
+            self.machine_reopen.retain(|(name, until)| {
+                if launcher.is_running(name) {
+                    return now < *until;
+                }
+                launcher.open(name);
+                false
+            });
         }
         // A broken file fixed by hand: read again while the Machines page shows it (one small
         // file per tick, only then), so the error goes without a restart.
@@ -118,29 +133,43 @@ impl Shell {
         }
     }
 
-    fn open_machine(&mut self, name: &str) {
+    pub(crate) fn open_machine(&mut self, name: &str) {
         if let Some((launcher, _)) = self.launcher.as_mut() {
             launcher.open(name);
         }
     }
 
-    /// The palette's "Machine: Add…": Settings on the Machines page with the form open (the
-    /// error alone when the file is broken).
-    pub(crate) fn open_machine_add(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Settings on the Machines page.
+    pub(crate) fn show_machines_page(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.open_settings_dialog(window, cx);
-        let editable = self.machines.is_ok();
         if let Some(dialog) = &mut self.settings_dialog {
-            if editable {
-                dialog.open_add();
-            } else {
-                let _ = dialog.set_tab(Tab::Machines);
+            let _ = dialog.set_tab(Tab::Machines);
+        }
+    }
+
+    /// The address of `name` changed: its window starts again with the new one.
+    pub(crate) fn restart_machine(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        let Some((launcher, _)) = self.launcher.as_mut() else {
+            return;
+        };
+        match launcher.restart(name) {
+            Restart::NotRunning => {}
+            Restart::Asked => {
+                let until = Instant::now() + REOPEN_WITHIN;
+                self.machine_reopen.push((name.to_owned(), until));
+            }
+            Restart::Elsewhere => {
+                self.toast_info(
+                    format!("Close and reopen {name} to use the new address."),
+                    cx,
+                );
             }
         }
     }
 
     /// The file as it is now: another editor may have changed it since the last read. A broken
     /// one is kept as the error and never written.
-    fn reload_machines(&mut self) -> Option<Machines> {
+    pub(crate) fn reload_machines(&mut self) -> Option<Machines> {
         match Machines::load(&self.config_dir) {
             Ok(machines) => Some(machines),
             Err(text) => {
@@ -148,51 +177,6 @@ impl Shell {
                 None
             }
         }
-    }
-
-    /// The Add form's Save: validate, write the file, open the machine's window.
-    pub(crate) fn add_machine(&mut self, machine: Machine, cx: &mut Context<'_, Self>) {
-        let outcome = match self.reload_machines() {
-            None => Err(None),
-            Some(mut machines) => match machines.add(machine) {
-                Err(invalid) => Err(Some(invalid)),
-                Ok(()) => machines
-                    .save(&self.config_dir)
-                    .map(|()| machines)
-                    .map_err(|error| {
-                        Some(Invalid {
-                            field: Field::Name,
-                            message: format!("Cannot write machines.toml: {error}"),
-                        })
-                    }),
-            },
-        };
-        match outcome {
-            Ok(machines) => {
-                let name = machines.list.last().map(|machine| machine.name.clone());
-                self.machines = Ok(machines);
-                if let Some(dialog) = &mut self.settings_dialog {
-                    dialog.errors.remove(PAGE_ERROR);
-                    dialog.close_add();
-                }
-                if let Some(name) = name {
-                    self.open_machine(&name);
-                }
-                self.sync_tray(true, cx);
-            }
-            Err(Some(invalid)) => {
-                if let Some(dialog) = &mut self.settings_dialog {
-                    dialog.add_refused(invalid);
-                }
-            }
-            // The file turned out broken: the page shows it now, without the form.
-            Err(None) => {
-                if let Some(dialog) = &mut self.settings_dialog {
-                    dialog.close_add();
-                }
-            }
-        }
-        cx.notify();
     }
 
     /// Remove: asks, then ends that machine's window and deletes its line.
@@ -232,6 +216,8 @@ impl Shell {
                     launcher.close(name);
                 }
                 self.machine_states.remove(name);
+                (self.machine_reopen)
+                    .retain(|(reopen, _)| !mkrew_ui::machines::same_name(reopen, name));
                 self.machines = Ok(machines);
                 if let Some(dialog) = &mut self.settings_dialog {
                     dialog.errors.remove(PAGE_ERROR);
@@ -254,7 +240,6 @@ impl Shell {
     pub(crate) fn render_machines_page(
         &self,
         dialog: &SettingsDialog,
-        typing: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Vec<gpui::AnyElement> {
@@ -275,38 +260,22 @@ impl Shell {
         if let Some(error) = dialog.errors.get(PAGE_ERROR) {
             page.push(inset(self.error_line(error.clone(), theme)));
         }
-        if machines.list.is_empty() && dialog.add.is_none() {
+        if machines.list.is_empty() {
             page.push(inset(meta_line(
                 theme,
-                "No machines yet. Add one to work on its agents from this computer.".into(),
+                "No other computers yet. Connect to one to work on its agents from here.".into(),
             )));
         }
         page.extend((machines.list.iter()).map(|machine| self.machine_row(machine, theme, cx)));
-        page.push(match &dialog.add {
-            Some(form) => inset(self.add_machine_form(dialog, form, typing, theme, cx)),
-            None => {
-                let first = machines.list.is_empty();
-                let add = if first {
-                    button("machine-add", "Add machine…", theme, true).focus_stop_filled(theme)
-                } else {
-                    secondary_button("machine-add", "Add machine…", theme).focusable_bordered(theme)
-                };
-                inset(
-                    div()
-                        .flex()
-                        .child(add.on_click(cx.listener(|shell, _, window, cx| {
-                            shell.settings_do(
-                                |dialog, _| {
-                                    dialog.open_add();
-                                    Effect::None
-                                },
-                                window,
-                                cx,
-                            );
-                        }))),
-                )
-            }
-        });
+        let add = if machines.list.is_empty() {
+            button("machine-add", "Connect to a computer…", theme, true).focus_stop_filled(theme)
+        } else {
+            secondary_button("machine-add", "Connect to a computer…", theme)
+                .focusable_bordered(theme)
+        };
+        page.push(inset(div().flex().child(add.on_click(cx.listener(
+            |shell, _, window, cx| shell.open_machine_dialog(None, window, cx),
+        )))));
         page.push(inset(meta_line(
             theme,
             "The other computer needs Mkrew, an SSH server and this computer's SSH key.".into(),
@@ -319,7 +288,7 @@ impl Shell {
         error_note(text, theme).into_any_element()
     }
 
-    /// One machine: name, host (and `mk`), state with its dot, Open and Remove.
+    /// One machine: name, host (and `mk`), state with its dot, Open, Edit and Remove.
     fn machine_row(
         &self,
         machine: &Machine,
@@ -333,6 +302,7 @@ impl Shell {
             None => machine.host.clone(),
         };
         let (open_name, remove_name) = (machine.name.clone(), machine.name.clone());
+        let edited = machine.clone();
         div()
             .id(SharedString::from(format!("machine-row-{}", machine.name)))
             .flex()
@@ -383,114 +353,18 @@ impl Shell {
                     })),
             )
             .child(
+                secondary_button("machine-edit", "Edit", theme)
+                    .focusable_bordered(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.open_machine_dialog(Some(edited.clone()), window, cx);
+                    })),
+            )
+            .child(
                 danger_button("machine-remove", "Remove", theme)
                     .focusable_bordered(theme)
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.ask_remove_machine(remove_name.clone(), window, cx);
                     })),
-            )
-            .into_any_element()
-    }
-
-    /// Name, Host and mk path with the refusal under its field, Save and Cancel.
-    fn add_machine_form(
-        &self,
-        dialog: &SettingsDialog,
-        form: &mkrew_ui::settings_dialog::AddForm,
-        typing: bool,
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> gpui::AnyElement {
-        let fields = [
-            (Field::Name, "Name", "machine-name", "Home PC"),
-            (
-                Field::Host,
-                "Host",
-                "machine-host",
-                "user@host or an SSH alias",
-            ),
-            (Field::Mk, "mk path (optional)", "machine-mk", "mk"),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(space::S))
-            .p(px(space::S))
-            .rounded(px(radius::MEDIUM))
-            .bg(rgb(theme.surface_raised))
-            .children(fields.into_iter().map(|(field, label, id, hint)| {
-                let focused = dialog.focus == Focus::Add(field) && typing;
-                let refusal = form
-                    .invalid
-                    .as_ref()
-                    .filter(|invalid| invalid.field == field);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::XS))
-                    .child(meta_line(theme, label.into()))
-                    .child(
-                        caret_field(
-                            id,
-                            form.input(field),
-                            hint,
-                            focused,
-                            theme,
-                            cx,
-                            move |shell, caret| {
-                                let form =
-                                    (shell.settings_dialog.as_mut()).and_then(|d| d.add.as_mut());
-                                if let Some(form) = form {
-                                    form.input_mut(field).click(
-                                        caret.at,
-                                        caret.extend,
-                                        caret.clicks,
-                                    );
-                                }
-                            },
-                        )
-                        .on_click(cx.listener(
-                            move |shell, _, window, cx| {
-                                shell.settings_do(
-                                    |d, keymap| d.click(Focus::Add(field), keymap),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                    .children(refusal.map(|invalid| {
-                        div()
-                            .text_size(font_size::META)
-                            .text_color(rgb(theme.danger_text))
-                            .child(invalid.message.clone())
-                    }))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(space::S))
-                    .child(
-                        button("machine-save", "Save", theme, true)
-                            .focus_stop_filled(theme)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.settings_do(|d, _| d.submit_add(), window, cx);
-                            })),
-                    )
-                    .child(
-                        secondary_button("machine-cancel", "Cancel", theme)
-                            .focusable_bordered(theme)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.settings_do(
-                                    |d, _| {
-                                        d.close_add();
-                                        Effect::None
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
             )
             .into_any_element()
     }

@@ -64,7 +64,7 @@ impl Shell {
                 .iter()
                 .any(|p| selected == Some(p.name.as_str()));
 
-        // The filled button while the library is empty, like Machines' first "Add machine…".
+        // The filled button while the library is empty, like Machines' first "Connect to a computer…".
         let new_button = if empty {
             button("prompt-new", "New prompt", theme, true).focus_stop_filled(theme)
         } else {

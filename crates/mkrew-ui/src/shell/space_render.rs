@@ -258,6 +258,12 @@ impl Shell {
                             .map(|dialog| self.render_plan_path(dialog, window, &theme, cx)),
                     )
                     .children(
+                        self.machine_dialog
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .map(|dialog| self.render_machine_dialog(dialog, window, &theme, cx)),
+                    )
+                    .children(
                         (self.phone_open && dialogs).then(|| self.render_phone_access(&theme, cx)),
                     )
                     .children(

@@ -365,6 +365,7 @@ fn machines_are_added_and_opened_from_this_computers_window_only() {
     };
     assert!(Extra::AddMachine.available(&context(View::Terminals)));
     assert!(!Extra::AddMachine.available(&machine));
+    assert_eq!(Extra::AddMachine.title(), "Connect to a computer…");
     let names = ["Home PC".to_owned(), "Work".to_owned()];
     let listed = machine_entries(&context(View::Terminals), &names);
     assert_eq!(

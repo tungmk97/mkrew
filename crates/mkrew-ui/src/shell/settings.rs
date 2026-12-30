@@ -217,7 +217,6 @@ impl Shell {
                 }
             }
             Effect::KeepTheme { name, dark } => self.keep_theme(&name, dark, window, cx),
-            Effect::AddMachine(machine) => self.add_machine(machine, cx),
             Effect::Prompts(action) => self.prompts_action(action, window, cx),
         }
         // A hover, a keyboard move or Esc changed what the gallery previews.
@@ -439,7 +438,7 @@ impl Shell {
             .children(daemon_note.map(|note| column(note.mb(px(below)).into_any_element())))
             .children(
                 (dialog.tab == Tab::Machines && !dialog.searching())
-                    .then(|| self.render_machines_page(dialog, typing, theme, cx))
+                    .then(|| self.render_machines_page(dialog, theme, cx))
                     .into_iter()
                     .flatten()
                     .map(column),

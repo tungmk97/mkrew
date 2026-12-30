@@ -325,7 +325,7 @@ impl Extra {
             Self::DismissToasts => "Global: Dismiss notifications",
             Self::History => "Global: History…",
             Self::InstallUpdate => "Global: Install update",
-            Self::AddMachine => "Machine: Add…",
+            Self::AddMachine => "Connect to a computer…",
             Self::InstallMkCommand => "Global: Install mk command",
             Self::Restart => "Global: Restart Mkrew",
             Self::Quit => "Global: Quit Mkrew",

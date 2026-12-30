@@ -72,6 +72,7 @@ mod history;
 mod jira;
 mod leave;
 mod limits;
+mod machine_dialog;
 mod machines;
 pub(crate) mod meeting;
 mod meeting_exit;

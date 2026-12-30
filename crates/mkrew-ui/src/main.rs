@@ -582,6 +582,11 @@ struct Shell {
     launcher: Option<(Launcher, async_channel::Receiver<(String, MachineState)>)>,
     /// What each machine window this launcher started last reported.
     machine_states: HashMap<String, MachineState>,
+    /// The open "Connect to a computer" / "Edit <name>" dialog.
+    machine_dialog: Option<mkrew_ui::machine_dialog::MachineDialog>,
+    /// Machine windows asked to quit after an edit, each with the time until which it opens
+    /// again when it is gone.
+    machine_reopen: Vec<(String, Instant)>,
     /// Bumped by every connect attempt; a pending auto-retry timer from an older one is dropped.
     connect_gen: u64,
     /// Failed or lost connects since the last good one (0 = none), indexing the backoff.

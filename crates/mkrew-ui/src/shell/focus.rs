@@ -16,6 +16,7 @@ impl Shell {
             || self.git_base.is_some()
             || self.add_workspace.is_some()
             || self.plan_dialog.is_some()
+            || self.machine_dialog.is_some()
             || self.phone_open
             || self.ports_dialog.is_some()
             || self.broadcast.is_some()

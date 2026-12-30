@@ -45,6 +45,16 @@ pub fn read_states(reader: impl BufRead) -> impl Iterator<Item = MachineState> {
         .chain(std::iter::once(MachineState::Closed))
 }
 
+/// What an edit of a machine means for its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    NotRunning,
+    /// Asked to quit; open it again once it is gone.
+    Asked,
+    /// It runs, but this launcher cannot ask it.
+    Elsewhere,
+}
+
 pub struct Launcher {
     exe: PathBuf,
     /// Started children by machine name.
@@ -102,6 +112,26 @@ impl Launcher {
     pub fn close(&mut self, name: &str) {
         if let Some(at) = self.position(name) {
             self.children[at].ask_quit();
+        }
+    }
+
+    /// Asks `name`'s window to quit so it can start again with a new address. Its pipe stays
+    /// open: the user may keep the window, and a later quit must still reach it.
+    pub fn restart(&mut self, name: &str) -> Restart {
+        if self.is_running(name) {
+            let asked = (self.position(name))
+                .and_then(|at| self.children[at].stdin.as_mut())
+                .is_some_and(write_quit);
+            return if asked {
+                Restart::Asked
+            } else {
+                Restart::Elsewhere
+            };
+        }
+        if crate::desktop::instance_running(&instance(name)) {
+            Restart::Elsewhere
+        } else {
+            Restart::NotRunning
         }
     }
 

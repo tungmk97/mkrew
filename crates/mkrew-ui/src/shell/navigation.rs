@@ -858,7 +858,9 @@ impl Shell {
                 }
             }
             palette::Action::OpenMachine(index) => self.open_machine_at(index),
-            palette::Action::Extra(Extra::AddMachine) => self.open_machine_add(window, cx),
+            palette::Action::Extra(Extra::AddMachine) => {
+                self.open_machine_dialog(None, window, cx);
+            }
             palette::Action::Extra(Extra::PhoneAccess) => self.open_phone_access(window, cx),
             palette::Action::Extra(Extra::Ports) => self.open_ports(window, cx),
             palette::Action::Extra(Extra::ManagePrompts) => self.open_prompts_settings(window, cx),
@@ -1090,7 +1092,7 @@ impl Shell {
                     // Handled above: it needs no workspace.
                     Extra::Ports => self.open_ports(window, cx),
                     // Handled above: it needs no workspace.
-                    Extra::AddMachine => self.open_machine_add(window, cx),
+                    Extra::AddMachine => self.open_machine_dialog(None, window, cx),
                     // Handled above: it needs no workspace.
                     Extra::ManagePrompts => self.open_prompts_settings(window, cx),
                     // Handled above: they need no workspace.

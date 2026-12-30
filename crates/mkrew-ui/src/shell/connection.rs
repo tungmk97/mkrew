@@ -346,6 +346,8 @@ impl Shell {
             machines,
             launcher,
             machine_states: HashMap::new(),
+            machine_dialog: None,
+            machine_reopen: Vec::new(),
             connect_gen: 0,
             reconnect_attempts: 0,
             was_connected: false,
