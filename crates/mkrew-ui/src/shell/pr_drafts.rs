@@ -10,9 +10,7 @@ use mkrew_ui::pr_view::draft::{DraftBox, SENDING, Save, diff_mark, field_left};
 use mkrew_ui::pr_view::pane::{self, DiffState, Section, Target};
 use mkrew_ui::pr_view::rows::{self, Inline};
 use serde::de::IgnoredAny;
-use std::cell::Cell;
 use std::hash::{DefaultHasher, Hasher};
-use std::rc::Rc;
 
 use super::pr_files::NOT_CONNECTED;
 use super::pr_pane::PrPaneUi;
@@ -37,8 +35,6 @@ pub(super) struct DraftCard {
     pub(super) ui: CardUi,
     /// One for each window that drew the pane: a blur is heard in its window only.
     blurs: HashMap<gpui::WindowId, gpui::Subscription>,
-    /// The last frame showed some of its text: set as it is drawn, cleared before each frame.
-    pub(super) seen: Rc<Cell<bool>>,
 }
 
 impl Shell {
@@ -78,7 +74,6 @@ impl Shell {
                 ui.draft_cards.entry(*id).or_insert_with(|| DraftCard {
                     ui: CardUi::new(cx.focus_handle().tab_stop(true)),
                     blurs: HashMap::new(),
-                    seen: Rc::default(),
                 });
             }
             ui.model.set_drafts(places.clone(), drawn);
@@ -498,7 +493,7 @@ impl Shell {
         }
         // Nothing is sent or dropped that the user cannot see. A closed card has Discard too.
         let discard = command == Command::PrDraftDiscard;
-        let seen = (ui.draft_cards.get(&draft)).is_some_and(|card| card.seen.get());
+        let seen = (ui.draft_cards.get(&draft)).is_some_and(|card| card.ui.seen.get());
         if !(seen && (found.open || discard)) {
             self.bring_pr_draft(id, draft, window, cx);
             return self.toast_info(SHOWN_FIRST, cx);
@@ -531,7 +526,7 @@ impl Shell {
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
-        if !(ui.draft_cards.get(&draft)).is_some_and(|card| card.seen.get()) {
+        if !(ui.draft_cards.get(&draft)).is_some_and(|card| card.ui.seen.get()) {
             let found = self.prs.draft(&ui.model.pr, draft);
             let anchor = found.and_then(|d| d.draft().anchor.as_ref());
             ui.model.go_to_draft(anchor);

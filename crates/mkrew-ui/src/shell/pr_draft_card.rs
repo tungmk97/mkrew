@@ -4,7 +4,7 @@ use mkrew_ui::pr_view::draft::{DraftBox, SENDING};
 use mkrew_ui::pr_view::pane;
 
 use super::pr_pane::PrPaneUi;
-use super::pr_threads::{Field, was_at};
+use super::pr_threads::{Field, mark_seen, was_at};
 use super::widgets::DialogControl;
 use crate::*;
 
@@ -157,21 +157,7 @@ impl Shell {
                 div()
                     .relative()
                     .child(text)
-                    .children(ui.draft_cards.get(&draft_id).map(|card| {
-                        let seen = Rc::clone(&card.seen);
-                        canvas(
-                            move |bounds, window, _| {
-                                if window.content_mask().bounds.intersects(&bounds) {
-                                    seen.set(true);
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                    })),
+                    .children((ui.draft_cards.get(&draft_id)).map(|card| mark_seen(&card.ui.seen))),
             )
             .children(errors)
             .children(locked.then(|| meta_line(theme, pane::LOCKED.into())))

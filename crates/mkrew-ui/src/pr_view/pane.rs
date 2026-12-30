@@ -31,6 +31,9 @@ pub const HEAD_MOVED: &str = "the pull request has new commits";
 /// Why nothing can be picked on the diff of one commit or of the changes since a review.
 pub const NOT_ALL_CHANGES: &str = "Show all changes to comment.";
 
+/// Said instead of a resolve or reopen whose thread was off screen.
+pub const THREAD_SHOWN_FIRST: &str = "The thread is on screen now. Run the command again.";
+
 /// Why the drafts cannot be changed while the review is on its way (the daemon's words).
 pub const LOCKED: &str = "This review is being sent; wait until Mkrew has checked what arrived.";
 

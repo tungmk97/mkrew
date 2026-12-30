@@ -35,7 +35,7 @@ impl Shell {
                 .into_any_element();
         };
         // The cards of this frame say again that they are on screen.
-        for card in ui.draft_cards.values() {
+        for card in (ui.draft_cards.values().map(|c| &c.ui)).chain(ui.cards.values()) {
             card.seen.set(false);
         }
         let pane = div()

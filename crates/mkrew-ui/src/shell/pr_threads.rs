@@ -57,6 +57,26 @@ pub(super) struct CardUi {
     pub(super) focus: FocusHandle,
     /// A key or a click moved the caret: the next frame scrolls it into view.
     pub(super) reveal: Rc<Cell<bool>>,
+    /// The last frame showed some of the card (a draft: of its text): set as it is drawn,
+    /// cleared before each frame.
+    pub(super) seen: Rc<Cell<bool>>,
+}
+
+/// Sets `seen` when its parent, which is `.relative()`, is drawn where the eye can see it.
+pub(super) fn mark_seen(seen: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
+    let seen = Rc::clone(seen);
+    canvas(
+        move |bounds, window, _| {
+            if window.content_mask().bounds.intersects(&bounds) {
+                seen.set(true);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// What the text field of a card says and does.
@@ -76,6 +96,7 @@ impl CardUi {
         CardUi {
             focus,
             reveal: Rc::default(),
+            seen: Rc::default(),
         }
     }
 }
@@ -547,6 +568,10 @@ impl Shell {
             return self.open_pr_reply(id, thread, window, cx);
         }
         let resolve = command == Command::PrResolve;
+        // Nothing is sent that the user cannot see.
+        let unseen = thread
+            .filter(|t| !(ui.cards.get(&t.id)).is_some_and(|card| card.seen.get()))
+            .map(|t| t.id.clone());
         let pr = &ui.model.pr;
         let running = thread.is_some_and(|thread| {
             (self.prs.reply(pr, &thread.id)).is_some_and(ReplyBox::resolving)
@@ -557,9 +582,33 @@ impl Shell {
         if let Some(why) = why {
             return self.toast_info(why, cx);
         }
+        if let Some(thread) = unseen {
+            self.show_pr_thread(id, thread, window, cx);
+            return self.toast_info(pane::THREAD_SHOWN_FIRST, cx);
+        }
         if let Some(thread) = thread.map(|thread| thread.id.clone()) {
             self.resolve_pr_thread(id, thread, resolve, window, cx);
         }
+    }
+
+    /// Brings the card of `thread` into view, in the Files list or the Overview.
+    fn show_pr_thread(
+        &mut self,
+        id: Ulid,
+        thread: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
+        if ui.model.section == pane::Section::Files {
+            ui.files.diff.show_card(Inline::Thread(thread));
+        } else {
+            ui.model.open_thread(thread);
+        }
+        self.pr_show(id, window, cx);
+        cx.notify();
     }
 
     /// "Reply…": the field of `thread` opens, comes into view and takes the keyboard.
@@ -825,6 +874,7 @@ impl Shell {
             .border(px(theme::BORDER_WIDTH))
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
+            .children(ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen)))
             // The thread `]` or `[` went to: a bar down its left edge, so nothing shifts.
             .when(ui.model.at_thread() == Some(thread.id.as_str()), |el| {
                 el.child(
