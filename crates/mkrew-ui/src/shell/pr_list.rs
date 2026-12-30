@@ -3,7 +3,7 @@
 
 use mkrew_core::forge::host_of;
 use mkrew_protocol::{
-    CiState, ForgeAccount, ForgeKind, ForgeLinkParams, ForgeRepo, PrSummary, RepoRef,
+    AccountState, CiState, ForgeAccount, ForgeKind, ForgeLinkParams, ForgeRepo, PrSummary, RepoRef,
 };
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::data::PrView;
@@ -859,6 +859,26 @@ impl Shell {
             };
         }
         if self.prs.shown_lists(project_id).next().is_none() {
+            // A signed-out account loads nothing until the user signs in (spec §9).
+            let signed_out = shown()
+                .filter_map(|r| self.prs.account(r.account_id?))
+                .find(|a| a.state == AccountState::SignedOut);
+            if let Some(account) = signed_out
+                && let Some(note) = list::note(account, clock)
+            {
+                let account_id = account.id;
+                return state(note.text.into())
+                    .child(
+                        primary_button("pr-sign-in", "Sign in again", None, theme)
+                            .mt(px(space::XS))
+                            .focus_stop_filled(theme)
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                let to = ConnectTo::Account(account_id);
+                                shell.open_connect_forge(to, window, cx);
+                            })),
+                    )
+                    .into_any_element();
+            }
             return match error {
                 Some(error) => state(error.to_owned().into())
                     .child(retry(cx))
