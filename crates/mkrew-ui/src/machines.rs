@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub const MACHINES_FILE: &str = "machines.toml";
 /// The name of this computer's window; no machine may take it.
 pub const THIS_COMPUTER: &str = "This computer";
-const MAX_NAME: usize = 40;
+pub const MAX_NAME: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -126,6 +126,24 @@ impl Machines {
         Ok(())
     }
 
+    /// Replaces the machine `name` in its place, validated like [`Machines::add`]; nothing
+    /// changes when it is refused.
+    pub fn update(&mut self, name: &str, machine: Machine) -> Result<(), Invalid> {
+        let Some(at) = self.list.iter().position(|m| same_name(&m.name, name)) else {
+            return Err(Invalid {
+                field: Field::Name,
+                message: format!("{name} is no longer in the machine list."),
+            });
+        };
+        let mut others = self.clone();
+        others.list.remove(at);
+        others.add(machine)?;
+        if let Some(machine) = others.list.pop() {
+            self.list[at] = machine;
+        }
+        Ok(())
+    }
+
     /// Removes `name` (trimmed, compared like [`same_name`]); `false` when there is none.
     pub fn remove(&mut self, name: &str) -> bool {
         let name = name.trim();
@@ -190,6 +208,15 @@ pub fn ssh_command(machine: &Machine) -> (String, Vec<String>) {
     ("ssh".into(), args)
 }
 
+/// Whether ssh reached the computer but found no `mk` there.
+pub fn mk_missing(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains("mk")
+        && ["not found", "not recognized", "no such file"]
+            .iter()
+            .any(|sign| text.contains(sign))
+}
+
 /// One line of advice for ssh's stderr, if a known failure.
 pub fn hint(stderr: &str, machine: &Machine) -> Option<String> {
     let text = stderr.to_lowercase();
@@ -208,9 +235,9 @@ pub fn hint(stderr: &str, machine: &Machine) -> Option<String> {
         Some(format!(
             "{name}'s host key changed. If that is expected, remove the old key with `ssh-keygen -R {host}`."
         ))
-    } else if has("mk") && (has("not found") || has("not recognized") || has("no such file")) {
+    } else if mk_missing(stderr) {
         Some(format!(
-            "Mkrew's `mk` is not on {name}'s PATH for SSH. Set the mk path for this machine in Settings → Machines."
+            "Mkrew's `mk` is not on {name}'s PATH for SSH. Set the mk path for this machine."
         ))
     } else if has("connection refused") {
         Some(format!(
@@ -326,6 +353,33 @@ pub fn daemon_settings_note(machine: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_keeps_the_order_and_checks_like_add() {
+        let mut machines = Machines::default();
+        machines.add(machine("Home PC", "home")).unwrap();
+        machines.add(machine("Work", "work")).unwrap();
+        machines
+            .update("Home PC", machine("Home PC", " me@home "))
+            .unwrap();
+        assert_eq!(machines.list[0].host, "me@home");
+        assert_eq!(machines.list[1].name, "Work");
+
+        let before = machines.clone();
+        let refused = machines.update("Home PC", machine("Home PC", "-oProxy"));
+        assert_eq!(refused.unwrap_err().field, Field::Host);
+        assert_eq!(machines, before, "a refused update changes nothing");
+        let gone = machines.update("Laptop", machine("Laptop", "l"));
+        assert_eq!(gone.unwrap_err().field, Field::Name);
+    }
+
+    #[test]
+    fn a_missing_mk_is_told_apart() {
+        assert!(mk_missing("bash: mk: command not found"));
+        assert!(mk_missing("'mk' is not recognized as an internal command"));
+        assert!(!mk_missing("Permission denied (publickey)."));
+        assert!(!mk_missing("Could not resolve hostname home"));
+    }
 
     #[test]
     fn every_window_title_names_its_computer() {

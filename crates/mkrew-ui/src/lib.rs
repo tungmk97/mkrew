@@ -76,6 +76,7 @@ pub mod launch;
 pub mod launcher;
 pub mod lifecycle;
 pub mod limits;
+pub mod machine_dialog;
 pub mod machine_notify;
 pub mod machines;
 pub mod markdown;
