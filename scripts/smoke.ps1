@@ -74,6 +74,15 @@ $env:MKREW_SOCKET = Join-Path $Root "mkrew.sock"
 $hidden = if ($Command -eq "start") { -not $Visible } else { (Test-Path $marker) -and "$(Get-Content $marker)" -eq "hidden" }
 # Toasts would still reach the user's screen.
 if ($hidden) { $env:MKREW_NOTIFY = "off" }
+# The daemon of a -Forge sandbox inherits these: tokens stay in memory, notices go to a file, nothing is cached.
+# Every command sets them: `mk` may start the daemon again, also from a new shell.
+if ($(if ($Command -eq "start") { $Forge } else { Test-Path $forgeFile })) {
+    $env:MKREW_SECRETS = "memory"
+    $env:MKREW_NOTIFY = Join-Path $Root "notify.jsonl"
+    $env:MKREW_FORGE_FRESH_MS = "0"
+    # An empty gh: the form never shows the login of this computer's user.
+    $env:GH_CONFIG_DIR = Join-Path $Root "gh"
+}
 # No folder of an installed Mkrew stays: a sandbox without its own daemon would else start the user's.
 # File.Exists says no to an entry that is no path at all; Test-Path would stop the script.
 $others = $env:Path -split ";" | Where-Object { $_ -and -not [System.IO.File]::Exists("$($_.Trim('"').TrimEnd('\'))\mkrew-daemon.exe") }
@@ -395,12 +404,6 @@ switch ($Command) {
             if ($env:GH_CONFIG_DIR -eq (Join-Path $Root "gh")) { Remove-Item Env:GH_CONFIG_DIR }
         }
         if ($Forge) {
-            # The sandbox daemon inherits these: tokens stay in memory, notices go to a file, nothing is cached.
-            $env:MKREW_SECRETS = "memory"
-            $env:MKREW_NOTIFY = Join-Path $Root "notify.jsonl"
-            $env:MKREW_FORGE_FRESH_MS = "0"
-            # An empty gh: the form never shows the login of this computer's user.
-            $env:GH_CONFIG_DIR = Join-Path $Root "gh"
             $fake = Start-Process (Join-Path $bin "mkrew-fakeforge.exe") -ArgumentList "--repo", "`"$ws`"", "--out", "`"$forgeFile`"" -WindowStyle Hidden -PassThru
             for ($i = 0; $i -lt 300 -and -not (Test-Path $forgeFile) -and -not $fake.HasExited; $i++) { Start-Sleep -Milliseconds 100 }
             if (-not (Test-Path $forgeFile)) { throw "mkrew-fakeforge did not start; run $bin\mkrew-fakeforge.exe --repo $ws --out $forgeFile to see why" }
