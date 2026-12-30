@@ -50,9 +50,11 @@ impl Shell {
         cx.global::<MenuAnchors>()
             .clear(window.window_handle().window_id());
         let scope = self.tab_scope(window);
-        let title = scope
-            .and_then(|(project, tab_id)| self.tab_title(project, tab_id))
-            .unwrap_or_else(|| "Mkrew".to_owned());
+        let title = scope.and_then(|(project, tab_id)| self.tab_title(project, tab_id));
+        let title = window_title(
+            title.as_deref().map_or(TitleOf::App, TitleOf::Tab),
+            self.machine_name(),
+        );
         // Only on a change: setting it is a system call, and a frame comes with every output.
         if let Some(ui) = self.hosts.get_mut(&host)
             && ui.title != title

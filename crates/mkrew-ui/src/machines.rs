@@ -145,6 +145,27 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// What a window shows, for its OS title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleOf<'a> {
+    /// The one window with every workspace, or a window with nothing to name yet.
+    App,
+    /// A window per workspace (ADR 0115).
+    Workspace(&'a str),
+    /// The active tab of a detached window.
+    Tab(&'a str),
+}
+
+/// The OS title (taskbar, Alt+Tab): it always names the computer, `None` = this one.
+pub fn window_title(of: TitleOf<'_>, machine: Option<&str>) -> String {
+    let computer = machine.unwrap_or(THIS_COMPUTER);
+    match of {
+        TitleOf::App => format!("Mkrew - {computer}"),
+        TitleOf::Workspace(name) => format!("{name} - {computer} - Mkrew"),
+        TitleOf::Tab(title) => format!("{title} - {computer}"),
+    }
+}
+
 /// `ssh` and its arguments for `machine` (spec §4.3).
 pub fn ssh_command(machine: &Machine) -> (String, Vec<String>) {
     let mut args: Vec<String> = [
@@ -305,6 +326,33 @@ pub fn daemon_settings_note(machine: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_window_title_names_its_computer() {
+        let cases = [
+            (TitleOf::App, None, "Mkrew - This computer"),
+            (TitleOf::App, Some("Home PC"), "Mkrew - Home PC"),
+            (
+                TitleOf::Workspace("shop"),
+                None,
+                "shop - This computer - Mkrew",
+            ),
+            (
+                TitleOf::Workspace("shop"),
+                Some("Home PC"),
+                "shop - Home PC - Mkrew",
+            ),
+            (TitleOf::Tab("Fix login"), None, "Fix login - This computer"),
+            (
+                TitleOf::Tab("Fix login"),
+                Some("Home PC"),
+                "Fix login - Home PC",
+            ),
+        ];
+        for (of, machine, title) in cases {
+            assert_eq!(window_title(of, machine), title);
+        }
+    }
 
     #[test]
     fn the_short_label_drops_the_reason_and_the_long_one_keeps_it() {

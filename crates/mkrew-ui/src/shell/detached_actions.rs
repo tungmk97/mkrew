@@ -53,11 +53,12 @@ impl Shell {
         let shell = cx.entity();
         let mode = cx.theme().mode;
         let ui_size = cx.global::<theme::Fonts>().ui_size;
+        let title = window_title(TitleOf::App, self.machine_name());
         cx.spawn(async move |this, cx| {
             let options = WindowOptions {
                 window_bounds: Some(placement.window_bounds(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Mkrew".into()),
+                    title: Some(title.into()),
                     appears_transparent: CUSTOM_TITLE_BAR,
                     traffic_light_position: theme::traffic_light_pos(Os::CURRENT, ui_size)
                         .map(|(x, y)| point(px(x), px(y))),

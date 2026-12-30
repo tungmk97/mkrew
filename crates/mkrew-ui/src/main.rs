@@ -91,7 +91,7 @@ use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;
 use mkrew_ui::lifecycle::{self, CloseAction, CloseChoice, RunWith};
 use mkrew_ui::machine_notify::MachineNotices;
-use mkrew_ui::machines::{Machine, MachineState, Machines};
+use mkrew_ui::machines::{Machine, MachineState, Machines, TitleOf, window_title};
 use mkrew_ui::media;
 use mkrew_ui::menu::{self as menu_model, Dot, Lead, MenuItem, MenuKey, MenuRow, Tone, Trail};
 use mkrew_ui::optimistic::{Edit, Edits};
@@ -265,7 +265,7 @@ fn main() {
     mkrew_core::login_path::warm();
     // The machine list is read once, here (spec §4.5).
     let (target, title) = match &launch {
-        Launch::Local { .. } => (Target::Local, "Mkrew".to_owned()),
+        Launch::Local { .. } => (Target::Local, window_title(TitleOf::App, None)),
         Launch::Machine { name, .. } => {
             let found = Machines::load(&paths.config_dir).and_then(|machines| {
                 machines
@@ -275,9 +275,12 @@ fn main() {
             });
             let target = match found {
                 Ok(machine) => Target::Machine(machine),
-                Err(text) => Target::Missing(text),
+                Err(text) => Target::Missing {
+                    name: name.clone(),
+                    text,
+                },
             };
-            (target, format!("Mkrew - {name}"))
+            (target, window_title(TitleOf::App, Some(name)))
         }
     };
     let opening = Opening { target, id, jump };
@@ -399,9 +402,9 @@ pub(crate) enum Target {
     Local,
     /// A machine of `machines.toml`, over ssh.
     Machine(Machine),
-    /// `--machine` named a machine that is not in the list (or the list is broken): the text,
-    /// nothing else.
-    Missing(String),
+    /// `--machine` named a machine that is not in the list (or the list is broken): its name
+    /// for the title and the chip, and the text to show, nothing else.
+    Missing { name: String, text: String },
 }
 
 impl Target {
