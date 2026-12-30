@@ -196,6 +196,20 @@ pub(crate) fn pr_row(
         }))
 }
 
+/// The notes of a list, under its rows: one that comes late must not move a row away from
+/// under the pointer.
+pub(crate) fn notes_foot(notes: Vec<gpui::Div>) -> Option<gpui::Div> {
+    (!notes.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(space::S))
+            .pb(px(space::S))
+            .children(notes)
+    })
+}
+
 /// Why what is shown may be old, and what to do about it.
 pub(crate) fn note_line(
     text: String,
@@ -481,8 +495,8 @@ impl Shell {
             }))
             .child(header)
             .children(self.pr_repo_row(project_id, theme, cx))
-            .children(self.pr_notes(project_id, theme, cx))
             .child(self.pr_body(project_id, now, focused, theme, cx))
+            .children(notes_foot(self.pr_notes(project_id, theme, cx)))
             .into_any_element()
     }
 

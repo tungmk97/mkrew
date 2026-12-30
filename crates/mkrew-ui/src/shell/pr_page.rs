@@ -9,7 +9,7 @@ use mkrew_protocol::{ForgeAccount, ForgeKind, ForgeRepo, PrRef};
 use mkrew_ui::launch::{Due, Jump};
 use mkrew_ui::pr_view::page::{self, Line, Section, Step};
 
-use super::pr_list::{PrShown, note_line, pr_row};
+use super::pr_list::{PrShown, note_line, notes_foot, pr_row};
 use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
@@ -198,9 +198,8 @@ impl Shell {
             .gap(px(space::S))
             .pt(px(space::M))
             .children(connected.then(|| self.pr_page_header(focused, theme, cx)))
-            .children(self.pr_account_notes(PrShown::Page, self.prs.accounts().iter(), theme, cx))
-            .children(self.pr_list_notes(theme, cx))
-            .child(self.pr_page_body(now, focused, theme, cx));
+            .child(self.pr_page_body(now, focused, theme, cx))
+            .children(notes_foot(notes));
         div()
             .id("pr-page")
             .size_full()
