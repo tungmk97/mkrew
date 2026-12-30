@@ -32,6 +32,13 @@ pub fn width_from_pointer(window_width: f32, pointer_x: f32) -> f32 {
     pointer_x.clamp(theme::SIDEBAR_MIN_WIDTH, max)
 }
 
+/// Least width of the title bar's left group, so that the tabs after it start at the right edge
+/// of the full sidebar (ADR 0149): `inset` is the bar's left padding, and the bar's gap follows
+/// the group. `None` beside the compact rail or no sidebar: the tabs follow the group.
+pub fn tabs_start(drawn: bool, compact: bool, sidebar_width: f32, inset: f32) -> Option<f32> {
+    (drawn && !compact).then_some(sidebar_width - inset - theme::space::S)
+}
+
 /// How a session state is shown: always icon + text, never color alone (SPEC §11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusDisplay {

@@ -1106,9 +1106,12 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   the tab area; a drag space; the right group; on Windows the window controls.
   A 1 px rule (`title_rule`) sets the groups apart: between the left group and the tab area, between the `+` row and the drag space, and before the right group (the one before the window controls stays).
   A rule is never a drag or press target; a detached window draws the rules where its groups exist (its left group is the computer chip alone).
+  While the full sidebar is open, the tab area starts at the sidebar's right edge and follows it when it is dragged (`sidebar::tabs_start`, ADR 0149); the rule before it is not drawn then, and the room after the workspace name drags the window.
+  A left group wider than the sidebar pushes the tab area on.
+  With the compact rail, a hidden sidebar, a window per workspace or a detached window, the tab area follows the left group.
   - **Tab area:** the pinned tabs, a 1 px rule, the other tabs (terminal tabs, file tabs and the Diff tab alike), and the `+` row (below).
     The area scrolls sideways when the tabs do not fit; the active tab is scrolled into view; a tab shrinks to `TAB_MIN_WIDTH` (`TAB_ACTIVE_MIN_WIDTH` for the active one) before the area scrolls, `TAB_MAX_WIDTH` (`TAB_ACTIVE_MAX_WIDTH` for the active one) is its maximum; the `+` row stays visible after the scrolled tabs.
-    Only the drag space moves the window, so a click on a tab never does.
+    Only empty room of the bar moves the window, so a click on a tab never does.
     A tab shows its status icon (see Terminals below), a pin icon when pinned, its keyword, its title and ×; the active tab has a solid `tab_active` fill (never equal to `pane_gap`, a `theme::problems()` rule) and a stronger outline, the others are transparent with a hover fill (§14); a click activates the tab and shows Terminals, a middle click closes it.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
@@ -1133,7 +1136,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     **Linux:** the OS title bar stays. Minimum window size 1100 × 560.
     Without a workspace only the computer chip, the sidebar toggle, the limits chip, the drag space and the window controls show.
 - **Which computer (ADR 0147):** the **computer chip** is the first element of the title bar of every window (after the macOS inset), detached ones included, and never hides.
-  This computer: Lucide `monitor`, "This computer" in `text-muted`, no outline, no dot.
+  This computer: Lucide `monitor` in `text-muted` alone, no name, no outline, no dot; the tooltip says "This window works on this computer" (ADR 0149).
   Another computer: Lucide `server`, the machine's name in `text`, an `accent` outline and a status dot.
   It is not clickable; a long name is cut with `…` at `TITLE_CHIP_MAX_WIDTH`; the tooltip has the full name and the state in words (§11).
   Every OS title (taskbar, Alt+Tab, Mission Control) names the computer too, `<computer>` being "This computer" or the machine's name: `Mkrew - <computer>`, a window per workspace `<workspace> - <computer> - Mkrew`, a detached window `<tab title> - <computer>`.
