@@ -3,10 +3,9 @@
 //! brings it back); elsewhere it quits. The badge goes to the Dock on macOS
 //! (`desktop::set_dock_badge`).
 
-use ulid::Ulid;
-
 use super::TrayEvent;
 use crate::attention::{Icon, TrayMenu};
+use crate::launch::Jump;
 
 pub struct Os;
 
@@ -49,7 +48,7 @@ pub fn reduce_motion() -> bool {
     false
 }
 
-pub fn raise(_key: &str, _jump: Option<(Ulid, Ulid)>) -> bool {
+pub fn raise(_key: &str, _jump: Option<&Jump>) -> bool {
     false
 }
 

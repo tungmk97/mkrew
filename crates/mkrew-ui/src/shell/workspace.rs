@@ -49,6 +49,8 @@ impl Shell {
         let before = self.workspace_of(host);
         let switched = before != Some(project_id);
         self.hosts.entry(host).or_default().workspace = Some(project_id);
+        let used = self.workspace_used.values().max().map_or(1, |at| at + 1);
+        self.workspace_used.insert(project_id, used);
         self.workspace_switcher = false;
         // The preview shows a file of the workspace that left this window.
         let closed = switched
@@ -101,6 +103,9 @@ impl Shell {
         }
         if switched && self.pr_shown(host) {
             self.pr_came_on_screen(project_id, window, cx);
+        }
+        if switched && self.view(host) == View::PullRequests {
+            self.pr_page_came_on_screen(window, cx);
         }
         self.sync_watches(cx);
         cx.notify();
@@ -270,6 +275,11 @@ impl Shell {
         }
         self.fill_empty_tab(project_id, window, cx);
         self.sync_panes(window, cx);
+        if let Some((at, pr, thread)) =
+            (self.pr_reveal).take_if(|(at, ..)| at.project_id == project_id)
+        {
+            self.open_pr(at, pr, thread, window, cx);
+        }
         if self.meeting_reveal == Some(project_id) {
             self.meeting_reveal = None;
             self.open_live_meeting(window, cx);
@@ -283,6 +293,8 @@ impl Shell {
     /// (the next listing loads it again): only an answer may decide which saved tabs are gone.
     pub(crate) fn tabs_load_failed(&mut self, project_id: Ulid) {
         self.loading_tabs.remove(&project_id);
+        self.pr_reveal
+            .take_if(|(at, ..)| at.project_id == project_id);
         // A click on the meeting chip does not wait for a later load.
         if self.meeting_reveal == Some(project_id) {
             self.meeting_reveal = None;
@@ -531,7 +543,7 @@ impl Shell {
             .copied()
             .filter(|&view| match view {
                 View::Docs => self.features.docs,
-                View::Board | View::Terminals => true,
+                View::Board | View::Terminals | View::PullRequests => true,
             })
             .unwrap_or_default()
     }
@@ -568,6 +580,9 @@ impl Shell {
         }
         if view == View::Docs && shown != View::Docs {
             self.load_docs(project_id, window, cx);
+        }
+        if view == View::PullRequests && shown != view {
+            self.pr_page_came_on_screen(window, cx);
         }
         if self.files_on_screen(host) && !tree_before {
             self.refresh_files(project_id, window, cx);

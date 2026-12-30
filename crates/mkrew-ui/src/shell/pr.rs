@@ -1,6 +1,7 @@
 //! Pull requests: what the daemon says about accounts, repositories and lists, when it is asked
 //! again, and the commands that open the tab.
 
+use mkrew_core::link::PrLink;
 use mkrew_protocol::files::ProjectRef;
 use mkrew_protocol::{ForgeAccount, ForgeListParams, ForgeRepo, PrList};
 use mkrew_ui::pr_view::data::{Change, Screen};
@@ -77,6 +78,8 @@ impl Shell {
             ..Screen::default()
         };
         screen.panes = !self.pr_panes.is_empty() && !self.prs_on_screen().is_empty();
+        screen.page = (self.spaces_shown())
+            .any(|(key, _)| self.view(HostId::Space(key)) == View::PullRequests);
         for (key, project) in self.spaces_shown() {
             let (host, Some(project_id)) = (HostId::Space(key), project) else {
                 continue;
@@ -172,6 +175,9 @@ impl Shell {
         if arrived && let Some(project_id) = self.pr_active_workspace(cx) {
             self.refresh_pr_lists(Some(project_id), true, window, cx);
         }
+        if arrived && self.pr_page_active(cx) {
+            self.refresh_pr_lists(None, true, window, cx);
+        }
         // The round is over: a tab without a list says so instead of "Loading…".
         if (shown.iter()).any(|&id| self.prs.shown_lists(id).next().is_none()) {
             cx.notify();
@@ -245,6 +251,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Event::ForgeClicked(clicked) = event {
+            let link = PrLink {
+                project: clicked.project_id,
+                pr: clicked.pr.clone(),
+                thread: clicked.thread.clone(),
+            };
+            self.jump_to_pr(link, window, cx);
+        }
         if let Event::ForgeChanged(changed) = event {
             if changed.pr.is_none() {
                 self.reload_prs(window, cx);

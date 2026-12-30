@@ -1508,26 +1508,36 @@ impl PrPane {
 /// Pull requests whose pane is on its way, so a second open makes no second one. The value is
 /// the thread to show in it.
 #[derive(Debug, Default)]
-pub struct Opening(HashMap<(Ulid, PrRef), Option<String>>);
+pub struct Opening(HashMap<(Ulid, PrRef), Wanted>);
+
+#[derive(Debug, Default)]
+struct Wanted {
+    /// A leaf is being made.
+    placing: bool,
+    thread: Option<String>,
+}
 
 impl Opening {
     /// Whether a pane is to be made; `false` while one is on its way. The last thread asked for
     /// counts.
     pub fn begin(&mut self, project: Ulid, pr: &PrRef, thread: Option<String>) -> bool {
-        let mut new = false;
-        let wanted = self.0.entry((project, pr.clone())).or_insert_with(|| {
-            new = true;
-            None
-        });
+        let wanted = self.0.entry((project, pr.clone())).or_default();
         if thread.is_some() {
-            *wanted = thread;
+            wanted.thread = thread;
         }
-        new
+        !std::mem::replace(&mut wanted.placing, true)
+    }
+
+    /// The leaf is there and its pane is not yet: `thread` waits for the pane.
+    pub fn keep(&mut self, project: Ulid, pr: &PrRef, thread: Option<String>) {
+        if thread.is_some() {
+            self.0.entry((project, pr.clone())).or_default().thread = thread;
+        }
     }
 
     /// The pane is there; returns the thread to show in it.
     pub fn arrived(&mut self, project: Ulid, pr: &PrRef) -> Option<String> {
-        self.0.remove(&(project, pr.clone())).flatten()
+        self.0.remove(&(project, pr.clone()))?.thread
     }
 
     /// A tab of `project` could not be made.
@@ -2191,6 +2201,14 @@ mod tests {
         assert!(opening.begin(a, &pr(13), None));
         assert!(!opening.begin(b, &pr(12), None));
         opening.clear();
+        // A thread asked for while the leaf is there and its pane is not yet: kept for it, and
+        // the next open is not taken to be on its way.
+        opening.keep(a, &pr(12), Some("t2".into()));
+        opening.keep(a, &pr(12), None);
+        assert!(opening.begin(a, &pr(12), None));
+        assert_eq!(opening.arrived(a, &pr(12)).as_deref(), Some("t2"));
+        opening.keep(a, &pr(12), Some("t3".into()));
+        assert_eq!(opening.arrived(a, &pr(12)).as_deref(), Some("t3"));
         assert!(opening.begin(b, &pr(12), None));
     }
 

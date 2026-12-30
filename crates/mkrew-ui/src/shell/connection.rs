@@ -169,6 +169,9 @@ impl Shell {
                         if let Some(project_id) = shell.pr_active_workspace(cx) {
                             shell.refresh_pr_lists(Some(project_id), true, window, cx);
                         }
+                        if shell.pr_page_active(cx) {
+                            shell.refresh_pr_lists(None, true, window, cx);
+                        }
                         shell.poll_pr_panes(window, cx);
                     }
                     let sessions = shell.sidebar.sessions();
@@ -203,6 +206,7 @@ impl Shell {
                                 shell.schedules_shown(host)
                                     || shell.security_shown(host)
                                     || shell.pr_shown(host)
+                                    || shell.view(host) == View::PullRequests
                             });
                     // A scan's running time.
                     let scan_due = now / 1_000 != last / 1_000 && shell.scan_on_screen();
@@ -619,6 +623,9 @@ impl Shell {
             pr_draft_edits: 0,
             pr_draft_edits_sent: 0,
             pr_focus: cx.focus_handle(),
+            pr_page_focus: cx.focus_handle(),
+            pr_reveal: None,
+            workspace_used: HashMap::new(),
             pr_menu: None,
             pr_file_menu: None,
             pr_connect: None,
@@ -976,6 +983,7 @@ impl Shell {
         self.loading_tabs.clear();
         self.early_tab_events.clear();
         self.reveal = None;
+        self.pr_reveal = None;
         self.running_warned.clear();
         self.router.clear();
         self.panes.clear();
@@ -1219,8 +1227,8 @@ impl Shell {
                             }
                         }
                         // After the default workspace, so the pane a toast asked for wins.
-                        if let Some((session, project)) = shell.pending_jump.take() {
-                            shell.notification_clicked(session, project, window, cx);
+                        if let Some(jump) = shell.pending_jump.take() {
+                            shell.jump(jump, window, cx);
                         }
                         // The saved windows open once, after the first listing.
                         if !shell.restored_once {

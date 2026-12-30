@@ -1057,6 +1057,8 @@ pub const READABLE_WIDTH: f32 = 560.0;
 pub const FINDING_ROW_HEIGHT: f32 = 44.0;
 /// A row of the pull requests tab: two lines, and as high as a group heading.
 pub const PR_ROW_HEIGHT: f32 = 44.0;
+/// The column of the page of all pull requests.
+pub const PR_PAGE_WIDTH: f32 = 880.0;
 /// The pull request pane: the column of its Overview, and the width under which the header
 /// buttons are icons.
 pub const PR_TEXT_WIDTH: f32 = 760.0;

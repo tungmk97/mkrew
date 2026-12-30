@@ -13,6 +13,7 @@ use ulid::Ulid;
 
 use super::draft::{DraftBox, Save};
 use super::list::{self, Pick, Row};
+use super::page::{self, PrPage};
 use super::reply::{ReplyBox, SavedDraft, SavedReply, SavedSummary, Texts};
 use super::submit::{Drafts, ReviewBox, Tally};
 use crate::text_box::Input;
@@ -47,6 +48,8 @@ pub struct Change {
     /// Workspaces whose "Needs my review" count differs.
     counts: Vec<Ulid>,
     accounts: bool,
+    /// The first account came or the last one went.
+    connected: bool,
 }
 
 /// What of the pull requests the windows draw.
@@ -62,6 +65,8 @@ pub struct Screen {
     pub settings: bool,
     /// A pull request pane is on screen: it names its account's state.
     pub panes: bool,
+    /// The page of all pull requests is on screen.
+    pub page: bool,
 }
 
 impl Change {
@@ -81,6 +86,9 @@ impl Change {
         self.tabs.iter().any(|id| screen.tabs.contains(id))
             || self.counts.iter().any(|id| screen.panels.contains(id))
             || (screen.full_sidebar && self.counts())
+            || (screen.page && (self.accounts || !self.tabs.is_empty()))
+            // The title bar shows the page's icon only with an account.
+            || self.connected
             || (self.accounts && (screen.settings || screen.panes || !screen.tabs.is_empty()))
     }
 }
@@ -130,6 +138,7 @@ pub struct PrData {
     /// "Needs my review" by workspace; no entry for none.
     reviews: HashMap<Ulid, usize>,
     views: HashMap<Ulid, PrView>,
+    page: PrPage,
     /// Workspaces whose list is asked from the host now.
     refreshing: HashSet<Ulid>,
     /// List requests on their way, by workspace.
@@ -163,6 +172,9 @@ impl PrData {
     /// Everything of the lost connection is gone; the views stay.
     pub fn reset(&mut self) {
         let mut views = std::mem::take(&mut self.views);
+        let mut page = std::mem::take(&mut self.page);
+        page.lines.clear();
+        page.counts = Default::default();
         // What was typed is never lost.
         let replies = std::mem::take(&mut self.replies);
         let mut drafts = std::mem::take(&mut self.drafts);
@@ -179,6 +191,7 @@ impl PrData {
         }
         *self = PrData {
             views,
+            page,
             replies,
             drafts,
             removed_drafts,
@@ -553,6 +566,29 @@ impl PrData {
         &self.reviews
     }
 
+    pub fn page(&self) -> &PrPage {
+        &self.page
+    }
+
+    /// For what changes no line of the page: the pick, the keyboard, the caret.
+    pub fn page_mut(&mut self) -> &mut PrPage {
+        &mut self.page
+    }
+
+    /// For the segment and the filter: the lines follow.
+    pub fn change_page(&mut self, change: impl FnOnce(&mut PrPage)) {
+        let before = (self.page.section, self.page.filter.as_str().to_owned());
+        change(&mut self.page);
+        if before.0 != self.page.section || before.1 != self.page.filter.as_str() {
+            self.rebuild_page();
+        }
+    }
+
+    fn rebuild_page(&mut self) {
+        let text = self.page.filter.as_str();
+        (self.page.lines, self.page.counts) = page::lines(&self.lists, self.page.section, text);
+    }
+
     pub fn view(&self, project_id: Ulid) -> Option<&PrView> {
         self.views.get(&project_id)
     }
@@ -638,10 +674,13 @@ impl PrData {
         for &id in &tabs {
             self.rebuild(id);
         }
+        if !tabs.is_empty() {
+            self.rebuild_page();
+        }
         Change {
             counts: self.recount(),
             tabs,
-            accounts: false,
+            ..Change::default()
         }
     }
 
@@ -684,6 +723,7 @@ impl PrData {
     /// accounts that are gone go too.
     pub fn set_accounts(&mut self, accounts: Vec<ForgeAccount>) -> (Change, bool) {
         let arrived = self.accounts.is_empty() && !accounts.is_empty();
+        let connected = self.accounts.is_empty() != accounts.is_empty();
         let same = self.accounts.len() == accounts.len()
             && (self.accounts.iter().zip(&accounts)).all(|(a, b)| same_account(a, b));
         self.accounts = accounts;
@@ -699,6 +739,7 @@ impl PrData {
             change = self.put_lists(lists);
         }
         change.accounts = !same || first;
+        change.connected = connected;
         (change, arrived)
     }
 
@@ -1067,6 +1108,11 @@ mod tests {
             full_sidebar,
             settings: false,
             panes: false,
+            page: false,
+        };
+        let page = Screen {
+            page: true,
+            ..Screen::default()
         };
         let first = put(&mut data, vec![list(WS, "", "acme/shop", &[1])]);
         assert!(first.visible(&screen(&[WS], false)));
@@ -1076,7 +1122,9 @@ mod tests {
         // The same PRs, loaded later.
         let mut again = list(WS, "", "acme/shop", &[1]);
         again.loaded_at = 5;
-        assert!(!put(&mut data, vec![again]).visible(&screen(&[WS], true)));
+        let again = put(&mut data, vec![again]);
+        assert!(!again.visible(&screen(&[WS], true)));
+        assert!(!again.visible(&page), "the page draws rows, not load times");
 
         // A new title changes no count.
         let mut renamed = list(WS, "", "acme/shop", &[1]);
@@ -1084,6 +1132,12 @@ mod tests {
         let renamed = put(&mut data, vec![renamed]);
         assert!(renamed.visible(&screen(&[WS], false)));
         assert!(!renamed.visible(&screen(&[OTHER], true)));
+        assert!(renamed.visible(&page), "it shows every workspace's rows");
+        assert_eq!(
+            data.page().counts(),
+            [1, 0, 1],
+            "its lines follow the lists"
+        );
 
         // An account that only synced again is nothing new; one that went offline is.
         let synced = ForgeAccount {

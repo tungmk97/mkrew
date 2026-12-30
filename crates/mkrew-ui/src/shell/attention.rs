@@ -77,9 +77,7 @@ impl Shell {
                 self.open_session(session, window, cx);
             }
             TrayEvent::Machine(index) => self.open_machine_at(usize::from(index)),
-            TrayEvent::Notification { session, project } => {
-                self.notification_clicked(session, project, window, cx);
-            }
+            TrayEvent::Jump(jump) => self.jump(jump, window, cx),
             TrayEvent::Quit => self.quit_ui(window, cx),
             TrayEvent::Leave(way) => self.leave(way, window, cx),
             TrayEvent::TaskbarRestarted => self.desktop.reapply_badge(),

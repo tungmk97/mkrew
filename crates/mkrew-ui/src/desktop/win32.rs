@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 
+use crate::launch::{Jump, MAX_LINK, parse_link};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use ulid::Ulid;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, DIB_RGB_COLORS, DeleteObject, GetDC,
     GetDIBits, ReleaseDC,
@@ -196,21 +196,18 @@ fn class_name(key: &str) -> Vec<u16> {
         .collect()
 }
 
-/// Session then project ULID, 16 bytes each.
-fn encode_jump((session, project): (Ulid, Ulid)) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    out[..16].copy_from_slice(&session.to_bytes());
-    out[16..].copy_from_slice(&project.to_bytes());
-    out
+/// The jump as its link, in UTF-8.
+fn encode_jump(jump: &Jump) -> String {
+    jump.link()
 }
 
-fn decode_jump(bytes: &[u8]) -> Option<(Ulid, Ulid)> {
-    let bytes: &[u8; 32] = bytes.try_into().ok()?;
-    let (session, project) = bytes.split_at(16);
-    Some((
-        Ulid::from_bytes(session.try_into().ok()?),
-        Ulid::from_bytes(project.try_into().ok()?),
-    ))
+/// A message is from another process, so only what the link parsers take is read; also the
+/// 32 bytes an older build sends are refused.
+fn decode_jump(bytes: &[u8]) -> Option<Jump> {
+    if bytes.len() > MAX_LINK {
+        return None;
+    }
+    parse_link(std::str::from_utf8(bytes).ok()?)
 }
 
 fn icon_index(icon: Icon) -> usize {
@@ -496,10 +493,10 @@ unsafe extern "system" fn window_proc(
                     })
                     .and_then(decode_jump)
             };
-            let Some((session, project)) = jump else {
+            let Some(jump) = jump else {
                 return LRESULT(0);
             };
-            state.send(TrayEvent::Notification { session, project });
+            state.send(TrayEvent::Jump(jump));
             return LRESULT(1);
         }
         other if other == state.taskbar_created => {
@@ -577,10 +574,10 @@ fn run(class: &[u16], shared: &Arc<Shared>, ready: &SyncSender<()>) {
     }
 }
 
-/// Another running Mkrew of the same exe was asked to show its window, on `jump`'s session
+/// Another running Mkrew of the same exe was asked to show its window, on `jump`
 /// when given. A running UI that does not take the jump (an older build, or hung) is still
 /// asked to show its window: this launch ends either way, never a second UI.
-pub fn raise(key: &str, jump: Option<(Ulid, Ulid)>) -> bool {
+pub fn raise(key: &str, jump: Option<&Jump>) -> bool {
     let class = class_name(key);
     // SAFETY: `class` is NUL-terminated and outlives `FindWindowW`; `bytes` and `data` outlive
     // the synchronous `SendMessageTimeoutW`, which copies them into the other process.
@@ -616,7 +613,7 @@ pub fn raise(key: &str, jump: Option<(Ulid, Ulid)>) -> bool {
         if sent.0 != 0 && result == 1 {
             return true;
         }
-        tracing::warn!("the running Mkrew did not take the session; showing its window only");
+        tracing::warn!("the running Mkrew did not take the link; showing its window only");
         open()
     }
 }
@@ -834,6 +831,10 @@ pub fn set_window_shown(window: &gpui::Window, shown: bool) {
 
 #[cfg(test)]
 mod tests {
+    use mkrew_core::link::PrLink;
+    use mkrew_protocol::PrRef;
+    use ulid::Ulid;
+
     use super::*;
 
     #[test]
@@ -863,29 +864,62 @@ mod tests {
         tray.remove();
     }
 
+    fn pr_link_to(thread: Option<String>) -> PrLink {
+        PrLink {
+            project: Ulid::from_parts(1, 1),
+            pr: Some(PrRef {
+                account_id: Ulid::from_parts(1, 9),
+                path: "acme/shop".into(),
+                number: 12,
+            }),
+            thread,
+        }
+    }
+
+    fn session_jump() -> Jump {
+        Jump::Session {
+            session: Ulid::from_parts(1, 1),
+            project: Ulid::from_parts(1, 2),
+        }
+    }
+
     #[test]
-    fn a_jump_survives_the_copy() {
-        let jump = (Ulid::new(), Ulid::new());
-        assert_eq!(decode_jump(&encode_jump(jump)), Some(jump));
-        assert_eq!(decode_jump(&encode_jump(jump)[..31]), None);
-        assert_eq!(decode_jump(&[0u8; 33]), None);
+    fn a_jump_survives_the_message_between_two_processes() {
+        for jump in [session_jump(), Jump::Pr(pr_link_to(None))] {
+            assert_eq!(
+                decode_jump(encode_jump(&jump).as_bytes()),
+                Some(jump.clone())
+            );
+        }
+        assert_eq!(decode_jump(b"mkrew://pr?project=x"), None);
+        assert_eq!(decode_jump(&[0xff; 8]), None);
+    }
+
+    /// What an older launch sends: two ULIDs, 16 bytes each.
+    #[test]
+    fn the_old_32_byte_message_is_refused() {
+        let mut old = Vec::from(Ulid::from_parts(1, 1).to_bytes());
+        old.extend(Ulid::from_parts(1, 2).to_bytes());
+        assert_eq!(decode_jump(&old), None);
+        // Also when every byte of it is text.
+        assert_eq!(decode_jump(&[b'0'; 32]), None);
+    }
+
+    #[test]
+    fn an_over_long_link_is_refused() {
+        let long = Jump::Pr(pr_link_to(Some("x".repeat(crate::launch::MAX_LINK))));
+        assert_eq!(decode_jump(encode_jump(&long).as_bytes()), None);
     }
 
     #[test]
     fn a_link_launch_reaches_the_tray_window_with_its_session() {
         let key = format!("test-jump-{}", std::process::id());
-        let jump = (Ulid::new(), Ulid::new());
-        assert!(!raise(&key, Some(jump)), "nobody listens yet");
+        let jump = session_jump();
+        assert!(!raise(&key, Some(&jump)), "nobody listens yet");
         let (tray, events) = Tray::start(&key, true).expect("the tray window");
         // `SendMessageTimeoutW` returns once the tray thread handled it: no polling needed.
-        assert!(raise(&key, Some(jump)));
-        assert_eq!(
-            events.try_recv().ok(),
-            Some(TrayEvent::Notification {
-                session: jump.0,
-                project: jump.1
-            })
-        );
+        assert!(raise(&key, Some(&jump)));
+        assert_eq!(events.try_recv().ok(), Some(TrayEvent::Jump(jump)));
         tray.remove();
     }
 
@@ -959,7 +993,7 @@ mod tests {
             }
         });
         created.recv().unwrap();
-        assert!(raise(&key, Some((Ulid::new(), Ulid::new()))));
+        assert!(raise(&key, Some(&session_jump())));
         let started = std::time::Instant::now();
         while !OLDER_UI_OPENED.load(Ordering::SeqCst) {
             assert!(

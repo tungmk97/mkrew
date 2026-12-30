@@ -554,6 +554,14 @@ impl Shell {
             window.focus(&self.focus_handle, cx);
             return;
         }
+        // The page covers the panes; a button of it keeps the keyboard.
+        let host = self.host_of(window);
+        if host.space().is_some() && self.view(host) == View::PullRequests {
+            if !self.pr_page_focus.contains_focused(window, cx) {
+                window.focus(&self.pr_page_focus, cx);
+            }
+            return;
+        }
         // A media view keeps the keyboard on its view (zoom, copy).
         if let Some(slot) = self.focused_media(window) {
             match self.media_panes.get(&slot) {

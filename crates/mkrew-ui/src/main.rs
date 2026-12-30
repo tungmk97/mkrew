@@ -45,6 +45,7 @@ use mkrew_protocol::{
     TaskFanoutParams, TaskListParams, TaskMoveParams, TaskRef, TaskStatus, TerminalTab, Turn,
     UndoPreview, ViewedFile,
 };
+use mkrew_protocol::{PrRef, RepoRef};
 use mkrew_ui::arrivals::Arrivals;
 use mkrew_ui::ask::{self, Ask};
 use mkrew_ui::attention::{self, Tracker};
@@ -254,11 +255,11 @@ fn main() {
     let launch = mkrew_ui::launch::parse(&args);
     let id = mkrew_ui::launch::instance_id(&launch, &paths.socket);
     let (Launch::Local { jump } | Launch::Machine { jump, .. }) = &launch;
-    let jump = *jump;
+    let jump = jump.clone();
     // A second launch of the same exe on the same daemon (or of the same machine) shows the
     // running window (it may be hidden in the tray) instead of opening another one; a dev
     // build at another path, or on another `MKREW_SOCKET`, starts on its own.
-    if mkrew_ui::desktop::raise_running_instance(&id, jump) {
+    if mkrew_ui::desktop::raise_running_instance(&id, jump.as_ref()) {
         return;
     }
     // macOS: warms the login shell's PATH probe for this window's own lookups ("Open in Zed").
@@ -416,7 +417,7 @@ impl Target {
 pub(crate) struct Opening {
     target: Target,
     id: String,
-    jump: Option<(Ulid, Ulid)>,
+    jump: Option<mkrew_ui::launch::Jump>,
 }
 
 enum Status {
@@ -542,9 +543,9 @@ struct Shell {
     early_tab_events: Vec<Event>,
     /// Session to show once its workspace's tabs are loaded (clicked in the sidebar).
     reveal: Option<Ulid>,
-    /// The session a `mkrew://` link asked for when it started this UI (ADR 0079); shown
-    /// after the first session list.
-    pending_jump: Option<(Ulid, Ulid)>,
+    /// What a `mkrew://` link asked for before the daemon was there (ADR 0079); shown after
+    /// the next listing.
+    pending_jump: Option<mkrew_ui::launch::Jump>,
     /// Workspaces already warned about their running sessions (`lifecycle::running_alert`).
     running_warned: HashSet<Ulid>,
     /// The kind of pane `session.spawn` is starting (large agent exes can take seconds on a
@@ -1101,6 +1102,12 @@ struct Shell {
     pr_merging: mkrew_ui::pr_view::OnePerPr,
     pr_checking_out: mkrew_ui::pr_view::OnePerPr,
     pr_focus: FocusHandle,
+    pr_page_focus: FocusHandle,
+    /// A pull request to open once the tabs of its workspace are there.
+    pr_reveal: Option<(RepoRef, PrRef, Option<String>)>,
+    /// When each workspace was last shown, by a count that only grows: where a repository of
+    /// several workspaces opens. Kept in memory only.
+    workspace_used: HashMap<Ulid, u64>,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
     /// The pull request pane whose menu of files is open (a narrow pane).
     pr_file_menu: Option<Ulid>,

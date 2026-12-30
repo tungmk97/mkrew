@@ -4,6 +4,7 @@ pub mod connect;
 pub mod data;
 pub mod draft;
 pub mod list;
+pub mod page;
 pub mod pane;
 pub mod reply;
 pub mod rows;

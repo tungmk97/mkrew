@@ -31,16 +31,19 @@ pub enum View {
     Terminals,
     /// The Markdown review (SPEC §12).
     Docs,
+    /// The page of all pull requests; the same in every workspace.
+    PullRequests,
 }
 
 impl View {
-    pub const ALL: [View; 3] = [View::Terminals, View::Board, View::Docs];
+    pub const ALL: [View; 4] = [View::Terminals, View::Board, View::Docs, View::PullRequests];
 
     pub fn title(self) -> &'static str {
         match self {
             View::Board => "Board",
             View::Terminals => "Terminals",
             View::Docs => "Docs",
+            View::PullRequests => "All pull requests",
         }
     }
 
@@ -51,6 +54,7 @@ impl View {
             View::Board => Command::ShowBoard,
             View::Terminals => Command::ShowTerminals,
             View::Docs => Command::ShowDocs,
+            View::PullRequests => Command::ShowPullRequests,
         }
     }
 }

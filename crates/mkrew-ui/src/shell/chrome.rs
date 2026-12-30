@@ -233,6 +233,11 @@ impl Shell {
                 format!("docs-{project_id}"),
                 self.render_docs(project_id, theme, window, cx),
             )),
+            // The same page in every workspace: it does not enter again on a switch.
+            (View::PullRequests, _) => main.child(view_page(
+                "pr-page".to_owned(),
+                self.render_pr_page(now, theme, window, cx),
+            )),
             (View::Terminals, Some(tabs)) => {
                 let every_tab_detached = !tabs.tabs().is_empty()
                     && (tabs.tabs().iter()).all(|tab| self.is_detached_tab(project_id, tab.id));
@@ -430,6 +435,10 @@ impl Shell {
             );
             right.extend(self.features.docs.then(|| {
                 self.view_icon(View::Docs, Icon::BookOpen, view, theme, cx)
+                    .into_any_element()
+            }));
+            right.extend((!self.prs.accounts().is_empty()).then(|| {
+                self.view_icon(View::PullRequests, Icon::GitPullRequest, view, theme, cx)
                     .into_any_element()
             }));
         }

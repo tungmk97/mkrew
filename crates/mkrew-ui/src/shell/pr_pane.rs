@@ -70,6 +70,12 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         let project_id = at.project_id;
+        // A workspace whose tabs are not there yet: they come first.
+        if !self.tabs.contains_key(&project_id) {
+            self.pr_reveal = Some((at, pr, thread));
+            self.in_workspace(project_id, window, cx, |_, _, _| {});
+            return self.load_tabs(project_id, cx);
+        }
         let open = (self.tabs.get(&project_id)).and_then(|tabs| {
             tabs.tabs().iter().find_map(|tab| {
                 let layout = tab.layout()?;
@@ -87,6 +93,8 @@ impl Shell {
                     ui.model.open_thread(thread);
                     self.pr_show(id, window, cx);
                 }
+            } else {
+                self.pr_opening.keep(project_id, &pr, thread);
             }
             return self.show_pane_in_workspace(project_id, PaneKey::Pr(id), window, cx);
         }

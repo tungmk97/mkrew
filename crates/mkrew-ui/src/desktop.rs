@@ -6,6 +6,7 @@
 use ulid::Ulid;
 
 use crate::keymap::Os;
+use crate::launch::Jump;
 
 #[cfg(target_os = "macos")]
 mod dock;
@@ -61,15 +62,14 @@ pub fn show_about_panel() {
 }
 
 /// What a click in the tray asks of the UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
     /// Show the window.
     Open,
     /// Show the window on this session's pane.
     Session(Ulid),
-    /// Show the window on this session's pane, else its workspace: a toast's `mkrew://` link
-    /// (ADR 0079).
-    Notification { session: Ulid, project: Ulid },
+    /// Show the window on what a toast's `mkrew://` link names (ADR 0079).
+    Jump(Jump),
     /// Open or raise the window of the machine at this place of the tray menu's machine list.
     Machine(u8),
     /// Quit the UI (the daemon and the agents keep running).
@@ -102,9 +102,9 @@ pub(crate) fn current_key(id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Asks another running Mkrew of the same exe and instance `id` to show its window, on `jump`'s
-/// session when a toast link started this launch. `true`: it was asked, this launch should end.
-pub fn raise_running_instance(id: &str, jump: Option<(Ulid, Ulid)>) -> bool {
+/// Asks another running Mkrew of the same exe and instance `id` to show its window, on `jump`
+/// when a link started this launch. `true`: it was asked, this launch should end.
+pub fn raise_running_instance(id: &str, jump: Option<&Jump>) -> bool {
     let raised = os::raise(&current_key(id), jump);
     if raised {
         tracing::info!("Mkrew is already running as {id}: asked it to show its window, exiting");

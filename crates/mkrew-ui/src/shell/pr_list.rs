@@ -305,6 +305,14 @@ impl Shell {
                     shell.pr_came_on_screen(project_id, window, cx);
                 }))
         };
+        let all = icon_button("pr-all", Icon::Layers, theme)
+            .focus_stop(theme)
+            .tooltip(tooltip(
+                theme,
+                "All pull requests",
+                self.keymap.label(Command::ShowPullRequests),
+            ))
+            .on_click(cx.listener(|shell, _, window, cx| shell.open_pr_page(window, cx)));
         let header = div()
             .flex_none()
             .flex()
@@ -318,7 +326,8 @@ impl Shell {
                     .min_w_0()
                     .child(search_box(field, None, typing, theme)),
             )
-            .child(refresh);
+            .child(refresh)
+            .child(all);
         div()
             .id("pr-panel")
             .size_full()
