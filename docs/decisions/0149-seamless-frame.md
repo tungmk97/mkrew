@@ -15,6 +15,7 @@ The tabs started right after the workspace name, above the sidebar, and lined up
 - The right panel sits on the frame color, like the sidebar and the title bar.
   It has no line to the panes and none under its icon tabs.
 - With the panel on the left, a 1 px line parts it from the sidebar, because both have the same color.
+- A tab without panes is on the page color, not on the frame color, so the frame is visible there too.
 - While the full sidebar is open, the tabs start at its right edge and follow it when it is dragged.
   A left group wider than the sidebar pushes the tabs on; no text is cut for the alignment.
 - The rule before the tabs is not drawn while the full sidebar is open.
