@@ -12,6 +12,8 @@ _Items that stop the loop until you answer._
 
 - [ ] **Release gate for the pull requests UI (ADR 0139).** Do not release a version that contains this UI before all three are done:
   1. Run the GitLab probe `.superpowers/sdd/2026-12-26-pull-requests-engine/probe-gitlab.py`.
+     The script is not in git: it is in the main checkout only.
+     It passes when the version is 15.9 or later, every request answers 200, and the MR shows `diff_refs` with `base_sha`, `start_sha` and `head_sha`.
   2. Connect the real GitLab over the VPN, and make sure that there is no certificate error.
   3. Do one full review on a test MR, which includes "Request changes" by a user who is not a reviewer.
 
@@ -38,6 +40,7 @@ The open items of "Pull requests engine" below are still open.
 - [ ] **PR pane, Overview:** check visually the description, reviewers, checks, conversation and the threads outside the diff.
 - [ ] **PR pane, Files:** check visually the tree, the narrow menu, the diff in Unified and Split, "Getting the commits...", a binary file and Retry.
 - [ ] **PR pane, Commits and "Changes since my last review":** check visually one commit and the diff since your review.
+- [ ] **Lines with the keyboard:** in Files with a real keyboard, ↑ ↓ and Shift+↑ ↓ pick lines and C comments on them; while a moved draft is placed, Enter places it and Esc stops.
 - [ ] **Threads and drafts:** check visually the cards, the comment field, Sending and Resolving, and the Tab order inside a card.
 - [ ] **Submit dialog:** check visually the verdicts with their reasons, a partial and an unknown send, and Unlock after 60 s.
 - [ ] **Merge dialog and Checkout:** check visually the warning, "Merging...", "Checking out...", "Open worktree" and a closed PR.

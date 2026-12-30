@@ -1,7 +1,7 @@
 # 0139 - Pull requests: the daemon reviews GitHub and GitLab changes
 
 - Date: 2026-12-27
-- Status: accepted; engine implemented, UI open (design `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`); UI built on `feat/pull-requests-ui`, not merged
+- Status: accepted; engine implemented, UI built on `feat/pull-requests-ui` and not merged (design `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`)
 
 ## Context
 

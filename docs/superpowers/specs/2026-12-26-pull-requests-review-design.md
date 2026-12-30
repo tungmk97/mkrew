@@ -163,7 +163,8 @@ Five tables, in one migration:
 Viewed marks reuse `viewed_file` with the list key `pr:<account id>:<repository path>:<number>`; a mark falls when that file's diff text changes, as today.
 
 Removing an account asks first and names the number of unsent comments it deletes.
-When a window also holds typed text that the daemon does not have, there are two questions, and the second names the number.
+A window that also holds typed text the daemon does not have asks about that text first.
+When the daemon holds no draft of the account, this is the only question; else a second one follows and names the number.
 
 The UI keeps unsent replies, and the summaries and drafts that the daemon does not have as typed, in `replies.json` in its data folder (a machine window has its own file).
 They are UI state: per computer, and not seen by a second client.
@@ -254,7 +255,7 @@ A row opens the workspace and the PR pane; with several workspaces, the one on s
 
 `n` / `p`, `v` and `d` act as in the Diff pane. `]` / `[` go to the next / previous open thread.
 `Ctrl+Enter` in a comment field adds the comment to the review; elsewhere in the PR pane it opens the Submit dialog, and in that dialog it submits.
-Every action is in the command palette.
+Every action is in the command palette. The one exception is picking a commit, which happens in its list.
 The actions of the pane are there as "Pull request: …".
 
 ## 7. Refresh
