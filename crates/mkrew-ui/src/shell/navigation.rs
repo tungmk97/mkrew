@@ -848,7 +848,13 @@ impl Shell {
                 }
                 // Deferred; gpui-pre captures the focus just restored now and resolves it in
                 // the last rendered frame (root if gone), so terminal commands reach the pane.
-                window.dispatch_action(Box::new(Run(command)), cx);
+                // Not so for a pull request pane: its field scrolled out of the diff list was
+                // not drawn under the palette, and from the root the command reaches nothing.
+                if matches!(self.focused_key(window), Some(PaneKey::Pr(_))) {
+                    self.run(&Run(command), window, cx);
+                } else {
+                    window.dispatch_action(Box::new(Run(command)), cx);
+                }
             }
             palette::Action::Theme(_) => {}
             palette::Action::NewAgentPane(index) => {
