@@ -66,7 +66,7 @@ impl Shell {
                         if reveal {
                             let tab = run.tab_id;
                             shell.in_workspace(project_id, window, cx, move |shell, window, cx| {
-                                shell.views.insert(project_id, View::Terminals);
+                                shell.terminals_by_hand(project_id, window, cx);
                                 shell.run_reveal = tab;
                                 shell.reveal_run_tab(project_id, window, cx);
                             });
@@ -102,7 +102,7 @@ impl Shell {
                 .find(|tab| tab.title == mkrew_core::run::TAB_TITLE)
                 .map(|tab| tab.id)
         });
-        self.views.insert(project_id, View::Terminals);
+        self.terminals_by_hand(project_id, window, cx);
         self.reveal_run_tab(project_id, window, cx);
         self.activate_workspace(self.space_host(window), project_id, window, cx);
     }

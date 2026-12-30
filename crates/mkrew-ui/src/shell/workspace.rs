@@ -591,10 +591,7 @@ impl Shell {
         if view != View::Terminals {
             self.drop_floating_if(|floating| floating.host == host, window, cx);
         }
-        let tree_before = self.files_on_screen(host);
-        let git_before = self.git_panel_shown(host);
-        let schedules_before = self.schedules_shown(host);
-        let pr_before = self.pr_shown(host);
+        let before = self.panel_now(host);
         let shown = self.views.insert(project_id, view).unwrap_or_default();
         if !self.panel_view(host) {
             // The panel (and its grip) leaves with the views that draw it: end a drag in progress.
@@ -606,18 +603,7 @@ impl Shell {
         if view == View::PullRequests && shown != view {
             self.pr_page_came_on_screen(window, cx);
         }
-        if self.files_on_screen(host) && !tree_before {
-            self.refresh_files(project_id, window, cx);
-        }
-        if self.git_panel_shown(host) && !git_before {
-            self.refresh_git(project_id, window, cx);
-        }
-        if self.schedules_shown(host) && !schedules_before {
-            self.refresh_schedules(project_id, window, cx);
-        }
-        if self.pr_shown(host) && !pr_before {
-            self.pr_came_on_screen(project_id, window, cx);
-        }
+        self.panel_came_on_screen(host, project_id, before, window, cx);
         self.sync_watches(cx);
         if shown != view {
             self.sync_panes(window, cx);
@@ -625,8 +611,43 @@ impl Shell {
         }
     }
 
-    /// The terminals of `project_id` come up by hand, not through [`Self::show_view`]: the
-    /// user acted all the same, and the PRs tab the panel brings back loads.
+    /// Which tabs of the right panel of `host` are on screen: Files, Git, Schedules, PRs.
+    fn panel_now(&self, host: HostId) -> [bool; 4] {
+        [
+            self.files_on_screen(host),
+            self.git_panel_shown(host),
+            self.schedules_shown(host),
+            self.pr_shown(host),
+        ]
+    }
+
+    /// Loads what of the right panel is on screen now and was not `before`.
+    fn panel_came_on_screen(
+        &mut self,
+        host: HostId,
+        project_id: Ulid,
+        before: [bool; 4],
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let [files, git, schedules, pr] = self.panel_now(host);
+        if files && !before[0] {
+            self.refresh_files(project_id, window, cx);
+        }
+        if git && !before[1] {
+            self.refresh_git(project_id, window, cx);
+        }
+        if schedules && !before[2] {
+            self.refresh_schedules(project_id, window, cx);
+        }
+        if pr && !before[3] {
+            self.pr_came_on_screen(project_id, window, cx);
+        }
+    }
+
+    /// The terminals of `project_id` come up by hand, before the window switches to it or in
+    /// the one it shows: the user acted all the same, and the right panel they bring back
+    /// loads. [`Self::show_view`] acts on the workspace the window shows already.
     pub(crate) fn terminals_by_hand(
         &mut self,
         project_id: Ulid,
@@ -635,13 +656,12 @@ impl Shell {
     ) {
         self.intent.raise();
         let host = self.space_host(window);
-        let shown = self.views.insert(project_id, View::Terminals);
-        if shown.unwrap_or_default() != View::Terminals
-            && self.workspace_of(host) == Some(project_id)
-            && self.pr_shown(host)
-        {
-            self.pr_came_on_screen(project_id, window, cx);
+        let before = (self.workspace_of(host) == Some(project_id)).then(|| self.panel_now(host));
+        self.views.insert(project_id, View::Terminals);
+        if let Some(before) = before {
+            self.panel_came_on_screen(host, project_id, before, window, cx);
         }
+        self.sync_watches(cx);
     }
 
     /// Gives the daemon back the file watchers no window shows anything for any more

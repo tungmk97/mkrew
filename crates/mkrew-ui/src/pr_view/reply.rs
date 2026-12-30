@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use mkrew_protocol::Verdict;
+use mkrew_protocol::{ForgeSubmitParams, PrRef, Verdict};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
@@ -312,6 +312,19 @@ impl Unsent {
         Ok(())
     }
 
+    /// What `forge.submit` of `pr` goes out with, once the file is written without the summary:
+    /// the daemon has it by now, and after a crash it cannot come back as unsaved when the host
+    /// has published it. With it, whether the write worked.
+    pub fn take_submit(
+        &mut self,
+        prs: &mut PrData,
+        pr: &PrRef,
+    ) -> Option<(ForgeSubmitParams, io::Result<()>)> {
+        let params = prs.review_box_mut(pr).params.take()?;
+        let written = self.save(prs);
+        Some((params, written))
+    }
+
     /// Writes what `prs` holds unsent, joined with a file that could not be read before.
     pub fn save(&mut self, prs: &mut PrData) -> io::Result<()> {
         self.read(prs)?;
@@ -331,7 +344,7 @@ impl Unsent {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::PrRef;
+    use mkrew_protocol::{ForgeSubmitParams, PrRef, RepoRef};
 
     use crate::pr_view::draft::{DraftBox, Save};
     use crate::pr_view::submit::{Drafts, Next};
@@ -368,7 +381,18 @@ mod tests {
         // It is answered: the file is written before the submit goes out.
         let next = data.review_box_mut(&pr).answered(Ok(()));
         assert_eq!(next, Some(Next::Submit));
-        file.save(&mut data).unwrap();
+        data.review_box_mut(&pr).params = Some(ForgeSubmitParams {
+            at: RepoRef {
+                project_id: Ulid::from_parts(1, 2),
+                repo: String::new(),
+            },
+            pr: pr.clone(),
+            head: "h1".into(),
+            other_drafts: 0,
+        });
+        let (_, written) = file.take_submit(&mut data, &pr).unwrap();
+        written.unwrap();
+        // There is nothing to send before the file is written.
         assert_eq!(restart(), None);
     }
 

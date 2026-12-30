@@ -10,7 +10,9 @@ use mkrew_ui::pr_view::draft::{DraftBox, SENDING, Save, diff_mark, field_left};
 use mkrew_ui::pr_view::pane::{self, DiffState, Section, Target};
 use mkrew_ui::pr_view::rows::{self, Inline};
 use serde::de::IgnoredAny;
+use std::cell::Cell;
 use std::hash::{DefaultHasher, Hasher};
+use std::rc::Rc;
 
 use super::pr_files::NOT_CONNECTED;
 use super::pr_pane::PrPaneUi;
@@ -18,8 +20,8 @@ use super::pr_threads::{CardUi, ask_send_again};
 use crate::*;
 
 pub(super) const BLANK: &str = "Write something first.";
-const NO_DRAFT: &str = "There is no one draft comment to continue. Press Continue on its card.";
-const NO_FIELD: &str = "Put the cursor in the field of a draft comment first.";
+const NO_DRAFT: &str = "There is no one draft comment to act on. Use the buttons on its card.";
+const SHOWN_FIRST: &str = "The comment is on screen now. Run the command again to send it.";
 const MOVED_AWAY: &str = "The lines of this comment moved away.";
 const NOT_PLACED: &str = "The lines of this comment are not found on the new commits yet.";
 const MAY_BE_THERE: &str = "The comment may already be there.";
@@ -35,6 +37,8 @@ pub(super) struct DraftCard {
     pub(super) ui: CardUi,
     /// One for each window that drew the pane: a blur is heard in its window only.
     blurs: HashMap<gpui::WindowId, gpui::Subscription>,
+    /// The last frame showed some of its text: set as it is drawn, cleared before each frame.
+    pub(super) seen: Rc<Cell<bool>>,
 }
 
 impl Shell {
@@ -74,6 +78,7 @@ impl Shell {
                 ui.draft_cards.entry(*id).or_insert_with(|| DraftCard {
                     ui: CardUi::new(cx.focus_handle().tab_stop(true)),
                     blurs: HashMap::new(),
+                    seen: Rc::default(),
                 });
             }
             ui.model.set_drafts(places.clone(), drawn);
@@ -458,8 +463,8 @@ impl Shell {
         }
     }
 
-    /// Add to review, Send now and Continue of the palette. The palette gave the keyboard back
-    /// by now: the first two act on the field that has it.
+    /// Add to review, Send now and Continue of the palette, on the draft that has the keyboard or
+    /// had it last. The first two act on a card on screen only; else they bring it there.
     pub(super) fn pr_draft_command(
         &mut self,
         command: Command,
@@ -473,22 +478,28 @@ impl Shell {
             return;
         };
         let pr = &ui.model.pr;
+        let focused = (self.focused_pr_draft(window)).filter(|(pane, _)| *pane == id);
+        let had = (focused.map(|(_, draft)| draft))
+            .or_else(|| self.prs.draft_for_command(pr, ui.last_draft));
+        let Some((draft, found)) = had.and_then(|draft| Some((draft, self.prs.draft(pr, draft)?)))
+        else {
+            return self.toast_info(NO_DRAFT, cx);
+        };
         if command == Command::PrDraftContinue {
-            let Some(draft) = self.prs.draft_for_command(pr, ui.last_draft) else {
-                return self.toast_info(NO_DRAFT, cx);
-            };
-            return match self.prs.draft(pr, draft) {
-                _ if ui.model.locked() => self.toast_info(pane::LOCKED, cx),
-                Some(found) if found.sending() => self.toast_info(SENDING, cx),
-                _ => self.open_pr_draft(id, draft, window, cx),
+            return if ui.model.locked() {
+                self.toast_info(pane::LOCKED, cx)
+            } else if found.sending() {
+                self.toast_info(SENDING, cx)
+            } else {
+                self.bring_pr_draft(id, draft, window, cx)
             };
         }
-        let focused = (self.focused_pr_draft(window)).filter(|(pane, _)| *pane == id);
-        let Some((draft, found)) =
-            focused.and_then(|(_, draft)| Some((draft, self.prs.draft(pr, draft)?)))
-        else {
-            return self.toast_info(NO_FIELD, cx);
-        };
+        // Nothing is sent that the user cannot see.
+        let seen = (ui.draft_cards.get(&draft)).is_some_and(|card| card.seen.get());
+        if !(found.open && seen) {
+            self.bring_pr_draft(id, draft, window, cx);
+            return self.toast_info(SHOWN_FIRST, cx);
+        }
         let add = command == Command::PrDraftAdd;
         let why = if add {
             self.pr_add_blocked(ui, found).map(str::to_owned)
@@ -502,6 +513,31 @@ impl Shell {
             None if add => self.finish_pr_draft(id, draft, window, cx),
             None => self.send_pr_comment(id, draft, window, cx),
         }
+    }
+
+    /// Brings the card of `draft` on screen, where it is drawn, and gives its field the
+    /// keyboard.
+    fn bring_pr_draft(
+        &mut self,
+        id: Ulid,
+        draft: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
+        if !(ui.draft_cards.get(&draft)).is_some_and(|card| card.seen.get()) {
+            let found = self.prs.draft(&ui.model.pr, draft);
+            let anchor = found.and_then(|d| d.draft().anchor.as_ref());
+            ui.model.go_to_draft(anchor);
+            if ui.model.section == Section::Files {
+                ui.files.diff.show_card(Inline::Draft(draft));
+            }
+        }
+        self.open_pr_draft(id, draft, window, cx);
+        self.pr_show(id, window, cx);
+        cx.notify();
     }
 
     /// Add to review.

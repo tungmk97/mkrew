@@ -157,12 +157,11 @@ impl Shell {
                 let Some(ui) = shell.pr_panes.get_mut(&id) else {
                     return;
                 };
-                // One of a lost connection is of no interest to anyone.
-                if ui.model.epoch() != epoch {
-                    return;
-                }
-                if !ui.model.files_current(serial) {
-                    return then(shell, None, window, cx);
+                match ui.model.files_answer(epoch, serial) {
+                    // One of a lost connection is of no interest to anyone.
+                    pane::Answer::Lost => return,
+                    pane::Answer::Overtaken => return then(shell, None, window, cx),
+                    pane::Answer::Current => {}
                 }
                 let got = reply.as_ref().map(drop).map_err(String::clone);
                 if ui.model.files_loaded(serial, reply) {

@@ -311,13 +311,11 @@ impl Shell {
 
     /// `forge.submit`, sent once; the answer is for the pull request, with or without a dialog.
     fn post_pr_submit(&mut self, pr: PrRef, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(params) = self.prs.review_box_mut(&pr).params.take() else {
+        let Some((params, written)) = self.replies_file.take_submit(&mut self.prs, &pr) else {
             return;
         };
+        self.replies_written(written);
         let head = params.head.clone();
-        // On disk before it goes out. The daemon has the summary by now, so the file drops it:
-        // after a crash it cannot come back as unsaved when the host has published it.
-        self.save_replies_now();
         let stamp = self.prs.stamp();
         let asked = self.prs.tick();
         self.forge_request::<PrReview>(

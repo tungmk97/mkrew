@@ -139,13 +139,33 @@ pub const NOT_RESOLVABLE: &str = "This comment cannot be resolved.";
 pub const RESOLVED: &str = "This thread is resolved already.";
 pub const NOT_RESOLVED: &str = "This thread is not resolved.";
 
-/// Why the command Resolve (`resolve`) or Reopen cannot act on `thread`.
-pub fn resolve_refused(thread: Option<&PrThread>, resolve: bool) -> Option<&'static str> {
+pub const RESOLVING: &str = "The thread is being changed already.";
+
+/// What an answer of `forge.files` is by now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Current,
+    /// Another request for the files went out since.
+    Overtaken,
+    /// Its connection is gone.
+    Lost,
+}
+
+/// Why the command Resolve (`resolve`) or Reopen cannot act on `thread`; `running`: a change of
+/// it is on its way.
+pub fn resolve_refused(
+    thread: Option<&PrThread>,
+    resolve: bool,
+    running: bool,
+) -> Option<&'static str> {
     let Some(thread) = thread else {
         return Some(NO_THREAD);
     };
     if !thread.resolvable {
         return Some(NOT_RESOLVABLE);
+    }
+    if running {
+        return Some(RESOLVING);
     }
     (thread.resolved == resolve).then_some(if resolve { RESOLVED } else { NOT_RESOLVED })
 }
@@ -759,9 +779,15 @@ impl PrPane {
         self.files_serial
     }
 
-    /// Whether no other request for the files went out since `serial`.
-    pub fn files_current(&self, serial: u64) -> bool {
-        serial == self.files_serial
+    /// What the answer to the request `serial` of the connection `epoch` is.
+    pub fn files_answer(&self, epoch: u64, serial: u64) -> Answer {
+        if epoch != self.epoch {
+            Answer::Lost
+        } else if serial != self.files_serial {
+            Answer::Overtaken
+        } else {
+            Answer::Current
+        }
     }
 
     /// The answer of `forge.files`; returns whether something drawn changed.
@@ -824,6 +850,22 @@ impl PrPane {
         }
         self.review = Some(review);
         true
+    }
+
+    /// Brings on screen what draws the card of a draft at `anchor`: its file in the diff of the
+    /// whole pull request, else the Overview, which lists it.
+    pub fn go_to_draft(&mut self, anchor: Option<&PrAnchor>) {
+        let file = anchor
+            .zip(self.whole_files())
+            .and_then(|(anchor, files)| rows::file_of(anchor, files))
+            .map(str::to_owned);
+        let Some(file) = file else {
+            self.section = Section::Overview;
+            return;
+        };
+        self.section = Section::Files;
+        self.show(Target::Whole);
+        self.select(&file);
     }
 
     pub fn select(&mut self, path: &str) {
@@ -1752,14 +1794,21 @@ mod tests {
             resolved: false,
             comments: Vec::new(),
         };
-        assert_eq!(resolve_refused(None, true), Some(NO_THREAD));
-        assert_eq!(resolve_refused(Some(&thread), true), None);
-        assert_eq!(resolve_refused(Some(&thread), false), Some(NOT_RESOLVED));
+        assert_eq!(resolve_refused(None, true, false), Some(NO_THREAD));
+        assert_eq!(resolve_refused(Some(&thread), true, false), None);
+        assert_eq!(
+            resolve_refused(Some(&thread), false, false),
+            Some(NOT_RESOLVED)
+        );
+        assert_eq!(resolve_refused(Some(&thread), true, true), Some(RESOLVING));
         thread.resolved = true;
-        assert_eq!(resolve_refused(Some(&thread), true), Some(RESOLVED));
-        assert_eq!(resolve_refused(Some(&thread), false), None);
+        assert_eq!(resolve_refused(Some(&thread), true, false), Some(RESOLVED));
+        assert_eq!(resolve_refused(Some(&thread), false, false), None);
         thread.resolvable = false;
-        assert_eq!(resolve_refused(Some(&thread), false), Some(NOT_RESOLVABLE));
+        assert_eq!(
+            resolve_refused(Some(&thread), false, false),
+            Some(NOT_RESOLVABLE)
+        );
     }
 
     #[test]
@@ -2826,5 +2875,53 @@ mod tests {
         // Nothing of the pull request in it: the head may lie further down, or the branch was
         // rewritten.
         assert!(!older(&["c3", "c2", "c1"]));
+    }
+
+    #[test]
+    fn a_draft_is_brought_on_screen_where_its_card_is_drawn() {
+        let line = LineRef {
+            old: None,
+            new: Some(1),
+        };
+        let anchor = |path: &str| PrAnchor {
+            old_path: path.into(),
+            new_path: path.into(),
+            start: line,
+            end: line,
+            start_at: None,
+            end_at: None,
+        };
+        let mut pane = loaded_pane();
+        pane.section = Section::Commits;
+        pane.go_to_draft(Some(&anchor("b.rs")));
+        assert_eq!(
+            (pane.section, pane.selected()),
+            (Section::Files, Some("b.rs"))
+        );
+        // A general one, and one of a file the diff lost: the Overview lists them.
+        pane.go_to_draft(None);
+        assert_eq!(pane.section, Section::Overview);
+        pane.section = Section::Files;
+        pane.go_to_draft(Some(&anchor("gone.rs")));
+        assert_eq!(pane.section, Section::Overview);
+        // One commit of the pull request shows no comments.
+        pane.show(Target::Commit("c1".into()));
+        pane.go_to_draft(Some(&anchor("a.rs")));
+        assert_eq!(
+            (pane.section, pane.target(), pane.selected()),
+            (Section::Files, &Target::Whole, Some("a.rs"))
+        );
+    }
+
+    #[test]
+    fn an_answer_for_the_files_is_current_overtaken_or_of_a_lost_connection() {
+        let mut pane = loaded_pane();
+        let epoch = pane.epoch();
+        let first = pane.ask_files();
+        assert_eq!(pane.files_answer(epoch, first), Answer::Current);
+        let second = pane.ask_files();
+        assert_eq!(pane.files_answer(epoch, first), Answer::Overtaken);
+        pane.reset();
+        assert_eq!(pane.files_answer(epoch, second), Answer::Lost);
     }
 }

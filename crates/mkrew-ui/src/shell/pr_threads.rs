@@ -540,7 +540,10 @@ impl Shell {
         }
         let resolve = command == Command::PrResolve;
         let pr = &ui.model.pr;
-        let why = pane::resolve_refused(thread, resolve)
+        let running = thread.is_some_and(|thread| {
+            (self.prs.reply(pr, &thread.id)).is_some_and(ReplyBox::resolving)
+        });
+        let why = pane::resolve_refused(thread, resolve, running)
             .map(str::to_owned)
             .or_else(|| self.pr_write_blocked(pr));
         if let Some(why) = why {
@@ -637,10 +640,16 @@ impl Shell {
 
     /// Writes the unsent replies when a key changed them since the last write.
     pub(crate) fn save_replies(&mut self) {
-        if std::mem::take(&mut self.replies_dirty)
-            && let Err(error) = self.replies_file.save(&mut self.prs)
-        {
-            self.replies_dirty = true;
+        if std::mem::take(&mut self.replies_dirty) {
+            let written = self.replies_file.save(&mut self.prs);
+            self.replies_written(written);
+        }
+    }
+
+    /// A write of the file of unsent texts: a failed one is tried again with the next.
+    pub(super) fn replies_written(&mut self, written: std::io::Result<()>) {
+        self.replies_dirty = written.is_err();
+        if let Err(error) = written {
             tracing::warn!("cannot save the unsent replies: {error}");
         }
     }

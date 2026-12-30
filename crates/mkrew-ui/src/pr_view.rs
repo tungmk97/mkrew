@@ -40,14 +40,10 @@ pub fn asks_to_delete(refusal: &str) -> bool {
     refusal.contains("unsent comment") && refusal.ends_with("of this account will be deleted")
 }
 
-/// The one question before a removal, when this window holds unsent texts. The daemon deletes
-/// its drafts with the account and is not asked first: without the removal it cannot say how
-/// many there are.
-pub fn removal_question(replies: usize, drafts: usize) -> String {
-    format!(
-        "{} will be deleted, with every draft comment of this account.",
-        named_unsent(replies, drafts)
-    )
+/// What is asked before a removal when this window holds unsent texts, which the daemon does
+/// not know. Its own drafts it names itself, with its refusal.
+pub fn window_question(replies: usize, drafts: usize) -> Option<String> {
+    (replies + drafts > 0).then(|| format!("{}.", unsent_comments(replies, drafts)))
 }
 
 /// What removing an account says about the typed replies it deletes.
@@ -128,15 +124,15 @@ mod tests {
     }
 
     #[test]
-    fn one_question_names_replies_and_drafts_before_a_removal() {
+    fn a_window_with_unsent_texts_asks_for_them_and_claims_no_other() {
+        assert_eq!(window_question(0, 0), None);
         assert_eq!(
-            removal_question(2, 0),
-            "2 unsent replies will be deleted, with every draft comment of this account."
+            window_question(2, 0).as_deref(),
+            Some("2 unsent replies of this account will be deleted.")
         );
         assert_eq!(
-            removal_question(1, 1),
-            "1 unsent reply and 1 unsent draft comment will be deleted, \
-             with every draft comment of this account."
+            window_question(1, 1).as_deref(),
+            Some("1 unsent reply and 1 unsent draft comment of this account will be deleted.")
         );
     }
 

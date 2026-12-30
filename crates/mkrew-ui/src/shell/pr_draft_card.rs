@@ -153,7 +153,26 @@ impl Shell {
                     .moved_by_push()
                     .then(|| meta_line(theme, "New commits moved this comment.".into())),
             )
-            .child(text)
+            .child(
+                div()
+                    .relative()
+                    .child(text)
+                    .children(ui.draft_cards.get(&draft_id).map(|card| {
+                        let seen = Rc::clone(&card.seen);
+                        canvas(
+                            move |bounds, window, _| {
+                                if window.content_mask().bounds.intersects(&bounds) {
+                                    seen.set(true);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                    })),
+            )
             .children(errors)
             .children(locked.then(|| meta_line(theme, pane::LOCKED.into())))
             .child(self.pr_draft_actions(id, ui, found, card.is_some(), theme, cx))

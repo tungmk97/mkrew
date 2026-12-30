@@ -34,6 +34,10 @@ impl Shell {
                 .size_full()
                 .into_any_element();
         };
+        // The cards of this frame say again that they are on screen.
+        for card in ui.draft_cards.values() {
+            card.seen.set(false);
+        }
         let pane = div()
             .id(SharedString::from(format!("pr-pane-{id}")))
             .size_full()

@@ -299,7 +299,7 @@ impl Shell {
             if !self.acts_here(project, window) {
                 return self.in_workspace(project, window, cx, |_, _, _| {});
             }
-            self.views.insert(project, View::Terminals);
+            self.terminals_by_hand(project, window, cx);
             self.activate_workspace(self.space_host(window), project, window, cx);
             return;
         }

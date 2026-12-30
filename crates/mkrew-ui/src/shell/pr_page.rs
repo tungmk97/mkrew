@@ -14,9 +14,6 @@ use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
 const NO_WORKSPACE: &str = "Cannot open this pull request link: its workspace is not in Mkrew.";
-const NO_ACCOUNT: &str =
-    "Cannot open this pull request: its account is not connected to this workspace.";
-
 impl Shell {
     /// Shows what a `mkrew://` link names. It only opens a view.
     pub(crate) fn jump(&mut self, jump: Jump, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -51,17 +48,19 @@ impl Shell {
             return self.open_pr_page(window, cx);
         };
         if self.prs.listed() {
-            return self.find_pr_repo(serial, project_id, pr, link.thread, None, window, cx);
+            return self.find_pr_repo(serial, project_id, pr, link.thread, Ok(None), window, cx);
         }
         // A cold start: the accounts are not read yet, and the daemon need not answer
         // `forge.repos` after a `forge.accounts` asked before it.
         self.forge_request::<Vec<ForgeAccount>>(
             Request::ForgeAccounts,
             move |shell, reply, window, cx| {
-                let base_url = (reply.ok().into_iter().flatten())
-                    .find(|account| account.id == pr.account_id)
-                    .map(|account| account.base_url);
-                shell.find_pr_repo(serial, project_id, pr, link.thread, base_url, window, cx);
+                let asked = reply.map(|accounts| {
+                    (accounts.into_iter())
+                        .find(|account| account.id == pr.account_id)
+                        .map(|account| account.base_url)
+                });
+                shell.find_pr_repo(serial, project_id, pr, link.thread, asked, window, cx);
             },
             window,
             cx,
@@ -69,8 +68,8 @@ impl Shell {
     }
 
     /// Asks which of the workspace's repositories `pr` is of, which the daemon knows before the
-    /// lists are read, and opens it there. `base_url` is its account's, when it was asked for
-    /// before the accounts were listed.
+    /// lists are read, and opens it there. `asked` is its account's base URL, or why it could
+    /// not be read, when it was asked for before the accounts were listed.
     #[allow(clippy::too_many_arguments)]
     fn find_pr_repo(
         &mut self,
@@ -78,28 +77,23 @@ impl Shell {
         project_id: Ulid,
         pr: PrRef,
         thread: Option<String>,
-        base_url: Option<String>,
+        asked: Result<Option<String>, String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.forge_request::<Vec<ForgeRepo>>(
             Request::ForgeRepos(ProjectRef { project_id }),
             move |shell, reply, window, cx| {
-                let found = reply.map(|repos| {
-                    let listed = shell.prs.account(pr.account_id);
-                    let base_url = listed
-                        .map(|a| a.base_url.as_str())
-                        .or(base_url.as_deref())?;
-                    page::repo_of(&repos, &pr, base_url)
-                });
+                let listed = shell.prs.account(pr.account_id);
+                let listed = listed.map(|a| a.base_url.as_str());
+                let found = page::link_repo(reply, &pr, listed, asked);
                 let failed = match (shell.intent.due(serial, shell.listed(project_id)), found) {
                     (Due::Old, _) => return,
                     (Due::Gone, _) => NO_WORKSPACE.to_owned(),
-                    (Due::Now, Ok(Some(at))) => {
+                    (Due::Now, Ok(at)) => {
                         return shell.open_pr(at, pr, thread, window, cx);
                     }
-                    (Due::Now, Ok(None)) => NO_ACCOUNT.to_owned(),
-                    (Due::Now, Err(error)) => format!("Cannot open the pull request: {error}"),
+                    (Due::Now, Err(error)) => error,
                 };
                 shell.open_pr_page(window, cx);
                 shell.toast_error(failed, cx);

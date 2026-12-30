@@ -6,7 +6,7 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_connect::mask;
 use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn};
-use mkrew_ui::pr_view::{asks_to_delete, removal_question, unsent_comments};
+use mkrew_ui::pr_view::{asks_to_delete, window_question};
 use mkrew_ui::settings_dialog::Tab;
 
 use crate::*;
@@ -165,14 +165,13 @@ impl Shell {
     ) {
         if self.connected_or_toast(cx).is_some() && self.prs.begin_remove(account_id) {
             cx.notify();
-            // The daemon removes at once when it holds no drafts: the typed replies, which only
-            // this window knows, are asked about first.
-            match self.prs.unsent_of_account(account_id) {
-                (0, 0) => self.send_forge_remove(account_id, false, window, cx),
-                (replies, drafts) => {
-                    // Asked once: what the answer deletes is all named here.
-                    let question = removal_question(replies, drafts);
-                    self.ask_forge_remove(account_id, &question, true, window, cx);
+            // The daemon removes at once when it holds no drafts: the typed texts, which only
+            // this window knows, are asked about first. Drafts of the daemon it names next.
+            let (replies, drafts) = self.prs.unsent_of_account(account_id);
+            match window_question(replies, drafts) {
+                None => self.send_forge_remove(account_id, false, window, cx),
+                Some(question) => {
+                    self.ask_forge_remove(account_id, &question, false, window, cx);
                 }
             }
         }
@@ -211,12 +210,7 @@ impl Shell {
                             && body.code == ErrorCode::InvalidState
                             && asks_to_delete(&body.message) =>
                     {
-                        let mut unsent = body.message;
-                        // The daemon named the drafts it holds; only this window knows these.
-                        let (replies, drafts) = shell.prs.unsent_of_account(account_id);
-                        if replies + drafts > 0 {
-                            unsent = format!("{unsent}. {}.", unsent_comments(replies, drafts));
-                        }
+                        let unsent = format!("{}.", body.message);
                         return shell.ask_forge_remove(account_id, &unsent, true, window, cx);
                     }
                     Ok(Outcome::Error(body)) => body.message,

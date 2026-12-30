@@ -420,7 +420,7 @@ impl Shell {
         }
         if main {
             // Terminals show the panes: Board, Docs and the Diff give way.
-            self.views.insert(project_id, View::Terminals);
+            self.terminals_by_hand(project_id, window, cx);
             if self.workspace_in(window) != Some(project_id) {
                 self.activate_workspace(self.space_host(window), project_id, window, cx);
             }

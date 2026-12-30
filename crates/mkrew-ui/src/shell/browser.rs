@@ -257,7 +257,7 @@ impl Shell {
                         shell.new_browser(None, window, cx);
                     });
                 }
-                self.views.insert(project_id, View::Terminals);
+                self.terminals_by_hand(project_id, window, cx);
                 if self.workspace_in(window) != Some(project_id) {
                     self.activate_workspace(self.space_host(window), project_id, window, cx);
                 }
@@ -358,7 +358,7 @@ impl Shell {
             }
             WebPlace::NewTab => {
                 // Terminals show the panes: Board and Docs give way (as a file from Docs).
-                self.views.insert(project_id, View::Terminals);
+                self.terminals_by_hand(project_id, window, cx);
                 if self.workspace_in(window) != Some(project_id) {
                     self.activate_workspace(self.space_host(window), project_id, window, cx);
                 }

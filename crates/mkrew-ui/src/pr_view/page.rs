@@ -134,6 +134,30 @@ pub fn shortcut(view: View, tab_on_screen: bool) -> Step {
     }
 }
 
+pub const NO_ACCOUNT: &str =
+    "Cannot open this pull request: its account is not connected to this workspace.";
+
+/// The repository a link to `pr` opens in, from the answer of `forge.repos`. `listed` is the
+/// base URL of the account as it is listed; before the accounts are, `asked` is what asking
+/// for them said.
+pub fn link_repo(
+    repos: Result<Vec<ForgeRepo>, String>,
+    pr: &PrRef,
+    listed: Option<&str>,
+    asked: Result<Option<String>, String>,
+) -> Result<RepoRef, String> {
+    let repos = repos.map_err(|error| format!("Cannot open the pull request: {error}"))?;
+    let base_url = match listed {
+        Some(listed) => Some(listed.to_owned()),
+        None => asked.map_err(|error| {
+            format!("Cannot open the pull request: the accounts could not be read: {error}")
+        })?,
+    };
+    base_url
+        .and_then(|base_url| repo_of(&repos, pr, &base_url))
+        .ok_or_else(|| NO_ACCOUNT.to_owned())
+}
+
 /// The repository of `repos` that `pr` is of, through the remote and account in use;
 /// `base_url` is that account's. A remote does not say whether it is SSH, so the folder of an
 /// install may or may not be at the start of its path: a remote with the exact path wins.
@@ -378,5 +402,35 @@ mod tests {
             "the last used one is archived or gone"
         );
         assert_eq!(at(&[]), None);
+    }
+
+    #[test]
+    fn a_link_tells_accounts_that_cannot_be_read_from_one_that_is_not_connected() {
+        let pr = PrRef {
+            account_id: Ulid::from_parts(1, 1),
+            path: "acme/shop".into(),
+            number: 12,
+        };
+        let repos = || Ok(Vec::new());
+        assert_eq!(
+            link_repo(repos(), &pr, None, Err("database is locked".into())),
+            Err(
+                "Cannot open the pull request: the accounts could not be read: database is locked"
+                    .into()
+            )
+        );
+        assert_eq!(
+            link_repo(repos(), &pr, None, Ok(None)),
+            Err(NO_ACCOUNT.into())
+        );
+        assert_eq!(
+            link_repo(
+                repos(),
+                &pr,
+                Some("https://git.example.com"),
+                Err("late".into())
+            ),
+            Err(NO_ACCOUNT.into())
+        );
     }
 }

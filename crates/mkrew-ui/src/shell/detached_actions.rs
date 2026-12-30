@@ -201,7 +201,7 @@ impl Shell {
             if let Some(tabs) = self.tabs.get_mut(&project) {
                 tabs.activate(tab_id);
             }
-            self.views.insert(project, View::Terminals);
+            self.terminals_by_hand(project, window, cx);
             if let Some(params) = params {
                 self.arrange_tabs(params, "Cannot move the tab", window, cx);
             }
@@ -234,7 +234,7 @@ impl Shell {
         if let Some(tabs) = self.tabs.get_mut(&project) {
             tabs.activate(tab_id);
         }
-        self.views.insert(project, View::Terminals);
+        self.terminals_by_hand(project, window, cx);
         self.windows_dirty = true;
         self.in_workspace(project, window, cx, move |shell, window, cx| {
             shell.rehost_tab(tab, window, cx);
