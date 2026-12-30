@@ -83,7 +83,7 @@ impl Host {
 }
 
 fn answer(stream: TcpStream, log: &Mutex<Vec<Asked>>, script: &Mutex<Box<Script>>, door: &Door) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut reader = BufReader::new(&stream);
     let mut first = String::new();
     if reader.read_line(&mut first).unwrap_or(0) == 0 {
         return;

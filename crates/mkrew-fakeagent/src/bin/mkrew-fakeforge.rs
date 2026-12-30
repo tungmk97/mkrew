@@ -4,8 +4,11 @@
 //! which never touches the working tree, and the identity of each commit is in the stream.
 //! `POST /_do/<word>` on either host changes the state: `offline`, `online`, `push`,
 //! `allow-merge`, `cut-write` (the next review that is published, or the next merge, arrives,
-//! but its answer is lost) and `refuse-verdict` (GitLab refuses the next approval or change request). Any token is
-//! the user `lan`, except `wrong`, which is refused with 401.
+//! but its answer is lost), `refuse-verdict` (GitLab refuses the next approval or change
+//! request), `slow` (every answer takes 2 s, until `fast`), `close` (closes 14) and
+//! `ask-review` (12 asks for the review of `lan` again). Any token is the user `lan`, except
+//! `wrong`, which is refused with 401. Every request is a line of `requests.log`, beside
+//! `--out`: its method and path, never a token.
 
 #[allow(
     clippy::unwrap_used,
@@ -22,7 +25,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use fake::{Asked, Host, Say};
@@ -33,6 +36,8 @@ const REPO: &str = "acme/shop";
 const WEB: &str = "https://git.example.com/acme/shop";
 /// The target branch; a ref outside `refs/heads`, so the checked-out branch never moves.
 const BASE_REF: &str = "refs/fakeforge/main";
+/// How long an answer takes after `slow`.
+const SLOW: Duration = Duration::from_secs(2);
 
 const CLIENT_BASE: &str = "use std::time::Duration;
 
@@ -147,6 +152,7 @@ struct Pr {
     branch: &'static str,
     draft: bool,
     merged: bool,
+    closed: bool,
     conflict: bool,
     reviewers: Vec<(&'static str, Review)>,
     /// GitLab's status of the head's pipeline.
@@ -171,9 +177,13 @@ impl Pr {
         self.reviewers.iter().find(|r| r.0 == login).map(|r| r.1)
     }
 
+    fn open(&self) -> bool {
+        !self.merged && !self.closed
+    }
+
     /// What keeps it from being merged, as GitLab's `detailed_merge_status`.
     fn blocker(&self) -> Option<&'static str> {
-        if self.merged {
+        if !self.open() {
             Some("not_open")
         } else if self.draft {
             Some("draft_status")
@@ -211,6 +221,9 @@ struct World {
     pushes: usize,
     cut_write: bool,
     refuse_verdict: bool,
+    slow: bool,
+    /// Where every request is written down.
+    log: Option<PathBuf>,
 }
 
 fn missing() -> (u16, Value) {
@@ -323,10 +336,10 @@ fn follow(position: &mut Value, old: &[&str], new: &[&str], head: &str) {
         position["head_sha"] = head.into();
         return;
     };
-    // A comment on one line has no range.
-    let start = position["line_range"]["start"]["new_line"]
-        .as_u64()
-        .unwrap_or(end);
+    // A comment on one line has no range; a range from a removed line has no new number at
+    // its start, and gets none.
+    let first_new = position["line_range"]["start"]["new_line"].as_u64();
+    let start = first_new.unwrap_or(end);
     let Some(lines) = old.get(start as usize - 1..end as usize) else {
         return;
     };
@@ -338,7 +351,9 @@ fn follow(position: &mut Value, old: &[&str], new: &[&str], head: &str) {
     position["head_sha"] = head.into();
     position["new_line"] = last.into();
     if let Some(range) = position.get_mut("line_range") {
-        range["start"]["new_line"] = first.into();
+        if first_new.is_some() {
+            range["start"]["new_line"] = first.into();
+        }
         range["end"]["new_line"] = last.into();
     }
 }
@@ -478,7 +493,18 @@ impl World {
                 ME,
                 "delivery-date",
                 10,
-                &[("src/order/delivery.rs", Some(&dated))],
+                &[
+                    ("src/order/delivery.rs", Some(&dated)),
+                    (
+                        "docs/delivery.md",
+                        Some("# Delivery\n\nThe date is the carrier's estimate.\n"),
+                    ),
+                    // Git calls a file with a zero byte binary.
+                    (
+                        "assets/parcel.png",
+                        Some("\u{89}PNG\r\n\u{1a}\n\0\0\0\rIHDR"),
+                    ),
+                ],
             ),
             (16, &long_title, "minh", "new-layout", 8, &generated),
             (
@@ -504,7 +530,7 @@ impl World {
                 files,
             );
         }
-        git(repo, &["fast-import", "--quiet", "--force"], Some(&stream))?;
+        git(repo, &["fast-import", "--quiet"], Some(&stream))?;
         let mut refs = vec![BASE_REF.to_owned()];
         refs.extend(specs.iter().map(|s| format!("refs/heads/{}", s.3)));
         let mut args = vec!["rev-parse"];
@@ -523,6 +549,7 @@ impl World {
                 branch,
                 draft: false,
                 merged: false,
+                closed: false,
                 conflict: false,
                 reviewers: Vec::new(),
                 ci: None,
@@ -615,7 +642,55 @@ impl World {
             pushes: 0,
             cut_write: false,
             refuse_verdict: false,
+            slow: false,
+            log: None,
         })
+    }
+
+    /// A line of the log: never the headers, the query or the body.
+    fn note(&self, method: &str, path: &str) {
+        if let Some(log) = &self.log {
+            let line = format!("{method} {path}\n");
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log);
+            // A log that cannot be written stops nothing.
+            let _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
+        }
+    }
+
+    /// One request of a host that is not told what to do.
+    fn answer(&mut self, kind: Kind, asked: &Asked, path: &str, query: &str) -> Say {
+        if self.offline {
+            return Say::Cut(Value::Null);
+        }
+        // `PRIVATE-TOKEN: wrong` or `Authorization: Bearer wrong`.
+        let wrong = |header: &str| header.ends_with(": wrong") || header.ends_with(" wrong");
+        if asked.headers.lines().any(|line| wrong(line.trim_end())) {
+            return Say::Json(401, json!({"message": "401 Unauthorized"}));
+        }
+        let verdict = path.ends_with("/approve") || path == "/api/graphql";
+        if self.refuse_verdict && asked.method == "POST" && verdict {
+            self.refuse_verdict = false;
+            let why = "The fake host refuses this verdict.";
+            // GraphQL says why in its body.
+            return match path.ends_with("/approve") {
+                true => Say::Json(422, json!({"message": why})),
+                false => Say::Json(200, json!({"errors": [{"message": why}]})),
+            };
+        }
+        let (status, body) = match kind {
+            Kind::Gitlab => self.gitlab(&asked.method, path, query, &asked.body),
+            Kind::Github => self.github(&asked.method, path, query, &asked.body),
+        };
+        let publishes = path.ends_with("/bulk_publish") || path.ends_with("/reviews");
+        let merges = asked.method == "PUT" && path.ends_with("/merge");
+        if self.cut_write && (merges || asked.method == "POST" && publishes) {
+            self.cut_write = false;
+            return Say::Cut(body);
+        }
+        Say::Json(status, body)
     }
 
     fn next(&mut self) -> u64 {
@@ -694,6 +769,23 @@ impl World {
             "online" => self.offline = false,
             "cut-write" => self.cut_write = true,
             "refuse-verdict" => self.refuse_verdict = true,
+            "slow" => self.slow = true,
+            "fast" => self.slow = false,
+            "close" => {
+                for pr in self.prs.iter_mut().filter(|p| p.number == 14) {
+                    pr.closed = true;
+                    pr.updated_at = stamp(now_secs());
+                }
+            }
+            "ask-review" => {
+                for pr in self.prs.iter_mut().filter(|p| p.number == 12) {
+                    match pr.reviewers.iter_mut().find(|r| r.0 == ME) {
+                        Some(found) => found.1 = Review::Waiting,
+                        None => pr.reviewers.push((ME, Review::Waiting)),
+                    }
+                    pr.updated_at = stamp(now_secs());
+                }
+            }
             "push" => {
                 if let Err(e) = self.push() {
                     return (500, json!({"message": e.to_string()}));
@@ -734,11 +826,7 @@ impl World {
             title,
             &[("src/order/client.rs", Some(&content))],
         );
-        git(
-            &self.repo,
-            &["fast-import", "--quiet", "--force"],
-            Some(&stream),
-        )?;
+        git(&self.repo, &["fast-import", "--quiet"], Some(&stream))?;
         let sha = git(&self.repo, &["rev-parse", &branch], None)?;
         let pr = &mut self.prs[i];
         let previous = pr.head().to_owned();
@@ -797,7 +885,7 @@ impl World {
                     .split('&')
                     .find_map(|p| p.strip_prefix("reviewer_username="));
                 let mut open: Vec<&Pr> = (self.prs.iter())
-                    .filter(|p| !p.merged)
+                    .filter(|p| p.open())
                     .filter(|p| reviewer.is_none_or(|r| p.state_of(r).is_some()))
                     .collect();
                 open.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -866,6 +954,13 @@ impl World {
             ("GET", ["approvals"]) => (200, approvals(&self.prs[i])),
             ("POST", ["approve"]) => {
                 let pr = &mut self.prs[i];
+                // As GitLab: the head the user saw, when the client names one.
+                if body["sha"].as_str().is_some_and(|sha| sha != pr.head()) {
+                    return (
+                        409,
+                        json!({"message": "SHA does not match HEAD of source branch"}),
+                    );
+                }
                 pr.reviewed(Review::Approved);
                 pr.updated_at = stamp(now_secs());
                 (201, approvals(pr))
@@ -934,7 +1029,8 @@ impl World {
             .map(|status| json!({"id": pr.number * 100, "status": status}));
         json!({
             "id": 1000 + pr.number, "iid": pr.number, "project_id": 7, "title": pr.title,
-            "description": pr.description, "state": if pr.merged { "merged" } else { "opened" },
+            "description": pr.description,
+            "state": if pr.merged { "merged" } else if pr.closed { "closed" } else { "opened" },
             "draft": pr.draft, "work_in_progress": pr.draft,
             "author": {"username": pr.author}, "source_branch": pr.branch,
             "target_branch": "main", "sha": head,
@@ -1065,11 +1161,11 @@ impl World {
             };
         }
         let asked: Vec<Value> = (self.prs.iter())
-            .filter(|p| !p.merged && !p.draft && p.state_of(ME) == Some(Review::Waiting))
+            .filter(|p| p.open() && !p.draft && p.state_of(ME) == Some(Review::Waiting))
             .map(|p| json!({"number": p.number}))
             .collect();
         if query.contains("pullRequests(") {
-            let mut open: Vec<&Pr> = self.prs.iter().filter(|p| !p.merged).collect();
+            let mut open: Vec<&Pr> = self.prs.iter().filter(|p| p.open()).collect();
             open.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
             let nodes: Vec<Value> = open.iter().map(|p| self.github_node(p)).collect();
             return json!({"data": {"viewer": {"login": ME},
@@ -1102,7 +1198,8 @@ impl World {
         json!({
             "number": pr.number, "title": pr.title,
             "url": format!("{WEB}/pull/{}", pr.number),
-            "state": if pr.merged { "MERGED" } else { "OPEN" }, "isDraft": pr.draft,
+            "state": if pr.merged { "MERGED" } else if pr.closed { "CLOSED" } else { "OPEN" },
+            "isDraft": pr.draft,
             "updatedAt": pr.updated_at, "headRefName": pr.branch, "baseRefName": "main",
             "headRefOid": pr.head(), "baseRefOid": self.base, "author": {"login": pr.author},
             "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]},
@@ -1136,10 +1233,13 @@ impl World {
                 json!({"fullDatabaseId": n.id.to_string(), "state": "SUBMITTED", "body": n.body,
                     "createdAt": n.at, "author": author(&n.author)})
             });
+            // GitHub names no line of an outdated thread.
+            let outdated = p["head_sha"] != pr.head();
             json!({
-                "id": t.id, "isResolved": t.resolved, "isOutdated": p["head_sha"] != pr.head(),
-                "path": p["new_path"], "line": end.1.or(end.0), "diffSide": side(end),
-                "startLine": (start != end).then(|| start.1.or(start.0)),
+                "id": t.id, "isResolved": t.resolved, "isOutdated": outdated,
+                "path": p["new_path"], "line": (!outdated).then(|| end.1.or(end.0)).flatten(),
+                "diffSide": side(end),
+                "startLine": (!outdated && start != end).then(|| start.1.or(start.0)),
                 "startDiffSide": (start != end).then(|| side(start)),
                 "comments": {"nodes": comments.collect::<Vec<_>>()},
             })
@@ -1231,41 +1331,21 @@ fn start(world: &Arc<Mutex<World>>, kind: Kind) -> Host {
     Host::start(move |asked: &Asked| {
         let mut world = lock(&world);
         let (path, query) = asked.path.split_once('?').unwrap_or((&asked.path, ""));
+        world.note(&asked.method, path);
         if asked.method == "POST"
             && let Some(word) = path.strip_prefix("/_do/")
         {
             let (status, body) = world.act(word);
             return Say::Json(status, body);
         }
-        if world.offline {
-            return Say::Cut(Value::Null);
+        let slow = world.slow;
+        let say = world.answer(kind, asked, path, query);
+        // Not under the lock: the other requests go on.
+        drop(world);
+        if slow {
+            std::thread::sleep(SLOW);
         }
-        // `PRIVATE-TOKEN: wrong` or `Authorization: Bearer wrong`.
-        let wrong = |header: &str| header.ends_with(": wrong") || header.ends_with(" wrong");
-        if asked.headers.lines().any(|line| wrong(line.trim_end())) {
-            return Say::Json(401, json!({"message": "401 Unauthorized"}));
-        }
-        let verdict = path.ends_with("/approve") || path == "/api/graphql";
-        if world.refuse_verdict && asked.method == "POST" && verdict {
-            world.refuse_verdict = false;
-            let why = "The fake host refuses this verdict.";
-            // GraphQL says why in its body.
-            return match path.ends_with("/approve") {
-                true => Say::Json(422, json!({"message": why})),
-                false => Say::Json(200, json!({"errors": [{"message": why}]})),
-            };
-        }
-        let (status, body) = match kind {
-            Kind::Gitlab => world.gitlab(&asked.method, path, query, &asked.body),
-            Kind::Github => world.github(&asked.method, path, query, &asked.body),
-        };
-        let publishes = path.ends_with("/bulk_publish") || path.ends_with("/reviews");
-        let merges = asked.method == "PUT" && path.ends_with("/merge");
-        if world.cut_write && (merges || asked.method == "POST" && publishes) {
-            world.cut_write = false;
-            return Say::Cut(body);
-        }
-        Say::Json(status, body)
+        say
     })
 }
 
@@ -1311,7 +1391,9 @@ fn main() -> anyhow::Result<()> {
     let (Some(repo), Some(out)) = (repo, out) else {
         bail!("usage: mkrew-fakeforge --repo <folder> --out <file>");
     };
-    let world = Arc::new(Mutex::new(World::new(&repo)?));
+    let mut sandbox = World::new(&repo)?;
+    sandbox.log = Some(out.with_file_name("requests.log"));
+    let world = Arc::new(Mutex::new(sandbox));
     let gitlab = start(&world, Kind::Gitlab);
     let github = start(&world, Kind::Github);
     // The daemon tells hosts apart by name, not by port: GitHub is `localhost`, so each
@@ -1362,7 +1444,8 @@ mod tests {
         let (mut head, mut length) = (String::new(), 0);
         loop {
             let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
+            let read = reader.read_line(&mut line).unwrap();
+            assert!(read > 0, "the answer ends inside its headers");
             if line.trim().is_empty() {
                 break;
             }
@@ -1483,5 +1566,114 @@ mod tests {
             discussions.contains("Cap the wait, please."),
             "{discussions}"
         );
+    }
+
+    fn sandbox() -> (tempfile::TempDir, Arc<Mutex<World>>, Host) {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"], None).unwrap();
+        let world = Arc::new(Mutex::new(World::new(repo.path()).unwrap()));
+        let host = start(&world, Kind::Gitlab);
+        (repo, world, host)
+    }
+
+    #[test]
+    fn a_branch_that_is_there_already_is_not_overwritten() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"], None).unwrap();
+        let mut mine = String::new();
+        let files: Files<'_> = &[("mine.txt", Some("mine\n"))];
+        commit(
+            &mut mine,
+            ("refs/heads/order-retry", None),
+            ("minh", 1),
+            "Mine",
+            files,
+        );
+        git(repo.path(), &["fast-import", "--quiet"], Some(&mine)).unwrap();
+        let head = ["rev-parse", "refs/heads/order-retry"];
+        let before = git(repo.path(), &head, None).unwrap();
+        assert!(World::new(repo.path()).is_err());
+        assert_eq!(git(repo.path(), &head, None).unwrap(), before);
+    }
+
+    #[test]
+    fn a_range_from_a_removed_line_keeps_one_number_per_side() {
+        let mut at = json!({"head_sha": "a", "new_line": 2, "line_range": {
+            "start": {"type": "old", "old_line": 7},
+            "end": {"type": "new", "new_line": 2}}});
+        follow(&mut at, &["one", "two"], &["zero", "one", "two"], "b");
+        assert_eq!(
+            at,
+            json!({"head_sha": "b", "new_line": 3, "line_range": {
+                "start": {"type": "old", "old_line": 7},
+                "end": {"type": "new", "new_line": 3}}})
+        );
+    }
+
+    #[test]
+    fn hosts_are_as_strict_as_the_real_ones() {
+        let (_repo, world, host) = sandbox();
+        let approve = "/api/v4/projects/acme%2Fshop/merge_requests/12/approve";
+        let old = json!({"sha": "0000"});
+        assert_eq!(ask(&host, "POST", approve, old).0, 409);
+        assert_eq!(ask(&host, "POST", "/_do/push", Value::Null).0, 200);
+        let world = lock(&world);
+        let pr = &world.prs[0];
+        let threads = &world.github_detail(pr)["reviewThreads"]["nodes"];
+        let outdated: Vec<&Value> = (threads.as_array().unwrap().iter())
+            .filter(|t| t["isOutdated"] == true)
+            .collect();
+        assert!(!outdated.is_empty());
+        for thread in outdated {
+            assert_eq!(
+                (&thread["line"], &thread["startLine"]),
+                (&Value::Null, &Value::Null)
+            );
+        }
+    }
+
+    #[test]
+    fn the_control_words_close_ask_and_slow_and_requests_are_logged() {
+        let (repo, world, host) = sandbox();
+        let log = repo.path().join("requests.log");
+        lock(&world).log = Some(log.clone());
+        let mrs = "/api/v4/projects/acme%2Fshop/merge_requests";
+        let act = |word: &str| assert_eq!(ask(&host, "POST", word, Value::Null).0, 200);
+        let open = || ask(&host, "GET", &format!("{mrs}?state=opened"), Value::Null).1;
+        act("/_do/close");
+        assert_eq!(open().as_array().unwrap().len(), 5);
+        let closed = ask(&host, "GET", &format!("{mrs}/14"), Value::Null).1;
+        assert_eq!(closed["state"], "closed");
+
+        act("/_do/ask-review");
+        lock(&world).prs[0].reviewed(Review::Approved);
+        act("/_do/ask-review");
+        assert!(lock(&world).prs[0].state_of(ME) == Some(Review::Waiting));
+
+        act("/_do/slow");
+        let started = std::time::Instant::now();
+        open();
+        assert!(started.elapsed() >= SLOW);
+        act("/_do/fast");
+        let started = std::time::Instant::now();
+        open();
+        assert!(started.elapsed() < SLOW);
+
+        let text = std::fs::read_to_string(log).unwrap();
+        assert!(
+            text.contains("GET /api/v4/projects/acme%2Fshop/merge_requests/14\n"),
+            "{text}"
+        );
+        assert!(!text.contains('?'), "{text}");
+    }
+
+    #[test]
+    fn pull_request_15_has_a_binary_file_and_a_second_text_file() {
+        let (repo, _world, _host) = sandbox();
+        let range = "refs/fakeforge/main..refs/heads/delivery-date";
+        let args = ["log", "--numstat", "--format=", range];
+        let stats = git(repo.path(), &args, None).unwrap();
+        assert_eq!(stats.lines().count(), 3, "{stats}");
+        assert!(stats.contains("-\t-\tassets/parcel.png"), "{stats}");
     }
 }
