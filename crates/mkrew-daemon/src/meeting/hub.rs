@@ -180,6 +180,44 @@ impl Sink for Out {
     }
 }
 
+/// Ends the live meeting; with `only`, not another one that started meanwhile.
+async fn end(hub: &Hub, state: &Mutex<State>, only: Option<Ulid>) -> Result<Meeting, MeetingError> {
+    let (done, stopped) = oneshot::channel();
+    let id = {
+        let mut state = lock(state);
+        if state.busy {
+            return Err(refused(CHANGING));
+        }
+        let running = (state.running.as_ref())
+            .filter(|running| only.is_none_or(|id| id == running.meeting.id))
+            .ok_or_else(|| refused(NO_MEETING_LIVE))?;
+        let id = running.meeting.id;
+        let _ = running.commands.send(Command::Stop(done));
+        state.busy = true;
+        id
+    };
+    let _busy = Busy(state);
+    // No answer means the task ended early, so text may be missing.
+    let saved = stopped.await.unwrap_or(false);
+    {
+        let mut state = lock(state);
+        state.running = None;
+        set_status(hub, &mut state, MeetingStatus::default());
+    }
+    // If this fails, the row stays live until the next daemon start marks it interrupted.
+    // The user gets the error; that is accepted.
+    let ended = hub.store().end_meeting(id, crate::server::now_ms());
+    let _ = (hub.events).send(Event::MeetingStatus(MeetingStatus::default()));
+    let ended = ended?;
+    if !saved {
+        tracing::error!("a meeting ended, but its last text could not be saved");
+        return Err(refused(
+            "The meeting ended, but its last text could not be saved.",
+        ));
+    }
+    Ok(ended)
+}
+
 async fn blocking<T: Send + 'static>(
     what: &str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,

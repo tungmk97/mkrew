@@ -236,6 +236,17 @@ impl<S: Sink> Live<S> {
         self.reopen(now);
     }
 
+    /// Quiet counts only while the provider hears the meeting: in an outage nobody knows
+    /// whether someone speaks, and a provider that refused everything costs nothing.
+    fn look_forgotten(&mut self, now: Instant) {
+        let on = |state| self.lanes.iter().any(|lane| lane.link == state);
+        let listening =
+            on(SourceState::Live) && !on(SourceState::Connecting) && !on(SourceState::Reconnecting);
+        if let Some(alert) = self.watch.step(now, listening) {
+            self.sink.alert(alert, &self.meeting.title);
+        }
+    }
+
     /// One source's step: its samples become blocks, and the blocks go to a stream.
     fn feed(&mut self, source: MeetingSource, now: Instant, fresh: &[f32]) {
         let lane = self.lane(source);
