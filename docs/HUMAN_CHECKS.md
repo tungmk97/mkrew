@@ -21,6 +21,16 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-30 Seamless frame (ADR 0149)
+
+Checked on the sandbox in Mkrew Dark and Mkrew Light (screenshots `docs/screenshots/seamless-frame-*`).
+
+- [ ] **Your screen:** the right panel's edge against the terminal is easy enough to see without a line, in your theme.
+- [ ] **Drag:** the empty room between the workspace name and the first tab moves the window, and a double click there maximizes it, also while a dialog is open.
+- [ ] **Resize:** drag the sidebar's edge: the first tab follows it without a jump.
+- [ ] **Another computer:** its window keeps the name in the computer chip; the tabs start right after the workspace name when the two do not fit in the sidebar's width.
+- [ ] **macOS:** the first tab lines up with the main area, in a window and in full screen; the empty room drags the window.
+
 ### To verify - 2026-12-30 Connect to a computer (ADR 0147)
 
 Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.
