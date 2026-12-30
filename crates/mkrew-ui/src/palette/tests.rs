@@ -7,6 +7,27 @@ use super::*;
 use crate::split::Preset;
 use crate::task_dialog::DialogKey;
 
+#[test]
+fn every_action_on_a_thread_and_a_draft_is_offered_to_a_pull_request_pane() {
+    let commands = [
+        Command::PrReply,
+        Command::PrResolve,
+        Command::PrReopen,
+        Command::PrDraftAdd,
+        Command::PrDraftSend,
+        Command::PrDraftContinue,
+    ];
+    let mut context = context(View::Terminals);
+    for command in commands {
+        assert!(!available(command, &context), "{command:?}");
+        assert!(Command::all().contains(&command), "{command:?}");
+    }
+    context.pr_pane = true;
+    for command in commands {
+        assert!(available(command, &context), "{command:?}");
+    }
+}
+
 fn context(view: View) -> Context {
     Context {
         workspace: true,

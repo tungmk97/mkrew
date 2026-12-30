@@ -812,6 +812,12 @@ pub fn title(command: Command) -> String {
         Command::PrCheckout => "Pull request: Checkout".into(),
         Command::PrRemoveWorktree => "Pull request: Remove the worktree…".into(),
         Command::PrPreviousThread => "Pull request: Previous open thread".into(),
+        Command::PrReply => "Pull request: Reply to the thread".into(),
+        Command::PrResolve => "Pull request: Resolve the thread".into(),
+        Command::PrReopen => "Pull request: Reopen the thread".into(),
+        Command::PrDraftAdd => "Pull request: Add the comment to the review".into(),
+        Command::PrDraftSend => "Pull request: Send the comment now".into(),
+        Command::PrDraftContinue => "Pull request: Continue the draft comment".into(),
         Command::GitToggleViewed => "Git: Mark file as viewed / not viewed".into(),
         Command::GitStageAll => "Git: Stage all (selected group, else every change)".into(),
         Command::GitUnstageAll => "Git: Unstage all".into(),
@@ -1018,7 +1024,15 @@ pub fn available(command: Command, context: &Context) -> bool {
         Command::PrToggleViewed => context.pr_viewed,
         Command::PrComment => context.pr_comment,
         Command::PrSubmit => context.pr_submit,
-        Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => context.pr_pane,
+        Command::PrMerge
+        | Command::PrCheckout
+        | Command::PrRemoveWorktree
+        | Command::PrReply
+        | Command::PrResolve
+        | Command::PrReopen
+        | Command::PrDraftAdd
+        | Command::PrDraftSend
+        | Command::PrDraftContinue => context.pr_pane,
         Command::Card(_) => in_view(View::Board),
     }
 }

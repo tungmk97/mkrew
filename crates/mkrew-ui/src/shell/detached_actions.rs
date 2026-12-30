@@ -461,6 +461,12 @@ impl Shell {
             | Command::PrPreviousThread
             | Command::PrComment => self.pr_command(command, window, cx),
             Command::PrSubmit => self.pr_submit_command(window, cx),
+            Command::PrReply | Command::PrResolve | Command::PrReopen => {
+                self.pr_thread_command(command, window, cx);
+            }
+            Command::PrDraftAdd | Command::PrDraftSend | Command::PrDraftContinue => {
+                self.pr_draft_command(command, window, cx);
+            }
             Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => {
                 self.pr_action_command(command, window, cx);
             }

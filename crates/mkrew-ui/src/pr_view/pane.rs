@@ -132,6 +132,22 @@ impl Target {
     }
 }
 
+pub const NO_THREAD: &str = "No thread is picked. Go to one with ] or [ in Files.";
+pub const NOT_RESOLVABLE: &str = "This comment cannot be resolved.";
+pub const RESOLVED: &str = "This thread is resolved already.";
+pub const NOT_RESOLVED: &str = "This thread is not resolved.";
+
+/// Why the command Resolve (`resolve`) or Reopen cannot act on `thread`.
+pub fn resolve_refused(thread: Option<&PrThread>, resolve: bool) -> Option<&'static str> {
+    let Some(thread) = thread else {
+        return Some(NO_THREAD);
+    };
+    if !thread.resolvable {
+        return Some(NOT_RESOLVABLE);
+    }
+    (thread.resolved == resolve).then_some(if resolve { RESOLVED } else { NOT_RESOLVED })
+}
+
 /// Whether "Changes since my last review" is offered.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Since {
@@ -1674,6 +1690,26 @@ mod tests {
         let serial = pane.ask_files();
         pane.files_loaded(serial, Ok(files(&["a.rs", "b.rs"])));
         pane
+    }
+
+    #[test]
+    fn resolve_and_reopen_say_why_they_cannot_run() {
+        let mut thread = PrThread {
+            id: "t".into(),
+            anchor: None,
+            outdated: false,
+            resolvable: true,
+            resolved: false,
+            comments: Vec::new(),
+        };
+        assert_eq!(resolve_refused(None, true), Some(NO_THREAD));
+        assert_eq!(resolve_refused(Some(&thread), true), None);
+        assert_eq!(resolve_refused(Some(&thread), false), Some(NOT_RESOLVED));
+        thread.resolved = true;
+        assert_eq!(resolve_refused(Some(&thread), true), Some(RESOLVED));
+        assert_eq!(resolve_refused(Some(&thread), false), None);
+        thread.resolvable = false;
+        assert_eq!(resolve_refused(Some(&thread), false), Some(NOT_RESOLVABLE));
     }
 
     #[test]

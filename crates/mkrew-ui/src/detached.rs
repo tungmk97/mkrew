@@ -358,6 +358,12 @@ pub fn handles(command: Command) -> bool {
             | Command::PrMerge
             | Command::PrCheckout
             | Command::PrRemoveWorktree
+            | Command::PrReply
+            | Command::PrResolve
+            | Command::PrReopen
+            | Command::PrDraftAdd
+            | Command::PrDraftSend
+            | Command::PrDraftContinue
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

@@ -6,17 +6,20 @@ use mkrew_protocol::{
     ForgeCommentParams, ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeReviewSetParams,
     LineRef, PrDraft, PrRef,
 };
-use mkrew_ui::pr_view::draft::{DraftBox, Save, diff_mark, field_left};
+use mkrew_ui::pr_view::draft::{DraftBox, SENDING, Save, diff_mark, field_left};
 use mkrew_ui::pr_view::pane::{self, DiffState, Section, Target};
 use mkrew_ui::pr_view::rows::{self, Inline};
 use serde::de::IgnoredAny;
 use std::hash::{DefaultHasher, Hasher};
 
+use super::pr_files::NOT_CONNECTED;
 use super::pr_pane::PrPaneUi;
 use super::pr_threads::{CardUi, ask_send_again};
 use crate::*;
 
 pub(super) const BLANK: &str = "Write something first.";
+const NO_DRAFT: &str = "There is no one draft comment to continue. Press Continue on its card.";
+const NO_FIELD: &str = "Put the cursor in the field of a draft comment first.";
 const MOVED_AWAY: &str = "The lines of this comment moved away.";
 const NOT_PLACED: &str = "The lines of this comment are not found on the new commits yet.";
 const MAY_BE_THERE: &str = "The comment may already be there.";
@@ -82,12 +85,17 @@ impl Shell {
     /// Each window that draws hears the blur of the draft fields.
     pub(crate) fn watch_pr_drafts(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let here = window.window_handle().window_id();
-        for card in (self.pr_panes.values_mut()).flat_map(|ui| ui.draft_cards.values_mut()) {
-            card.blurs.entry(here).or_insert_with(|| {
-                cx.on_blur(&card.ui.focus, window, |shell, window, cx| {
-                    shell.send_pr_drafts(window, cx);
-                })
-            });
+        for (&id, ui) in &mut self.pr_panes {
+            for (&draft, card) in &mut ui.draft_cards {
+                card.blurs.entry(here).or_insert_with(|| {
+                    cx.on_blur(&card.ui.focus, window, move |shell, window, cx| {
+                        if let Some(ui) = shell.pr_panes.get_mut(&id) {
+                            ui.last_draft = Some(draft);
+                        }
+                        shell.send_pr_drafts(window, cx);
+                    })
+                });
+            }
         }
     }
 
@@ -435,6 +443,65 @@ impl Shell {
         }
         self.send_pr_drafts(window, cx);
         self.sync_pr_drafts(&pr, window, cx);
+    }
+
+    /// Why "Add to review" cannot be pressed for `draft` in this pane.
+    pub(super) fn pr_add_blocked(&self, ui: &PrPaneUi, draft: &DraftBox) -> Option<&'static str> {
+        if ui.model.locked() {
+            Some(pane::LOCKED)
+        } else if draft.sending() {
+            Some(SENDING)
+        } else if self.connection.is_none() {
+            Some(NOT_CONNECTED)
+        } else {
+            draft.field().is_blank().then_some(BLANK)
+        }
+    }
+
+    /// Add to review, Send now and Continue of the palette. The palette gave the keyboard back
+    /// by now: the first two act on the field that has it.
+    pub(super) fn pr_draft_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(PaneKey::Pr(id)) = self.focused_key(window) else {
+            return;
+        };
+        let Some(ui) = self.pr_loaded(id) else {
+            return;
+        };
+        let pr = &ui.model.pr;
+        if command == Command::PrDraftContinue {
+            let Some(draft) = self.prs.draft_for_command(pr, ui.last_draft) else {
+                return self.toast_info(NO_DRAFT, cx);
+            };
+            return match self.prs.draft(pr, draft) {
+                _ if ui.model.locked() => self.toast_info(pane::LOCKED, cx),
+                Some(found) if found.sending() => self.toast_info(SENDING, cx),
+                _ => self.open_pr_draft(id, draft, window, cx),
+            };
+        }
+        let focused = (self.focused_pr_draft(window)).filter(|(pane, _)| *pane == id);
+        let Some((draft, found)) =
+            focused.and_then(|(_, draft)| Some((draft, self.prs.draft(pr, draft)?)))
+        else {
+            return self.toast_info(NO_FIELD, cx);
+        };
+        let add = command == Command::PrDraftAdd;
+        let why = if add {
+            self.pr_add_blocked(ui, found).map(str::to_owned)
+        } else if found.sending() {
+            Some(SENDING.to_owned())
+        } else {
+            self.pr_send_blocked(ui, found)
+        };
+        match why {
+            Some(why) => self.toast_info(why, cx),
+            None if add => self.finish_pr_draft(id, draft, window, cx),
+            None => self.send_pr_comment(id, draft, window, cx),
+        }
     }
 
     /// Add to review.

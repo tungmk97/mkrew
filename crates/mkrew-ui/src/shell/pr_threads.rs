@@ -507,6 +507,73 @@ impl Shell {
         );
     }
 
+    /// Reply, Resolve and Reopen of the palette: the thread whose reply field has the keyboard,
+    /// else the one `]` or `[` went to in the shown file.
+    pub(super) fn pr_thread_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(PaneKey::Pr(id)) = self.focused_key(window) else {
+            return;
+        };
+        let Some(ui) = self.pr_loaded(id) else {
+            return;
+        };
+        let in_field = (self.focused_pr_reply(window)).filter(|(pane, _)| *pane == id);
+        let at_cursor = || {
+            (ui.model.section == pane::Section::Files)
+                .then(|| ui.model.at_thread().map(str::to_owned))
+                .flatten()
+        };
+        let thread = in_field.map(|(_, thread)| thread).or_else(at_cursor);
+        let thread = thread.and_then(|thread| {
+            let detail = ui.model.detail()?;
+            detail.threads.iter().find(|t| t.id == thread)
+        });
+        if command == Command::PrReply {
+            let Some(thread) = thread.map(|thread| thread.id.clone()) else {
+                return self.toast_info(pane::NO_THREAD, cx);
+            };
+            return self.open_pr_reply(id, thread, window, cx);
+        }
+        let resolve = command == Command::PrResolve;
+        let pr = &ui.model.pr;
+        let why = pane::resolve_refused(thread, resolve)
+            .map(str::to_owned)
+            .or_else(|| self.pr_write_blocked(pr));
+        if let Some(why) = why {
+            return self.toast_info(why, cx);
+        }
+        if let Some(thread) = thread.map(|thread| thread.id.clone()) {
+            self.resolve_pr_thread(id, thread, resolve, window, cx);
+        }
+    }
+
+    /// "Reply…": the field of `thread` opens, comes into view and takes the keyboard.
+    fn open_pr_reply(
+        &mut self,
+        id: Ulid,
+        thread: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
+        ui.model.forget_fold(&thread);
+        self.prs.reply_mut(&ui.model.pr, &thread).open = true;
+        if let Some(card) = ui.cards.get(&thread) {
+            card.reveal.set(true);
+            window.focus(&card.focus, cx);
+        }
+        if ui.model.section == pane::Section::Files {
+            ui.files.diff.show_card(Inline::Thread(thread));
+        }
+        cx.notify();
+    }
+
     fn resolve_pr_thread(
         &mut self,
         id: Ulid,
@@ -900,24 +967,15 @@ impl Shell {
                         })),
                 );
             }
-            card => {
+            _ => {
                 let kept = reply.is_some_and(|r| !r.text.is_blank());
                 let label = if kept { "Continue reply" } else { "Reply…" };
-                let handle = card.map(|card| card.focus.clone());
                 let at = thread.id.clone();
                 buttons = buttons.child(
                     secondary_button("pr-reply-open", label, theme)
                         .focusable_bordered(theme)
                         .on_click(cx.listener(move |shell, _, window, cx| {
-                            let Some(ui) = shell.pr_panes.get_mut(&id) else {
-                                return;
-                            };
-                            ui.model.forget_fold(&at);
-                            shell.prs.reply_mut(&ui.model.pr, &at).open = true;
-                            if let Some(handle) = &handle {
-                                window.focus(handle, cx);
-                            }
-                            cx.notify();
+                            shell.open_pr_reply(id, at.clone(), window, cx);
                         })),
                 );
             }

@@ -276,6 +276,12 @@ fn detached_commands_are_an_explicit_list() {
         Command::PrCheckout,
         Command::PrRemoveWorktree,
         Command::PrPreviousThread,
+        Command::PrReply,
+        Command::PrResolve,
+        Command::PrReopen,
+        Command::PrDraftAdd,
+        Command::PrDraftSend,
+        Command::PrDraftContinue,
     ] {
         assert!(handles(command), "{command:?}");
     }

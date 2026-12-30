@@ -356,6 +356,18 @@ pub enum Command {
     PrCheckout,
     /// Pull request only: removes the worktree of its checkout.
     PrRemoveWorktree,
+    /// Pull request only: the reply field of the thread at the cursor.
+    PrReply,
+    /// Pull request only: resolves the thread at the cursor.
+    PrResolve,
+    /// Pull request only: reopens the thread at the cursor.
+    PrReopen,
+    /// Pull request only: "Add to review" of the draft comment being written.
+    PrDraftAdd,
+    /// Pull request only: "Send now" of that draft comment.
+    PrDraftSend,
+    /// Pull request only: opens the draft comment written last.
+    PrDraftContinue,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -558,6 +570,12 @@ impl Command {
             Command::PrMerge,
             Command::PrCheckout,
             Command::PrRemoveWorktree,
+            Command::PrReply,
+            Command::PrResolve,
+            Command::PrReopen,
+            Command::PrDraftAdd,
+            Command::PrDraftSend,
+            Command::PrDraftContinue,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -760,6 +778,12 @@ impl Command {
             Command::PrMerge => "pr_merge".into(),
             Command::PrCheckout => "pr_checkout".into(),
             Command::PrRemoveWorktree => "pr_remove_worktree".into(),
+            Command::PrReply => "pr_reply".into(),
+            Command::PrResolve => "pr_resolve".into(),
+            Command::PrReopen => "pr_reopen".into(),
+            Command::PrDraftAdd => "pr_draft_add".into(),
+            Command::PrDraftSend => "pr_draft_send".into(),
+            Command::PrDraftContinue => "pr_draft_continue".into(),
             Command::PrPreviousThread => "pr_previous_thread".into(),
             Command::OpenKept => "open_kept".into(),
         }
@@ -1074,7 +1098,15 @@ impl Command {
             Command::PrComment => "c".into(),
             Command::PrSubmit => "ctrl-enter".into(),
             // Palette only: none is a key to press by accident.
-            Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => String::new(),
+            Command::PrMerge
+            | Command::PrCheckout
+            | Command::PrRemoveWorktree
+            | Command::PrReply
+            | Command::PrResolve
+            | Command::PrReopen
+            | Command::PrDraftAdd
+            | Command::PrDraftSend
+            | Command::PrDraftContinue => String::new(),
             Command::PrPreviousThread => "[".into(),
             Command::OpenKept => "alt-enter".into(),
         }
@@ -1152,7 +1184,13 @@ impl Command {
             | Command::PrSubmit
             | Command::PrMerge
             | Command::PrCheckout
-            | Command::PrRemoveWorktree => Some(PR_CONTEXT),
+            | Command::PrRemoveWorktree
+            | Command::PrReply
+            | Command::PrResolve
+            | Command::PrReopen
+            | Command::PrDraftAdd
+            | Command::PrDraftSend
+            | Command::PrDraftContinue => Some(PR_CONTEXT),
             _ => None,
         }
     }

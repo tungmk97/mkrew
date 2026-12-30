@@ -395,6 +395,17 @@ impl PrData {
         self.drafts.get(pr)?.iter().find(|draft| draft.id() == id)
     }
 
+    /// The draft a command of the palette acts on: the one whose field had the keyboard last,
+    /// else the only one there is.
+    pub fn draft_for_command(&self, pr: &PrRef, last: Option<Ulid>) -> Option<Ulid> {
+        let had = last.and_then(|id| self.drafts(pr).find(|draft| draft.id() == id));
+        had.or_else(|| {
+            let mut all = self.drafts(pr);
+            all.next().filter(|_| all.next().is_none())
+        })
+        .map(DraftBox::id)
+    }
+
     pub fn draft_mut(&mut self, pr: &PrRef, id: Ulid) -> Option<&mut DraftBox> {
         self.tallies.get_mut().remove(pr);
         (self.drafts.get_mut(pr)?.iter_mut()).find(|draft| draft.id() == id)
@@ -1402,6 +1413,22 @@ mod tests {
         let mut new = DraftBox::new(draft(3, ""));
         new.set("Not saved yet.");
         new
+    }
+
+    #[test]
+    fn a_command_acts_on_the_draft_that_had_the_keyboard_or_on_the_only_one() {
+        let pr = shop(ACCOUNT);
+        let mut data = PrData::default();
+        assert_eq!(data.draft_for_command(&pr, None), None);
+        data.add_draft(&pr, DraftBox::new(draft(1, "one")));
+        let (one, two) = (draft(1, "one").id, draft(2, "two").id);
+        assert_eq!(data.draft_for_command(&pr, None), Some(one));
+        data.add_draft(&pr, DraftBox::new(draft(2, "two")));
+        // Two of them and no cursor: none is guessed.
+        assert_eq!(data.draft_for_command(&pr, None), None);
+        assert_eq!(data.draft_for_command(&pr, Some(two)), Some(two));
+        data.draft_mut(&pr, two).unwrap().discard();
+        assert_eq!(data.draft_for_command(&pr, Some(two)), Some(one));
     }
 
     #[test]

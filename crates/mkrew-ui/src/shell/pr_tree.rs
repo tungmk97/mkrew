@@ -177,6 +177,8 @@ impl Shell {
             .tooltip(tooltip(theme, &path, ""))
             .on_click(cx.listener(move |shell, _, _, cx| {
                 if let Some(ui) = shell.pr_panes.get_mut(&id) {
+                    // The keys go on from the folder that was clicked.
+                    ui.files.menu_at = at;
                     ui.model.toggle_folder(&path);
                     cx.notify();
                 }

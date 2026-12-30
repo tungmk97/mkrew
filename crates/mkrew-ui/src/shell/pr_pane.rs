@@ -22,6 +22,8 @@ pub(crate) struct PrPaneUi {
     pub(super) cards: HashMap<String, CardUi>,
     /// The keyboard of each draft's field.
     pub(super) draft_cards: HashMap<Ulid, DraftCard>,
+    /// The draft whose field had the keyboard last.
+    pub(super) last_draft: Option<Ulid>,
     pub(crate) files: PrFilesUi,
     pub(super) commits: UniformListScrollHandle,
     /// What the tab says: number and title.
@@ -164,6 +166,7 @@ impl Shell {
                 overview: ScrollHandle::new(),
                 cards: HashMap::new(),
                 draft_cards: HashMap::new(),
+                last_draft: None,
                 files: PrFilesUi::new(),
                 commits: UniformListScrollHandle::new(),
                 older_checkout: None,

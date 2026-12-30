@@ -3,8 +3,6 @@
 use mkrew_ui::pr_view::draft::{DraftBox, SENDING};
 use mkrew_ui::pr_view::pane;
 
-use super::pr_drafts::BLANK;
-use super::pr_files::NOT_CONNECTED;
 use super::pr_pane::PrPaneUi;
 use super::pr_threads::{Field, was_at};
 use super::widgets::DialogControl;
@@ -196,9 +194,7 @@ impl Shell {
             };
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(space::S));
         if open {
-            let why = locked
-                .or_else(|| self.connection.is_none().then_some(NOT_CONNECTED))
-                .or_else(|| found.field().is_blank().then_some(BLANK));
+            let why = self.pr_add_blocked(ui, found);
             buttons = buttons.child(match why {
                 Some(why) => off("pr-draft-add", "Add to review", why, true),
                 None => {

@@ -960,6 +960,7 @@ impl Shell {
             && self.keywords.is_none()
             && self.pr_connect.is_none()
             && self.pr_submit.is_none()
+            && self.pr_merge.is_none()
             && !self.typing_meeting_notes(window)
         {
             window.focus(&self.focus_handle, cx);
