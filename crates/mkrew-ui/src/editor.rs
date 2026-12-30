@@ -10,6 +10,7 @@ use gpui::Keystroke;
 use crate::highlight::TAB;
 use crate::keymap::Os;
 use crate::text_box::class;
+use crate::wrap::Rows;
 
 /// A place in the text: a line (0-based) and a byte offset into it, on a char boundary.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -435,6 +436,25 @@ impl Editor {
         }
     }
 
+    /// ↑ / ↓ / PgUp / PgDn over the `rows` drawn of this text, `by` rows down (negative: up).
+    pub fn move_rows(&mut self, rows: &Rows, by: isize, extend: bool) {
+        let at = rows.row_of(self.cursor);
+        let Some(row) = rows.get(at) else {
+            return;
+        };
+        let line = &self.lines[self.cursor.line];
+        let goal = self.goal.unwrap_or_else(|| {
+            display_col(line, self.cursor.col).saturating_sub(display_col(line, row.range.start))
+        });
+        let to = match at.checked_add_signed(by) {
+            None if by == -1 => Pos::default(),
+            Some(to) if by == 1 && to >= rows.len() => self.end(),
+            to => (rows.pos_at(&self.lines, to.unwrap_or(0), goal)).unwrap_or(self.cursor),
+        };
+        self.set_cursor(to, extend);
+        self.goal = Some(goal);
+    }
+
     fn end(&self) -> Pos {
         let line = self.lines.len() - 1;
         Pos::new(line, self.lines[line].len())
@@ -757,6 +777,25 @@ mod tests {
         for c in text.chars() {
             editor.key(EditKey::Insert(c.to_string()), 10);
         }
+    }
+
+    #[test]
+    fn up_and_down_walk_the_rows_of_a_wrapped_line() {
+        let mut editor = Editor::new("one two three\nend");
+        let rows = Rows::new(editor.lines(), Some(8));
+        editor.set_cursor(Pos::new(0, 6), false);
+        editor.move_rows(&rows, 1, false);
+        assert_eq!(editor.cursor(), Pos::new(0, 13), "clamped to the lower row");
+        editor.move_rows(&rows, 1, false);
+        assert_eq!(editor.cursor(), Pos::new(1, 3));
+        editor.move_rows(&rows, -2, true);
+        assert_eq!(editor.cursor(), Pos::new(0, 6), "the column is kept");
+        assert_eq!(editor.selection(), Some(Pos::new(0, 6)..Pos::new(1, 3)));
+        editor.move_rows(&rows, -1, false);
+        assert_eq!(editor.cursor(), Pos::default(), "above the first row");
+        editor.set_cursor(Pos::new(1, 1), false);
+        editor.move_rows(&rows, 1, false);
+        assert_eq!(editor.cursor(), Pos::new(1, 3), "below the last row");
     }
 
     fn press(editor: &mut Editor, motion: Motion, extend: bool) {

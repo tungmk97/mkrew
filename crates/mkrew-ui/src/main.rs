@@ -143,6 +143,7 @@ use mkrew_ui::window_place::{self, Placement};
 use mkrew_ui::workspace_menu::{self, Agents, WorkspaceMenu};
 use mkrew_ui::worktree_dialog::{self, WorktreeDialog};
 use mkrew_ui::worktree_target;
+use mkrew_ui::wrap;
 use mkrew_ui::zed;
 use shell::window_mode::Then;
 use tracing_subscriber::EnvFilter;

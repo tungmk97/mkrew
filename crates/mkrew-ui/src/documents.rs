@@ -18,6 +18,7 @@ use crate::editor::{Editor, Pos};
 use crate::highlight::Code;
 use crate::markdown::{self, Lines};
 use crate::preview_select::{self, Point, Selection};
+use crate::rich_copy::{self, Copied};
 use crate::split::{Edge, FileKey, Leaf, PaneKey};
 use crate::tabs::{Tab, Tabs};
 use crate::task_dialog::DialogKey;
@@ -378,9 +379,8 @@ impl Doc {
         }
     }
 
-    /// What a page of the editor's text now would be built from (`None`: nothing editable
-    /// shown).
-    fn stamp(&self) -> Option<Stamp> {
+    /// Names the editor's text as it is now (`None`: nothing editable shown).
+    pub fn stamp(&self) -> Option<Stamp> {
         let shown = (self.shown()).filter(|shown| !shown.code.binary && !shown.code.too_large)?;
         Some((self.text_id, shown.editor.version()))
     }
@@ -457,10 +457,10 @@ impl Doc {
             .and_then(|shown| preview_select::select_all(shown));
     }
 
-    /// Ctrl+C in the preview: the selected text as shown; `None` when nothing is selected.
-    pub fn preview_copy(&self) -> Option<String> {
-        let text = preview_select::copy_text(self.preview()?, self.preview_selection.as_ref()?);
-        (!text.is_empty()).then_some(text)
+    /// Ctrl+C in the preview: the selection with its formatting; `None` when nothing is
+    /// selected.
+    pub fn preview_copy(&self) -> Option<Copied> {
+        rich_copy::copy(self.preview()?, self.preview_selection.as_ref()?)
     }
 
     /// What "Send selection" sends from this tab (§20B.4): the file, first and last line and

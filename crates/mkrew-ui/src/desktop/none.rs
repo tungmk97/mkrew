@@ -41,6 +41,13 @@ impl Os {
     pub fn show_window(&mut self) {}
 }
 
+// ponytail: gpui 0.3.7 writes plain text and images only, so formatted copy is Windows only; add
+// NSPasteboard here when Mkrew is released for macOS.
+/// `false`: the caller copies the plain text.
+pub fn copy_rich(_text: &str, _html: &str) -> bool {
+    false
+}
+
 /// Nothing to hide or show here (no tray: a window's ✕ ends the app).
 pub fn set_window_shown(_window: &gpui::Window, _shown: bool) {}
 

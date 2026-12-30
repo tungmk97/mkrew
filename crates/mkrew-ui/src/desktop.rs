@@ -20,6 +20,7 @@ use none as os;
 use win32 as os;
 
 pub use os::Os as Desktop;
+pub use os::copy_rich;
 pub use os::reduce_motion;
 pub use os::set_window_shown;
 

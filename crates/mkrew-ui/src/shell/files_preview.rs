@@ -119,8 +119,8 @@ impl Shell {
         }
     }
 
-    /// Keys of the preview: Ctrl+C copies the selection as shown, Ctrl+A selects the page, Esc
-    /// clears it. Nothing edits here (the editor is hidden); other keys go on to the keymap.
+    /// Keys of the preview: Ctrl+C copies the selection with its formatting, Ctrl+A selects the
+    /// page, Esc clears it. Nothing edits here (the editor is hidden); other keys go on to the keymap.
     pub(crate) fn file_preview_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -143,10 +143,11 @@ impl Shell {
         match editor::edit_key(&event.keystroke) {
             Some(EditKey::Copy) => {
                 cx.stop_propagation();
-                if let Some(text) =
-                    (self.doc_mut(project_id, &path)).and_then(|doc| doc.preview_copy())
+                let copied = (self.doc(project_id, &path)).and_then(documents::Doc::preview_copy);
+                if let Some(copied) = copied
+                    && !mkrew_ui::desktop::copy_rich(&copied.text, &copied.html)
                 {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.text));
                 }
             }
             Some(EditKey::SelectAll) => {
