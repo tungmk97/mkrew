@@ -15,7 +15,9 @@ Only processes whose exe lives in "<Root>\bin" are ever stopped.
                                         on 12), allow-merge (17 has no conflict any more), cut-write (the next
                                         published review arrives, its answer is lost: "unknown"), refuse-verdict
                                         (GitLab refuses the next verdict: "partial"), connect-github (the
-                                        fake GitHub's account: the app's form only offers https://github.com)
+                                        fake GitHub's account: the app's form only offers https://github.com), slow
+                                        (every answer takes 2 s, until fast), close (closes 14), ask-review (12 asks
+                                        for your review again). The hosts write each request to requests.log in <Root>.
   smoke.ps1 mk <args...>                run the sandbox's mk (example: smoke.ps1 mk project list)
   smoke.ps1 shot -Out x.png [-Width 1400 -Height 860] [-Mode print|screen] [-AllWindows]
   smoke.ps1 drag -Phase down|move|up -FromX .2 -FromY .5 [-ToX .8 -ToY .5]   positions are fractions of the main window
@@ -33,7 +35,7 @@ If a PrintWindow image is all black, use -Mode screen (the window must be on top
 param(
     [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "mk", "shot", "drag", "click", "keys", "windows", "forge", "stop")][string]$Command,
     [switch]$Forge,
-    [ValidateSet("offline", "online", "push", "allow-merge", "cut-write", "refuse-verdict", "connect-github")][string]$Do,
+    [ValidateSet("offline", "online", "push", "allow-merge", "cut-write", "refuse-verdict", "slow", "fast", "close", "ask-review", "connect-github")][string]$Do,
     [ValidateSet("dark", "light")][string]$Theme = "dark",
     [string]$Root = "$env:TEMP\mkrew-sandbox",
     [string]$Target = "",
@@ -62,7 +64,9 @@ $forgeFile = Join-Path $Root "forge.json"
 $env:MKREW_DATA_DIR = Join-Path $Root "data"
 $env:MKREW_CONFIG_DIR = Join-Path $Root "config"
 $env:MKREW_SOCKET = Join-Path $Root "mkrew.sock"
-$env:Path = "$bin;$env:Path"
+# No folder of an installed Mkrew stays: a sandbox without its own daemon would else start the user's.
+$others = $env:Path -split ";" | Where-Object { $_ -and -not (Test-Path -LiteralPath "$($_.Trim('"').TrimEnd('\'))\mkrew-daemon.exe") }
+$env:Path = (@($bin) + $others) -join ";"
 
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -196,6 +200,12 @@ function Invoke-Daemon([string]$Method, $Params) {
     }
 }
 
+# git that must work: a sandbox made by half is of no use.
+function Invoke-Git {
+    git @args
+    if ($LASTEXITCODE -ne 0) { throw "git $args failed with exit code $LASTEXITCODE" }
+}
+
 function Invoke-Mk([string[]]$MkArgs) {
     # Windows PowerShell turns redirected stderr of a native exe into errors; mk's stderr is not fatal here.
     $ErrorActionPreference = "Continue"
@@ -225,12 +235,17 @@ switch ($Command) {
         Set-Content "$ws\src\lib.rs" "pub fn add(a: u32, b: u32) -> u32 {`n    a + b`n}`n"
         Set-Content "$ws\docs\plan.md" "# Plan`n`n- [ ] one`n- [ ] two`n`n| a | b |`n|---|---|`n| 1 | 2 |`n"
         Set-Content "$ws\README.md" "# api`n`nA small test workspace.`n"
-        git -C $ws init -q
-        git -C $ws config core.autocrlf false
-        git -C $ws add -A
-        git -C $ws -c user.email=smoke@example.com -c user.name=smoke commit -q -m "initial"
+        Invoke-Git -C $ws init -q
+        Invoke-Git -C $ws config core.autocrlf false
+        Invoke-Git -C $ws add -A
+        Invoke-Git -C $ws -c user.email=smoke@example.com -c user.name=smoke commit -q -m "initial"
         Add-Content "$ws\src\main.rs" "`nfn helper() -> u32 {`n    42`n}"
         Set-Content "$ws\src\new.rs" "pub const N: u32 = 1;`n"
+        if (-not $Forge) {
+            # A shell that had a -Forge sandbox keeps none of its settings.
+            Remove-Item Env:MKREW_SECRETS, Env:MKREW_NOTIFY, Env:MKREW_FORGE_FRESH_MS -ErrorAction SilentlyContinue
+            if ($env:GH_CONFIG_DIR -eq (Join-Path $Root "gh")) { Remove-Item Env:GH_CONFIG_DIR }
+        }
         if ($Forge) {
             # The sandbox daemon inherits these: tokens stay in memory, notices go to a file, nothing is cached.
             $env:MKREW_SECRETS = "memory"
@@ -244,8 +259,8 @@ switch ($Command) {
             $hosts = Get-Content $forgeFile -Raw | ConvertFrom-Json
             # A second repository with the same commits, also those of a later push (--shared), and its own origin.
             $web = Join-Path $Root "ws\web"
-            git clone -q --shared $ws $web
-            git -C $web remote set-url origin "$($hosts.github)/acme/shop.git"
+            Invoke-Git clone -q --shared $ws $web
+            Invoke-Git -C $web remote set-url origin "$($hosts.github)/acme/shop.git"
         }
         # mk starts the sandbox daemon from its own folder. The workspace is added before the UI opens,
         # because a first workspace added while the UI is open stays on "Opening the workspace...".
@@ -273,7 +288,7 @@ switch ($Command) {
         }
     }
     "forge" {
-        if (-not $Do) { throw "forge needs -Do offline|online|push|allow-merge|cut-write|refuse-verdict|connect-github" }
+        if (-not $Do) { throw "forge needs -Do offline|online|push|allow-merge|cut-write|refuse-verdict|slow|fast|close|ask-review|connect-github" }
         if (-not (Test-Path $forgeFile)) { throw "no fake host; run: smoke.ps1 start -Forge" }
         $hosts = Get-Content $forgeFile -Raw | ConvertFrom-Json
         if ($Do -eq "connect-github") {
