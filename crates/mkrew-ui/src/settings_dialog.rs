@@ -2705,7 +2705,12 @@ mod tests {
         assert!(rows.iter().any(|r| r.id() == "awake.keep_awake"));
         assert_eq!(d.heading(), "Search results");
         let dimmed = d.dimmed_tabs();
-        for never_searched in [Tab::Keyboard, Tab::Machines, Tab::Prompts] {
+        for never_searched in [
+            Tab::Keyboard,
+            Tab::Machines,
+            Tab::PullRequests,
+            Tab::Prompts,
+        ] {
             assert!(dimmed.contains(&never_searched));
         }
         assert!(!dimmed.contains(&Tab::Settings(Page::General)));
