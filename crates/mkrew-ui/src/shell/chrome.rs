@@ -1,6 +1,7 @@
 //! Window chrome: the main area, title bar, branch-less workspace switcher.
 
 use crate::*;
+use mkrew_ui::machines::{menu_dot, switcher_list};
 use mkrew_ui::meeting_view;
 use mkrew_ui::window_mode::Cover;
 
@@ -21,7 +22,9 @@ impl Shell {
     }
 
     /// Every workspace (the shown one checked, one in another window marked ◳), then "Add
-    /// workspace…". A pick opens it the way the window mode says (`route_workspace`).
+    /// workspace…". A pick opens it the way the window mode says (`route_workspace`). In this
+    /// computer's window the other computers follow (a pick opens or raises that computer's
+    /// window), then "Connect to a computer…".
     pub(crate) fn switcher_rows(&self, project_id: Ulid) -> Rows {
         let mut rows: Rows = self
             .sidebar
@@ -58,6 +61,31 @@ impl Shell {
             )
             .row(),
         );
+        let computers = switcher_list(&self.machines, self.target.is_machine());
+        if let Some(computers) = computers {
+            rows.push(MenuRow::Separator);
+            if !computers.is_empty() {
+                rows.push(MenuRow::Heading("Other computers".into()));
+            }
+            rows.extend(computers.iter().map(|machine| {
+                let state = self.machine_states.get(&machine.name);
+                let name = machine.name.clone();
+                MenuItem::new(
+                    machine.name.clone(),
+                    act(move |shell, _, _| shell.open_machine(&name)),
+                )
+                .lead(Lead::Dot(menu_dot(state)))
+                .detail(state.map_or("Window closed", MachineState::short_label))
+                .row()
+            }));
+            rows.push(
+                MenuItem::new(
+                    "Connect to a computer…",
+                    act(|shell, window, cx| shell.open_machine_dialog(None, window, cx)),
+                )
+                .row(),
+            );
+        }
         rows
     }
 

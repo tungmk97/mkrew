@@ -37,10 +37,12 @@ pub enum Tone {
     Accent,
 }
 
-/// A command's state dot in the Run menu.
+/// A state dot: a command in the Run menu, a computer in the switcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dot {
     Running,
+    /// A machine that is connecting.
+    Waiting,
     Exited,
     Stopped,
 }

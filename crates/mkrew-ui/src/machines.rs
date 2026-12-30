@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::menu::Dot;
+
 pub const MACHINES_FILE: &str = "machines.toml";
 /// The name of this computer's window; no machine may take it.
 pub const THIS_COMPUTER: &str = "This computer";
@@ -184,6 +186,25 @@ pub fn window_title(of: TitleOf<'_>, machine: Option<&str>) -> String {
     }
 }
 
+/// The computers the workspace switcher lists: `None` in another computer's window, which does
+/// not manage them; none while the file is broken.
+pub fn switcher_list(
+    machines: &Result<Machines, String>,
+    machine_window: bool,
+) -> Option<&[Machine]> {
+    (!machine_window).then(|| machines.as_ref().map_or(&[][..], |m| m.list.as_slice()))
+}
+
+/// The dot of a computer in a menu; a window that never ran counts as closed.
+pub fn menu_dot(state: Option<&MachineState>) -> Dot {
+    match state {
+        Some(MachineState::Connected) => Dot::Running,
+        Some(MachineState::Connecting | MachineState::Reconnecting) => Dot::Waiting,
+        Some(MachineState::Unreachable(_) | MachineState::Version(_)) => Dot::Exited,
+        Some(MachineState::Closed) | None => Dot::Stopped,
+    }
+}
+
 /// `ssh` and its arguments for `machine` (spec §4.3).
 pub fn ssh_command(machine: &Machine) -> (String, Vec<String>) {
     let mut args: Vec<String> = [
@@ -353,6 +374,32 @@ pub fn daemon_settings_note(machine: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switcher_lists_computers_in_this_computers_window_only() {
+        let mut two = Machines::default();
+        two.add(machine("Home PC", "home")).unwrap();
+        two.add(machine("Work", "work")).unwrap();
+        let two = Ok(two);
+        assert_eq!(switcher_list(&two, false).unwrap().len(), 2);
+        assert_eq!(switcher_list(&two, true), None);
+        let empty = Ok(Machines::default());
+        assert_eq!(switcher_list(&empty, false), Some(&[][..]));
+        let broken = Err("machines.toml: bad".to_owned());
+        assert_eq!(
+            switcher_list(&broken, false),
+            Some(&[][..]),
+            "Connect still shows"
+        );
+
+        assert_eq!(menu_dot(None), Dot::Stopped);
+        assert_eq!(menu_dot(Some(&MachineState::Connected)), Dot::Running);
+        assert_eq!(menu_dot(Some(&MachineState::Reconnecting)), Dot::Waiting);
+        assert_eq!(
+            menu_dot(Some(&MachineState::Unreachable("x".into()))),
+            Dot::Exited
+        );
+    }
 
     #[test]
     fn an_update_keeps_the_order_and_checks_like_add() {

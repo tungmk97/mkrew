@@ -184,6 +184,7 @@ fn lead_element(lead: &Lead, color: u32, theme: &Theme) -> Option<gpui::AnyEleme
         Lead::Dot(dot) => {
             let (color, hollow) = match dot {
                 Dot::Running => (theme.status_done, false),
+                Dot::Waiting => (theme.status_needs_input, false),
                 Dot::Exited => (theme.status_exited, false),
                 Dot::Stopped => (theme.status_idle, true),
             };
