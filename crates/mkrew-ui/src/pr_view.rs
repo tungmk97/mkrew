@@ -45,6 +45,14 @@ pub fn noun(kind: ForgeKind) -> &'static str {
     }
 }
 
+/// [`noun`] in a sentence.
+pub fn long_noun(kind: ForgeKind) -> &'static str {
+    match kind {
+        ForgeKind::Github => "pull request",
+        ForgeKind::Gitlab => "merge request",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

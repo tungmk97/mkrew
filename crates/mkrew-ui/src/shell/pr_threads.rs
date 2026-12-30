@@ -344,6 +344,9 @@ impl Shell {
         if self.prs.account_gone(pr.account_id) {
             return Some(ACCOUNT_GONE.to_owned());
         }
+        if let Some(over) = self.pr_over(pr) {
+            return Some(over);
+        }
         let account = self.prs.account(pr.account_id)?;
         list::note(account, clock).map(|note| note.text)
     }

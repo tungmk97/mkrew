@@ -30,6 +30,7 @@ impl Shell {
             || self.db_dialog.is_some()
             || self.pr_connect.is_some()
             || self.pr_submit.is_some()
+            || self.pr_merge.is_some()
             || self.schedule_dialog.is_some()
             || self.keywords.is_some()
             || self.settings_dialog.is_some()

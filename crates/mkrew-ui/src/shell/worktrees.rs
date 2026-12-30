@@ -353,7 +353,17 @@ impl Shell {
         let Some(dialog) = self.worktree_dialog.take() else {
             return;
         };
-        let (project_id, task_id) = (dialog.project_id, dialog.task_id);
+        self.open_worktree_git(dialog.project_id, dialog.task_id, window, cx);
+    }
+
+    /// The Git tab and Diff view on the worktree of `task_id`, in its workspace.
+    pub(crate) fn open_worktree_git(
+        &mut self,
+        project_id: Ulid,
+        task_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.in_workspace(project_id, window, cx, move |shell, window, cx| {
             shell.retarget_git(project_id, Some(task_id), None);
             shell.open_git(project_id, window, cx);

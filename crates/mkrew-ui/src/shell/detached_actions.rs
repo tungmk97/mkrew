@@ -461,6 +461,9 @@ impl Shell {
             | Command::PrPreviousThread
             | Command::PrComment => self.pr_command(command, window, cx),
             Command::PrSubmit => self.pr_submit_command(window, cx),
+            Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => {
+                self.pr_action_command(command, window, cx);
+            }
             Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

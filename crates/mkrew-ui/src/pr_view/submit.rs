@@ -9,9 +9,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::ScrollHandle;
-use mkrew_protocol::{ForgeSubmitParams, PrDraft, PrLimits, PrRef, PrReview, SendState, Verdict};
+use mkrew_protocol::{
+    ForgeKind, ForgeMergeParams, ForgeSubmitParams, MergeMethod, PrDraft, PrLimits, PrRef,
+    PrReview, PrState, SendState, Verdict,
+};
 use ulid::Ulid;
 
+use super::long_noun;
 use super::pane::HEAD_MOVED;
 use super::reply::{answer_lost, shown};
 use crate::text_box::TextBox;
@@ -31,6 +35,9 @@ pub const LOST: &str = "The connection to the daemon was lost. Nothing is sent a
 pub const NOT_SENT: &str = "The connection to the daemon was lost before the review went out. \
                             Nothing was sent.";
 
+/// Why the open Merge dialog cannot merge any more.
+pub const NEW_HEAD: &str = "New commits arrived.";
+
 pub const SENT: &str = "Review sent";
 pub const NOT_SURE: &str = "Mkrew does not know whether everything arrived.";
 
@@ -39,6 +46,109 @@ pub fn verb(verdict: Verdict) -> &'static str {
         Verdict::Comment => "Comment",
         Verdict::Approve => "Approve",
         Verdict::RequestChanges => "Request changes",
+    }
+}
+
+/// Why nothing is sent to a pull request that is merged or closed.
+pub fn over(state: PrState, kind: ForgeKind) -> Option<String> {
+    let word = match state {
+        PrState::Open => return None,
+        PrState::Merged => "merged",
+        PrState::Closed => "closed",
+    };
+    Some(format!("This {} is {word}.", long_noun(kind)))
+}
+
+/// What a merge leaves behind: a review of the pull request that did not arrive, as far as
+/// it is known.
+pub fn merge_warning(review: Option<&PrReview>) -> Option<String> {
+    let review = review?;
+    let summary = !review.summary.trim().is_empty();
+    warning_of(review.state, review.drafts.len(), summary)
+}
+
+/// [`merge_warning`] for comments that are counted already.
+pub fn warning_of(state: SendState, comments: usize, summary: bool) -> Option<String> {
+    let text = match state {
+        SendState::Unknown => "Mkrew does not know whether your review arrived.",
+        SendState::Sending => "Your review is still being sent.",
+        SendState::Partial => "The verdict of your review is not sent.",
+        SendState::Draft => match comments {
+            0 if !summary => return None,
+            0 => "Your review is not sent.",
+            1 => "Your review with 1 comment is not sent.",
+            n => return Some(format!("Your review with {n} comments is not sent.")),
+        },
+    };
+    Some(text.to_owned())
+}
+
+/// Why the host does not allow a merge now.
+pub fn merge_refused(limits: &PrLimits) -> Option<&str> {
+    let none =
+        || (limits.merge_methods.is_empty()).then_some("The repository allows no way of merging.");
+    limits.merge.as_deref().or_else(none)
+}
+
+/// The open Merge dialog: the head it was opened with, and how to merge.
+pub struct MergeDialog {
+    /// What the user saw when the dialog opened; the only commit it asks to merge.
+    pub head: String,
+    /// What the host allows, never empty.
+    pub methods: Vec<MergeMethod>,
+    pub method: MergeMethod,
+    pub delete_branch: bool,
+    /// Why the last merge was refused.
+    pub error: Option<String>,
+    sending: bool,
+}
+
+impl MergeDialog {
+    /// `None` while the host does not allow a merge.
+    pub fn new(head: String, limits: &PrLimits) -> Option<MergeDialog> {
+        if merge_refused(limits).is_some() {
+            return None;
+        }
+        Some(MergeDialog {
+            head,
+            methods: limits.merge_methods.clone(),
+            method: *limits.merge_methods.first()?,
+            delete_branch: limits.delete_branch,
+            error: None,
+            sending: false,
+        })
+    }
+
+    pub fn sending(&self) -> bool {
+        self.sending
+    }
+
+    /// One press, one request: `None` while one is on its way.
+    pub fn begin(&mut self, pr: &PrRef) -> Option<ForgeMergeParams> {
+        if self.sending {
+            return None;
+        }
+        self.sending = true;
+        self.error = None;
+        Some(ForgeMergeParams {
+            pr: pr.clone(),
+            head: self.head.clone(),
+            method: self.method,
+            delete_branch: self.delete_branch,
+        })
+    }
+
+    pub fn failed(&mut self, error: String) {
+        self.sending = false;
+        self.error = Some(error);
+    }
+
+    /// Why Merge cannot be pressed: `down` stops every write, `head` and `limits` are what
+    /// the pane knows now.
+    pub fn blocked(&self, head: &str, limits: &PrLimits, down: Option<&str>) -> Option<String> {
+        down.or_else(|| (head != self.head).then_some(NEW_HEAD))
+            .or_else(|| merge_refused(limits))
+            .map(str::to_owned)
     }
 }
 
@@ -539,7 +649,8 @@ impl SubmitDialog {
 #[cfg(test)]
 mod tests {
     use mkrew_protocol::{
-        LineRef, PrAnchor, PrDraft, PrLimits, PrRef, PrReview, SendState, Verdict,
+        ForgeKind, LineRef, MergeMethod, PrAnchor, PrDraft, PrLimits, PrRef, PrReview, PrState,
+        SendState, Verdict,
     };
     use ulid::Ulid;
 
@@ -1020,5 +1131,93 @@ mod tests {
         let tally = Tally::of(review.drafts.iter());
         assert_eq!((tally.total, tally.unfinished, tally.outdated), (3, 0, 0));
         assert_eq!(tally.files, [(Some("src/a.rs".to_owned()), 2), (None, 1)]);
+    }
+
+    fn pr(number: u64) -> PrRef {
+        PrRef {
+            number,
+            ..review_with(0).pr
+        }
+    }
+
+    #[test]
+    fn a_merge_warns_about_a_review_that_is_not_sent() {
+        assert_eq!(merge_warning(None), None);
+        assert_eq!(merge_warning(Some(&review_with(0))), None);
+        assert_eq!(
+            merge_warning(Some(&review_with(2))).unwrap(),
+            "Your review with 2 comments is not sent."
+        );
+        let mut unknown = review_with(1);
+        unknown.state = SendState::Unknown;
+        assert_eq!(
+            merge_warning(Some(&unknown)).unwrap(),
+            "Mkrew does not know whether your review arrived."
+        );
+        let mut summary_only = review_with(0);
+        summary_only.summary = "Good.".into();
+        assert_eq!(
+            merge_warning(Some(&summary_only)).unwrap(),
+            "Your review is not sent."
+        );
+    }
+
+    #[test]
+    fn a_merge_is_sent_once_with_the_head_on_screen() {
+        let limits = PrLimits {
+            merge_methods: vec![MergeMethod::Squash],
+            delete_branch: true,
+            ..PrLimits::default()
+        };
+        let mut dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        assert_eq!(
+            (dialog.method, dialog.delete_branch),
+            (MergeMethod::Squash, true)
+        );
+        let sent = dialog.begin(&pr(12)).unwrap();
+        assert_eq!(sent.head, "h1");
+        assert!(dialog.begin(&pr(12)).is_none());
+        dialog.failed("It needs more approvals.".into());
+        assert!(dialog.begin(&pr(12)).is_some());
+    }
+
+    #[test]
+    fn a_head_that_moved_while_the_dialog_is_open_blocks_the_merge() {
+        let mut limits = PrLimits {
+            merge_methods: vec![MergeMethod::Merge],
+            ..PrLimits::default()
+        };
+        let dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        assert_eq!(dialog.blocked("h1", &limits, None), None);
+        assert_eq!(
+            dialog.blocked("h2", &limits, None).as_deref(),
+            Some("New commits arrived.")
+        );
+        limits.merge = Some("It needs more approvals.".into());
+        assert_eq!(
+            dialog.blocked("h1", &limits, None).as_deref(),
+            Some("It needs more approvals.")
+        );
+        // What stops every write is said first.
+        assert_eq!(
+            dialog
+                .blocked("h2", &limits, Some("This pull request is merged."))
+                .as_deref(),
+            Some("This pull request is merged.")
+        );
+        assert!(MergeDialog::new("h1".into(), &limits).is_none());
+    }
+
+    #[test]
+    fn a_merged_or_closed_pull_request_says_why_nothing_is_sent() {
+        assert_eq!(over(PrState::Open, ForgeKind::Github), None);
+        assert_eq!(
+            over(PrState::Merged, ForgeKind::Github).unwrap(),
+            "This pull request is merged."
+        );
+        assert_eq!(
+            over(PrState::Closed, ForgeKind::Gitlab).unwrap(),
+            "This merge request is closed."
+        );
     }
 }

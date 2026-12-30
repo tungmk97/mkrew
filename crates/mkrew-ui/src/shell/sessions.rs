@@ -634,6 +634,9 @@ impl Shell {
             | Command::PrPreviousThread
             | Command::PrComment => self.pr_command(*command, window, cx),
             Command::PrSubmit => self.pr_submit_command(window, cx),
+            Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => {
+                self.pr_action_command(*command, window, cx);
+            }
             Command::GitStageAll => self.git_stage_all(git_view::Stage::Stage, window, cx),
             Command::GitUnstageAll => self.git_stage_all(git_view::Stage::Unstage, window, cx),
             Command::GitDiscard => self.git_discard_selected(window, cx),

@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use mkrew_core::forge::quote_of;
 use mkrew_core::settings::DiffMode;
-use mkrew_protocol::files::ChangedFile;
+use mkrew_protocol::files::{ChangedFile, Commit};
 use mkrew_protocol::{
     LineRef, PrAnchor, PrDetail, PrDraft, PrFiles, PrRef, PrReview, PrThread, RepoRef, SendState,
+    Task,
 };
 use ulid::Ulid;
 
@@ -29,6 +30,36 @@ pub const NOT_ALL_CHANGES: &str = "Show all changes to comment.";
 
 /// Why the drafts cannot be changed while the review is on its way (the daemon's words).
 pub const LOCKED: &str = "This review is being sent; wait until Mkrew has checked what arrived.";
+
+/// What the Checkout button of a pull request is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutButton {
+    Checkout,
+    Running,
+    /// The task of an earlier checkout still has its worktree.
+    Open(Ulid),
+}
+
+/// `task` is what `forge.pr` names: it may be gone since, or without its worktree.
+pub fn checkout_button(running: bool, task: Option<Ulid>, tasks: &[Task]) -> CheckoutButton {
+    if running {
+        return CheckoutButton::Running;
+    }
+    let there =
+        |id: &Ulid| (tasks.iter()).any(|task| task.id == *id && task.worktree_path.is_some());
+    match task.filter(there) {
+        Some(id) => CheckoutButton::Open(id),
+        None => CheckoutButton::Checkout,
+    }
+}
+
+/// Whether the worktree with the history `log` lacks the head of the pull request. Commits of
+/// the user on top of the head are not "older". An empty log says nothing.
+// ponytail: `git.log` lists a limited number of commits; with more of the user's own on top of
+// the head it reads as older.
+pub fn older_checkout(head: &str, log: &[Commit]) -> bool {
+    !log.is_empty() && !log.iter().any(|commit| commit.hash == head)
+}
 
 /// The key of the description among the parsed texts; comment ids are never empty.
 pub const DESCRIPTION: &str = "";
@@ -1511,7 +1542,7 @@ mod tests {
     use mkrew_protocol::files::{ChangeKind, ChangedFile, DiffLine, DiffLineKind, FileDiff, Hunk};
     use mkrew_protocol::{
         CiState, PrAnchor, PrComment, PrCommit, PrDetail, PrFiles, PrLimits, PrRef, PrReview,
-        PrState, PrSummary, PrThread, RepoRef,
+        PrState, PrSummary, PrThread, RepoRef, TaskStatus,
     };
     use ulid::Ulid;
 
@@ -2504,5 +2535,62 @@ mod tests {
         assert!(pane.collapsed());
         assert_eq!(pane.step_hunk(true), Step::File);
         assert_eq!(pane.selected(), Some("b.rs"));
+    }
+
+    #[test]
+    fn the_checkout_button_has_three_states() {
+        let id = Ulid::from_parts(5, 1);
+        let task = |worktree: Option<&str>| Task {
+            id,
+            project_id: Ulid::from_parts(1, 1),
+            title: "Review #12: Add retry".into(),
+            prompt: String::new(),
+            agent_profile: None,
+            status: TaskStatus::Todo,
+            position: 1.0,
+            checkpoint: None,
+            error_flag: false,
+            worktree: true,
+            worktree_path: worktree.map(str::to_owned),
+            branch: worktree.map(|_| "mkrew/review".to_owned()),
+            fanout_of: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let there = [task(Some("/w"))];
+        assert_eq!(checkout_button(false, None, &[]), CheckoutButton::Checkout);
+        assert_eq!(checkout_button(true, None, &[]), CheckoutButton::Running);
+        assert_eq!(
+            checkout_button(false, Some(id), &there),
+            CheckoutButton::Open(id)
+        );
+        // Deleted, or its worktree removed: a checkout makes a new one.
+        assert_eq!(
+            checkout_button(false, Some(id), &[]),
+            CheckoutButton::Checkout
+        );
+        assert_eq!(
+            checkout_button(false, Some(id), &[task(None)]),
+            CheckoutButton::Checkout
+        );
+    }
+
+    #[test]
+    fn a_checkout_without_the_head_in_its_log_is_older() {
+        let commit = |hash: &str| Commit {
+            hash: hash.into(),
+            parents: Vec::new(),
+            author_name: "lan".into(),
+            author_email: "lan@git.example.com".into(),
+            authored_at: 0,
+            summary: "Add retry".into(),
+            body: String::new(),
+        };
+        assert!(!older_checkout("h2", &[commit("h2"), commit("h1")]));
+        // Commits of the user on top of the head.
+        assert!(!older_checkout("h2", &[commit("mine"), commit("h2")]));
+        assert!(older_checkout("h2", &[commit("h1")]));
+        // No commits: nothing is known.
+        assert!(!older_checkout("h2", &[]));
     }
 }

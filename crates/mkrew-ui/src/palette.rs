@@ -83,6 +83,8 @@ pub struct Context {
     pub pr_comment: bool,
     /// A pull request pane has the keyboard and shows its pull request.
     pub pr_submit: bool,
+    /// A pull request pane has the keyboard and shows its pull request.
+    pub pr_pane: bool,
     /// The selected board card offers "View changes".
     pub task_changes: bool,
     /// The selected board card offers "Merge back…" and "Remove worktree…".
@@ -806,6 +808,9 @@ pub fn title(command: Command) -> String {
         Command::PrNextThread => "Pull request: Next open thread".into(),
         Command::PrComment => "Pull request: Comment on the picked lines".into(),
         Command::PrSubmit => "Pull request: Submit review…".into(),
+        Command::PrMerge => "Pull request: Merge…".into(),
+        Command::PrCheckout => "Pull request: Checkout".into(),
+        Command::PrRemoveWorktree => "Pull request: Remove the worktree…".into(),
         Command::PrPreviousThread => "Pull request: Previous open thread".into(),
         Command::GitToggleViewed => "Git: Mark file as viewed / not viewed".into(),
         Command::GitStageAll => "Git: Stage all (selected group, else every change)".into(),
@@ -1013,6 +1018,7 @@ pub fn available(command: Command, context: &Context) -> bool {
         Command::PrToggleViewed => context.pr_viewed,
         Command::PrComment => context.pr_comment,
         Command::PrSubmit => context.pr_submit,
+        Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => context.pr_pane,
         Command::Card(_) => in_view(View::Board),
     }
 }

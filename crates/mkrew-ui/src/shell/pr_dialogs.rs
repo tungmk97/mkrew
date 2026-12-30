@@ -1,11 +1,14 @@
-//! The Submit dialog of a pull request review: opening it, its keys and what it shows. The
-//! requests it sends are in `shell::pr_submit`, what decides them in `mkrew_ui::pr_view::submit`.
+//! The dialogs of a pull request: Submit (opening it, its keys and what it shows) and what
+//! Merge shows. The requests are in `shell::pr_submit` and `shell::pr_merge`, what decides them
+//! in `mkrew_ui::pr_view::submit`.
 
-use mkrew_protocol::{SendState, Verdict};
+use mkrew_protocol::{MergeMethod, SendState, Verdict};
 use mkrew_ui::pr_view::draft::SENDING;
-use mkrew_ui::pr_view::submit::{self, ReviewBox, SubmitDialog, Tally};
+use mkrew_ui::pr_view::number;
+use mkrew_ui::pr_view::submit::{self, MergeDialog, ReviewBox, SubmitDialog, Tally};
 
 use super::pr_list::note_line;
+use super::pr_merge::MERGING;
 use super::pr_pane::PrPaneUi;
 use super::pr_threads::{Around, follow_caret};
 use super::widgets::{DialogControl, field_frame};
@@ -22,14 +25,27 @@ impl Shell {
     /// "Submit review" in the pane with the keyboard.
     pub(crate) fn pr_submit_command(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(PaneKey::Pr(id)) = self.focused_key(window) {
-            self.open_pr_submit(id, window, cx);
+            match self.pr_submit_off(id) {
+                Some(why) => self.toast_info(why, cx),
+                None => self.open_pr_submit(id, window, cx),
+            }
         }
     }
 
     /// Whether the pane with the keyboard can open the dialog.
     pub(crate) fn pr_submit_offered(&self, window: &Window) -> bool {
         matches!(self.focused_key(window), Some(PaneKey::Pr(id))
-            if self.pr_submittable(id).is_some())
+            if self.pr_submittable(id).is_some() && self.pr_submit_off(id).is_none())
+    }
+
+    /// Why there is nothing to open the dialog for: a merged or closed pull request takes no
+    /// review. A summary that was typed, or a review the daemon is not sure of, stays readable.
+    pub(super) fn pr_submit_off(&self, id: Ulid) -> Option<String> {
+        let ui = self.pr_panes.get(&id)?;
+        let pr = &ui.model.pr;
+        let typed = (self.prs.review_box(pr)).is_some_and(|r| !r.text().trim().is_empty());
+        let unknown = self.prs.send_state(pr, ui.model.review()) != SendState::Draft;
+        self.pr_over(pr).filter(|_| !typed && !unknown)
     }
 
     /// The pane, when its pull request is loaded and its account is still connected.
@@ -56,7 +72,7 @@ impl Shell {
         let Some(ui) = self.pr_submittable(id) else {
             return;
         };
-        if self.modal_open() {
+        if self.modal_open() || self.pr_submit_off(id).is_some() {
             return;
         }
         let dialog = SubmitDialog::new(id, ui.model.pr.clone());
@@ -194,9 +210,20 @@ impl Shell {
                 let refused = submit::refused(limits, verdict);
                 let picked = review.verdict() == verdict;
                 let pr = dialog.pr.clone();
-                pr_verdict_row(id, verdict, picked, refused, off, theme, cx, move |shell| {
-                    shell.prs.review_box_mut(&pr).set_verdict(verdict);
-                })
+                let label = submit::verb(verdict);
+                pr_choice_row(
+                    id,
+                    label,
+                    picked,
+                    refused,
+                    off,
+                    theme,
+                    cx,
+                    move |shell, window, cx| {
+                        shell.prs.review_box_mut(&pr).set_verdict(verdict);
+                        shell.pr_drafts_edited(window, cx);
+                    },
+                )
             });
             content.push(
                 div()
@@ -292,6 +319,184 @@ impl Shell {
                 theme,
             );
         Some(Self::modal_shade("pr-submit-shade", panel, cx))
+    }
+
+    pub(crate) fn render_pr_merge(
+        &self,
+        id: Ulid,
+        dialog: &MergeDialog,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        let ui = self.pr_panes.get(&id)?;
+        let summary = &ui.model.detail()?.summary;
+        // Drawn also when the account was removed: an open dialog has the keyboard.
+        let kind = self.pr_kind(id);
+        let sending = dialog.sending();
+
+        let mut content: Vec<gpui::AnyElement> = Vec::new();
+        let branches = format!("{} → {}", summary.source_branch, summary.target_branch);
+        content.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::XS))
+                .child(div().line_clamp(3).child(summary.title.clone()))
+                .child(meta_line(theme, branches.into()))
+                .into_any_element(),
+        );
+        if dialog.methods.len() > 1 {
+            let rows = dialog.methods.iter().map(|&method| {
+                let (name, label) = match method {
+                    MergeMethod::Merge => ("pr-merge-commit", "Merge commit"),
+                    MergeMethod::Squash => ("pr-merge-squash", "Squash and merge"),
+                    MergeMethod::Rebase => ("pr-merge-rebase", "Rebase and merge"),
+                };
+                let picked = dialog.method == method;
+                pr_choice_row(
+                    name,
+                    label,
+                    picked,
+                    None,
+                    sending,
+                    theme,
+                    cx,
+                    move |shell, _, _| {
+                        if let Some((_, dialog)) = shell.pr_merge.as_mut() {
+                            dialog.method = method;
+                        }
+                    },
+                )
+            });
+            content.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::XS))
+                    .child(overline("Method", theme))
+                    .children(rows)
+                    .into_any_element(),
+            );
+        }
+        let branch = list_row("pr-merge-delete", false, theme)
+            .child(check_box(
+                "pr-merge-delete-box",
+                dialog.delete_branch,
+                theme,
+            ))
+            .child(div().flex_1().child("Delete the source branch"));
+        content.push(if sending {
+            branch.opacity(opacity::DISABLED).into_any_element()
+        } else {
+            branch
+                .focus_stop(theme)
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    if let Some((_, dialog)) = shell.pr_merge.as_mut() {
+                        dialog.delete_branch = !dialog.delete_branch;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        });
+        // The review as the UI knows it, with what the daemon does not have yet.
+        let pr = &ui.model.pr;
+        let warning = submit::warning_of(
+            self.prs.send_state(pr, ui.model.review()),
+            self.prs.tally(pr).total,
+            (self.prs.review_box(pr)).is_some_and(|r| !r.text().trim().is_empty()),
+        );
+        content.extend(warning.map(|text| note_line(text, None, theme).px_0().into_any_element()));
+        let error = dialog.error.clone();
+        content.extend(error.map(|error| error_note(error, theme).into_any_element()));
+
+        let why = self.pr_merge_dialog_blocked(id, dialog);
+        let hint = why.clone().filter(|_| !sending).unwrap_or_default();
+        let foot = dialog_foot(theme)
+            .child(dialog_hint(hint, theme))
+            .child(
+                secondary_button("pr-merge-cancel", "Cancel", theme)
+                    .focusable_bordered(theme)
+                    .on_click(cx.listener(|shell, _, window, cx| shell.close_pr_merge(window, cx))),
+            )
+            .child(if sending {
+                disabled_button("pr-merge-send", MERGING, theme, true)
+            } else if why.is_some() {
+                disabled_button("pr-merge-send", "Merge", theme, true)
+            } else {
+                let press = cx.listener(|shell: &mut Shell, _: &gpui::ClickEvent, window, cx| {
+                    shell.press_pr_merge(window, cx);
+                });
+                // It throws a branch away only then.
+                if dialog.delete_branch {
+                    danger_button("pr-merge-send", "Merge", theme)
+                        .min_w(px(theme::DIALOG_BUTTON_MIN_WIDTH))
+                        .justify_center()
+                        .focusable_bordered(theme)
+                        .on_click(press)
+                } else {
+                    primary_button("pr-merge-send", "Merge", None, theme)
+                        .focus_stop_filled(theme)
+                        .on_click(press)
+                }
+            });
+
+        let body = dialog_body().child(
+            div()
+                .id("pr-merge-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(space::L))
+                .text_size(font_size::BODY)
+                .text_color(rgb(theme.text))
+                .children(content),
+        );
+        let title = format!("Merge {}", number(kind, summary.pr.number));
+        let panel = dialog_frame(
+            floating_panel("pr-merge-dialog", theme)
+                .w(px(theme::DIALOG_WIDTH))
+                .max_h_full()
+                .dialog_root(
+                    &self.dialog_focus,
+                    false,
+                    cx.listener(Self::dialog_guard),
+                    cx.listener(Self::pr_merge_key_down),
+                ),
+            DialogHead {
+                wrap: false,
+                icon: Icon::GitMerge,
+                tone: DialogTone::Normal,
+                title: title.into(),
+                sub: None,
+            },
+            Some(
+                dialog_close("pr-merge-close", theme)
+                    .on_click(cx.listener(|shell, _, window, cx| shell.close_pr_merge(window, cx))),
+            ),
+            Some(body),
+            Some(foot),
+            theme,
+        );
+        Some(Self::modal_shade("pr-merge-shade", panel, cx))
+    }
+
+    /// Tab moves between the choices and buttons, Esc closes. No key of the dialog itself
+    /// merges: that is a press on the button.
+    fn pr_merge_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.dialog_nav(event, true, window, cx, |_, _| {}) {
+            return;
+        }
+        cx.stop_propagation();
+        if task_dialog::dialog_key(&event.keystroke) == Some(DialogKey::Cancel) {
+            self.close_pr_merge(window, cx);
+        }
     }
 
     /// The number of comments, and the files they are on.
@@ -391,17 +596,17 @@ impl Shell {
     }
 }
 
-/// One verdict: its mark and name, and under it why the host does not allow it.
+/// One choice of a group: its mark and name, and under it why it cannot be picked.
 #[allow(clippy::too_many_arguments)]
-fn pr_verdict_row(
+fn pr_choice_row(
     id: &'static str,
-    verdict: Verdict,
+    label: &'static str,
     picked: bool,
     refused: Option<&str>,
     off: bool,
     theme: &Theme,
     cx: &mut Context<'_, Shell>,
-    pick: impl Fn(&mut Shell) + 'static,
+    pick: impl Fn(&mut Shell, &mut Window, &mut Context<'_, Shell>) + 'static,
 ) -> gpui::AnyElement {
     let dead = refused.is_some() || off;
     let mark = if picked {
@@ -417,7 +622,7 @@ fn pr_verdict_row(
         .child(
             div()
                 .when(dead, |el| el.text_color(rgb(theme.text_disabled)))
-                .child(submit::verb(verdict)),
+                .child(label),
         )
         .children(refused.map(|why| meta_line(theme, why.to_owned().into())));
     let glyph = icon_svg(
@@ -447,8 +652,7 @@ fn pr_verdict_row(
         .child(text)
         .focus_stop(theme)
         .on_click(cx.listener(move |shell, _, window, cx| {
-            pick(shell);
-            shell.pr_drafts_edited(window, cx);
+            pick(shell, window, cx);
             cx.notify();
         }))
         .into_any_element()

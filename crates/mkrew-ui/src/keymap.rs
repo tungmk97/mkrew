@@ -350,6 +350,12 @@ pub enum Command {
     PrComment,
     /// Pull request only: the dialog that submits the review.
     PrSubmit,
+    /// Pull request only: the dialog that merges it.
+    PrMerge,
+    /// Pull request only: a worktree at its head, or that worktree.
+    PrCheckout,
+    /// Pull request only: removes the worktree of its checkout.
+    PrRemoveWorktree,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -549,6 +555,9 @@ impl Command {
             Command::PrPreviousThread,
             Command::PrComment,
             Command::PrSubmit,
+            Command::PrMerge,
+            Command::PrCheckout,
+            Command::PrRemoveWorktree,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -748,6 +757,9 @@ impl Command {
             Command::PrNextThread => "pr_next_thread".into(),
             Command::PrComment => "pr_comment".into(),
             Command::PrSubmit => "pr_submit".into(),
+            Command::PrMerge => "pr_merge".into(),
+            Command::PrCheckout => "pr_checkout".into(),
+            Command::PrRemoveWorktree => "pr_remove_worktree".into(),
             Command::PrPreviousThread => "pr_previous_thread".into(),
             Command::OpenKept => "open_kept".into(),
         }
@@ -1061,6 +1073,8 @@ impl Command {
             Command::PrNextThread => "]".into(),
             Command::PrComment => "c".into(),
             Command::PrSubmit => "ctrl-enter".into(),
+            // Palette only: none is a key to press by accident.
+            Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => String::new(),
             Command::PrPreviousThread => "[".into(),
             Command::OpenKept => "alt-enter".into(),
         }
@@ -1135,7 +1149,10 @@ impl Command {
             | Command::PrNextThread
             | Command::PrPreviousThread
             | Command::PrComment
-            | Command::PrSubmit => Some(PR_CONTEXT),
+            | Command::PrSubmit
+            | Command::PrMerge
+            | Command::PrCheckout
+            | Command::PrRemoveWorktree => Some(PR_CONTEXT),
             _ => None,
         }
     }

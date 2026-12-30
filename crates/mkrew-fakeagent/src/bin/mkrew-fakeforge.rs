@@ -3,8 +3,8 @@
 //! The commits of its pull requests are real: they are made in `--repo` with `git fast-import`,
 //! which never touches the working tree, and the identity of each commit is in the stream.
 //! `POST /_do/<word>` on either host changes the state: `offline`, `online`, `push`,
-//! `allow-merge`, `cut-write` (the next review that is published arrives, but its answer is
-//! lost) and `refuse-verdict` (GitLab refuses the next approval or change request). Any token is
+//! `allow-merge`, `cut-write` (the next review that is published, or the next merge, arrives,
+//! but its answer is lost) and `refuse-verdict` (GitLab refuses the next approval or change request). Any token is
 //! the user `lan`, except `wrong`, which is refused with 401.
 
 #[allow(
@@ -1260,7 +1260,8 @@ fn start(world: &Arc<Mutex<World>>, kind: Kind) -> Host {
             Kind::Github => world.github(&asked.method, path, query, &asked.body),
         };
         let publishes = path.ends_with("/bulk_publish") || path.ends_with("/reviews");
-        if world.cut_write && asked.method == "POST" && publishes {
+        let merges = asked.method == "PUT" && path.ends_with("/merge");
+        if world.cut_write && (merges || asked.method == "POST" && publishes) {
             world.cut_write = false;
             return Say::Cut(body);
         }

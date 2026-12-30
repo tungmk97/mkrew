@@ -623,6 +623,8 @@ impl Shell {
             pr_file_menu: None,
             pr_connect: None,
             pr_submit: None,
+            pr_merge: None,
+            pr_merging: HashSet::new(),
             scan_after_install: None,
             findings: HashMap::new(),
             pr_panes: HashMap::new(),
@@ -1047,6 +1049,8 @@ impl Shell {
             dialog.ask();
             dialog.unlocking = false;
         }
+        // A merge that is on its way says in its pane that the connection was cut.
+        self.pr_merge = None;
         // The new connection has not been told.
         self.pr_viewing = Default::default();
         self.sidebar.set_reviews(HashMap::new());

@@ -1095,6 +1095,10 @@ struct Shell {
     pr_draft_edits_sent: u64,
     /// The open Submit dialog of a pull request review.
     pr_submit: Option<mkrew_ui::pr_view::submit::SubmitDialog>,
+    /// The open Merge dialog and the pull request pane it was opened from.
+    pr_merge: Option<(Ulid, mkrew_ui::pr_view::submit::MergeDialog)>,
+    /// The pull requests whose `forge.merge` is on its way.
+    pr_merging: HashSet<mkrew_protocol::PrRef>,
     pr_focus: FocusHandle,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
     /// The pull request pane whose menu of files is open (a narrow pane).

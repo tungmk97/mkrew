@@ -272,6 +272,9 @@ fn detached_commands_are_an_explicit_list() {
         Command::PrNextThread,
         Command::PrComment,
         Command::PrSubmit,
+        Command::PrMerge,
+        Command::PrCheckout,
+        Command::PrRemoveWorktree,
         Command::PrPreviousThread,
     ] {
         assert!(handles(command), "{command:?}");

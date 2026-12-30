@@ -281,6 +281,12 @@ impl Shell {
                             .and_then(|dialog| self.render_pr_submit(dialog, window, &theme, cx)),
                     )
                     .children(
+                        self.pr_merge
+                            .as_ref()
+                            .filter(|_| dialogs)
+                            .and_then(|(id, dialog)| self.render_pr_merge(*id, dialog, &theme, cx)),
+                    )
+                    .children(
                         self.run_setup
                             .as_ref()
                             .filter(|_| dialogs)

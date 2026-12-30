@@ -8,7 +8,7 @@ use mkrew_protocol::{
 use mkrew_ui::db_view;
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list::{self, NoteAction};
-use mkrew_ui::pr_view::pane::{self, PrPane, Section, Target};
+use mkrew_ui::pr_view::pane::{self, CheckoutButton, PrPane, Section, Target};
 use mkrew_ui::pr_view::rows;
 use mkrew_ui::pr_view::submit;
 use mkrew_ui::pr_view::{noun, number};
@@ -17,12 +17,13 @@ use mkrew_ui::preview::{self, Flavor};
 use super::pr_drafts::DraftCard;
 use super::pr_files::{ACCOUNT_GONE, PrFilesUi};
 use super::pr_list::{clock, note_line};
+use super::pr_merge::{MERGING, WORKSPACE_REPO_ONLY};
 use super::pr_threads::{CardUi, was_at};
 use super::widgets::DialogControl;
 use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
-const NOT_YET: &str = "Not available yet.";
+const OLDER_CHECKOUT: &str = "The checkout is at an older commit.";
 
 pub(crate) struct PrPaneUi {
     pub(crate) project: Ulid,
@@ -37,6 +38,12 @@ pub(crate) struct PrPaneUi {
     commits: UniformListScrollHandle,
     /// What the tab says: number and title.
     title: String,
+    /// `forge.checkout` is on its way.
+    pub(super) checking_out: bool,
+    /// The task whose worktree lacks the head of the pull request.
+    pub(super) older_checkout: Option<Ulid>,
+    /// Why the last merge or checkout did not happen, where no dialog says it.
+    pub(super) notice: Option<String>,
 }
 
 /// `#12 Add retry`, or `PR #12` before the title is known.
@@ -134,6 +141,9 @@ impl Shell {
         if (self.pr_submit.as_ref()).is_some_and(|d| !self.pr_panes.contains_key(&d.pane)) {
             self.close_pr_submit(window, cx);
         }
+        if (self.pr_merge.as_ref()).is_some_and(|(id, _)| !self.pr_panes.contains_key(id)) {
+            self.close_pr_merge(window, cx);
+        }
         // A pane closed: what was typed in it is on the disk.
         if self.pr_panes.len() < open {
             self.send_pr_drafts(window, cx);
@@ -153,6 +163,9 @@ impl Shell {
                 draft_cards: HashMap::new(),
                 files: PrFilesUi::new(),
                 commits: UniformListScrollHandle::new(),
+                checking_out: false,
+                older_checkout: None,
+                notice: None,
             };
             if let Some(thread) = thread {
                 ui.model.open_thread(thread);
@@ -263,6 +276,7 @@ impl Shell {
                 // First: what it asks for, `pr_show` does not ask a second time.
                 then(shell, window, cx);
                 shell.pr_show(id, window, cx);
+                shell.check_pr_checkout(id, window, cx);
             },
             window,
             cx,
@@ -671,20 +685,31 @@ impl Shell {
             Section::Files => self.pr_files(id, ui, detail, width, theme, window, cx),
             Section::Commits => self.pr_commits(id, ui, detail, now, theme, cx),
         };
-        pane.child(pr_header(
-            id,
-            detail,
-            kind,
-            width < theme::PR_NARROW_WIDTH,
-            now,
-            theme,
-            cx,
-        ))
-        .children(note.map(|note| note.pb(px(space::S))))
-        .child(pr_sections(id, ui, detail, theme, cx))
-        .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-        .child(self.pr_footer(id, ui, theme, cx))
-        .into_any_element()
+        let actions = self.pr_actions(id, ui, width < theme::PR_NARROW_WIDTH, theme, cx);
+        let notice = (ui.notice.clone()).map(|text| {
+            let dismiss = row_action("pr-pane-notice-close".into(), "Dismiss", theme)
+                .text_color(rgb(theme.accent_text))
+                .focus_stop(theme)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if let Some(ui) = shell.pr_panes.get_mut(&id) {
+                        ui.notice = None;
+                        window.focus(&ui.focus, cx);
+                        cx.notify();
+                    }
+                }));
+            note_line(text, Some(dismiss), theme).pb(px(space::S))
+        });
+        let checkout = (ui.model.section == Section::Overview)
+            .then(|| self.pr_checkout_strip(id, ui, detail, theme, cx))
+            .flatten();
+        pane.child(pr_header(id, detail, kind, actions, now, theme, cx))
+            .children(note.map(|note| note.pb(px(space::S))))
+            .children(notice)
+            .child(pr_sections(id, ui, detail, theme, cx))
+            .children(checkout)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(self.pr_footer(id, ui, theme, cx))
+            .into_any_element()
     }
 
     /// Description, reviewers, checks and the conversation, as one column.
@@ -910,25 +935,12 @@ fn pr_header(
     id: Ulid,
     detail: &PrDetail,
     kind: ForgeKind,
-    narrow: bool,
+    actions: [gpui::AnyElement; 2],
     now: i64,
     theme: &Theme,
     cx: &mut Context<'_, Shell>,
 ) -> gpui::Div {
     let summary = &detail.summary;
-    let action = |name: &'static str, label: &'static str, glyph: Icon| {
-        let button = if narrow {
-            disabled_icon_button(name, glyph, theme.text_disabled, theme)
-        } else {
-            disabled_button(name, label, theme, false)
-        };
-        let tip = if narrow {
-            format!("{label}: {NOT_YET}")
-        } else {
-            NOT_YET.to_owned()
-        };
-        button.tooltip(tooltip(theme, &tip, ""))
-    };
     let url = summary.url.clone();
     let title = div()
         .id(SharedString::from(format!("pr-title-{id}")))
@@ -997,8 +1009,7 @@ fn pr_header(
                 .items_center()
                 .gap(px(space::S))
                 .child(title)
-                .child(action("pr-checkout", "Checkout", Icon::GitBranch))
-                .child(action("pr-merge", "Merge", Icon::GitMerge))
+                .children(actions)
                 .child(
                     icon_button("pr-web", Icon::ExternalLink, theme)
                         .tooltip(tooltip(theme, "Open in browser", ""))
@@ -1053,6 +1064,112 @@ fn pr_sections(
 }
 
 impl Shell {
+    /// Checkout and Merge of the header; icons in a narrow pane.
+    fn pr_actions(
+        &self,
+        id: Ulid,
+        ui: &PrPaneUi,
+        narrow: bool,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> [gpui::AnyElement; 2] {
+        let off = |name: &'static str, label: &'static str, glyph: Icon, why: &str| {
+            let tip = if narrow {
+                format!("{label}: {why}")
+            } else {
+                why.to_owned()
+            };
+            let button = if narrow {
+                disabled_icon_button(name, glyph, theme.text_disabled, theme)
+            } else {
+                disabled_button(name, label, theme, false)
+            };
+            button.tooltip(tooltip(theme, &tip, "")).into_any_element()
+        };
+        let on = |name: &'static str, label: &'static str, glyph: Icon| {
+            if narrow {
+                icon_button(name, glyph, theme)
+                    .tooltip(tooltip(theme, label, ""))
+                    .focus_stop(theme)
+            } else {
+                secondary_button(name, label, theme).focusable_bordered(theme)
+            }
+        };
+        let child = !ui.model.at.repo.is_empty();
+        let checkout = match self.pr_checkout_button(ui) {
+            CheckoutButton::Running => off(
+                "pr-checkout",
+                "Checking out…",
+                Icon::LoaderCircle,
+                "Checking out…",
+            ),
+            CheckoutButton::Checkout if child => off(
+                "pr-checkout",
+                "Checkout",
+                Icon::GitBranch,
+                WORKSPACE_REPO_ONLY,
+            ),
+            state => {
+                let (label, glyph) = match state {
+                    CheckoutButton::Open(_) => ("Open worktree", Icon::FolderOpen),
+                    _ => ("Checkout", Icon::GitBranch),
+                };
+                on("pr-checkout", label, glyph)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.press_pr_checkout(id, window, cx);
+                    }))
+                    .into_any_element()
+            }
+        };
+        let merge = match self.pr_merge_blocked(id) {
+            Some(why) if why == MERGING => off("pr-merge", MERGING, Icon::LoaderCircle, MERGING),
+            Some(why) => off("pr-merge", "Merge", Icon::GitMerge, &why),
+            None => on("pr-merge", "Merge", Icon::GitMerge)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.open_pr_merge(id, window, cx);
+                }))
+                .into_any_element(),
+        };
+        [checkout, merge]
+    }
+
+    /// Above the Overview: that the checkout is behind, and after a merge or close the offer to
+    /// remove its worktree.
+    fn pr_checkout_strip(
+        &self,
+        id: Ulid,
+        ui: &PrPaneUi,
+        detail: &PrDetail,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::Div> {
+        let CheckoutButton::Open(task_id) = self.pr_checkout_button(ui) else {
+            return None;
+        };
+        let over = detail.summary.state != PrState::Open;
+        let older = !over && ui.older_checkout == Some(task_id);
+        let strip = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .px(px(space::L))
+            .pt(px(space::M));
+        if older {
+            let line = note_line(OLDER_CHECKOUT.to_owned(), None, theme).px_0();
+            return Some(strip.child(line));
+        }
+        over.then(|| {
+            strip.child(
+                secondary_button("pr-remove-worktree", "Remove the worktree", theme)
+                    .focusable_bordered(theme)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.remove_pr_worktree(id, window, cx);
+                    })),
+            )
+        })
+    }
+
     /// Where the unsent review is, and Submit.
     fn pr_footer(
         &self,
@@ -1081,13 +1198,23 @@ impl Shell {
                     .text_color(rgb(theme.text_muted))
                     .child(submit::footer_of(state, comments)),
             )
-            .child(
-                primary_button("pr-submit", "Submit review", None, theme)
-                    .tooltip(tooltip(theme, "Submit review", &keys))
-                    .focus_stop_filled(theme)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.open_pr_submit(id, window, cx);
-                    })),
-            )
+            .child({
+                let open = cx.listener(move |shell, _, window, cx| {
+                    shell.open_pr_submit(id, window, cx);
+                });
+                match (self.pr_submit_off(id), self.pr_over(&ui.model.pr)) {
+                    (Some(why), _) => disabled_button("pr-submit", "Submit review", theme, true)
+                        .tooltip(tooltip(theme, &why, "")),
+                    // Nothing can be sent; what was typed is still there to read and copy.
+                    (None, Some(why)) => secondary_button("pr-submit", "Unsent review", theme)
+                        .tooltip(tooltip(theme, &why, ""))
+                        .focusable_bordered(theme)
+                        .on_click(open),
+                    (None, None) => primary_button("pr-submit", "Submit review", None, theme)
+                        .tooltip(tooltip(theme, "Submit review", &keys))
+                        .focus_stop_filled(theme)
+                        .on_click(open),
+                }
+            })
     }
 }

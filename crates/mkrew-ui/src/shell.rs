@@ -91,6 +91,7 @@ mod pr_draft_card;
 mod pr_drafts;
 mod pr_files;
 pub(crate) mod pr_list;
+mod pr_merge;
 pub(crate) mod pr_pane;
 mod pr_submit;
 mod pr_threads;
