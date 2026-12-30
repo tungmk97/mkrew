@@ -1561,9 +1561,20 @@ fn a_closed_connection_views_nothing() {
     };
     view(&mut second, Some(thirteen));
     drop(second);
-    // The daemon reads the end of the connection beside the requests of the first one.
-    std::thread::sleep(Duration::from_millis(500));
-    stage.store(1, Ordering::SeqCst);
-    list(&mut client, true);
-    assert_eq!(notices(&env, 1), ["!13 Add retry"]);
+    // The daemon reads the end of the connection beside the requests of the first one, so 13 asks
+    // again and again until a notice shows that nothing views it any more.
+    let deadline = Instant::now() + TIMEOUT;
+    while !env.notifications().exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the closed connection still views 13"
+        );
+        stage.store(0, Ordering::SeqCst);
+        list(&mut client, true);
+        stage.store(1, Ordering::SeqCst);
+        list(&mut client, true);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let titles = notices(&env, 1);
+    assert!(titles.iter().all(|t| t == "!13 Add retry"), "{titles:?}");
 }
