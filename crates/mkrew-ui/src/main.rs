@@ -897,8 +897,14 @@ struct Shell {
     meeting_ending: Option<Instant>,
     /// Why the stored speech key was refused when it was last tried.
     meeting_key_refused: Option<String>,
-    /// The workspace whose live meeting is shown once its tabs load (a click on the chip).
-    meeting_reveal: Option<Ulid>,
+    /// The workspace and the meeting of it to show once its tabs load (a click on the chip).
+    meeting_reveal: Option<(Ulid, Ulid)>,
+    /// The floating transcript (ADR 0150), from the press on its button on.
+    meeting_float: Option<shell::meeting_float::MeetingFloat>,
+    /// Bumped by every opening of it.
+    float_serial: u64,
+    /// `[meeting] hide_from_sharing`: it is left out of screen sharing.
+    hide_from_sharing: bool,
     /// Agent Review (ADR 0135): every pane of it shows this.
     review: shell::review::ReviewUi,
     /// What the daemon says about the one live meeting.

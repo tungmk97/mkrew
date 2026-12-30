@@ -236,6 +236,7 @@ fn detached_commands_are_an_explicit_list() {
         Command::MeetingToggle,
         Command::MeetingStamp,
         Command::MeetingKeywords,
+        Command::MeetingFloat,
         Command::ReviewOpen,
         Command::ReviewScan,
         Command::ReviewAssess,

@@ -227,8 +227,16 @@ pub(super) fn filling(theme: &Theme, sentence: impl Into<SharedString>) -> gpui:
     message(theme, None, sentence.into(), None).flex_1()
 }
 
+/// What is wrong with the sources of `live`.
+pub(super) fn problems_of(live: &LiveMeeting) -> Vec<(MeetingSource, meeting_view::Problem)> {
+    meeting_view::problems(&live.sources, |source| match source {
+        MeetingSource::Client => !live.output.is_empty(),
+        MeetingSource::Me => !live.input.is_empty(),
+    })
+}
+
 /// A view that could not be read: what failed, why, and `retry`.
-fn failed(
+pub(super) fn failed(
     theme: &Theme,
     title: &'static str,
     error: &str,
@@ -1948,6 +1956,24 @@ impl Shell {
         let header = div().flex().flex_col();
         let keywords = self.keywords_button(id, ui, compact, theme, cx);
         let copy = self.meeting_copy_button(id, open, theme, cx);
+        let floating =
+            (self.meeting_float.as_ref()).is_some_and(|float| float.meeting.id == live.meeting.id);
+        let float_tip = if floating {
+            "Close the floating transcript"
+        } else {
+            "Float the transcript"
+        };
+        let float = toggle_icon_button("meeting-float", Icon::AppWindow, floating, theme)
+            .focus_stop(theme)
+            .tooltip(tooltip(
+                theme,
+                float_tip,
+                self.keymap.label(Command::MeetingFloat),
+            ))
+            .on_press(
+                true,
+                cx.listener(|shell, _, window, cx| shell.toggle_meeting_float(window, cx)),
+            );
         // In a narrow pane the title keeps its room: Keywords goes down with the meters.
         let header = if layout.two_rows {
             header.child(top.child(end)).child(
@@ -1956,6 +1982,7 @@ impl Shell {
                     .children(meters)
                     .child(div().flex_1())
                     .child(switch)
+                    .child(float)
                     .child(copy)
                     .child(keywords),
             )
@@ -1969,6 +1996,7 @@ impl Shell {
                         .gap(px(space::M))
                         .children(meters)
                         .child(switch)
+                        .child(float)
                         .child(copy)
                         .child(keywords)
                         .child(end),
@@ -1988,10 +2016,6 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Vec<gpui::Div> {
-        let named = |source| match source {
-            MeetingSource::Client => !live.output.is_empty(),
-            MeetingSource::Me => !live.input.is_empty(),
-        };
         // A narrow pane puts the buttons under the words.
         let stacked = LiveHeader::for_width(width).two_rows;
         let recording = live.recording_error.as_ref().map(|error| {
@@ -2000,119 +2024,117 @@ impl Shell {
             let row = div().pb(px(space::S)).child(error_note(said, theme));
             column.wrap(row).flex_none()
         });
-        let sources = meeting_view::problems(&live.sources, named)
-            .into_iter()
-            .map(|(source, problem)| {
-                let ids = match source {
-                    MeetingSource::Client => [
-                        "meeting-retry-client",
-                        "meeting-key-client",
-                        "meeting-pick-client",
-                    ],
-                    MeetingSource::Me => ["meeting-retry-me", "meeting-key-me", "meeting-pick-me"],
-                };
-                let failed = matches!(problem.fix, Fix::Retry { .. });
-                let line = if failed {
-                    error_note(problem.text, theme)
-                } else {
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(space::S))
-                        .px(px(space::M))
-                        .py(px(space::S))
-                        .rounded(px(radius::MEDIUM))
-                        .bg(rgb(theme.warning_bg))
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.text))
-                        .child(icon_svg(
-                            Icon::CircleAlert,
-                            theme::ICON_SIZE_SMALL,
-                            theme.status_needs_input,
-                        ))
-                        .child(div().flex_1().min_w_0().child(problem.text))
-                };
-                let mut actions = Vec::new();
-                match problem.fix {
-                    Fix::Wait => {}
-                    Fix::Retry { change_key } => {
+        let sources = problems_of(live).into_iter().map(|(source, problem)| {
+            let ids = match source {
+                MeetingSource::Client => [
+                    "meeting-retry-client",
+                    "meeting-key-client",
+                    "meeting-pick-client",
+                ],
+                MeetingSource::Me => ["meeting-retry-me", "meeting-key-me", "meeting-pick-me"],
+            };
+            let failed = matches!(problem.fix, Fix::Retry { .. });
+            let line = if failed {
+                error_note(problem.text, theme)
+            } else {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(space::S))
+                    .px(px(space::M))
+                    .py(px(space::S))
+                    .rounded(px(radius::MEDIUM))
+                    .bg(rgb(theme.warning_bg))
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.text))
+                    .child(icon_svg(
+                        Icon::CircleAlert,
+                        theme::ICON_SIZE_SMALL,
+                        theme.status_needs_input,
+                    ))
+                    .child(div().flex_1().min_w_0().child(problem.text))
+            };
+            let mut actions = Vec::new();
+            match problem.fix {
+                Fix::Wait => {}
+                Fix::Retry { change_key } => {
+                    actions.push(
+                        secondary_button(ids[0], "Try again", theme)
+                            .focusable_bordered(theme)
+                            .on_press(
+                                true,
+                                cx.listener(|shell, _, _, cx| {
+                                    shell.set_live_meeting(MeetingSetParams::default(), cx);
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                    if change_key {
                         actions.push(
-                            secondary_button(ids[0], "Try again", theme)
+                            secondary_button(ids[1], "Change key", theme)
                                 .focusable_bordered(theme)
                                 .on_press(
                                     true,
-                                    cx.listener(|shell, _, _, cx| {
-                                        shell.set_live_meeting(MeetingSetParams::default(), cx);
+                                    cx.listener(move |shell, _, window, cx| {
+                                        shell.change_meeting_key(id, window, cx);
                                     }),
                                 )
                                 .into_any_element(),
                         );
-                        if change_key {
-                            actions.push(
-                                secondary_button(ids[1], "Change key", theme)
-                                    .focusable_bordered(theme)
-                                    .on_press(
-                                        true,
-                                        cx.listener(move |shell, _, window, cx| {
-                                            shell.change_meeting_key(id, window, cx);
-                                        }),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                    }
-                    Fix::PickDevice => {
-                        let open = self.meeting_menu == Some((id, source));
-                        let accent = rgb(theme.accent);
-                        let trigger = dropdown_trigger(ids[2], "Choose another", open, true, theme)
-                            .h(theme::rems_px(theme::CONTROL_HEIGHT))
-                            .tab_index(0)
-                            .focus_visible(move |style| style.border_color(accent))
-                            .on_press(
-                                true,
-                                cx.listener(move |shell, _, window, cx| {
-                                    shell.begin_menu(window, cx);
-                                    shell.meeting_menu = Some((id, source));
-                                    shell.finish_menu(window.last_input_was_keyboard(), window, cx);
-                                    shell.load_live_devices(id, window, cx);
-                                }),
-                            );
-                        let menu = open.then(|| {
-                            render_menu(
-                                self.menu_state(),
-                                "meeting-live-device-menu",
-                                self.meeting_menu_rows(id, source),
-                                None,
-                                Place::Dropdown,
-                                theme,
-                                cx,
-                            )
-                        });
-                        actions.push(
-                            div()
-                                .flex_none()
-                                .child(trigger)
-                                .children(menu)
-                                .into_any_element(),
-                        );
                     }
                 }
-                let row = div().flex().gap(px(space::S)).pb(px(space::S));
-                let row = if stacked && !actions.is_empty() {
-                    row.flex_col().child(line).child(
+                Fix::PickDevice => {
+                    let open = self.meeting_menu == Some((id, source));
+                    let accent = rgb(theme.accent);
+                    let trigger = dropdown_trigger(ids[2], "Choose another", open, true, theme)
+                        .h(theme::rems_px(theme::CONTROL_HEIGHT))
+                        .tab_index(0)
+                        .focus_visible(move |style| style.border_color(accent))
+                        .on_press(
+                            true,
+                            cx.listener(move |shell, _, window, cx| {
+                                shell.begin_menu(window, cx);
+                                shell.meeting_menu = Some((id, source));
+                                shell.finish_menu(window.last_input_was_keyboard(), window, cx);
+                                shell.load_live_devices(id, window, cx);
+                            }),
+                        );
+                    let menu = open.then(|| {
+                        render_menu(
+                            self.menu_state(),
+                            "meeting-live-device-menu",
+                            self.meeting_menu_rows(id, source),
+                            None,
+                            Place::Dropdown,
+                            theme,
+                            cx,
+                        )
+                    });
+                    actions.push(
                         div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(space::S))
-                            .children(actions),
-                    )
-                } else {
-                    row.items_center()
-                        .child(line.flex_1().min_w_0())
-                        .children(actions)
-                };
-                column.wrap(row).flex_none()
-            });
+                            .flex_none()
+                            .child(trigger)
+                            .children(menu)
+                            .into_any_element(),
+                    );
+                }
+            }
+            let row = div().flex().gap(px(space::S)).pb(px(space::S));
+            let row = if stacked && !actions.is_empty() {
+                row.flex_col().child(line).child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(space::S))
+                        .children(actions),
+                )
+            } else {
+                row.items_center()
+                    .child(line.flex_1().min_w_0())
+                    .children(actions)
+            };
+            column.wrap(row).flex_none()
+        });
         recording.into_iter().chain(sources).collect()
     }
 

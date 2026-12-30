@@ -456,7 +456,8 @@ impl Shell {
             Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp
-            | Command::MeetingKeywords => self.meeting_command(command, window, cx),
+            | Command::MeetingKeywords
+            | Command::MeetingFloat => self.meeting_command(command, window, cx),
             Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
                 self.e2e_command(command, window, cx);
             }

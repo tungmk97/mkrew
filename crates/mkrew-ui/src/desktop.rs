@@ -20,8 +20,11 @@ use none as os;
 use win32 as os;
 
 pub use os::Os as Desktop;
+pub use os::add_resize_border;
 pub use os::copy_rich;
 pub use os::reduce_motion;
+pub use os::set_hidden_from_capture;
+pub use os::set_topmost;
 pub use os::set_window_shown;
 
 /// The Dock icon's badge text for `count` sessions that need the user: `None` clears it, `99+`

@@ -13,7 +13,6 @@ use crate::*;
 
 /// Whose reader it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "the floating window, next commit")]
 pub(crate) enum ReaderId {
     Pane(Ulid),
     Float,
@@ -21,7 +20,6 @@ pub(crate) enum ReaderId {
 
 /// How a row puts its two texts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "the floating window, next commit")]
 pub(crate) enum RowLayout {
     /// Side by side; `two` is off while nothing is translated.
     Columns { two: bool },
@@ -152,14 +150,14 @@ impl Shell {
     pub(crate) fn reader(&self, id: ReaderId) -> Option<&Reader> {
         match id {
             ReaderId::Pane(pane) => Some(&self.meetings.get(&pane)?.open.as_ref()?.reader),
-            ReaderId::Float => None,
+            ReaderId::Float => Some(&self.meeting_float.as_ref()?.reader),
         }
     }
 
     pub(crate) fn reader_mut(&mut self, id: ReaderId) -> Option<&mut Reader> {
         match id {
             ReaderId::Pane(pane) => Some(&mut self.meetings.get_mut(&pane)?.open.as_mut()?.reader),
-            ReaderId::Float => None,
+            ReaderId::Float => Some(&mut self.meeting_float.as_mut()?.reader),
         }
     }
 }

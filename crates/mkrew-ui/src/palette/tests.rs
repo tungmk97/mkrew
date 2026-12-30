@@ -174,6 +174,16 @@ fn split_browser_is_listed_only_where_pages_show() {
 fn meeting_commands_are_offered_only_where_meetings_work() {
     let mut context = context(View::Terminals);
     context.meetings = true;
+    assert!(
+        !commands(&context).contains(&Command::MeetingFloat),
+        "no meeting is live"
+    );
+    context.meeting_live = true;
+    assert!(commands(&context).contains(&Command::MeetingFloat));
+    assert_eq!(
+        title(Command::MeetingFloat),
+        "Meeting: Float the transcript"
+    );
     assert!(commands(&context).contains(&Command::MeetingOpen));
     assert!(commands(&context).contains(&Command::MeetingToggle));
     assert!(commands(&context).contains(&Command::MeetingKeywords));
@@ -185,6 +195,7 @@ fn meeting_commands_are_offered_only_where_meetings_work() {
     assert!(commands(&context).contains(&Command::MeetingStamp));
     context.meeting_notes = false;
     context.meetings = false;
+    assert!(!commands(&context).contains(&Command::MeetingFloat));
     assert!(!commands(&context).contains(&Command::MeetingOpen));
     assert!(!commands(&context).contains(&Command::MeetingKeywords));
     assert_eq!(title(Command::MeetingKeywords), "Meeting: Keywords");

@@ -707,6 +707,7 @@ pub fn title(command: Command) -> String {
         Command::MeetingToggle => "Meeting: Start / end".into(),
         Command::MeetingStamp => "Meeting: Insert the time in the notes".into(),
         Command::MeetingKeywords => "Meeting: Keywords".into(),
+        Command::MeetingFloat => "Meeting: Float the transcript".into(),
         Command::ReviewOpen => "Global: Agent Review".into(),
         Command::ReviewScan => "Agent Review: Scan, or cancel the scan".into(),
         Command::ReviewAssess => "Agent Review: Assess the finding…".into(),
@@ -903,6 +904,7 @@ pub fn available(command: Command, context: &Context) -> bool {
             context.meetings
         }
         Command::MeetingStamp => context.meeting_notes,
+        Command::MeetingFloat => context.meetings && context.meeting_live,
         Command::ReviewOpen => context.workspace,
         Command::ReviewScan | Command::ReviewProjects | Command::ReviewClear => {
             context.review.is_some()

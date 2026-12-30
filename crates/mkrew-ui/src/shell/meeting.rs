@@ -180,6 +180,7 @@ impl Shell {
                     self.place_new_leaf(leaf, None, None, window, cx);
                 }
             },
+            Command::MeetingFloat => self.toggle_meeting_float(window, cx),
             Command::MeetingStamp => {
                 if let Some(id) = self.focused_meeting(window) {
                     self.stamp_meeting_notes(id, window, cx);
@@ -223,13 +224,23 @@ impl Shell {
     /// The title bar chip: the live meeting in its workspace, in the pane that shows it or a
     /// new one.
     pub(crate) fn open_live_meeting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(live) = self.live.live() else {
-            return;
-        };
-        let (meeting, project) = (live.meeting.id, live.meeting.project_id);
+        let live = (self.live.live()).map(|live| (live.meeting.project_id, live.meeting.id));
+        if let Some((project, meeting)) = live {
+            self.open_meeting_of(project, meeting, window, cx);
+        }
+    }
+
+    /// Shows `meeting` in its workspace, in the pane that shows it or a new one.
+    pub(crate) fn open_meeting_of(
+        &mut self,
+        project: Ulid,
+        meeting: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         // Its layout may hold a pane of it already: wait for the tabs.
         if !self.tabs.contains_key(&project) {
-            self.meeting_reveal = Some(project);
+            self.meeting_reveal = Some((project, meeting));
             if !self.acts_here(project, window) {
                 return self.in_workspace(project, window, cx, |_, _, _| {});
             }
@@ -258,6 +269,12 @@ impl Shell {
     pub(crate) fn sync_meetings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.meetings_available() {
             return;
+        }
+        if let Some(float) = &mut self.meeting_float
+            && std::mem::take(&mut float.restart)
+        {
+            float.reader.settle();
+            self.load_meeting_float(cx);
         }
         let mut leaves: HashMap<Ulid, (Ulid, Option<Ulid>)> = HashMap::new();
         for (project, tabs) in &self.tabs {
@@ -346,6 +363,9 @@ impl Shell {
     /// A new daemon connection: the next `sync_meetings` reads every pane again.
     pub(crate) fn restart_meetings(&mut self) {
         self.live.clear_level();
+        if let Some(float) = &mut self.meeting_float {
+            float.restart = true;
+        }
         for ui in self.meetings.values_mut() {
             ui.restart = true;
             // Answers of the dead connection are stale.
@@ -806,6 +826,10 @@ impl Shell {
 
     /// Every pane says the new title at once.
     fn rename_shown_meeting(&mut self, meeting: Ulid, title: &str) {
+        let float = (self.meeting_float.as_mut()).filter(|float| float.meeting.id == meeting);
+        if let Some(float) = float {
+            title.clone_into(&mut float.meeting.title);
+        }
         for ui in self.meetings.values_mut() {
             if let Some(open) = ui.open.as_mut().filter(|open| open.meeting.id == meeting) {
                 title.clone_into(&mut open.meeting.title);
@@ -877,6 +901,9 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.meeting_outbox.forget(meeting);
+        if (self.meeting_float.as_ref()).is_some_and(|float| float.meeting.id == meeting) {
+            self.close_meeting_float(cx);
+        }
         let mut lists = Vec::new();
         let mut back = false;
         for (id, ui) in &mut self.meetings {
@@ -1410,9 +1437,16 @@ impl Shell {
                         again.push(*pane);
                     }
                 }
+                let float_again = (self.meeting_float.as_mut())
+                    .filter(|float| float.meeting.id == update.id)
+                    .is_some_and(|float| float.reader.take(update.clone(), now));
                 for pane in again {
                     self.load_meeting(pane, update.id, window, cx);
                 }
+                if float_again {
+                    self.load_meeting_float(cx);
+                }
+                self.notify_meeting_float(cx);
                 let id = update.id;
                 self.notify_meeting_panes_where(cx, |ui| {
                     (ui.open.as_ref()).is_some_and(|open| open.meeting.id == id)
@@ -1446,6 +1480,13 @@ impl Shell {
             // The last updates may be lost, and no later one would show it.
             for pane in panes {
                 self.load_meeting(pane, ended, window, cx);
+            }
+            let float = (self.meeting_float.as_mut()).filter(|float| float.meeting.id == ended);
+            if let Some(float) = float {
+                float.reader.settle();
+                float.meeting.state = MeetingState::Ended;
+                float.meeting.ended_at.get_or_insert_with(status::now_ms);
+                self.load_meeting_float(cx);
             }
         }
         if before != self.live.live().map(|live| live.meeting.id) {
@@ -1502,6 +1543,8 @@ impl Shell {
     pub(crate) fn meeting_tick(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let now = Instant::now();
         if self.live.live().is_some() {
+            // Its running time.
+            self.notify_meeting_float(cx);
             if self.live.drop_stale(now) {
                 self.notify_meter_panes(cx);
             }
@@ -1511,6 +1554,9 @@ impl Shell {
         }
         if self.connection.is_none() {
             return;
+        }
+        if (self.meeting_float.as_ref()).is_some_and(|float| float.reader.retry.due(now)) {
+            self.load_meeting_float(cx);
         }
         let due: Vec<(Ulid, Ulid)> = (self.meetings.iter_mut())
             .filter_map(|(pane, ui)| {

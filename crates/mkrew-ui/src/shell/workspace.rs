@@ -266,9 +266,8 @@ impl Shell {
         }
         self.fill_empty_tab(project_id, window, cx);
         self.sync_panes(window, cx);
-        if self.meeting_reveal == Some(project_id) {
-            self.meeting_reveal = None;
-            self.open_live_meeting(window, cx);
+        if let Some((_, meeting)) = self.meeting_reveal.take_if(|(at, _)| *at == project_id) {
+            self.open_meeting_of(project_id, meeting, window, cx);
         }
         self.restore_progress(window, cx);
         cx.notify();
@@ -280,9 +279,7 @@ impl Shell {
     pub(crate) fn tabs_load_failed(&mut self, project_id: Ulid) {
         self.loading_tabs.remove(&project_id);
         // A click on the meeting chip does not wait for a later load.
-        if self.meeting_reveal == Some(project_id) {
-            self.meeting_reveal = None;
-        }
+        self.meeting_reveal.take_if(|(at, _)| *at == project_id);
         self.early_tab_events.retain(
             |event| !matches!(event, Event::TabUpdated(tab) if tab.project_id == project_id),
         );

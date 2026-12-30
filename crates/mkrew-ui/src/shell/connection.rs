@@ -38,6 +38,7 @@ impl Shell {
         let jira_on = !settings.jira.site.trim().is_empty();
         let jira_mine = settings.jira.mine;
         let jira_layout = settings.jira.layout;
+        let hide_from_sharing = settings.meeting.hide_from_sharing;
         let ui = settings.ui;
         let diff_mode = ui.diff_mode;
         let diff_wrap = ui.diff_wrap;
@@ -492,6 +493,9 @@ impl Shell {
             meeting_ending: None,
             meeting_key_refused: None,
             meeting_reveal: None,
+            meeting_float: None,
+            float_serial: 0,
+            hide_from_sharing,
             meeting_menu: None,
             review: shell::review::ReviewUi::new(cx),
             live: Default::default(),
@@ -1234,6 +1238,7 @@ impl Shell {
                         settings.terminal.option_as_meta,
                     ));
                     self.notify = settings.notify;
+                    self.apply_hide_from_sharing(settings.meeting.hide_from_sharing, cx);
                     if !self.notify.flash_taskbar {
                         self.desktop.flash(false);
                     }

@@ -51,6 +51,16 @@ pub fn copy_rich(_text: &str, _html: &str) -> bool {
 /// Nothing to hide or show here (no tray: a window's ✕ ends the app).
 pub fn set_window_shown(_window: &gpui::Window, _shown: bool) {}
 
+/// The floating transcript is Windows only (SPEC §20O).
+pub fn set_topmost(_window: &gpui::Window, _on: bool) {}
+
+/// `false`: nothing hides a window here.
+pub fn set_hidden_from_capture(_window: &gpui::Window, _hidden: bool) -> bool {
+    false
+}
+
+pub fn add_resize_border(_window: &gpui::Window) {}
+
 /// gpui-pre 0.3.7 exposes no reduced-motion setting here: motion stays on.
 pub fn reduce_motion() -> bool {
     false
