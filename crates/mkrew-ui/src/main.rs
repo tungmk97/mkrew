@@ -85,7 +85,7 @@ use mkrew_ui::jira_board::{JiraView, Load, Source};
 use mkrew_ui::keymap::{
     self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DB_CONTEXT,
     DOCS_CONTEXT, EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError,
-    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, Run,
+    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, Run, TOOLS_CONTEXT,
 };
 use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;
@@ -121,7 +121,7 @@ use mkrew_ui::tabs::{
     FIRST_TAB_TITLE, FileLabel, PaneIcon, StripItem, Tab, TabStatus, Tabs, WebPlace, db_ids,
     db_label, double_click_renames, e2e_label, file_label, finding_label, fixed_label,
     meeting_label, most_urgent, newest_unplaced, on_screen, rename_params, session_label,
-    several_agents, tab_icons, web_label, web_place,
+    several_agents, tab_icons, tools_label, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -879,6 +879,8 @@ struct Shell {
     held_notes: std::cell::RefCell<mkrew_ui::meeting_view::HeldNotes<HostId>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
+    /// Tools panes' state, by leaf id; follows the layouts (`sync_tools`).
+    tools: HashMap<Ulid, shell::tools::ToolsUi>,
     /// E2E panes' state, by leaf id; follows the layouts (`sync_e2es`).
     e2es: HashMap<Ulid, shell::e2e::E2eUi>,
     /// Whether a workspace has an E2E harness, once asked; `None` while the answer is out.

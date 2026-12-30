@@ -133,6 +133,10 @@ pub enum Command {
     /// Run the failed cases of the shown run again.
     E2eRerunFailed,
     E2eStop,
+    /// Show the list of small developer tools (SPEC §20T).
+    ToolsOpen,
+    /// Tools pane only: copy the result.
+    ToolsCopy,
     /// Look for security problems in the shown workspace.
     SecurityScan,
     SecurityStop,
@@ -355,6 +359,8 @@ pub const BROWSER_CONTEXT: &str = "Browser";
 pub const DB_CONTEXT: &str = "Database";
 /// Key context of a focused Meeting pane.
 pub const MEETING_CONTEXT: &str = "Meeting";
+/// Key context of a focused Tools pane.
+pub const TOOLS_CONTEXT: &str = "Tools";
 
 /// Key context of the file tree in the right panel while it has the keyboard.
 pub const FILE_TREE_CONTEXT: &str = "FileTree";
@@ -539,6 +545,8 @@ impl Command {
             Command::E2eSmoke,
             Command::E2eRerunFailed,
             Command::E2eStop,
+            Command::ToolsOpen,
+            Command::ToolsCopy,
             Command::SecurityScan,
             Command::SecurityStop,
             Command::SecurityFix,
@@ -600,6 +608,8 @@ impl Command {
             Command::E2eSmoke => "e2e_smoke".into(),
             Command::E2eRerunFailed => "e2e_rerun_failed".into(),
             Command::E2eStop => "e2e_stop".into(),
+            Command::ToolsOpen => "tools_open".into(),
+            Command::ToolsCopy => "tools_copy".into(),
             Command::SecurityScan => "security_scan".into(),
             Command::SecurityStop => "security_stop".into(),
             Command::SecurityFix => "security_fix".into(),
@@ -748,6 +758,7 @@ impl Command {
             Command::DbExecuteLine => "cmd-alt-enter",
             Command::DbFilter => "cmd-f",
             Command::MeetingStamp => "cmd-;",
+            Command::ToolsCopy => "cmd-shift-c",
             Command::Layout(preset) => match preset {
                 Preset::Columns2 => "cmd-alt-1",
                 Preset::Rows2 => "cmd-alt-2",
@@ -854,6 +865,7 @@ impl Command {
             Command::DbExecuteLine => "ctrl-alt-enter".into(),
             Command::DbFilter => "ctrl-f".into(),
             Command::MeetingStamp => "ctrl-;".into(),
+            Command::ToolsCopy => "ctrl-shift-c".into(),
             // Palette only: an empty default binds nothing.
             Command::BrowserBack
             | Command::BrowserForward
@@ -882,6 +894,7 @@ impl Command {
             | Command::E2eSmoke
             | Command::E2eRerunFailed
             | Command::E2eStop
+            | Command::ToolsOpen
             | Command::SecurityScan
             | Command::SecurityStop
             | Command::SecurityFix
@@ -1052,6 +1065,7 @@ impl Command {
             | Command::DbShowBrowse
             | Command::DbShowExecute => Some(DB_CONTEXT),
             Command::MeetingStamp => Some(MEETING_CONTEXT),
+            Command::ToolsCopy => Some(TOOLS_CONTEXT),
             Command::GitToggleMode
             | Command::GitToggleHistory
             | Command::GitNextHunk
@@ -1079,7 +1093,8 @@ impl Command {
         // Two database commands still share it.
         if let (Some(a), Some(b)) = (self.context(), other.context())
             && ((a == DB_CONTEXT) != (b == DB_CONTEXT)
-                || (a == MEETING_CONTEXT) != (b == MEETING_CONTEXT))
+                || (a == MEETING_CONTEXT) != (b == MEETING_CONTEXT)
+                || (a == TOOLS_CONTEXT) != (b == TOOLS_CONTEXT))
         {
             return false;
         }

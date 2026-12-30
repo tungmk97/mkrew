@@ -4751,6 +4751,7 @@ dependencies = [
  "cpal",
  "embed-resource",
  "futures-lite",
+ "getrandom 0.4.3",
  "gpui-pre",
  "gpui-pre-platform",
  "image",

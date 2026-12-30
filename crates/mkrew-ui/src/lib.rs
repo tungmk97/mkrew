@@ -128,6 +128,7 @@ pub mod theme_file;
 pub mod thread_view;
 pub mod thumbnail;
 pub mod toast;
+pub mod tools_view;
 pub mod tsp;
 pub mod tsp_picker;
 pub mod turn;

@@ -230,6 +230,7 @@ impl Shell {
             .or_else(|| db_label(tab).map(|id| self.db_title(id)))
             .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
             .or_else(|| e2e_label(tab).map(|_| "E2E"))
+            .or_else(|| tools_label(tab).map(|id| self.tools_title(id)))
             .or_else(|| finding_label(tab))
     }
 
@@ -317,6 +318,9 @@ impl Shell {
             }
             PaneIcon::E2e => {
                 icon_svg(Icon::ListChecks, theme::TAB_ICON_SIZE, color).into_any_element()
+            }
+            PaneIcon::Tools => {
+                icon_svg(Icon::Wrench, theme::TAB_ICON_SIZE, color).into_any_element()
             }
             PaneIcon::Meeting => {
                 icon_svg(Icon::Captions, theme::TAB_ICON_SIZE, color).into_any_element()
@@ -777,6 +781,7 @@ impl Shell {
             PaneKey::Meeting(id) => self.render_meeting_pane(*id, width, theme, window, cx),
             PaneKey::Review => self.render_review_pane(width, theme, window, cx),
             PaneKey::E2e(id) => self.render_e2e_pane(*id, width, theme, window, cx),
+            PaneKey::Tools(id) => self.render_tools_pane(*id, width, theme, window, cx),
             PaneKey::Finding => self.render_finding_pane(project_id, theme, window, cx),
         };
         // Reading width caps the terminal grid (and the Chat list); a surface lays out its own
@@ -816,6 +821,9 @@ impl Shell {
             })
             .when(matches!(key, PaneKey::Meeting(_)), |el| {
                 el.key_context(MEETING_CONTEXT)
+            })
+            .when(matches!(key, PaneKey::Tools(_)), |el| {
+                el.key_context(TOOLS_CONTEXT)
             })
             .when_some(key_web_focus, |el, focus| el.track_focus(focus));
         let frame = self.pane_drop_target(frame, project_id, &key, cx);

@@ -531,6 +531,17 @@ pub const E2E_MONO_MAX_HEIGHT: f32 = 280.0;
 /// The selection rests this long before its screenshots are read, so a held ↓ decodes none.
 pub const E2E_SHOT_REST: Duration = Duration::from_millis(150);
 
+/// Tools pane (SPEC §20T): under this width the output is below the input.
+pub const TOOLS_NARROW_WIDTH: f32 = 640.0;
+/// The label column of a result with rows.
+pub const TOOLS_LABEL_WIDTH: f32 = 96.0;
+/// The Count and Length fields.
+pub const TOOLS_NUMBER_WIDTH: f32 = 72.0;
+/// A tool runs this long after the last keystroke.
+pub const TOOLS_RUN_DELAY: Duration = Duration::from_millis(150);
+/// How long a Copy button says "Copied".
+pub const TOOLS_COPIED: Duration = Duration::from_millis(1500);
+
 /// The palette's Files scope asks `fs.find` this long after the last keystroke (spec 7.2).
 pub const PALETTE_FILES_DELAY: Duration = Duration::from_millis(80);
 

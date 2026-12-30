@@ -484,6 +484,7 @@ impl Shell {
             held_notes: Default::default(),
             meetings: HashMap::new(),
             e2es: HashMap::new(),
+            tools: HashMap::new(),
             e2e_harness: HashMap::new(),
             e2e_menu: None,
             meeting_setup: None,
@@ -1120,6 +1121,7 @@ impl Shell {
                             shell.resend_meeting_notes(cx);
                             shell.meetings.retain(|_, ui| known(&ui.project));
                             shell.e2es.retain(|_, ui| known(&ui.project));
+                            shell.tools.retain(|_, ui| known(&ui.project));
                             shell.security.retain(|id, _| known(id));
                             shell.findings.retain(|id, _| known(id));
                         }
