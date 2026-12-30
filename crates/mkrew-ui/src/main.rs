@@ -604,6 +604,8 @@ struct Shell {
     /// (input off, banner on) until the new connection's lists arrive, then the connection-bound
     /// state is cleared and this workspace is shown again.
     kept_workspace: Option<Ulid>,
+    /// The active tab of each workspace of the lost connection, until its tabs are read again.
+    kept_tabs: HashMap<Ulid, Ulid>,
     /// Focused while no pane is, so window-level actions (Add workspace) still dispatch.
     focus_handle: FocusHandle,
     /// The tab or pane title being edited inline.

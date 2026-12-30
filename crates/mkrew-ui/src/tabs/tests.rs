@@ -60,6 +60,20 @@ fn load_orders_by_position_and_activates_the_first_tab() {
 }
 
 #[test]
+fn tabs_read_again_after_a_reconnect_show_the_tab_that_was_active() {
+    let project = Ulid::new();
+    let one = wire(project, "one", 1.0, pane(Ulid::new()));
+    let two = wire(project, "two", 2.0, pane(Ulid::new()));
+    let mut tabs = Tabs::reopened(project, Some(two.id));
+    tabs.load(vec![one.clone(), two.clone()]);
+    assert_eq!(tabs.active().map(|t| t.id), Some(two.id));
+    // Closed while the connection was down.
+    let mut tabs = Tabs::reopened(project, Some(two.id));
+    tabs.load(vec![one.clone()]);
+    assert_eq!(tabs.active().map(|t| t.id), Some(one.id));
+}
+
+#[test]
 fn load_keeps_active_tab_and_focus() {
     let project = Ulid::new();
     let [a, b, c] = [Ulid::new(), Ulid::new(), Ulid::new()];

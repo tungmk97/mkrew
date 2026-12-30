@@ -167,6 +167,15 @@ impl Tabs {
         }
     }
 
+    /// The tabs of a new connection: `active` is shown again once they are loaded, if it is
+    /// still there.
+    pub fn reopened(project_id: Ulid, active: Option<Ulid>) -> Self {
+        Tabs {
+            active,
+            ..Tabs::new(project_id)
+        }
+    }
+
     pub fn project_id(&self) -> Ulid {
         self.project_id
     }

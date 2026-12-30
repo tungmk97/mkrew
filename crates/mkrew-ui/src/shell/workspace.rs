@@ -146,7 +146,8 @@ impl Shell {
             let _ = Shell::with_primary(&this, cx, |shell, window, cx| match listed {
                 Ok(list) if list.is_empty() => shell.create_tab(project_id, None, window, cx),
                 Ok(list) => {
-                    let mut tabs = Tabs::new(project_id);
+                    let active = shell.kept_tabs.remove(&project_id);
+                    let mut tabs = Tabs::reopened(project_id, active);
                     tabs.load(list);
                     shell.tabs.insert(project_id, tabs);
                     shell.tabs_loaded(project_id, window, cx);

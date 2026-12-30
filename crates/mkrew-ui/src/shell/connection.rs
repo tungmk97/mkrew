@@ -374,6 +374,7 @@ impl Shell {
             was_connected: false,
             reconnect_in: None,
             kept_workspace: None,
+            kept_tabs: HashMap::new(),
             focus_handle,
             renaming: None,
             rename_focus,
@@ -986,6 +987,9 @@ impl Shell {
             ui.field = mkrew_ui::meeting_view::Focus::None;
         }
         self.drop_floating_if(|_| true, window, cx);
+        self.kept_tabs = (self.tabs.iter())
+            .filter_map(|(project, tabs)| Some((*project, tabs.active()?.id)))
+            .collect();
         self.tabs.clear();
         self.loading_tabs.clear();
         self.early_tab_events.clear();
