@@ -364,7 +364,7 @@ impl Shell {
                                 .and_then(|pane| shell.meetings.get_mut(&pane))
                                 .and_then(|ui| ui.open.as_mut())
                             {
-                                open.selecting = None;
+                                open.reader.selecting = None;
                             }
                             shell.drop_keywords(window, cx);
                         }
@@ -561,7 +561,7 @@ impl Shell {
     ) -> gpui::Stateful<gpui::Div> {
         let project = ui.project;
         let picked = (ui.open.as_ref())
-            .and_then(|open| open.selecting.as_ref())
+            .and_then(|open| open.reader.selecting.as_ref())
             .filter(|(_, vietnamese, _)| !vietnamese)
             // A quick drag stops inside words: half a word is no keyword.
             .and_then(|(.., input)| Some(whole_words(input.as_str(), input.selection()?)))

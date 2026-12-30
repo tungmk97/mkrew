@@ -662,7 +662,7 @@ impl Shell {
         let sheet = div().relative().flex_1().min_h_0().flex().flex_col();
         if !open.notes.is_ready() {
             // Nothing to type into before the stored notes are here.
-            let Some(error) = open.error.as_ref().filter(|_| say_error) else {
+            let Some(error) = open.reader.error.as_ref().filter(|_| say_error) else {
                 return sheet;
             };
             let meeting = open.meeting.id;

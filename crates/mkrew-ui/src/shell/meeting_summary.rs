@@ -74,7 +74,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        if open.transcript.rows().is_empty() {
+        if open.reader.transcript.rows().is_empty() {
             return disabled_icon_button("meeting-copy", Icon::Copy, theme.text_muted, theme)
                 .tooltip(tooltip(theme, "Nothing to copy yet", ""));
         }
@@ -90,7 +90,7 @@ impl Shell {
                     };
                     let text = meeting_view::conversation_text(
                         &open.meeting,
-                        open.transcript.rows(),
+                        open.reader.transcript.rows(),
                         status::now_ms(),
                         &chrono::Local,
                     );

@@ -79,6 +79,7 @@ mod meeting_exit;
 pub(crate) mod meeting_keywords;
 mod meeting_notes;
 mod meeting_pane;
+pub(crate) mod meeting_reader;
 mod meeting_summary;
 mod navigation;
 mod path_field;
