@@ -26,8 +26,31 @@ use crate::*;
 const PLACEHOLDER: &str = "Reply…";
 const BLANK: &str = "Write something first.";
 const MAY_BE_THERE: &str = "The reply may already be there.";
-const SEND_AGAIN: &str = "Send it again?";
-const SEND_AGAIN_ANSWERS: [&str; 2] = ["Send again", "Cancel"];
+
+/// The one question before a text that may be on the host goes out again.
+pub(super) fn ask_send_again(
+    there: &str,
+    window: &mut Window,
+    cx: &mut Context<'_, Shell>,
+    send: impl FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>) + 'static,
+) {
+    if window.has_active_prompt() {
+        return;
+    }
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        there,
+        Some("Send it again?"),
+        &["Send again", "Cancel"],
+        cx,
+    );
+    cx.spawn_in(window, async move |this, cx| {
+        if answer.await.ok() == Some(0) {
+            let _ = Shell::answer(&this, cx, send);
+        }
+    })
+    .detach();
+}
 
 /// The field of one card in one pane.
 pub(super) struct CardUi {
@@ -427,24 +450,9 @@ impl Shell {
         if !(self.prs.reply(&pr, &thread)).is_some_and(ReplyBox::again) {
             return self.post_pr_reply(id, pr, thread, window, cx);
         }
-        if window.has_active_prompt() {
-            return;
-        }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            MAY_BE_THERE,
-            Some(SEND_AGAIN),
-            &SEND_AGAIN_ANSWERS,
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(0) {
-                let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                    shell.post_pr_reply(id, pr, thread, window, cx);
-                });
-            }
-        })
-        .detach();
+        ask_send_again(MAY_BE_THERE, window, cx, move |shell, window, cx| {
+            shell.post_pr_reply(id, pr, thread, window, cx);
+        });
     }
 
     fn post_pr_reply(

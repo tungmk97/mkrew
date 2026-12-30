@@ -11,7 +11,7 @@ use mkrew_protocol::{DiffSide, PrAnchor, PrDraft};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
-use super::reply::{CUT, answer_lost, shown};
+use super::reply::{Post, answer_lost};
 use crate::text_box::TextBox;
 
 /// What to send for one draft.
@@ -72,13 +72,6 @@ pub struct KeptDraft {
     pub maybe: Vec<String>,
 }
 
-#[derive(Debug, Default)]
-struct Send {
-    running: bool,
-    maybe: Vec<String>,
-    error: Option<String>,
-}
-
 pub struct DraftBox {
     /// Its `body` is the text of `field`.
     draft: PrDraft,
@@ -102,7 +95,7 @@ pub struct DraftBox {
     /// The last time the daemon answered a save of it.
     answered_at: u64,
     moved: bool,
-    send: Send,
+    send: Post,
 }
 
 impl DraftBox {
@@ -123,7 +116,7 @@ impl DraftBox {
             posted: false,
             answered_at: 0,
             moved: false,
-            send: Send::default(),
+            send: Post::default(),
         }
     }
 
@@ -135,10 +128,7 @@ impl DraftBox {
         back.known = true;
         back.removed = kept.removed;
         back.posted = kept.posted;
-        back.send.maybe = kept.maybe;
-        if back.again() {
-            back.send.error = Some(CUT.to_owned());
-        }
+        back.send = Post::restored(&back.draft.body, kept.maybe);
         back
     }
 
@@ -149,21 +139,17 @@ impl DraftBox {
             && (self.version != self.saved
                 || self.in_flight.is_some()
                 || self.send.running
-                || !self.send.maybe.is_empty())
+                || self.send.lost())
             && (self.known || !self.field.is_blank());
         if !removal && !unsent {
             return None;
-        }
-        let mut maybe = self.send.maybe.clone();
-        if self.send.running && !self.again() {
-            maybe.push(self.draft.body.clone());
         }
         Some(KeptDraft {
             draft: self.draft.clone(),
             placed: self.placed > self.saved,
             removed: self.removed,
             posted: self.posted,
-            maybe,
+            maybe: self.send.kept(&self.draft.body),
         })
     }
 
@@ -206,7 +192,7 @@ impl DraftBox {
 
     /// Nothing of it is left to keep or to send.
     pub fn done(&self) -> bool {
-        let empty = !self.open && self.field.is_blank() && self.send.maybe.is_empty();
+        let empty = !self.open && self.field.is_blank() && !self.send.lost();
         !self.known && self.in_flight.is_none() && (self.removed || empty)
     }
 
@@ -366,7 +352,7 @@ impl DraftBox {
         self.open = false;
         self.closing = false;
         self.refused = None;
-        self.send = Send::default();
+        self.send = Post::default();
     }
 
     /// Puts it on other lines, of the diff at `head` with the [`diff_mark`] `mark`.
@@ -466,7 +452,7 @@ impl DraftBox {
             && self.in_flight.is_none()
             && self.answered_at <= asked
             && !self.send.running
-            && self.send.maybe.is_empty()
+            && !self.send.lost()
     }
 
     /// Moves a field the daemon never saw onto the diff of `head`. On an unchanged diff its
@@ -490,8 +476,7 @@ impl DraftBox {
         if self.send.running || self.removed || self.field.is_blank() || self.draft.outdated {
             return None;
         }
-        self.send.running = true;
-        self.send.error = None;
+        self.send.begin();
         Some(self.draft.body.clone())
     }
 
@@ -503,11 +488,7 @@ impl DraftBox {
     }
 
     pub fn send_failed(&mut self, error: String) {
-        self.send.running = false;
-        if answer_lost(&error) && !self.again() {
-            self.send.maybe.push(self.draft.body.clone());
-        }
-        self.send.error = Some(shown(error));
+        self.send.failed(&self.draft.body, error);
     }
 
     pub fn sending(&self) -> bool {
@@ -516,12 +497,11 @@ impl DraftBox {
 
     /// Whether the text in the field may be on the host already.
     pub fn again(&self) -> bool {
-        let text = self.draft.body.trim();
-        !text.is_empty() && self.send.maybe.iter().any(|sent| sent.trim() == text)
+        self.send.again(&self.draft.body)
     }
 
     pub fn send_error(&self) -> Option<&str> {
-        self.send.error.as_deref()
+        self.send.error()
     }
 }
 

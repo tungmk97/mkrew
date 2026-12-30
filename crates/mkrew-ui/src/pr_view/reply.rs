@@ -15,28 +15,84 @@ use crate::text_box::TextBox;
 /// The daemon's words for a write whose answer was lost (`server/forge.rs`).
 pub const CUT: &str = "The connection was cut. Check on the page whether it arrived.";
 
+/// One press of Reply or Send now, and what of it may have arrived.
+#[derive(Debug, Default)]
+pub(super) struct Post {
+    pub running: bool,
+    /// The texts whose answer was lost: one of them is asked about before it is sent again.
+    maybe: Vec<String>,
+    error: Option<String>,
+}
+
+impl Post {
+    /// What the file kept of the field `text` and of its lost sends.
+    pub fn restored(text: &str, maybe: Vec<String>) -> Post {
+        let mut post = Post {
+            running: false,
+            maybe,
+            error: None,
+        };
+        post.error = post.again(text).then(|| CUT.to_owned());
+        post
+    }
+
+    pub fn begin(&mut self) {
+        self.running = true;
+        self.error = None;
+    }
+
+    /// `text` was not confirmed.
+    pub fn failed(&mut self, text: &str, error: String) {
+        self.running = false;
+        if answer_lost(&error) && !self.again(text) {
+            self.maybe.push(text.to_owned());
+        }
+        self.error = Some(shown(error));
+    }
+
+    /// Whether `text` may be on the host already.
+    pub fn again(&self, text: &str) -> bool {
+        let text = text.trim();
+        !text.is_empty() && self.maybe.iter().any(|sent| sent.trim() == text)
+    }
+
+    /// Whether a send of some text was lost.
+    pub fn lost(&self) -> bool {
+        !self.maybe.is_empty()
+    }
+
+    /// The lost texts to keep in the file. `text` on its way counts as one of them.
+    pub fn kept(&self, text: &str) -> Vec<String> {
+        let mut maybe = self.maybe.clone();
+        if self.running && !self.again(text) {
+            maybe.push(text.to_owned());
+        }
+        maybe
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
 /// What the user typed for one thread, and the write that runs for it.
 #[derive(Debug, Default)]
 pub struct ReplyBox {
     pub text: TextBox,
     /// The field is in the card.
     pub open: bool,
-    sending: bool,
+    post: Post,
     resolving: bool,
-    /// The texts whose answer was lost: one of them is asked about before it is sent again.
-    maybe: Vec<String>,
-    reply_error: Option<String>,
     resolve_error: Option<String>,
 }
 
 impl ReplyBox {
     /// A press on Reply; `false` while one is on its way and for a blank text.
     pub fn begin(&mut self) -> bool {
-        if self.sending || self.text.is_blank() {
+        if self.post.running || self.text.is_blank() {
             return false;
         }
-        self.sending = true;
-        self.reply_error = None;
+        self.post.begin();
         true
     }
 
@@ -44,18 +100,12 @@ impl ReplyBox {
     pub fn sent(&mut self) {
         self.text.clear();
         self.open = false;
-        self.sending = false;
-        self.maybe.clear();
-        self.reply_error = None;
+        self.post = Post::default();
     }
 
     /// The reply was not confirmed; the text stays.
     pub fn failed(&mut self, error: String) {
-        self.sending = false;
-        if answer_lost(&error) && !self.again() {
-            self.maybe.push(self.text.text().to_owned());
-        }
-        self.reply_error = Some(shown(error));
+        self.post.failed(self.text.text(), error);
     }
 
     /// A press on Resolve or Reopen; `false` while one is on its way.
@@ -74,7 +124,7 @@ impl ReplyBox {
     }
 
     pub fn sending(&self) -> bool {
-        self.sending
+        self.post.running
     }
 
     pub fn resolving(&self) -> bool {
@@ -83,12 +133,11 @@ impl ReplyBox {
 
     /// Whether the text in the field may be on the host already.
     pub fn again(&self) -> bool {
-        let text = self.text.text().trim();
-        !text.is_empty() && self.maybe.iter().any(|sent| sent.trim() == text)
+        self.post.again(self.text.text())
     }
 
     pub fn reply_error(&self) -> Option<&str> {
-        self.reply_error.as_deref()
+        self.post.error()
     }
 
     pub fn resolve_error(&self) -> Option<&str> {
@@ -103,24 +152,20 @@ impl ReplyBox {
     /// What the file keeps of it; `None` when there is nothing to lose. One on its way counts
     /// as one that may have arrived.
     pub(super) fn saved(&self) -> Option<(String, Vec<String>)> {
-        if self.text.is_blank() && self.maybe.is_empty() {
+        if self.text.is_blank() && !self.post.lost() {
             return None;
         }
-        let mut maybe = self.maybe.clone();
-        if self.sending && !self.again() {
-            maybe.push(self.text.text().to_owned());
-        }
-        Some((self.text.text().to_owned(), maybe))
+        let text = self.text.text();
+        Some((text.to_owned(), self.post.kept(text)))
     }
 
     pub(super) fn restored(text: &str, maybe: Vec<String>) -> ReplyBox {
         let mut reply = ReplyBox {
             text: TextBox::from(text),
-            maybe,
+            post: Post::restored(text, maybe),
             ..ReplyBox::default()
         };
         reply.open = !reply.text.is_blank();
-        reply.reply_error = reply.again().then(|| CUT.to_owned());
         reply
     }
 }
