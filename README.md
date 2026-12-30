@@ -100,9 +100,9 @@ The other computer needs Mkrew installed, an SSH server and this computer's publ
 SSH server: Windows: Settings → System → Optional features → OpenSSH Server; macOS: Remote Login; Ubuntu: `sudo apt install openssh-server`.
 Add the key with `ssh-copy-id`, or append it by hand; Tailscale SSH also works.
 `ssh <host> mk --version` must work from this computer without a password prompt.
-Linux: `~/.bashrc` often skips non-interactive shells, so set the machine's *mk path* (for example `~/.local/opt/mkrew/bin/mk`) in Settings → Machines.
+Linux: `~/.bashrc` often skips non-interactive shells, so set the machine's *mk path* (for example `~/.local/opt/mkrew/bin/mk`) under Advanced in the dialog below, or later with Edit in Settings → Machines.
 Keep Mkrew (or `mk daemon start`) running at login on the other computer, so its daemon has your full `PATH` for agents.
-Then Settings → Machines → Add machine.
+Then open the workspace menu in the title bar → Connect to a computer….
 
 ## Configure agents
 

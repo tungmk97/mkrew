@@ -263,6 +263,8 @@ impl Shell {
                     theme,
                 )
                 .self_start()
+                // Its text lines up with the labels, not its hover box.
+                .ml(px(-space::M))
                 .focus_stop(theme)
                 .on_click(cx.listener(|shell, _, window, cx| {
                     if let Some(dialog) = shell.machine_dialog.as_mut() {

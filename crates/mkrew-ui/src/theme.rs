@@ -321,8 +321,9 @@ pub const WINDOW_HEIGHT: f32 = 760.0;
 /// Smallest Space window: the title bar's contents fit (ADR 0034).
 pub const WINDOW_MIN_WIDTH: f32 = 1100.0;
 pub const WINDOW_MIN_HEIGHT: f32 = 560.0;
-/// Smallest detached window (ADR 0096): a title bar with tabs and one pane fit.
-pub const DETACHED_MIN_WIDTH: f32 = 480.0;
+/// Smallest detached window (ADR 0096): a title bar with the computer chip (ADR 0147) and
+/// tabs, and one pane fit.
+pub const DETACHED_MIN_WIDTH: f32 = 480.0 + TITLE_CHIP_MAX_WIDTH;
 pub const DETACHED_MIN_HEIGHT: f32 = 320.0;
 /// Where a detached window opened from the keyboard goes: this far right and down of the
 /// window it came from.

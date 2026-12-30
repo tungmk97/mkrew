@@ -21,6 +21,15 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-30 Connect to a computer (ADR 0147)
+
+Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.
+
+- [ ] **Connect:** workspace menu → Connect to a computer…, a reachable host: the button says Connecting…, the dialog closes and the computer's window opens with a green dot.
+- [ ] **No key / no `mk`:** a host without your key shows the reason and the SSH key hint; a host without `mk` on its PATH opens Advanced by itself.
+- [ ] **Edit with an unsaved file:** Settings → Machines → Edit while that window has an unsaved file: it asks first; kept open for more than a minute, it stays closed when you close it.
+- [ ] **Window per workspace:** the taskbar titles read `<workspace> - This computer - Mkrew`, and the other computer's name in its windows.
+
 ### To verify - 2026-12-29 Audio, video and PDF preview (ADR 0146)
 
 Not built (drive C): the crate was type-checked only, and the formats were tried in headless Edge.
