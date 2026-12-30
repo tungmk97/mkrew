@@ -58,12 +58,14 @@ impl Shell {
             RunAction::Start | RunAction::Stop => Request::ProjectRunStart(params),
         };
         let started = connection.call::<RunStarted>(request);
+        let serial = self.intent.raise();
         cx.spawn_in(window, async move |this, cx| {
             let started = started.await;
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 match started {
                     Ok(run) => {
-                        if reveal {
+                        // A late answer takes nobody away from what they asked for since.
+                        if reveal && shell.intent.due(serial, true) == mkrew_ui::launch::Due::Now {
                             let tab = run.tab_id;
                             shell.in_workspace(project_id, window, cx, move |shell, window, cx| {
                                 shell.terminals_by_hand(project_id, window, cx);
