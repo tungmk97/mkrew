@@ -504,6 +504,7 @@ impl Shell {
             meeting_outbox: Default::default(),
             notes_closing: false,
             held_notes: Default::default(),
+            held_pr: Default::default(),
             meetings: HashMap::new(),
             e2es: HashMap::new(),
             e2e_harness: HashMap::new(),
@@ -958,7 +959,8 @@ impl Shell {
         self.split_picker = None;
         // An open confirmation keeps the keyboard; it hands focus back when answered.
         // A kept dialog (typed text survives) keeps it too.
-        // So do the meeting notes being typed: they are kept until the daemon is back.
+        // So do the meeting notes being typed, and a reply or draft of a pull request: they are
+        // kept until the daemon is back.
         if !window.has_active_prompt()
             && self.task_dialog.is_none()
             && self.add_workspace.is_none()
@@ -967,6 +969,7 @@ impl Shell {
             && self.pr_submit.is_none()
             && self.pr_merge.is_none()
             && !self.typing_meeting_notes(window)
+            && self.focused_pr_field(window).is_none()
         {
             window.focus(&self.focus_handle, cx);
         }
@@ -978,6 +981,7 @@ impl Shell {
         // Asked before the tabs go: without them no pane has the focus.
         let focused = self.focused_meeting(window);
         self.hold_meeting_notes(window, cx);
+        self.hold_pr_fields(window, cx);
         let held = self.held_notes.borrow().pane(self.host_of(window));
         // Notes that were left for another field do not get the keyboard back with the pane.
         if held != focused
@@ -987,9 +991,7 @@ impl Shell {
             ui.field = mkrew_ui::meeting_view::Focus::None;
         }
         self.drop_floating_if(|_| true, window, cx);
-        self.kept_tabs = (self.tabs.iter())
-            .filter_map(|(project, tabs)| Some((*project, tabs.active()?.id)))
-            .collect();
+        mkrew_ui::tabs::keep_active(&mut self.kept_tabs, &self.tabs);
         self.tabs.clear();
         self.loading_tabs.clear();
         self.early_tab_events.clear();
@@ -1067,8 +1069,7 @@ impl Shell {
         self.pr_opening.clear();
         // Its review is asked again once the new connection's lists are there.
         if let Some(dialog) = self.pr_submit.as_mut() {
-            dialog.ask();
-            dialog.unlocking = false;
+            dialog.reconnected();
         }
         // A merge that is on its way says in its pane that the connection was cut.
         self.pr_merge = None;

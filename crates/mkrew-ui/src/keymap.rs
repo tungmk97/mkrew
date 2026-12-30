@@ -375,6 +375,20 @@ pub enum Command {
     PrUnlock,
     PrRefresh,
     PrSinceReview,
+    /// The Overview of a pull request pane.
+    PrOverview,
+    /// Its Files.
+    PrFiles,
+    /// Its Commits.
+    PrCommits,
+    /// "Show diff" of a viewed file.
+    PrShowDiff,
+    /// "Show all changes".
+    PrShowAllChanges,
+    /// "Place on a line" of a draft that new commits moved.
+    PrDraftPlace,
+    /// Folds the resolved thread, or opens it.
+    PrFoldThread,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -588,6 +602,13 @@ impl Command {
             Command::PrUnlock,
             Command::PrRefresh,
             Command::PrSinceReview,
+            Command::PrOverview,
+            Command::PrFiles,
+            Command::PrCommits,
+            Command::PrShowDiff,
+            Command::PrShowAllChanges,
+            Command::PrDraftPlace,
+            Command::PrFoldThread,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -803,6 +824,13 @@ impl Command {
             Command::PrUnlock => "pr_unlock".into(),
             Command::PrRefresh => "pr_refresh".into(),
             Command::PrSinceReview => "pr_since_review".into(),
+            Command::PrOverview => "pr_overview".into(),
+            Command::PrFiles => "pr_files".into(),
+            Command::PrCommits => "pr_commits".into(),
+            Command::PrShowDiff => "pr_show_diff".into(),
+            Command::PrShowAllChanges => "pr_show_all_changes".into(),
+            Command::PrDraftPlace => "pr_draft_place".into(),
+            Command::PrFoldThread => "pr_thread_fold".into(),
             Command::PrPreviousThread => "pr_previous_thread".into(),
             Command::OpenKept => "open_kept".into(),
         }
@@ -1131,7 +1159,14 @@ impl Command {
             | Command::PrDraftDiscard
             | Command::PrUnlock
             | Command::PrRefresh
-            | Command::PrSinceReview => String::new(),
+            | Command::PrSinceReview
+            | Command::PrOverview
+            | Command::PrFiles
+            | Command::PrCommits
+            | Command::PrShowDiff
+            | Command::PrShowAllChanges
+            | Command::PrDraftPlace
+            | Command::PrFoldThread => String::new(),
             Command::PrPreviousThread => "[".into(),
             Command::OpenKept => "alt-enter".into(),
         }
@@ -1220,7 +1255,14 @@ impl Command {
             | Command::PrDraftDiscard
             | Command::PrUnlock
             | Command::PrRefresh
-            | Command::PrSinceReview => Some(PR_CONTEXT),
+            | Command::PrSinceReview
+            | Command::PrOverview
+            | Command::PrFiles
+            | Command::PrCommits
+            | Command::PrShowDiff
+            | Command::PrShowAllChanges
+            | Command::PrDraftPlace
+            | Command::PrFoldThread => Some(PR_CONTEXT),
             _ => None,
         }
     }

@@ -2,7 +2,7 @@
 //! and focused pane. Pure and tested headlessly; layout edits return the `tab.set_layout`
 //! params to send, and `visible()` + [`attach_diff`] tell which sessions to (de)attach.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::mem::replace;
 
 use mkrew_protocol::{
@@ -148,6 +148,13 @@ impl Tab {
             layout,
         }
     }
+}
+
+/// What `reopened` shows again: the active tab of each workspace before its tabs are dropped.
+pub fn keep_active(kept: &mut HashMap<Ulid, Ulid>, tabs: &HashMap<Ulid, Tabs>) {
+    // Extends: a second loss finds no tabs where the first ones are not read again yet.
+    let active = |(project, tabs): (&Ulid, &Tabs)| Some((*project, tabs.active()?.id));
+    kept.extend(tabs.iter().filter_map(active));
 }
 
 #[derive(Debug, Clone, PartialEq)]

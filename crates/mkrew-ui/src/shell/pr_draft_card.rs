@@ -161,7 +161,11 @@ impl Shell {
             )
             .children(errors)
             .children(locked.then(|| meta_line(theme, pane::LOCKED.into())))
-            .child(self.pr_draft_actions(id, ui, found, card.is_some(), theme, cx))
+            .child(
+                self.pr_draft_actions(id, ui, found, card.is_some(), theme, cx)
+                    .relative()
+                    .children((ui.draft_cards.get(&draft_id)).map(|card| mark_seen(&card.ui.seen))),
+            )
     }
 
     /// Open: Add to review, Send now, Close. Closed: Continue or Edit. Outdated: also the ways

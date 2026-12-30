@@ -641,7 +641,7 @@ impl Shell {
                         cx.notify();
                     }
                 }));
-            let text = "Click a line to place the comment.";
+            let text = "Click a line, or pick one with the arrows and press Enter.";
             note_line(text.into(), Some(cancel), theme)
         });
         div()
@@ -686,12 +686,7 @@ impl Shell {
                         .mt(px(space::XS))
                         .focusable_bordered(theme)
                         .on_click(cx.listener(move |shell, _, window, cx| {
-                            if let Some(ui) = shell.pr_panes.get_mut(&id) {
-                                ui.model.unfold();
-                                // The button goes away with the keyboard on it.
-                                window.focus(&ui.focus, cx);
-                                cx.notify();
-                            }
+                            shell.show_pr_diff(id, window, cx);
                         })),
                 )
                 .into_any_element()

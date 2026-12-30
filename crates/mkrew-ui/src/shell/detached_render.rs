@@ -86,6 +86,14 @@ impl Shell {
             .font_family(theme.ui_font_family.clone())
             .line_height(gpui::relative(theme::UI_LINE_HEIGHT))
             .on_modifiers_changed(cx.listener(Self::drop_keys_changed))
+            // The keyboard comes here while a held pull request field is not drawn.
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                if shell.focus_handle.is_focused(window) {
+                    shell.held_pr_key(event, window, cx);
+                }
+            }))
+            .children(self.held_pr_typing(window, cx))
             .child(tear_off_catcher(cx))
             .child(self.render_title_bar(host, now, &theme, window, cx))
             .children(self.render_reconnect_banner(&theme, cx))

@@ -882,6 +882,8 @@ struct Shell {
     /// The Meeting pane whose notes had the keyboard when a new connection took the panes off
     /// the screen: its keys still reach them until it is back.
     held_notes: std::cell::RefCell<mkrew_ui::meeting_view::HeldNotes<HostId>>,
+    /// The pull request field each window types in while a new connection reads its tabs.
+    held_pr: std::cell::RefCell<mkrew_ui::pr_view::reply::HeldField<HostId>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
     /// E2E panes' state, by leaf id; follows the layouts (`sync_e2es`).

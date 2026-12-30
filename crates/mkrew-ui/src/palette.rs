@@ -820,6 +820,13 @@ pub fn title(command: Command) -> String {
         Command::PrUnlock => "Pull request: Unlock the review".into(),
         Command::PrRefresh => "Pull request: Refresh".into(),
         Command::PrSinceReview => "Pull request: Changes since my last review".into(),
+        Command::PrOverview => "Pull request: Overview".into(),
+        Command::PrFiles => "Pull request: Files".into(),
+        Command::PrCommits => "Pull request: Commits".into(),
+        Command::PrShowDiff => "Pull request: Show diff of the viewed file".into(),
+        Command::PrShowAllChanges => "Pull request: Show all changes".into(),
+        Command::PrDraftPlace => "Pull request: Place the moved comment on a line".into(),
+        Command::PrFoldThread => "Pull request: Fold or open the resolved thread".into(),
         Command::GitToggleViewed => "Git: Mark file as viewed / not viewed".into(),
         Command::GitStageAll => "Git: Stage all (selected group, else every change)".into(),
         Command::GitUnstageAll => "Git: Unstage all".into(),
@@ -1040,7 +1047,14 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::PrDraftDiscard
         | Command::PrUnlock
         | Command::PrRefresh
-        | Command::PrSinceReview => context.pr_pane,
+        | Command::PrSinceReview
+        | Command::PrOverview
+        | Command::PrFiles
+        | Command::PrCommits
+        | Command::PrShowDiff
+        | Command::PrShowAllChanges
+        | Command::PrDraftPlace
+        | Command::PrFoldThread => context.pr_pane,
         Command::Card(_) => in_view(View::Board),
     }
 }

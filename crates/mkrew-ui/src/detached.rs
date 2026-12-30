@@ -369,6 +369,13 @@ pub fn handles(command: Command) -> bool {
             | Command::PrUnlock
             | Command::PrRefresh
             | Command::PrSinceReview
+            | Command::PrOverview
+            | Command::PrFiles
+            | Command::PrCommits
+            | Command::PrShowDiff
+            | Command::PrShowAllChanges
+            | Command::PrDraftPlace
+            | Command::PrFoldThread
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

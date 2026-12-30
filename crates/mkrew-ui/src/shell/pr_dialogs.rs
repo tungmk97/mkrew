@@ -88,7 +88,9 @@ impl Shell {
         if self.modal_open() || self.pr_submit_off(id).is_some() {
             return;
         }
-        let dialog = SubmitDialog::new(id, ui.model.pr.clone());
+        let mut dialog = SubmitDialog::new(id, ui.model.pr.clone());
+        // An Unlock of an earlier visit may still run.
+        dialog.unlocking = (self.prs.review_box(&dialog.pr)).is_some_and(ReviewBox::unlocking);
         // What an earlier visit said is old; a refused summary gets one more try.
         if !self.prs.submitting(&dialog.pr) {
             self.prs.review_box_mut(&dialog.pr).retry();
@@ -113,7 +115,8 @@ impl Shell {
     /// Whether the summary and the verdicts are off: while the review is asked, on its way or
     /// locked.
     fn pr_summary_off(&self, dialog: &SubmitDialog) -> bool {
-        dialog.waits || (self.pr_panes.get(&dialog.pane)).is_none_or(|ui| ui.model.locked())
+        let locked = (self.pr_panes.get(&dialog.pane)).is_none_or(|ui| ui.model.locked());
+        dialog.summary_off(locked)
     }
 
     /// Keys of the dialog: typing edits the summary, Tab moves to the verdicts and buttons,

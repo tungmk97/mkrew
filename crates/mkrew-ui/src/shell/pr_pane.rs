@@ -12,6 +12,7 @@ use super::pr_drafts::DraftCard;
 use super::pr_files::{ACCOUNT_GONE, PrFilesUi};
 use super::pr_threads::CardUi;
 use crate::*;
+use mkrew_ui::pr_view::reply::PrField;
 
 pub(crate) struct PrPaneUi {
     pub(crate) project: Ulid,
@@ -549,6 +550,16 @@ impl Shell {
             }
             return;
         }
+        // Enter places the draft on the picked line.
+        if event.keystroke.key == "enter"
+            && !modifiers.shift
+            && (self.pr_panes.get(&id))
+                .is_some_and(|ui| ui.model.placing.is_some() && ui.focus.is_focused(window))
+        {
+            self.place_picked_pr_draft(id, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // ↓ / ↑ pick a line of the diff while the pane itself has the keyboard.
         if matches!(event.keystroke.key.as_str(), "down" | "up") {
             let mode = self.diff_mode;
@@ -580,5 +591,128 @@ impl Shell {
             window.focus(&ui.focus, cx);
         }
         cx.stop_propagation();
+    }
+
+    /// The reply or draft field that has the keyboard of `window`, and its pane.
+    pub(crate) fn focused_pr_field(&self, window: &Window) -> Option<(Ulid, PrField)> {
+        (self.focused_pr_reply(window))
+            .map(|(pane, thread)| (pane, PrField::Reply(thread)))
+            .or_else(|| {
+                (self.focused_pr_draft(window)).map(|(pane, draft)| (pane, PrField::Draft(draft)))
+            })
+    }
+
+    /// Before the tabs of a new connection replace these: remembers, for every window, the
+    /// field being typed in there, so that it gets the keyboard back with its pane.
+    pub(crate) fn hold_pr_fields(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        let mut typed = Vec::new();
+        if let Some(field) = self.focused_pr_field(window) {
+            typed.push((self.host_of(window), field));
+        }
+        for &host in self.hosts.keys() {
+            let Some(handle) = self.handle_of(host) else {
+                continue;
+            };
+            if handle != window.window_handle()
+                && let Ok(Some(field)) =
+                    handle.update(cx, |_, window, _| self.focused_pr_field(window))
+            {
+                typed.push((host, field));
+            }
+        }
+        let held = self.held_pr.get_mut();
+        for (host, (pane, field)) in typed {
+            held.hold(host, pane, field);
+        }
+    }
+
+    /// The tabs of `project` are here again: each held pane is the focused one of its tab.
+    pub(crate) fn restore_held_pr_fields(&mut self, project: Ulid, cx: &mut Context<'_, Self>) {
+        let (tabs, detached) = (&mut self.tabs, &self.detached);
+        let Some(tabs) = tabs.get_mut(&project) else {
+            return;
+        };
+        let restored = self.held_pr.borrow().restore(|pane| {
+            tabs.restore_focus(&PaneKey::Pr(pane), |tab_id| {
+                detached.is_detached(&DockTab::Terminal { project, tab_id })
+            })
+        });
+        for host in restored {
+            self.in_window(host, cx, |shell, window, cx| shell.focus_pane(window, cx));
+        }
+    }
+
+    /// Gives the held field of `window` its keyboard when its pane has the focus again.
+    pub(crate) fn take_back_pr_field(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let host = self.host_of(window);
+        let Some(PaneKey::Pr(id)) = self.focused_key(window) else {
+            return false;
+        };
+        let card = {
+            let held = self.held_pr.borrow();
+            let Some((_, field)) = held.get(host).filter(|(pane, _)| *pane == id) else {
+                return false;
+            };
+            self.pr_panes.get(&id).and_then(|ui| match field {
+                PrField::Reply(thread) => ui.cards.get(thread),
+                PrField::Draft(draft) => ui.draft_cards.get(draft).map(|card| &card.ui),
+            })
+        };
+        self.held_pr.borrow_mut().release(host);
+        if let Some(card) = card {
+            card.reveal.set(true);
+            window.focus(&card.focus, cx);
+        }
+        card.is_some()
+    }
+
+    /// A key while a new connection has taken the pane off the screen: it still goes into the
+    /// field that had the keyboard.
+    pub(crate) fn held_pr_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let host = self.host_of(window);
+        let focused = match self.focused_key(window) {
+            Some(PaneKey::Pr(id)) => Some(id),
+            _ => None,
+        };
+        let held = self.held_pr.borrow().takes_key(host, focused);
+        let Some((pane, field)) = held else {
+            return false;
+        };
+        match field {
+            PrField::Reply(thread) => self.pr_reply_key(pane, thread, event, window, cx),
+            PrField::Draft(draft) => self.pr_draft_key(pane, draft, event, window, cx),
+        }
+        // Closed or added: the field gave the keyboard away, to a pane that is not drawn.
+        if !self.focus_handle.is_focused(window) {
+            self.held_pr.borrow_mut().release(host);
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.stop_propagation();
+        true
+    }
+
+    /// The text input of the platform for the held field of `window`.
+    pub(crate) fn held_pr_typing(
+        &self,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let held = self.held_pr.borrow();
+        let typed = |shell: &mut Shell,
+                     event: &KeyDownEvent,
+                     window: &mut Window,
+                     cx: &mut Context<'_, Shell>| {
+            shell.held_pr_key(event, window, cx);
+        };
+        (held.get(self.host_of(window))).map(|_| self.typing(&self.focus_handle, typed, cx))
     }
 }

@@ -342,6 +342,55 @@ impl Unsent {
     }
 }
 
+/// A text field of a pull request pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrField {
+    /// The reply to a thread.
+    Reply(String),
+    Draft(Ulid),
+}
+
+/// The fields that keep the keyboard of their window while a new connection has taken their
+/// pane off the screen.
+#[derive(Debug)]
+pub struct HeldField<H>(Vec<(H, Ulid, PrField)>);
+
+impl<H> Default for HeldField<H> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<H: Copy + PartialEq> HeldField<H> {
+    /// `field` of `pane` is being typed in `window`.
+    pub fn hold(&mut self, window: H, pane: Ulid, field: PrField) {
+        self.release(window);
+        self.0.push((window, pane, field));
+    }
+
+    pub fn get(&self, window: H) -> Option<(Ulid, &PrField)> {
+        let held = self.0.iter().find(|(held, ..)| *held == window);
+        held.map(|(_, pane, field)| (*pane, field))
+    }
+
+    /// Where a key of `window` goes while `focused` is the pane it has on screen: `None` when
+    /// nothing is held there, or the held pane is back and takes its own keys.
+    pub fn takes_key(&self, window: H, focused: Option<Ulid>) -> Option<(Ulid, PrField)> {
+        let (pane, field) = self.get(window)?;
+        (focused != Some(pane)).then(|| (pane, field.clone()))
+    }
+
+    /// The windows whose held pane `focus` found in the tabs that just arrived.
+    pub fn restore(&self, mut focus: impl FnMut(Ulid) -> bool) -> Vec<H> {
+        let found = self.0.iter().filter(|(_, pane, _)| focus(*pane));
+        found.map(|(window, ..)| *window).collect()
+    }
+
+    pub fn release(&mut self, window: H) {
+        self.0.retain(|(held, ..)| *held != window);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mkrew_protocol::{ForgeSubmitParams, PrRef, RepoRef};
@@ -641,5 +690,25 @@ mod tests {
         unsent.save(&mut prs).unwrap();
         assert!(file.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_held_field_takes_the_keys_until_its_pane_is_back() {
+        let (pane, other) = (Ulid::from_parts(1, 1), Ulid::from_parts(1, 2));
+        let mut held = HeldField::default();
+        assert_eq!(held.takes_key(0, None), None);
+        held.hold(0, pane, PrField::Reply("t1".into()));
+        // The tabs are being read again: no pane has the focus.
+        let reply = Some((pane, PrField::Reply("t1".into())));
+        assert_eq!(held.takes_key(0, None), reply);
+        assert_eq!(held.takes_key(0, Some(other)), reply);
+        assert_eq!(held.takes_key(1, None), None, "another window");
+        assert_eq!(held.takes_key(0, Some(pane)), None, "the pane is back");
+        // One field per window: the last one.
+        let draft = PrField::Draft(Ulid::from_parts(2, 2));
+        held.hold(0, pane, draft.clone());
+        assert_eq!(held.get(0), Some((pane, &draft)));
+        held.release(0);
+        assert_eq!(held.get(0), None);
     }
 }

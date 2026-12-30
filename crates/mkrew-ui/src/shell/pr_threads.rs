@@ -57,17 +57,22 @@ pub(super) struct CardUi {
     pub(super) focus: FocusHandle,
     /// A key or a click moved the caret: the next frame scrolls it into view.
     pub(super) reveal: Rc<Cell<bool>>,
-    /// The last frame showed some of the card (a draft: of its text): set as it is drawn,
-    /// cleared before each frame.
+    /// The last frame showed a text or the buttons of the card: set as it is drawn, cleared
+    /// before each frame.
     pub(super) seen: Rc<Cell<bool>>,
 }
 
-/// Sets `seen` when its parent, which is `.relative()`, is drawn where the eye can see it.
+/// Sets `seen` when its parent, which is `.relative()`, is drawn where the eye can see it: a
+/// sliver does not count.
 pub(super) fn mark_seen(seen: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
     let seen = Rc::clone(seen);
     canvas(
         move |bounds, window, _| {
-            if window.content_mask().bounds.intersects(&bounds) {
+            let view = window.content_mask().bounds;
+            let (top, bottom) = (bounds.top().into(), bounds.bottom().into());
+            if view.intersects(&bounds)
+                && pane::visible_enough(top, bottom, view.top().into(), view.bottom().into())
+            {
                 seen.set(true);
             }
         },
@@ -404,7 +409,7 @@ impl Shell {
     }
 
     /// The pane and thread whose reply field has the keyboard.
-    fn focused_pr_reply(&self, window: &Window) -> Option<(Ulid, String)> {
+    pub(super) fn focused_pr_reply(&self, window: &Window) -> Option<(Ulid, String)> {
         self.pr_panes.iter().find_map(|(id, ui)| {
             (ui.cards.iter())
                 .find(|(_, card)| card.focus.is_focused(window))
@@ -418,9 +423,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some((id, thread)) = self.focused_pr_reply(window) else {
-            return;
-        };
+        if let Some((id, thread)) = self.focused_pr_reply(window) {
+            self.pr_reply_key(id, thread, event, window, cx);
+        }
+    }
+
+    /// A key for the reply field of `thread`.
+    pub(super) fn pr_reply_key(
+        &mut self,
+        id: Ulid,
+        thread: String,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let key = task_dialog::dialog_key(&event.keystroke);
         // Tab goes on to the pane, which moves the focus.
         if key == Some(DialogKey::SwitchField) {
@@ -561,6 +577,27 @@ impl Shell {
             let detail = ui.model.detail()?;
             detail.threads.iter().find(|t| t.id == thread)
         });
+        if command == Command::PrFoldThread {
+            // `]` and `[` stop at open threads only: else the first resolved one on screen.
+            let on_screen = || {
+                (ui.model.detail()?.threads.iter()).find(|t| {
+                    t.resolved && (ui.cards.get(&t.id)).is_some_and(|card| card.seen.get())
+                })
+            };
+            let Some(thread) = thread.or_else(on_screen) else {
+                return self.toast_info(pane::NO_THREAD, cx);
+            };
+            if !thread.resolved {
+                return self.toast_info(pane::NOT_RESOLVED, cx);
+            }
+            let reply = self.prs.reply(&ui.model.pr, &thread.id);
+            let open = ui
+                .model
+                .thread_open(thread, reply.is_some_and(ReplyBox::keeps));
+            let thread = thread.id.clone();
+            self.toggle_pr_thread(id, &thread, open, window, cx);
+            return self.show_pr_thread(id, thread, window, cx);
+        }
         if command == Command::PrReply {
             let Some(thread) = thread.map(|thread| thread.id.clone()) else {
                 return self.toast_info(pane::NO_THREAD, cx);
@@ -602,10 +639,9 @@ impl Shell {
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
+        ui.model.bring_thread(&thread);
         if ui.model.section == pane::Section::Files {
             ui.files.diff.show_card(Inline::Thread(thread));
-        } else {
-            ui.model.open_thread(thread);
         }
         self.pr_show(id, window, cx);
         cx.notify();
@@ -629,6 +665,7 @@ impl Shell {
             window.focus(&card.focus, cx);
         }
         if ui.model.section == pane::Section::Files {
+            ui.model.unfold();
             ui.files.diff.show_card(Inline::Thread(thread));
         }
         cx.notify();
@@ -845,11 +882,15 @@ impl Shell {
                 return meta_line(theme, format!("{author} {first} · {age}").into()).truncate();
             }
             // A text is parsed off the UI thread: its source shows until then.
+            // Its text on screen counts the card as seen.
+            let seen = ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen));
             let body = match ui.model.text(&comment.id) {
                 Some(shown) => preview::blocks(&shown.blocks, shown, Flavor::Doc, theme),
                 None => vec![div().child(comment.body.clone()).into_any_element()],
             };
             div()
+                .relative()
+                .children(seen)
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -874,7 +915,6 @@ impl Shell {
             .border(px(theme::BORDER_WIDTH))
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
-            .children(ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen)))
             // The thread `]` or `[` went to: a bar down its left edge, so nothing shifts.
             .when(ui.model.at_thread() == Some(thread.id.as_str()), |el| {
                 el.child(
@@ -930,7 +970,9 @@ impl Shell {
                         shell.toggle_pr_thread(id, &thread, false, window, cx);
                     }
                 }));
-            return card.child(line).into_any_element();
+            // Folded, the line is the whole card.
+            let seen = ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen));
+            return card.children(seen).child(line).into_any_element();
         }
         let resolved = thread.resolved.then(|| {
             div()
@@ -1104,6 +1146,10 @@ impl Shell {
                     .filter_map(|of| reply.and_then(of))
                     .map(|error| error_note(error.to_owned(), theme)),
             )
-            .child(buttons)
+            .child(
+                buttons
+                    .relative()
+                    .children(ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen))),
+            )
     }
 }

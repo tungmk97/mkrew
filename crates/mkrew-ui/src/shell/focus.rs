@@ -545,14 +545,22 @@ impl Shell {
             window.focus(&self.dialog_focus, cx);
             return;
         }
-        // A pane is back on the screen: the notes held over a new connection are done.
+        // The pull request field held over a new connection: its pane is here again.
+        if self.take_back_pr_field(window, cx) {
+            return;
+        }
+        // A pane is back on the screen: what was held over a new connection is done.
         if self.focused_key(window).is_some() {
             self.held_notes.borrow_mut().release(self.host_of(window));
+            self.held_pr.borrow_mut().release(self.host_of(window));
         }
         // The panes' connection is dead: the keyboard stays with the window until it is back.
         // But not out of the meeting notes: they are kept until the daemon is there again, and
-        // the call goes on while the user types.
-        if self.reconnecting() && !self.typing_meeting_notes(window) {
+        // the call goes on while the user types. Nor out of a field of a pull request.
+        if self.reconnecting()
+            && !self.typing_meeting_notes(window)
+            && self.focused_pr_field(window).is_none()
+        {
             window.focus(&self.focus_handle, cx);
             return;
         }

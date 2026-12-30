@@ -19,7 +19,8 @@ use crate::*;
 
 pub(super) const BLANK: &str = "Write something first.";
 const NO_DRAFT: &str = "There is no one draft comment to act on. Use the buttons on its card.";
-const SHOWN_FIRST: &str = "The comment is on screen now. Run the command again.";
+const SHOWN_FIRST: &str = "Going to the comment. Run the command again once you see it.";
+const NOT_MOVED: &str = "Only a comment that new commits moved away is placed again.";
 const MOVED_AWAY: &str = "The lines of this comment moved away.";
 const NOT_PLACED: &str = "The lines of this comment are not found on the new commits yet.";
 const MAY_BE_THERE: &str = "The comment may already be there.";
@@ -308,15 +309,22 @@ impl Shell {
         window.focus(&ui.focus, cx);
         ui.model.pick_line(line, extend);
         cx.notify();
-        let Some(draft) = ui.model.placing else {
+        self.place_picked_pr_draft(id, window, cx);
+    }
+
+    /// The draft being placed goes to the picked line.
+    pub(super) fn place_picked_pr_draft(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
-        let Some((anchor, quote, head)) = ui.model.pick().and_then(|pick| ui.model.anchor_of(pick))
-        else {
+        let Some((draft, anchor, quote, head)) = ui.model.place_picked() else {
             return;
         };
-        ui.model.placing = None;
-        ui.model.clear_pick();
         let pr = ui.model.pr.clone();
         let mark = match ui.model.diff() {
             DiffState::Shown(shown) => diff_mark(&shown.diff),
@@ -338,11 +346,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let picked = (self.pr_panes.get(&id))
-            .filter(|ui| ui.model.placing.is_none())
-            .and_then(|ui| ui.model.pick())
-            .is_some_and(|pick| pick.covers(line));
-        if !picked {
+        let Some(ui) = self.pr_panes.get(&id) else {
+            return;
+        };
+        // While a draft is placed the press only places it.
+        if ui.model.placing.is_some() {
+            return self.pr_click_line(id, line, false, window, cx);
+        }
+        if !ui.model.pick().is_some_and(|pick| pick.covers(line)) {
             self.pr_click_line(id, line, false, window, cx);
         }
         self.pr_comment(id, window, cx);
@@ -451,9 +462,9 @@ impl Shell {
         }
     }
 
-    /// Add to review, Send now, Continue and Discard of the palette, on the draft that has the
-    /// keyboard or had it last. All but Continue act on a card on screen only; else they bring it
-    /// there.
+    /// Add to review, Send now, Continue, Discard and "Place on a line" of the palette, on the
+    /// draft that has the keyboard or had it last. Add, Send now and Discard act on a card on
+    /// screen only; else they bring it there.
     pub(super) fn pr_draft_command(
         &mut self,
         command: Command,
@@ -483,6 +494,12 @@ impl Shell {
         }
         if command == Command::PrDraftContinue {
             return self.bring_pr_draft(id, draft, window, cx);
+        }
+        if command == Command::PrDraftPlace {
+            if !found.draft().outdated {
+                return self.toast_info(NOT_MOVED, cx);
+            }
+            return self.place_pr_draft(id, draft, window, cx);
         }
         // Nothing is sent or dropped that the user cannot see. A closed card has Discard too.
         let discard = command == Command::PrDraftDiscard;
@@ -649,6 +666,8 @@ impl Shell {
         if let Some(path) = path {
             ui.model.select(&path);
         }
+        // The lines to click or to walk with the arrows are drawn.
+        ui.model.unfold();
         window.focus(&ui.focus, cx);
         self.pr_show(id, window, cx);
         cx.notify();
@@ -799,9 +818,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some((id, draft)) = self.focused_pr_draft(window) else {
-            return;
-        };
+        if let Some((id, draft)) = self.focused_pr_draft(window) {
+            self.pr_draft_key(id, draft, event, window, cx);
+        }
+    }
+
+    /// A key for the field of `draft`.
+    pub(super) fn pr_draft_key(
+        &mut self,
+        id: Ulid,
+        draft: Ulid,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let key = task_dialog::dialog_key(&event.keystroke);
         // Tab goes on to the pane, which moves the focus.
         if key == Some(DialogKey::SwitchField) {

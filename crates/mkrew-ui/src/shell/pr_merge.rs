@@ -6,7 +6,7 @@
 use mkrew_protocol::files::{Commit, GitLogParams};
 use mkrew_protocol::{AccountState, ForgeCheckoutParams, ForgeKind, PrRef, PrState, Task};
 use mkrew_ui::pr_view::list;
-use mkrew_ui::pr_view::pane::{self, CheckoutButton, Since, Target};
+use mkrew_ui::pr_view::pane::{self, CheckoutButton, Section, Since, Target};
 use mkrew_ui::pr_view::submit::{self, AfterMerge, MergeDialog};
 use mkrew_ui::worktree_dialog;
 use serde::de::IgnoredAny;
@@ -22,6 +22,9 @@ pub(super) const WORKSPACE_REPO_ONLY: &str =
 pub(super) const MERGING: &str = "Merging…";
 pub(super) const CHECKING_OUT: &str = "Checking out…";
 const NO_WORKTREE: &str = "This pull request has no worktree.";
+const ALL_SHOWN: &str = "All changes are shown already.";
+const NOTHING_CLOSED: &str =
+    "No diff is closed here. Only the diff of a file marked as viewed is, in Files.";
 
 impl Shell {
     /// The palette actions of the focused pane: merge, checkout, worktree, browser, refresh,
@@ -46,8 +49,37 @@ impl Shell {
             Command::PrRefresh => self.refresh_pr_pane(id, window, cx),
             Command::PrSinceReview => self.show_pr_since_review(id, window, cx),
             Command::PrUnlock => self.unlock_pr_of_pane(id, window, cx),
+            Command::PrOverview => self.set_pr_section(id, Section::Overview, window, cx),
+            Command::PrFiles => self.set_pr_section(id, Section::Files, window, cx),
+            Command::PrCommits => self.set_pr_section(id, Section::Commits, window, cx),
+            Command::PrShowDiff => self.show_pr_diff(id, window, cx),
+            Command::PrShowAllChanges => match self.pr_loaded(id) {
+                Some(ui) if *ui.model.target() == Target::Whole => {
+                    self.toast_info(ALL_SHOWN, cx);
+                }
+                _ => self.show_pr_target(id, Target::Whole, window, cx),
+            },
             _ => {}
         }
+    }
+
+    /// "Show diff" of a viewed file, from the button or the palette.
+    pub(super) fn show_pr_diff(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
+            return;
+        };
+        if ui.model.section != Section::Files || !ui.model.collapsed() {
+            return self.toast_info(NOTHING_CLOSED, cx);
+        }
+        ui.model.unfold();
+        // The button goes away with the keyboard on it.
+        window.focus(&ui.focus, cx);
+        cx.notify();
     }
 
     fn open_pr_in_browser(&mut self, id: Ulid, cx: &mut Context<'_, Self>) {

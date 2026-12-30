@@ -2461,3 +2461,23 @@ fn a_meeting_gets_the_focus_back_after_a_reload() {
 
     assert!(!tabs.restore_focus(&PaneKey::Meeting(Ulid::new()), |_| false));
 }
+
+#[test]
+fn a_second_loss_before_the_tabs_load_keeps_the_active_tabs() {
+    let (first, second) = (Ulid::new(), Ulid::new());
+    let mut all = HashMap::new();
+    for project in [first, second] {
+        let mut tabs = Tabs::new(project);
+        tabs.load(vec![wire(project, "1", 0.0, pane(Ulid::new()))]);
+        all.insert(project, tabs);
+    }
+    let shown = |all: &HashMap<Ulid, Tabs>, p: &Ulid| all[p].active().map(|t| t.id);
+    let (a, b) = (shown(&all, &first), shown(&all, &second));
+    let mut kept = HashMap::new();
+    keep_active(&mut kept, &all);
+    // Only one workspace had its tabs again when the connection was lost.
+    all.remove(&first);
+    keep_active(&mut kept, &all);
+    assert_eq!(kept.get(&first), a.as_ref());
+    assert_eq!(kept.get(&second), b.as_ref());
+}

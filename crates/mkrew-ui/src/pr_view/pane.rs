@@ -20,6 +20,7 @@ use crate::git_view;
 use crate::markdown::{Block, BlockKind, Run};
 use crate::pr_view::reply::answer_lost;
 use crate::pr_view::rows::{self, Pick, Row};
+use crate::theme::space;
 
 /// The daemon's words for a `since` commit that is not an ancestor of the head
 /// (`forge/diff.rs`); only the words tell this refusal from another one.
@@ -32,7 +33,7 @@ pub const HEAD_MOVED: &str = "the pull request has new commits";
 pub const NOT_ALL_CHANGES: &str = "Show all changes to comment.";
 
 /// Said instead of a resolve or reopen whose thread was off screen.
-pub const THREAD_SHOWN_FIRST: &str = "The thread is on screen now. Run the command again.";
+pub const THREAD_SHOWN_FIRST: &str = "Going to the thread. Run the command again once you see it.";
 
 /// Why the drafts cannot be changed while the review is on its way (the daemon's words).
 pub const LOCKED: &str = "This review is being sent; wait until Mkrew has checked what arrived.";
@@ -872,6 +873,8 @@ impl PrPane {
         self.section = Section::Files;
         self.show(Target::Whole);
         self.select(&file);
+        // A closed diff draws no card.
+        self.unfold();
     }
 
     pub fn select(&mut self, path: &str) {
@@ -1127,9 +1130,10 @@ impl PrPane {
         let on = !self.viewed(path);
         if self.selected.as_deref() == Some(path) {
             self.unfolded = false;
-            // The hunk belongs to the diff that is about to collapse.
+            // The hunk and the pick belong to the diff that is about to collapse.
             if on {
                 self.hunk = None;
+                self.pick = None;
             }
         }
         self.viewed_queue.toggle(path, on)
@@ -1322,6 +1326,23 @@ impl PrPane {
                 .is_some_and(|r| matches!(r.state, SendState::Sending | SendState::Unknown))
     }
 
+    /// Brings the card of `thread` where it is drawn: in Files its closed file is opened.
+    pub fn bring_thread(&mut self, thread: &str) {
+        if self.section == Section::Files {
+            self.unfold();
+        } else {
+            self.open_thread(thread.to_owned());
+        }
+    }
+
+    /// The draft being placed and where the picked line puts it; placing is then over.
+    pub fn place_picked(&mut self) -> Option<(Ulid, PrAnchor, String, String)> {
+        let draft = self.placing?;
+        let (anchor, quote, head) = self.anchor_of(self.pick?)?;
+        (self.placing, self.pick) = (None, None);
+        Some((draft, anchor, quote, head))
+    }
+
     pub fn pick(&self) -> Option<Pick> {
         self.pick
     }
@@ -1340,6 +1361,8 @@ impl PrPane {
             DiffState::Shown(shown) => rows::pick(&shown.diff, now, line, extend),
             _ => return,
         };
+        // The clicked end is the one the arrows move from here on.
+        self.pick_head_first = next.start != next.end && next.start.number() == line.number();
         self.pick = Some(next);
     }
 
@@ -1348,7 +1371,7 @@ impl PrPane {
     /// nothing picked, the first changed line of the current hunk. Returns the row to bring
     /// into view.
     pub fn step_pick(&mut self, down: bool, extend: bool, mode: DiffMode) -> Option<Row> {
-        if self.comment_blocked().is_some() {
+        if self.comment_blocked().is_some() || self.collapsed() {
             return None;
         }
         let DiffState::Shown(shown) = self.diff() else {
@@ -1405,9 +1428,7 @@ impl PrPane {
                 } else {
                     lines[..at].iter().rev().find(fits)
                 };
-                let Some(&(_, line)) = next else {
-                    return None;
-                };
+                let &(_, line) = next?;
                 let still = if self.pick_head_first {
                     pick.end
                 } else {
@@ -1783,6 +1804,13 @@ impl Viewing {
             }
         }
     }
+}
+
+/// Whether the part of an element between `top` and `bottom` that the eye gets, the part
+/// inside `from..to`, is more than a sliver.
+pub fn visible_enough(top: f32, bottom: f32, from: f32, to: f32) -> bool {
+    let seen = bottom.min(to) - top.max(from);
+    seen > 0.0 && seen >= (bottom - top).min(space::M)
 }
 
 #[cfg(test)]
@@ -3068,5 +3096,134 @@ mod tests {
         assert_eq!(pane.files_answer(epoch, first), Answer::Overtaken);
         pane.reset();
         assert_eq!(pane.files_answer(epoch, second), Answer::Lost);
+    }
+
+    fn one_line_diff(pane: &mut PrPane) {
+        answer(pane, 1);
+    }
+
+    fn viewed(pane: &mut PrPane, path: &str) {
+        pane.toggle_viewed(path).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_picked_in_a_closed_diff() {
+        let mut pane = loaded_pane();
+        one_line_diff(&mut pane);
+        pane.step_pick(true, false, DiffMode::Unified);
+        assert!(pane.pick().is_some());
+        viewed(&mut pane, "a.rs");
+        assert!(pane.collapsed());
+        assert_eq!(pane.pick(), None);
+        assert_eq!(pane.step_pick(true, false, DiffMode::Unified), None);
+        assert_eq!(pane.pick(), None);
+    }
+
+    #[test]
+    fn a_card_brought_on_screen_opens_its_viewed_file() {
+        let line = LineRef {
+            old: None,
+            new: Some(1),
+        };
+        let anchor = PrAnchor {
+            old_path: "a.rs".into(),
+            new_path: "a.rs".into(),
+            start: line,
+            end: line,
+            start_at: None,
+            end_at: None,
+        };
+        let mut pane = loaded_pane();
+        pane.section = Section::Files;
+        viewed(&mut pane, "a.rs");
+        assert!(pane.collapsed());
+        pane.go_to_draft(Some(&anchor));
+        assert!(!pane.collapsed(), "a draft");
+        let mut pane = loaded_pane();
+        pane.section = Section::Files;
+        viewed(&mut pane, "a.rs");
+        pane.bring_thread("t1");
+        assert!(!pane.collapsed(), "a thread");
+    }
+
+    #[test]
+    fn a_click_picks_the_other_end_up_for_the_arrows() {
+        let mut pane = loaded_pane();
+        answer_lines(&mut pane);
+        let new = |n| LineRef {
+            old: None,
+            new: Some(n),
+        };
+        // Up from line 3: the first line of the pick is the one that moves.
+        pane.pick_line(new(3), false);
+        pane.step_pick(false, true, DiffMode::Unified);
+        // Clicked anew, then Shift+click down: the last line moves.
+        pane.pick_line(new(1), false);
+        pane.pick_line(new(2), true);
+        pane.step_pick(true, true, DiffMode::Unified);
+        let pick = pane.pick().unwrap();
+        assert_eq!((pick.start.number(), pick.end.number()), (1, 3));
+    }
+
+    #[test]
+    fn the_picked_line_places_the_moved_draft_once() {
+        let mut pane = loaded_pane();
+        answer_lines(&mut pane);
+        let draft = Ulid::from_parts(3, 3);
+        pane.placing = Some(draft);
+        assert_eq!(pane.place_picked(), None, "nothing picked yet");
+        assert_eq!(pane.placing, Some(draft));
+        pane.step_pick(true, false, DiffMode::Unified);
+        let (id, anchor, _, head) = pane.place_picked().unwrap();
+        assert_eq!(
+            (id, anchor.new_path.as_str(), head.as_str()),
+            (draft, "a.rs", "h1")
+        );
+        assert_eq!((pane.placing, pane.pick()), (None, None));
+    }
+
+    /// Three added lines in the diff of the selected file.
+    fn answer_lines(pane: &mut PrPane) {
+        let key = pane.diff_due().unwrap();
+        pane.ask_diff(key.clone());
+        let line = |n| DiffLine {
+            kind: DiffLineKind::Add,
+            text: "x".into(),
+            old_line: None,
+            new_line: Some(n),
+            no_newline: false,
+            crlf: false,
+        };
+        let shown = git_view::Shown::new(FileDiff {
+            path: key.path.clone(),
+            old_path: None,
+            binary: false,
+            too_large: false,
+            added: 3,
+            removed: 0,
+            hunks: vec![Hunk {
+                old_start: 0,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: 3,
+                header: String::new(),
+                lines: vec![line(1), line(2), line(3)],
+            }],
+        });
+        assert!(pane.diff_loaded(key, Ok(Rc::new(shown))));
+    }
+
+    #[test]
+    fn a_sliver_of_a_card_is_not_on_screen() {
+        // A row 28 high in a view from 0 to 500.
+        assert!(visible_enough(100.0, 128.0, 0.0, 500.0));
+        assert!(!visible_enough(498.0, 526.0, 0.0, 500.0));
+        assert!(!visible_enough(-26.0, 2.0, 0.0, 500.0));
+        assert!(visible_enough(480.0, 508.0, 0.0, 500.0));
+        // A long text needs a line of it, not the whole.
+        assert!(visible_enough(486.0, 900.0, 0.0, 500.0));
+        // A short one is seen when all of it is.
+        assert!(visible_enough(10.0, 18.0, 0.0, 500.0));
+        assert!(!visible_enough(498.0, 506.0, 0.0, 500.0));
     }
 }

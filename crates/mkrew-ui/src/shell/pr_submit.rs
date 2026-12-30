@@ -442,6 +442,10 @@ impl Shell {
         else {
             return;
         };
+        // One per pull request, also when the dialog was closed and opened again.
+        if !self.prs.review_box_mut(&pr).begin_unlock() {
+            return;
+        }
         dialog.unlocking = true;
         dialog.ask();
         cx.notify();
@@ -452,6 +456,7 @@ impl Shell {
                 if let Some(dialog) = shell.pr_submit.as_mut().filter(|d| d.pr == pr) {
                     dialog.unlocking = false;
                 }
+                shell.prs.review_box_mut(&pr).unlocked();
                 match got {
                     Ok(review) => {
                         shell.prs.review_box_mut(&pr).retry();

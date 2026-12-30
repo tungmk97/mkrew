@@ -287,6 +287,13 @@ fn detached_commands_are_an_explicit_list() {
         Command::PrUnlock,
         Command::PrRefresh,
         Command::PrSinceReview,
+        Command::PrOverview,
+        Command::PrFiles,
+        Command::PrCommits,
+        Command::PrShowDiff,
+        Command::PrShowAllChanges,
+        Command::PrDraftPlace,
+        Command::PrFoldThread,
     ] {
         assert!(handles(command), "{command:?}");
     }

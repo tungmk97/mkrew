@@ -399,6 +399,8 @@ pub struct ReviewBox {
     /// The summary that went out with the last `forge.submit`, until the daemon says what became
     /// of it.
     sent_text: Option<String>,
+    /// `forge.unlock` is on its way, with or without a dialog.
+    unlocking: bool,
     /// What the running submit sends: taken from the screen at the press.
     pub params: Option<ForgeSubmitParams>,
 }
@@ -417,6 +419,20 @@ impl ReviewBox {
     /// What the file keeps; `None` when the daemon has it.
     pub fn saved(&self) -> Option<(String, Verdict)> {
         (self.version != self.saved).then(|| (self.field.text().to_owned(), self.verdict))
+    }
+
+    /// Marks an Unlock as on its way; `false` while one already is.
+    pub fn begin_unlock(&mut self) -> bool {
+        !std::mem::replace(&mut self.unlocking, true)
+    }
+
+    /// It was answered.
+    pub fn unlocked(&mut self) {
+        self.unlocking = false;
+    }
+
+    pub fn unlocking(&self) -> bool {
+        self.unlocking
     }
 
     pub fn adopted(&self) -> bool {
@@ -594,6 +610,7 @@ impl ReviewBox {
 
     /// The connection is new: a save on its way is sent again, a submit is not.
     pub fn reconnected(&mut self) {
+        self.unlocking = false;
         self.in_flight = None;
         self.refused = None;
         if self.sending() {
@@ -651,6 +668,9 @@ pub struct SubmitDialog {
     pub relist: bool,
     /// `forge.unlock` is on its way.
     pub unlocking: bool,
+    /// A new connection asks again for a review that was here: the summary takes keys
+    /// meanwhile.
+    typable: bool,
     /// Of the summary field.
     pub scroll: ScrollHandle,
     pub reveal: Rc<Cell<bool>>,
@@ -665,6 +685,7 @@ impl SubmitDialog {
             failed: None,
             relist: false,
             unlocking: false,
+            typable: false,
             scroll: ScrollHandle::new(),
             reveal: Rc::default(),
         }
@@ -677,6 +698,19 @@ impl SubmitDialog {
         self.failed = None;
     }
 
+    /// A new connection: the review is asked again, and the summary that was being typed
+    /// stays open to the keyboard.
+    pub fn reconnected(&mut self) {
+        self.unlocking = false;
+        self.typable |= !self.waits;
+        self.ask();
+    }
+
+    /// Whether the summary and the verdicts are off; `locked` while the review is on its way.
+    pub fn summary_off(&self, locked: bool) -> bool {
+        (self.waits && !self.typable) || locked
+    }
+
     /// The answer to it. A failed one keeps the lock; asking again is offered. Not yet while
     /// Unlock runs or the files of new commits are not listed: what is known is old.
     pub fn answered(&mut self, got: Result<(), String>) {
@@ -686,6 +720,7 @@ impl SubmitDialog {
         match got {
             Ok(()) if !self.relist && !self.unlocking => {
                 self.waits = false;
+                self.typable = false;
                 self.failed = None;
             }
             Ok(()) => {}
@@ -1320,5 +1355,32 @@ mod tests {
             over(PrState::Closed, ForgeKind::Gitlab).unwrap(),
             "This merge request is closed."
         );
+    }
+
+    #[test]
+    fn one_unlock_runs_however_often_the_dialog_is_opened() {
+        let mut review = ReviewBox::default();
+        assert!(review.begin_unlock());
+        assert!(!review.begin_unlock());
+        review.unlocked();
+        assert!(review.begin_unlock());
+        review.reconnected();
+        assert!(review.begin_unlock());
+    }
+
+    #[test]
+    fn a_new_connection_leaves_the_summary_open_to_the_keyboard() {
+        let mut dialog = SubmitDialog::new(Ulid::from_parts(9, 9), review_with(0).pr);
+        // Before the first review nothing is known to type into.
+        dialog.reconnected();
+        assert!(dialog.summary_off(false));
+        dialog.answered(Ok(()));
+        dialog.reconnected();
+        assert!(dialog.waits, "Submit stays off");
+        assert!(!dialog.summary_off(false));
+        assert!(dialog.summary_off(true));
+        dialog.answered(Ok(()));
+        dialog.ask();
+        assert!(dialog.summary_off(false), "another ask locks it as before");
     }
 }

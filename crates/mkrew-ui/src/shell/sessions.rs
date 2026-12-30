@@ -635,13 +635,14 @@ impl Shell {
             | Command::PrPreviousThread
             | Command::PrComment => self.pr_command(*command, window, cx),
             Command::PrSubmit => self.pr_submit_command(window, cx),
-            Command::PrReply | Command::PrResolve | Command::PrReopen => {
+            Command::PrReply | Command::PrResolve | Command::PrReopen | Command::PrFoldThread => {
                 self.pr_thread_command(*command, window, cx);
             }
             Command::PrDraftAdd
             | Command::PrDraftSend
             | Command::PrDraftContinue
-            | Command::PrDraftDiscard => {
+            | Command::PrDraftDiscard
+            | Command::PrDraftPlace => {
                 self.pr_draft_command(*command, window, cx);
             }
             Command::PrMerge
@@ -650,7 +651,12 @@ impl Shell {
             | Command::PrOpenBrowser
             | Command::PrUnlock
             | Command::PrRefresh
-            | Command::PrSinceReview => {
+            | Command::PrSinceReview
+            | Command::PrOverview
+            | Command::PrFiles
+            | Command::PrCommits
+            | Command::PrShowDiff
+            | Command::PrShowAllChanges => {
                 self.pr_action_command(*command, window, cx);
             }
             Command::GitStageAll => self.git_stage_all(git_view::Stage::Stage, window, cx),
