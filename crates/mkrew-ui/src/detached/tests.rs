@@ -307,8 +307,8 @@ fn windows_round_trip() {
 /// A layout with detached windows only.
 fn only(windows: Vec<SavedWindow>) -> Layout {
     Layout {
-        spaces: vec![],
         windows,
+        ..Layout::default()
     }
 }
 
@@ -575,6 +575,7 @@ fn a_version_2_layout_round_trips() {
     let layout = Layout {
         spaces: vec![space(Ulid::new()), space(Ulid::new())],
         windows: vec![saved(vec![term()])],
+        ..Layout::default()
     };
     let json = to_json(&layout);
     assert!(json.contains("\"version\":2"), "{json}");
@@ -626,7 +627,7 @@ fn load_layout_takes_the_legacy_main_frame_when_spaces_are_missing() {
     );
     let saved = Layout {
         spaces: vec![space(Ulid::new())],
-        windows: vec![],
+        ..Layout::default()
     };
     save(&windows, &saved).unwrap();
     assert_eq!(
@@ -637,11 +638,41 @@ fn load_layout_takes_the_legacy_main_frame_when_spaces_are_missing() {
 }
 
 #[test]
+fn the_floating_transcript_keeps_its_place() {
+    let float = crate::meeting_float::SavedFloat {
+        bounds: SavedBounds {
+            x: 10.,
+            y: 20.,
+            width: 420.,
+            height: 320.,
+        },
+        language: crate::meeting_float::Language::Translation,
+    };
+    let layout = Layout {
+        meeting_float: Some(float),
+        ..Layout::default()
+    };
+    assert_eq!(from_json(&to_json(&layout)), Ok(layout));
+    let old = from_json(r#"{"version":2,"spaces":[],"windows":[]}"#).unwrap();
+    assert_eq!(old.meeting_float, None);
+}
+
+#[test]
+fn a_broken_float_does_not_lose_the_other_windows() {
+    let text = r#"{"version":2,"windows":[],"meeting_float":{"language":"klingon"},
+        "spaces":[{"workspace":"00000000000000000000000000",
+                   "bounds":{"x":0,"y":0,"width":800,"height":600}}]}"#;
+    let layout = from_json(text).unwrap();
+    assert_eq!(layout.spaces.len(), 1);
+    assert_eq!(layout.meeting_float, None);
+}
+
+#[test]
 fn spaces_keep_their_order() {
     let [a, b] = [Ulid::new(), Ulid::new()];
     let layout = Layout {
         spaces: vec![space(a), space(b)],
-        windows: vec![],
+        ..Layout::default()
     };
     let back = from_json(&to_json(&layout)).unwrap();
     assert_eq!(back.spaces.last().map(|s| s.workspace), Some(b));

@@ -1142,4 +1142,6 @@ struct Shell {
     legacy_main_path: PathBuf,
     /// The saved Space windows of mode 2 waiting for the first listing (`restore_spaces`).
     saved_spaces: Vec<detached::SavedSpace>,
+    /// The floating transcript's last place and language (`windows.json`).
+    float_saved: Option<mkrew_ui::meeting_float::SavedFloat>,
 }

@@ -290,13 +290,13 @@ impl Shell {
             .join(detached::main_file((!local).then_some(id.as_str())));
         // Mode 2 (ADR 0115): the saved Space windows open after the first listing, the first
         // window showing the workspace of the one used last.
+        let layout = detached::load_layout(&windows_path, &legacy_main_path);
+        let float_saved = layout.meeting_float;
         let saved_spaces: Vec<detached::SavedSpace> = if ui.window_mode == WindowMode::PerWorkspace
         {
-            (detached::load_layout(&windows_path, &legacy_main_path)
-                .spaces
-                .into_iter())
-            .filter(|saved| !saved.workspace.is_nil())
-            .collect()
+            (layout.spaces.into_iter())
+                .filter(|saved| !saved.workspace.is_nil())
+                .collect()
         } else {
             Vec::new()
         };
@@ -614,6 +614,7 @@ impl Shell {
             windows_dirty: false,
             restore: None,
             restored_once: false,
+            float_saved,
             windows_path,
             windows_save_failed: false,
             legacy_main_path,

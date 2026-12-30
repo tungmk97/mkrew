@@ -133,6 +133,13 @@ pub const MEETING_SWITCH_WORD_MIN: f32 = 400.0;
 pub const MEETING_LIST_OVERDRAW: f32 = 2_400.0;
 /// The device menus of the New meeting form: device names are long.
 pub const MEETING_MENU_WIDTH: f32 = 480.0;
+/// The floating transcript: its first size, its smallest, and its first distance from the edges
+/// of the work area.
+pub const MEETING_FLOAT_WIDTH: f32 = 420.0;
+pub const MEETING_FLOAT_HEIGHT: f32 = 320.0;
+pub const MEETING_FLOAT_MIN_WIDTH: f32 = 300.0;
+pub const MEETING_FLOAT_MIN_HEIGHT: f32 = 180.0;
+pub const MEETING_FLOAT_MARGIN: f32 = 24.0;
 /// The setup form asks for levels again this long after the last answer (the daemon's probe
 /// ends by itself after 10 s).
 pub const MEETING_PROBE_RENEW: Duration = Duration::from_secs(5);
