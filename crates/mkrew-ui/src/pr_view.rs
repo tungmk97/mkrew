@@ -40,8 +40,25 @@ pub fn asks_to_delete(refusal: &str) -> bool {
     refusal.contains("unsent comment") && refusal.ends_with("of this account will be deleted")
 }
 
+/// The one question before a removal, when this window holds unsent texts. The daemon deletes
+/// its drafts with the account and is not asked first: without the removal it cannot say how
+/// many there are.
+pub fn removal_question(replies: usize, drafts: usize) -> String {
+    format!(
+        "{} will be deleted, with every draft comment of this account.",
+        named_unsent(replies, drafts)
+    )
+}
+
 /// What removing an account says about the typed replies it deletes.
 pub fn unsent_comments(replies: usize, drafts: usize) -> String {
+    format!(
+        "{} of this account will be deleted",
+        named_unsent(replies, drafts)
+    )
+}
+
+fn named_unsent(replies: usize, drafts: usize) -> String {
     let named = |count: usize, one: &str, many: &str| {
         (count > 0).then(|| format!("{count} unsent {}", if count == 1 { one } else { many }))
     };
@@ -52,7 +69,7 @@ pub fn unsent_comments(replies: usize, drafts: usize) -> String {
     .into_iter()
     .flatten()
     .collect();
-    format!("{} of this account will be deleted", both.join(" and "))
+    both.join(" and ")
 }
 
 pub fn number(kind: ForgeKind, number: u64) -> String {
@@ -108,6 +125,19 @@ mod tests {
             "the account is kept, its token could not be deleted: no keyring"
         ));
         assert!(!asks_to_delete("database is locked"));
+    }
+
+    #[test]
+    fn one_question_names_replies_and_drafts_before_a_removal() {
+        assert_eq!(
+            removal_question(2, 0),
+            "2 unsent replies will be deleted, with every draft comment of this account."
+        );
+        assert_eq!(
+            removal_question(1, 1),
+            "1 unsent reply and 1 unsent draft comment will be deleted, \
+             with every draft comment of this account."
+        );
     }
 
     #[test]

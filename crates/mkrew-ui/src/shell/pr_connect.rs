@@ -6,7 +6,7 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_connect::mask;
 use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn};
-use mkrew_ui::pr_view::{asks_to_delete, unsent_comments};
+use mkrew_ui::pr_view::{asks_to_delete, removal_question, unsent_comments};
 use mkrew_ui::settings_dialog::Tab;
 
 use crate::*;
@@ -170,8 +170,9 @@ impl Shell {
             match self.prs.unsent_of_account(account_id) {
                 (0, 0) => self.send_forge_remove(account_id, false, window, cx),
                 (replies, drafts) => {
-                    let unsent = unsent_comments(replies, drafts);
-                    self.ask_forge_remove(account_id, &unsent, false, window, cx);
+                    // Asked once: what the answer deletes is all named here.
+                    let question = removal_question(replies, drafts);
+                    self.ask_forge_remove(account_id, &question, true, window, cx);
                 }
             }
         }
@@ -459,12 +460,7 @@ impl Shell {
                     )
                 }))
         });
-        let keyring = (!form.keyring).then(|| {
-            dialog_text(
-                "This system has no keyring, so only the gh sign-in works.",
-                theme,
-            )
-        });
+        let keyring = form.keyring_note().map(|note| dialog_text(note, theme));
         let body = dialog_body()
             .child(group("Host", kinds.into_any_element()))
             .children((form.kind == ForgeKind::Gitlab).then(|| field(ForgeField::Address, cx)))

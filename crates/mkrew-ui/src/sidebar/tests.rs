@@ -929,6 +929,12 @@ fn compact_tips_spell_out_what_the_rail_leaves_out() {
     );
     // No summary (done is not summarised), no title: no empty lines, no dangling `·`.
     assert_eq!(workspace_tip(workspace(&rows[2])), "web\nC:\\src\\web");
+    let mut waiting = workspace(&rows[2]).clone();
+    waiting.reviews = 2;
+    assert_eq!(
+        workspace_tip(&waiting),
+        "web\n2 pull requests need your review\nC:\\src\\web"
+    );
     assert_eq!(session_tip(sessions[1], 121_000), "claude\ndone");
 }
 

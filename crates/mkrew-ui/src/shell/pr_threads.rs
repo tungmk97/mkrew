@@ -688,6 +688,7 @@ impl Shell {
         // As wide as the pane also when unwrapped lines make the list wider.
         let row = div()
             .w(px(width.min(theme::PR_TEXT_WIDTH + 2.0 * space::L)))
+            .ml(self.pr_card_left(id))
             .px(px(space::L))
             .py(px(space::S))
             .whitespace_normal();
@@ -824,8 +825,14 @@ impl Shell {
         if !open {
             let first = thread.comments.first();
             let words = first.map_or_else(String::new, |c| {
-                let line = c.body.lines().find(|l| !l.trim().is_empty());
-                format!("{} · {}", author(c), line.unwrap_or_default().trim())
+                // Plain text once parsed; until then the source.
+                let parsed = ui.model.text(&c.id);
+                let line = parsed.and_then(|shown| pane::first_line(&shown.blocks));
+                let line = line.unwrap_or_else(|| {
+                    let source = c.body.lines().find(|l| !l.trim().is_empty());
+                    source.unwrap_or_default().trim().to_owned()
+                });
+                format!("{} · {line}", author(c))
             });
             let kept = reply.is_some_and(|r| !r.text.is_blank());
             let line = list_row(key("pr-card-unfold"), false, theme)

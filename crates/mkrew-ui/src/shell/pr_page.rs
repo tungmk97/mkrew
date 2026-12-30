@@ -9,7 +9,7 @@ use mkrew_protocol::{ForgeKind, ForgeRepo, PrRef};
 use mkrew_ui::launch::{Due, Jump};
 use mkrew_ui::pr_view::page::{self, Line, Section, Step};
 
-use super::pr_list::{PrShown, pr_row};
+use super::pr_list::{PrShown, note_line, pr_row};
 use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
@@ -172,6 +172,7 @@ impl Shell {
             .pt(px(space::M))
             .children(connected.then(|| self.pr_page_header(focused, theme, cx)))
             .children(self.pr_account_notes(PrShown::Page, self.prs.accounts().iter(), theme, cx))
+            .children(self.pr_list_notes(theme, cx))
             .child(self.pr_page_body(now, focused, theme, cx));
         div()
             .id("pr-page")
@@ -185,6 +186,34 @@ impl Shell {
             }))
             .child(column)
             .into_any_element()
+    }
+
+    /// Which lists failed, above the rows of the others. With no row the page says it in
+    /// their place.
+    fn pr_list_notes(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Vec<gpui::Div> {
+        if self.prs.page().lines().is_empty() {
+            return Vec::new();
+        }
+        let projects = self.sidebar.projects();
+        (self.prs.list_failures().into_iter())
+            .filter_map(|(id, error)| {
+                let text = match id {
+                    None => format!("Could not load the pull requests: {error}"),
+                    Some(id) => {
+                        let name = &projects.iter().find(|p| p.id == id)?.name;
+                        format!("Could not load the pull requests of {name}: {error}")
+                    }
+                };
+                let name = format!("pr-page-failed-{}", id.unwrap_or_default());
+                let act = Box::new(
+                    |shell: &mut Shell, window: &mut Window, cx: &mut Context<'_, Shell>| {
+                        shell.pr_retry(PrShown::Page, window, cx);
+                    },
+                );
+                let retry = self.retry_action(name.into(), theme, cx, act);
+                Some(note_line(text, Some(retry), theme))
+            })
+            .collect()
     }
 
     /// The segments with their counts, the filter and Refresh.
@@ -311,12 +340,14 @@ impl Shell {
             if let Some(error) = error {
                 return state(error.to_owned().into())
                     .child(
-                        secondary_button("pr-page-try", "Try again", theme)
-                            .mt(px(space::XS))
-                            .focusable_bordered(theme)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.pr_retry(PrShown::Page, window, cx);
-                            })),
+                        self.retry_button(
+                            "pr-page-try",
+                            "Try again",
+                            theme,
+                            cx,
+                            Box::new(|shell, window, cx| shell.pr_retry(PrShown::Page, window, cx)),
+                        )
+                        .mt(px(space::XS)),
                     )
                     .into_any_element();
             }

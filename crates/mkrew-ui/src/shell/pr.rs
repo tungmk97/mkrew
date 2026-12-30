@@ -143,13 +143,15 @@ impl Shell {
                         if !shell.prs.current(stamp) {
                             return;
                         }
-                        match reply {
-                            Ok(lists) => {
-                                let change = shell.prs.set_lists(None, lists, stamp);
-                                shell.pr_apply(change, cx);
+                        let change = match reply {
+                            Ok(lists) => shell.prs.set_lists(None, lists, stamp),
+                            // Under the nil id: the page says it.
+                            Err(error) => {
+                                tracing::warn!("forge.list failed: {error}");
+                                shell.prs.list_failed(Ulid::nil(), error, stamp)
                             }
-                            Err(error) => tracing::warn!("forge.list failed: {error}"),
-                        }
+                        };
+                        shell.pr_apply(change, cx);
                         shell.prs_reloaded(arrived, window, cx);
                     },
                     window,

@@ -1,6 +1,7 @@
 //! What one pull request pane shows, without drawing or asking: the shell sends the requests and
 //! hands the answers in.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -11,6 +12,7 @@ use mkrew_protocol::{
     LineRef, PrAnchor, PrCommit, PrDetail, PrDraft, PrFiles, PrRef, PrReview, PrThread, RepoRef,
     SendState, Task,
 };
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ulid::Ulid;
 
 use crate::docs::Shown;
@@ -148,6 +150,49 @@ pub fn resolve_refused(thread: Option<&PrThread>, resolve: bool) -> Option<&'sta
     (thread.resolved == resolve).then_some(if resolve { RESOLVED } else { NOT_RESOLVED })
 }
 
+/// The first line of a comment as plain text, for the line of a folded thread.
+pub fn first_line(blocks: &[Block]) -> Option<String> {
+    let line = |text: &str| {
+        (text.lines().map(str::trim))
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    };
+    let runs = |runs: &[Run]| line(&runs.iter().map(|r| r.text.as_str()).collect::<String>());
+    blocks.iter().find_map(|block| match &block.kind {
+        BlockKind::Heading { runs: text, .. } | BlockKind::Paragraph(text) => runs(text),
+        BlockKind::List { items, .. } => items.iter().find_map(|item| first_line(&item.blocks)),
+        BlockKind::Quote { blocks, .. } => first_line(blocks),
+        BlockKind::Table { head, .. } => head.cells.iter().find_map(|cell| runs(cell)),
+        BlockKind::Code { text, .. } | BlockKind::Html(text) | BlockKind::FrontMatter(text) => {
+            line(text)
+        }
+        BlockKind::Rule => None,
+    })
+}
+
+/// An image without a text makes no run and would not show at all: here it is called "image",
+/// which is then the link to it.
+fn name_images(body: &str) -> Cow<'_, str> {
+    if !body.contains("![") {
+        return Cow::Borrowed(body);
+    }
+    let mut empty = Vec::new();
+    let mut open = None;
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Image { .. }) => open = Some(range.start),
+            // After the `![`.
+            Event::End(TagEnd::Image) => empty.extend(open.take().map(|start| start + 2)),
+            _ => open = None,
+        }
+    }
+    let mut named = body.to_owned();
+    for at in empty.into_iter().rev() {
+        named.insert_str(at, "image");
+    }
+    Cow::Owned(named)
+}
+
 /// Whether "Changes since my last review" is offered.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Since {
@@ -244,7 +289,7 @@ fn resolve(blocks: &mut [Block], page: &str) {
 
 /// A description or comment as drawn. Slow: call it off the UI thread.
 pub fn parse(page: &str, body: &str) -> Shown {
-    let mut shown = Shown::from_text(body);
+    let mut shown = Shown::from_text(&name_images(body));
     resolve(&mut shown.blocks, page);
     shown
 }
@@ -1710,6 +1755,34 @@ mod tests {
         assert_eq!(resolve_refused(Some(&thread), false), None);
         thread.resolvable = false;
         assert_eq!(resolve_refused(Some(&thread), false), Some(NOT_RESOLVABLE));
+    }
+
+    #[test]
+    fn the_folded_line_is_plain_text() {
+        let line = |source| first_line(&parse("https://git.example.com/a", source).blocks);
+        assert_eq!(
+            line("**Please** fix `retry` in [the client](https://x.test).\n\nMore.").as_deref(),
+            Some("Please fix retry in the client.")
+        );
+        assert_eq!(line("- one\n- two").as_deref(), Some("one"));
+        assert_eq!(line("> quoted *words*").as_deref(), Some("quoted words"));
+        assert_eq!(line("## Head").as_deref(), Some("Head"));
+        assert_eq!(line("```rust\nlet a;\n```").as_deref(), Some("let a;"));
+        assert_eq!(line("").as_deref(), None);
+    }
+
+    #[test]
+    fn an_image_without_a_text_shows_as_a_link() {
+        let shown = parse(
+            "https://git.example.com/a",
+            "![](https://git.example.com/s.png)\n\n`![](kept)`",
+        );
+        assert_eq!(first_line(&shown.blocks).as_deref(), Some("image"));
+        let BlockKind::Paragraph(runs) = &shown.blocks[0].kind else {
+            panic!("{:?}", shown.blocks);
+        };
+        assert!(runs[0].link.is_some());
+        assert_eq!(first_line(&shown.blocks[1..]).as_deref(), Some("![](kept)"));
     }
 
     #[test]

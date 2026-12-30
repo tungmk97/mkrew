@@ -23,6 +23,8 @@ pub(crate) struct PrFilesUi {
     pub(super) diff: DiffList,
     pub(super) tree: UniformListScrollHandle,
     pub(super) menu_tree: UniformListScrollHandle,
+    /// How far the unwrapped diff is scrolled sideways.
+    sideways: ScrollHandle,
     pub(super) tree_width: f32,
     /// The row the menu of files is on.
     pub(super) menu_at: usize,
@@ -37,6 +39,7 @@ impl PrFilesUi {
             diff: DiffList::new(),
             tree: UniformListScrollHandle::new(),
             menu_tree: UniformListScrollHandle::new(),
+            sideways: ScrollHandle::new(),
             tree_width: theme::PR_TREE_WIDTH,
             menu_at: 0,
             files_asked_at: None,
@@ -273,6 +276,15 @@ impl Shell {
         }
         if let Some(hunk) = ui.model.settle_hunk() {
             self.scroll_pr_hunk(id, hunk);
+        }
+    }
+
+    /// Where a card of the diff list starts: it keeps its place while long lines scroll
+    /// sideways under it.
+    pub(super) fn pr_card_left(&self, id: Ulid) -> gpui::Pixels {
+        match self.pr_panes.get(&id) {
+            Some(ui) if !self.diff_wrap => -ui.files.sideways.offset().x,
+            _ => px(0.),
         }
     }
 
@@ -564,12 +576,12 @@ impl Shell {
                 } else {
                     error.to_owned()
                 };
-                let retry = row_action("pr-files-note-retry".into(), "Retry", theme)
-                    .text_color(rgb(theme.accent_text))
-                    .focus_stop(theme)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
+                let load = Box::new(
+                    move |shell: &mut Shell, window: &mut Window, cx: &mut Context<'_, Shell>| {
                         shell.load_pr_files(id, window, cx);
-                    }));
+                    },
+                );
+                let retry = self.retry_action("pr-files-note-retry".into(), theme, cx, load);
                 Some(note_line(text, Some(retry), theme))
             }
             None => (ui.model.files_stale())
@@ -580,12 +592,14 @@ impl Shell {
                 Some(error) => empty_state(theme, None, None, error.to_owned().into(), None)
                     .flex_1()
                     .child(
-                        secondary_button("pr-files-retry", "Try again", theme)
-                            .mt(px(space::XS))
-                            .focusable_bordered(theme)
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.load_pr_files(id, window, cx);
-                            })),
+                        self.retry_button(
+                            "pr-files-retry",
+                            "Try again",
+                            theme,
+                            cx,
+                            Box::new(move |shell, window, cx| shell.load_pr_files(id, window, cx)),
+                        )
+                        .mt(px(space::XS)),
                     )
                     .into_any_element(),
                 None if self.connection.is_none() => {
@@ -686,16 +700,20 @@ impl Shell {
                     empty_state(theme, None, None, (*error).to_owned().into(), None)
                         .flex_1()
                         .child(
-                            secondary_button("pr-diff-retry", "Retry", theme)
-                                .mt(px(space::XS))
-                                .focusable_bordered(theme)
-                                .on_click(cx.listener(move |shell, _, window, cx| {
+                            self.retry_button(
+                                "pr-diff-retry",
+                                "Retry",
+                                theme,
+                                cx,
+                                Box::new(move |shell, window, cx| {
                                     if let Some(ui) = shell.pr_panes.get_mut(&id) {
                                         ui.model.retry_diff();
                                         window.focus(&ui.focus, cx);
                                         shell.load_pr_diff(id, window, cx);
                                     }
-                                })),
+                                }),
+                            )
+                            .mt(px(space::XS)),
                         )
                         .into_any_element()
                 }
@@ -1006,6 +1024,7 @@ impl Shell {
                 .flex_1()
                 .min_h_0()
                 .overflow_x_scroll()
+                .track_scroll(&ui.files.sideways)
                 .child(list.h_full().min_w_full().w(width))
                 .into_any_element(),
         }

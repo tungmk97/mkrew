@@ -8,6 +8,7 @@ use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeSetup, TokenSource};
 use crate::text_box::Input;
 
 const GITHUB: &str = "https://github.com";
+const NO_KEYRING_GITLAB: &str = "This system has no keyring to store the token in.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignIn {
@@ -89,6 +90,14 @@ impl ConnectForm {
             ForgeKind::Gitlab if self.address.as_str().is_empty() => Field::Address,
             _ => Field::Token,
         };
+    }
+
+    /// Why there is no field for a token, on a system without a keyring.
+    pub fn keyring_note(&self) -> Option<&'static str> {
+        (!self.keyring).then_some(match self.kind {
+            ForgeKind::Github => "This system has no keyring, so only the gh sign-in works.",
+            ForgeKind::Gitlab => NO_KEYRING_GITLAB,
+        })
     }
 
     /// "Sign in again": the account's own way, never another login of gh.
@@ -195,7 +204,7 @@ impl ConnectForm {
             SignIn::Token if !self.keyring => {
                 return Err(match self.kind {
                     ForgeKind::Github => "This system has no keyring. Sign in with gh first.",
-                    ForgeKind::Gitlab => "This system has no keyring to store the token in.",
+                    ForgeKind::Gitlab => NO_KEYRING_GITLAB,
                 }
                 .into());
             }
@@ -327,6 +336,21 @@ mod tests {
         assert_eq!(
             form.build().unwrap_err(),
             "This system has no keyring. Sign in with gh first."
+        );
+        assert_eq!(
+            form.keyring_note(),
+            Some("This system has no keyring, so only the gh sign-in works.")
+        );
+        let gitlab = ConnectForm::new(
+            &ForgeSetup {
+                keyring: false,
+                gh_logins: vec!["lan".into()],
+            },
+            Some("git.example.com"),
+        );
+        assert_eq!(
+            gitlab.keyring_note(),
+            Some("This system has no keyring to store the token in.")
         );
     }
 }

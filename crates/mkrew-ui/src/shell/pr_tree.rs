@@ -275,8 +275,9 @@ impl Shell {
                             };
                             tooltip(theme, tip, keys)
                         })
+                        // Also a press on a disabled box stays here; the toggle refuses it.
                         .on_press(
-                            blocked.is_none(),
+                            true,
                             cx.listener(move |shell, _, window, cx| {
                                 // Not the row's own press.
                                 cx.stop_propagation();

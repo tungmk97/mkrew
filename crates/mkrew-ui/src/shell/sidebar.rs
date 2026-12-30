@@ -1218,10 +1218,7 @@ pub(crate) fn workspace_row(
     .when(row.pinned, |el| el.child(pin_mark(theme)))
     .children(status)
     .when(row.reviews > 0, |el| {
-        let words = match row.reviews {
-            1 => "1 pull request needs your review".to_owned(),
-            n => format!("{n} pull requests need your review"),
-        };
+        let words = sidebar::review_words(row.reviews);
         el.child(
             div()
                 .id(SharedString::from(format!(
@@ -1651,7 +1648,27 @@ pub(crate) fn compact_workspace_row(
             shell.open_workspace_menu(project_id, event.position, false, window, cx);
         }),
     )
-    .child(workspace_avatar(&row.name, color, theme))
+    // The count of pull requests that wait sits on the avatar's corner: the rail has no room
+    // beside it. The row's tooltip says what it counts.
+    .child(
+        div()
+            .relative()
+            .flex_none()
+            .child(workspace_avatar(&row.name, color, theme))
+            .when(row.reviews > 0, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(-px(space::XS))
+                        .right(-px(space::S))
+                        .child(tinted_chip(
+                            row.reviews.to_string(),
+                            theme.accent_text,
+                            theme,
+                        )),
+                )
+            }),
+    )
     // A fixed-width slot, empty without a mark, so every avatar sits in one column.
     .child(
         div()

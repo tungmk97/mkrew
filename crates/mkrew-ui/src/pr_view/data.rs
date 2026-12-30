@@ -144,6 +144,8 @@ pub struct PrData {
     /// List requests on their way, by workspace.
     asked: HashMap<Ulid, u32>,
     removing: HashSet<Ulid>,
+    /// Address and login of every account that was listed, also of those that are gone.
+    seen_accounts: HashMap<Ulid, (String, String)>,
     /// The reply field of each thread: outside the panes, so what was typed stays.
     replies: HashMap<PrRef, HashMap<String, ReplyBox>>,
     /// The draft comments of each pull request, oldest first, outside the panes too.
@@ -182,6 +184,7 @@ impl PrData {
             draft.reconnected();
         }
         let removed_drafts = std::mem::take(&mut self.removed_drafts);
+        let seen_accounts = std::mem::take(&mut self.seen_accounts);
         let mut reviews_of = std::mem::take(&mut self.reviews_of);
         for review in reviews_of.values_mut() {
             review.reconnected();
@@ -196,6 +199,7 @@ impl PrData {
             drafts,
             removed_drafts,
             reviews_of,
+            seen_accounts,
             tick: self.tick,
             generation: self.generation + 1,
             ..PrData::default()
@@ -553,6 +557,25 @@ impl PrData {
         self.listed && self.account(id).is_none()
     }
 
+    /// The one account that has the address and login of the removed account `gone`: the host
+    /// was connected again.
+    pub fn replacement(&self, gone: Ulid) -> Option<Ulid> {
+        let (base_url, login) =
+            (self.seen_accounts.get(&gone)).filter(|_| self.account_gone(gone))?;
+        let mut same =
+            (self.accounts.iter()).filter(|a| a.base_url == *base_url && a.login == *login);
+        same.next().filter(|_| same.next().is_none()).map(|a| a.id)
+    }
+
+    /// Every list that failed, by workspace; `None` is the list of all of them.
+    pub fn list_failures(&self) -> Vec<(Option<Ulid>, &str)> {
+        let mut failed: Vec<(Option<Ulid>, &str)> = (self.list_errors.iter())
+            .map(|(&id, error)| ((id != Ulid::nil()).then_some(id), error.as_str()))
+            .collect();
+        failed.sort_unstable();
+        failed
+    }
+
     pub fn lists(&self) -> &[PrList] {
         &self.lists
     }
@@ -746,6 +769,10 @@ impl PrData {
     /// Also whether these are the first accounts since the start or the reconnect. Lists of
     /// accounts that are gone go too.
     pub fn set_accounts(&mut self, accounts: Vec<ForgeAccount>) -> (Change, bool) {
+        for a in &accounts {
+            let at = (a.base_url.clone(), a.login.clone());
+            self.seen_accounts.insert(a.id, at);
+        }
         let arrived = self.accounts.is_empty() && !accounts.is_empty();
         let connected = self.accounts.is_empty() != accounts.is_empty();
         let same = self.accounts.len() == accounts.len()
@@ -919,6 +946,9 @@ impl PrData {
         let project_id = repo.at.project_id;
         self.seq += 1;
         self.linked.insert(project_id, self.seq);
+        // They spoke of the old choice.
+        self.list_errors.remove(&project_id);
+        self.repo_errors.remove(&project_id);
         let mut lists = self.lists.clone();
         lists.retain(|l| l.at != repo.at);
         let repos = self.repos.get_mut(&project_id);
@@ -1429,6 +1459,60 @@ mod tests {
         assert_eq!(data.draft_for_command(&pr, Some(two)), Some(two));
         data.draft_mut(&pr, two).unwrap().discard();
         assert_eq!(data.draft_for_command(&pr, Some(two)), Some(one));
+    }
+
+    #[test]
+    fn a_link_ends_the_old_error_of_the_list() {
+        let mut data = PrData::default();
+        data.set_accounts(vec![account()]);
+        let stamp = data.stamp();
+        data.list_failed(WS, "git.example.com cannot be reached".into(), stamp);
+        assert!(data.error(WS).is_some());
+        let repo = ForgeRepo {
+            at: at(WS, ""),
+            remotes: Vec::new(),
+            remote: None,
+            accounts: Vec::new(),
+            account_id: None,
+        };
+        data.linked(repo, stamp);
+        assert_eq!(data.error(WS), None);
+    }
+
+    #[test]
+    fn every_failed_list_is_named_until_a_list_speaks_for_it() {
+        let mut data = PrData::default();
+        data.set_accounts(vec![account()]);
+        let stamp = data.stamp();
+        data.list_failed(WS, "late".into(), stamp);
+        data.list_failed(Ulid::nil(), "all".into(), stamp);
+        assert_eq!(data.list_failures(), [(None, "all"), (Some(WS), "late")]);
+        data.set_lists(None, Vec::new(), data.stamp());
+        assert!(data.list_failures().is_empty());
+    }
+
+    #[test]
+    fn a_removed_account_is_replaced_by_the_one_of_its_host_and_login() {
+        let mut data = PrData::default();
+        data.set_accounts(vec![account()]);
+        let again = |id| ForgeAccount {
+            id: Ulid::from_parts(1, id),
+            ..account()
+        };
+        // Removed elsewhere, then connected again.
+        data.set_accounts(vec![again(5)]);
+        assert_eq!(data.replacement(ACCOUNT), Some(Ulid::from_parts(1, 5)));
+        data.reset();
+        data.set_accounts(vec![again(5)]);
+        assert_eq!(data.replacement(ACCOUNT), Some(Ulid::from_parts(1, 5)));
+        data.set_accounts(vec![again(5), again(6)]);
+        assert_eq!(data.replacement(ACCOUNT), None);
+        let other = ForgeAccount {
+            login: "minh".into(),
+            ..again(7)
+        };
+        data.set_accounts(vec![other]);
+        assert_eq!(data.replacement(ACCOUNT), None);
     }
 
     #[test]

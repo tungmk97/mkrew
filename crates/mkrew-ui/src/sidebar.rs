@@ -174,11 +174,21 @@ pub fn workspace_summary(working: usize, asking: usize, idle: usize) -> Option<S
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// What the review count of a workspace says on hover.
+pub fn review_words(reviews: usize) -> String {
+    match reviews {
+        1 => "1 pull request needs your review".to_owned(),
+        n => format!("{n} pull requests need your review"),
+    }
+}
+
 /// Hover text of a workspace in the compact rail: the name, then its summary (if any) and its
 /// folder, one per line.
 pub fn workspace_tip(row: &WorkspaceRow) -> String {
+    let reviews = (row.reviews > 0).then(|| review_words(row.reviews));
     let mut lines = vec![row.name.as_str()];
     lines.extend(row.summary.as_deref());
+    lines.extend(reviews.as_deref());
     lines.push(&row.path);
     lines.join("\n")
 }

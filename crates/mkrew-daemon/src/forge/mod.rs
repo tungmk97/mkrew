@@ -611,7 +611,15 @@ impl Accounts {
                 (token, TokenSource::Gh)
             }
         };
-        let identity = build(kind, &base_url, token.clone(), String::new(), None)?.identity()?;
+        let identity = build(kind, &base_url, token.clone(), String::new(), None)?
+            .identity()
+            .map_err(|error| match error {
+                // There is no sign-in to repeat yet: the token is the answer's subject.
+                ForgeError::SignedOut(host) => {
+                    ForgeError::Refused(format!("{host} did not accept this token."))
+                }
+                other => other,
+            })?;
 
         let _one = lock(&self.connecting);
         let known = stored(self.hub.store().forge_accounts())?

@@ -191,7 +191,11 @@ fn a_wrong_token_stores_nothing() {
     let host = fake::Host::start(|_| fake::Say::Json(401, json!({})));
     let (_daemon, mut client) = start(&env);
     let outcome = client.call(params(ForgeKind::Gitlab, &host.url, Some("x"), None));
-    assert_eq!(error_code(outcome), ErrorCode::InvalidState);
+    let Outcome::Error(refused) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(refused.code, ErrorCode::InvalidState);
+    assert_eq!(refused.message, "127.0.0.1 did not accept this token.");
     assert_eq!(accounts(&mut client), []);
 }
 

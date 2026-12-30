@@ -28,6 +28,7 @@ impl Shell {
     ) -> gpui::Div {
         let row = div()
             .w(px(width.min(theme::PR_TEXT_WIDTH + 2.0 * space::L)))
+            .ml(self.pr_card_left(id))
             .px(px(space::L))
             .py(px(space::S))
             .whitespace_normal();

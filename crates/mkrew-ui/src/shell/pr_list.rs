@@ -12,6 +12,7 @@ use mkrew_ui::pr_view::number;
 use mkrew_ui::pr_view::page::{self, Line};
 use mkrew_ui::text_box::Input;
 
+use super::pr_files::NOT_CONNECTED;
 use crate::shell::pr_connect::ConnectTo;
 use crate::*;
 
@@ -27,6 +28,56 @@ pub(crate) enum PrShown {
 pub(crate) struct PrRepoMenu {
     pub(crate) project_id: Ulid,
     pub(crate) position: Point<Pixels>,
+}
+
+/// What a press of Retry does.
+type Act = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<'_, Shell>)>;
+
+impl Shell {
+    /// "Try again" as a button; without a connection it is off and says why.
+    pub(super) fn retry_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+        act: Act,
+    ) -> gpui::Stateful<gpui::Div> {
+        if self.connection.is_none() {
+            return disabled_button(id, label, theme, false).tooltip(tooltip(
+                theme,
+                NOT_CONNECTED,
+                "",
+            ));
+        }
+        secondary_button(id, label, theme)
+            .focusable_bordered(theme)
+            .on_click(cx.listener(move |shell, _, window, cx| act(shell, window, cx)))
+    }
+
+    /// [`Shell::retry_button`] as the word at the end of a note.
+    pub(super) fn retry_action(
+        &self,
+        id: SharedString,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+        act: Act,
+    ) -> gpui::Stateful<gpui::Div> {
+        if self.connection.is_none() {
+            return div()
+                .id(id)
+                .flex_none()
+                .px(px(space::XS))
+                .text_size(font_size::META)
+                .text_color(rgb(theme.text_disabled))
+                .child("Retry")
+                .tooltip(tooltip(theme, NOT_CONNECTED, ""));
+        }
+        row_action(id, "Retry", theme)
+            .text_color(rgb(theme.accent_text))
+            .focus_stop(theme)
+            .on_click(cx.listener(move |shell, _, window, cx| act(shell, window, cx)))
+    }
 }
 
 /// How a CI state is shown: icon, color, the word beside a job and the words for the whole.
@@ -675,23 +726,27 @@ impl Shell {
             .filter_map(|account| Some((account.id, list::note(account, clock)?)))
             .map(|(id, note)| {
                 let action = note.action.map(|action| {
-                    let words = match action {
-                        NoteAction::Retry => "Retry",
-                        NoteAction::SignIn => "Sign in again",
-                    };
                     let name = match on {
                         PrShown::Tab(_) => format!("pr-note-{id}"),
                         PrShown::Page => format!("pr-page-note-{id}"),
                     };
-                    row_action(SharedString::from(name), words, theme)
-                        .text_color(rgb(theme.accent_text))
-                        .focus_stop(theme)
-                        .on_click(cx.listener(move |shell, _, window, cx| match action {
-                            NoteAction::Retry => shell.pr_retry(on, window, cx),
-                            NoteAction::SignIn => {
-                                shell.open_connect_forge(ConnectTo::Account(id), window, cx);
-                            }
-                        }))
+                    match action {
+                        NoteAction::Retry => {
+                            let act: Act = Box::new(move |shell, window, cx| {
+                                shell.pr_retry(on, window, cx);
+                            });
+                            self.retry_action(name.into(), theme, cx, act)
+                        }
+                        NoteAction::SignIn => {
+                            row_action(SharedString::from(name), "Sign in again", theme)
+                                .text_color(rgb(theme.accent_text))
+                                .focus_stop(theme)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    let to = ConnectTo::Account(id);
+                                    shell.open_connect_forge(to, window, cx);
+                                }))
+                        }
+                    }
                 });
                 note_line(note.text, action, theme)
             })
@@ -728,12 +783,11 @@ impl Shell {
             empty_state(theme, Some(Icon::GitPullRequest), None, sentence, None).flex_1()
         };
         let retry = |cx: &mut Context<'_, Self>| {
-            secondary_button("pr-retry", "Try again", theme)
+            let act: Act = Box::new(move |shell, window, cx| {
+                shell.pr_came_on_screen(project_id, window, cx);
+            });
+            self.retry_button("pr-retry", "Try again", theme, cx, act)
                 .mt(px(space::XS))
-                .focusable_bordered(theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.pr_came_on_screen(project_id, window, cx);
-                }))
         };
         let error = self.prs.error(project_id);
         let Some(repos) = self.prs.repos(project_id) else {

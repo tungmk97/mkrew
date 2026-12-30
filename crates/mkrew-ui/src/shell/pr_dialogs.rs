@@ -236,7 +236,7 @@ impl Shell {
         let retry = dialog.failed.is_some();
         let hint = why
             .clone()
-            .filter(|_| !sending && !retry)
+            .filter(|_| !sending && (!retry || self.connection.is_none()))
             .unwrap_or_default();
         let label = if retry {
             "Retry"
@@ -248,7 +248,8 @@ impl Shell {
             "Submit"
         };
         let mut foot = dialog_foot(theme).child(dialog_hint(hint, theme));
-        if unknown {
+        // Nobody can be asked about the review of a removed account.
+        if unknown && !self.prs.account_gone(dialog.pr.account_id) {
             foot = foot.child(if dialog.unlocking {
                 disabled_button("pr-unlock", "Unlocking…", theme, false)
             } else {
@@ -261,7 +262,7 @@ impl Shell {
         }
         let foot = foot.child(if sending {
             disabled_button("pr-submit-send", SENDING, theme, true)
-        } else if why.is_some() && !retry {
+        } else if why.is_some() && (!retry || self.connection.is_none()) {
             disabled_button("pr-submit-send", label, theme, true)
         } else {
             let keys = keymap::keys_label("secondary-enter");

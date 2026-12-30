@@ -1,6 +1,6 @@
 //! How the pull request pane is drawn. Its state and requests are in `pr_pane`.
 
-use mkrew_protocol::{AccountState, ForgeKind, PrDetail, PrState, ReviewState};
+use mkrew_protocol::{AccountState, ForgeKind, PrDetail, PrRef, PrState, ReviewState};
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list::{self, NoteAction};
 use mkrew_ui::pr_view::number;
@@ -50,6 +50,26 @@ impl Shell {
             }));
         let account = self.prs.account(ui.model.pr.account_id);
         if self.prs.account_gone(ui.model.pr.account_id) {
+            // The host was connected again, as the one account that fits: open it there.
+            let button = match self.prs.replacement(ui.model.pr.account_id) {
+                Some(account_id) => {
+                    let at = ui.model.at.clone();
+                    let pr = PrRef {
+                        account_id,
+                        ..ui.model.pr.clone()
+                    };
+                    primary_button("pr-pane-open-again", "Open again", None, theme).on_click(
+                        cx.listener(move |shell, _, window, cx| {
+                            shell.open_pr(at.clone(), pr.clone(), None, window, cx);
+                        }),
+                    )
+                }
+                None => primary_button("pr-pane-connect", "Connect", None, theme).on_click(
+                    cx.listener(|shell, _, window, cx| {
+                        shell.open_connect_forge(ConnectTo::Any, window, cx);
+                    }),
+                ),
+            };
             return pane
                 .child(
                     empty_state(
@@ -60,14 +80,7 @@ impl Shell {
                         None,
                     )
                     .size_full()
-                    .child(
-                        primary_button("pr-pane-connect", "Connect", None, theme)
-                            .mt(px(space::XS))
-                            .focus_stop_filled(theme)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.open_connect_forge(ConnectTo::Any, window, cx);
-                            })),
-                    ),
+                    .child(button.mt(px(space::XS)).focus_stop_filled(theme)),
                 )
                 .into_any_element();
         }
@@ -88,11 +101,13 @@ impl Shell {
                             shell.open_connect_forge(to, window, cx);
                         }))
                 }
-                None => secondary_button("pr-pane-retry", "Try again", theme)
-                    .focusable_bordered(theme)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.load_pr_pane(id, window, cx);
-                    })),
+                None => self.retry_button(
+                    "pr-pane-retry",
+                    "Try again",
+                    theme,
+                    cx,
+                    Box::new(move |shell, window, cx| shell.load_pr_pane(id, window, cx)),
+                ),
             };
             return pane
                 .child(
@@ -111,12 +126,12 @@ impl Shell {
         let kind = account.map_or(ForgeKind::Github, |a| a.kind);
         let now = status::now_ms();
         let retry = |cx: &mut Context<'_, Self>| {
-            row_action("pr-pane-note-retry".into(), "Retry", theme)
-                .text_color(rgb(theme.accent_text))
-                .focus_stop(theme)
-                .on_click(cx.listener(move |shell, _, window, cx| {
+            let load = Box::new(
+                move |shell: &mut Shell, window: &mut Window, cx: &mut Context<'_, Shell>| {
                     shell.load_pr_pane(id, window, cx);
-                }))
+                },
+            );
+            self.retry_action("pr-pane-note-retry".into(), theme, cx, load)
         };
         // Why what is shown may be old: the account's state, else the failed load.
         let note = match account.and_then(|a| Some((a.id, list::note(a, clock)?))) {
