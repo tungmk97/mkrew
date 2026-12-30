@@ -296,19 +296,26 @@ impl Shell {
                      which: ScheduleField,
                      placeholder: &'static str,
                      cx: &mut Context<'_, Self>| {
-            caret_field(
-                id,
-                dialog.input(which),
-                placeholder,
-                dialog.focus == which && text_focused,
-                theme,
-                cx,
-                move |shell, caret| {
-                    if let Some(dialog) = shell.schedule_dialog.as_mut() {
-                        dialog.click(which, caret.at, caret.extend, caret.clicks);
-                    }
-                },
-            )
+            let (text, caret) = (dialog.input(which), dialog.focus == which && text_focused);
+            let on_caret = move |shell: &mut Shell, caret: Caret| {
+                if let Some(dialog) = shell.schedule_dialog.as_mut() {
+                    dialog.click(which, caret.at, caret.extend, caret.clicks);
+                }
+            };
+            if which == ScheduleField::Prompt {
+                caret_area(
+                    &cx.entity(),
+                    id,
+                    text,
+                    placeholder,
+                    caret,
+                    Some(&self.schedule_prompt_scroll),
+                    theme,
+                    on_caret,
+                )
+            } else {
+                caret_field(id, text, placeholder, caret, theme, cx, on_caret)
+            }
         };
 
         let name = group("Name").child(input(
@@ -394,9 +401,7 @@ impl Shell {
                             cx,
                         )
                         .h(px(theme::PROMPT_FIELD_HEIGHT))
-                        .py(px(space::S))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.schedule_prompt_scroll),
+                        .py(px(space::S)),
                     ),
                     group("Run as").child(
                         div()

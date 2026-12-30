@@ -341,17 +341,17 @@ fn block_edit_field(
 ) -> gpui::Div {
     let (keys, out, grab) = (this.clone(), this.clone(), focus.clone());
     let (click_path, out_path) = (path.clone(), path.clone());
-    let field = caret_field_for(
+    let field = caret_area(
         this,
         "file-block-field",
         input,
         "Markdown…",
         focused,
+        None,
         theme,
         move |shell, caret| shell.click_block_edit(project_id, &click_path, caret),
     )
     .max_h(px(theme::PROMPT_FIELD_HEIGHT))
-    .overflow_y_scroll()
     .track_focus(focus)
     .on_key_down(move |event, window, cx| {
         keys.update(cx, |shell, cx| shell.file_block_key_down(event, window, cx));

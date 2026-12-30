@@ -330,19 +330,24 @@ impl Shell {
             let caret = dialog.field == which && text_focused;
             let caret = caret && !(which == Field::Prompt && rewriting);
             // A click focuses it and puts the caret under the pointer (drag / Shift+click select).
-            caret_field(
-                id,
-                input,
-                placeholder,
-                caret,
-                theme,
-                cx,
-                move |shell, caret| {
-                    if let Some(dialog) = shell.task_dialog.as_mut() {
-                        dialog.click(which, caret.at, caret.extend, caret.clicks);
-                    }
-                },
-            )
+            let on_caret = move |shell: &mut Shell, caret: Caret| {
+                if let Some(dialog) = shell.task_dialog.as_mut() {
+                    dialog.click(which, caret.at, caret.extend, caret.clicks);
+                }
+            };
+            match which {
+                Field::Title => caret_field(id, input, placeholder, caret, theme, cx, on_caret),
+                Field::Prompt => caret_area(
+                    &cx.entity(),
+                    id,
+                    input,
+                    placeholder,
+                    caret,
+                    Some(&self.prompt_scroll),
+                    theme,
+                    on_caret,
+                ),
+            }
         };
         let agents = match &dialog.agents {
             Agents::Loading => vec![label("Loading agents…").into_any_element()],
@@ -539,8 +544,6 @@ impl Shell {
                                 )
                                 .h(px(theme::PROMPT_FIELD_HEIGHT))
                                 .py(px(space::S))
-                                .overflow_y_scroll()
-                                .track_scroll(&self.prompt_scroll)
                                 .when(rewriting, |el| el.opacity(opacity::DISABLED)),
                             )
                             .child(drop_catcher(DropTarget::TaskPrompt, cx))

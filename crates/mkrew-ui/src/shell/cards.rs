@@ -804,13 +804,14 @@ pub(crate) fn follow_up_field(
         .filter(|draft| draft.task_id == task_id && draft.session_id == session_id);
     let focused = draft.is_some() && cards.follow_up_focused;
     let empty = Input::default();
-    let field = caret_field(
+    let field = caret_area(
+        &cx.entity(),
         "card-follow-up",
         draft.map_or(&empty, |draft| draft.text.input()),
         mkrew_ui::os_text!("Follow up… (Ctrl+Enter sends)", "Follow up… (⌘↩ sends)"),
         focused,
+        draft.is_some().then_some(cards.follow_up_scroll),
         theme,
-        cx,
         |shell, caret| {
             if let Some(draft) = shell.follow_up.as_mut() {
                 draft.text.click(caret.at, caret.extend, caret.clicks);
@@ -819,14 +820,12 @@ pub(crate) fn follow_up_field(
     )
     .bg(rgb(theme.surface))
     .max_h(px(theme::PROMPT_FIELD_HEIGHT))
-    .overflow_y_scroll()
     .on_click(cx.listener(move |shell, _, window, cx| {
         cx.stop_propagation();
         shell.open_follow_up(task_id, session_id, window, cx);
     }))
     .when(draft.is_some(), |el| {
         el.track_focus(cards.follow_up_focus)
-            .track_scroll(cards.follow_up_scroll)
             .on_key_down(cx.listener(Shell::follow_up_key_down))
             .relative()
             .child(typing_input(
