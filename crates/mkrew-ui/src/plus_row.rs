@@ -21,6 +21,8 @@ pub enum NewKind {
     Meeting,
     /// An E2E pane (spec 2026-12-26).
     E2e,
+    /// A Tools pane (SPEC §20T).
+    Tools,
 }
 
 /// One item after `+` in the row.
@@ -42,6 +44,7 @@ pub enum RowItem {
     Database,
     Meeting,
     E2e,
+    Tools,
     /// `▾`: today's full menu.
     More,
 }
@@ -57,6 +60,7 @@ impl RowItem {
             RowItem::Database => Some(NewKind::Database),
             RowItem::Meeting => Some(NewKind::Meeting),
             RowItem::E2e => Some(NewKind::E2e),
+            RowItem::Tools => Some(NewKind::Tools),
             RowItem::More => None,
         }
     }
@@ -73,6 +77,7 @@ impl RowItem {
             RowItem::Database => "New database pane".to_owned(),
             RowItem::Meeting => "New meeting pane".to_owned(),
             RowItem::E2e => "New E2E pane".to_owned(),
+            RowItem::Tools => "New tools pane".to_owned(),
             RowItem::More => "More…".to_owned(),
         }
     }
@@ -91,6 +96,7 @@ impl RowItem {
             | (RowItem::Database, _)
             | (RowItem::Meeting, _)
             | (RowItem::E2e, _)
+            | (RowItem::Tools, _)
             | (RowItem::More, _) => None,
         }
     }
@@ -113,7 +119,7 @@ pub fn plus_row_items(
     meetings: bool,
     e2e: bool,
 ) -> Vec<RowItem> {
-    let mut items = Vec::with_capacity(8);
+    let mut items = Vec::with_capacity(9);
     if let Some(agent) = default_agent {
         items.push(RowItem::Agent {
             id: agent.id.clone(),
@@ -129,6 +135,7 @@ pub fn plus_row_items(
         items.push(RowItem::Browser);
     }
     items.push(RowItem::Database);
+    items.push(RowItem::Tools);
     if e2e {
         items.push(RowItem::E2e);
     }
@@ -258,6 +265,7 @@ mod tests {
                 },
                 RowItem::Note,
                 RowItem::Database,
+                RowItem::Tools,
                 RowItem::More,
             ]
         );
@@ -272,6 +280,7 @@ mod tests {
                 RowItem::Shell { name: None },
                 RowItem::Note,
                 RowItem::Database,
+                RowItem::Tools,
                 RowItem::More
             ]
         );
@@ -281,7 +290,7 @@ mod tests {
     fn the_meeting_item_comes_after_database_where_meetings_work() {
         let items = plus_row_items(None, None, true, false, true, false);
         let at = items.iter().position(|i| *i == RowItem::Meeting).unwrap();
-        assert_eq!(items[at - 1], RowItem::Database);
+        assert_eq!(items[at - 1], RowItem::Tools);
         assert_eq!(items[at + 1], RowItem::More);
         assert!(!plus_row_items(None, None, true, false, false, false).contains(&RowItem::Meeting));
         assert_eq!(RowItem::Meeting.kind(), Some(NewKind::Meeting));
@@ -292,7 +301,9 @@ mod tests {
     fn the_e2e_item_shows_only_with_a_harness() {
         let with = plus_row_items(None, None, true, true, true, true);
         let at = with.iter().position(|i| *i == RowItem::E2e).unwrap();
-        assert_eq!(with[at - 1], RowItem::Database);
+        assert_eq!(with[at - 1], RowItem::Tools);
+        assert_eq!(with[at - 2], RowItem::Database);
+        assert_eq!(RowItem::Tools.kind(), Some(NewKind::Tools));
         assert!(!plus_row_items(None, None, true, true, true, false).contains(&RowItem::E2e));
         assert_eq!(RowItem::E2e.kind(), Some(NewKind::E2e));
         assert_eq!(RowItem::E2e.label(true), "New E2E pane");
@@ -308,6 +319,7 @@ mod tests {
                 RowItem::Note,
                 RowItem::Browser,
                 RowItem::Database,
+                RowItem::Tools,
                 RowItem::More
             ]
         );
@@ -325,9 +337,10 @@ mod tests {
         for (main, browser) in [(true, true), (true, false), (false, true), (false, false)] {
             let items = plus_row_items(None, None, main, browser, false, false);
             assert!(items.contains(&RowItem::Database), "{main} {browser}");
-            // Right before `▾` when there is one, and after the browser item.
+            // After the browser item, and right before Tools, then `▾` when there is one.
             let at = items.iter().position(|i| *i == RowItem::Database).unwrap();
-            assert_eq!(items.get(at + 1).is_some(), main);
+            assert_eq!(items.get(at + 1), Some(&RowItem::Tools));
+            assert_eq!(items.get(at + 2).is_some(), main);
             if browser {
                 assert_eq!(items[at - 1], RowItem::Browser);
             }

@@ -682,6 +682,7 @@ impl Shell {
                             continued: row.range.start > 0,
                             // Marks of an older text could sit on moved lines: only when it matches.
                             change: code.changes.get(index).copied().flatten().filter(|_| fresh),
+                            part: None,
                         };
                         let row = preview::code_row(
                             index,

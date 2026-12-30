@@ -159,6 +159,13 @@ impl Shell {
             )
             .row(),
         );
+        rows.push(
+            MenuItem::new(
+                "Tools",
+                act(|shell, window, cx| shell.start_new(NewKind::Tools, None, window, cx)),
+            )
+            .row(),
+        );
         if self.meetings_available() {
             rows.push(
                 MenuItem::new(

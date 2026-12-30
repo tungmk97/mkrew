@@ -28,6 +28,7 @@ use crate::split::Direction;
 use crate::task_dialog::{DialogKey, dialog_key};
 use crate::text_box::Input;
 use crate::theme;
+use crate::tools_view::Tool;
 
 /// What the window looks like when the palette opens; decides which commands are listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub struct Context {
     pub browser: bool,
     /// A database pane is focused: its commands act on it.
     pub db_pane: bool,
+    /// A Tools pane is focused: its Copy acts on it.
+    pub tools_pane: bool,
     /// Meetings can run in this window (Windows, this computer).
     pub meetings: bool,
     /// The focused pane is a live meeting whose notes can be typed in.
@@ -563,6 +566,8 @@ pub enum Action {
     /// "Database: Open <name>": a new pane on the `usize`-th connection of the shell's cache
     /// (see [`db_entries`]).
     DbOpen(usize),
+    /// "Tools: <name>": the Tools pane on this tool (see [`tool_entries`]).
+    OpenTool(Tool),
     /// Files scope: open the file in the Files view (`@` insert mode types its path instead).
     OpenFile {
         path: String,
@@ -597,7 +602,8 @@ impl Action {
             | Action::NewAgentPane(_)
             | Action::RunCommand(..)
             | Action::OpenMachine(_)
-            | Action::DbOpen(_) => Scope::Commands,
+            | Action::DbOpen(_)
+            | Action::OpenTool(_) => Scope::Commands,
             Action::GoTo(_) => Scope::Sessions,
             Action::OpenFile { .. } => Scope::Files,
             Action::OpenSearchHit { .. } => Scope::Search,
@@ -616,7 +622,7 @@ pub fn acts_in_detached_window(action: &Action) -> bool {
             extra,
             Extra::TabMoveBack | Extra::WindowMoveAllBack | Extra::WindowClose | Extra::TabPin
         ),
-        Action::GoTo(Target::Session(_)) => true,
+        Action::GoTo(Target::Session(_)) | Action::OpenTool(_) => true,
         _ => false,
     }
 }
@@ -721,6 +727,8 @@ pub fn title(command: Command) -> String {
         Command::E2eSmoke => "E2E: Run smoke".into(),
         Command::E2eRerunFailed => "E2E: Rerun failed".into(),
         Command::E2eStop => "E2E: Stop".into(),
+        Command::ToolsOpen => "Tools: Open".into(),
+        Command::ToolsCopy => "Tools: Copy the result".into(),
         Command::Layout(preset) => format!("Panes: Layout {}", preset.label()),
         Command::EqualizePanes => "Panes: Equalize pane sizes".into(),
         Command::Focus(d) => format!("Panes: Move focus {}", direction(d)),
@@ -902,6 +910,8 @@ pub fn available(command: Command, context: &Context) -> bool {
         Command::MeetingOpen | Command::MeetingToggle | Command::MeetingKeywords => {
             context.meetings
         }
+        Command::ToolsOpen => context.workspace,
+        Command::ToolsCopy => context.tools_pane,
         Command::MeetingStamp => context.meeting_notes,
         Command::ReviewOpen => context.workspace,
         Command::ReviewScan | Command::ReviewProjects | Command::ReviewClear => {
@@ -1131,6 +1141,16 @@ pub fn db_entries(
                 "",
             )
         })
+        .collect()
+}
+
+/// "Tools: <name> - <what it does>", one entry per small developer tool (SPEC §20T).
+pub fn tool_entries(context: &Context) -> Vec<Entry> {
+    if !context.workspace {
+        return Vec::new();
+    }
+    (Tool::ALL.into_iter())
+        .map(|tool| Entry::new(Action::OpenTool(tool), tool.palette_title(), ""))
         .collect()
 }
 

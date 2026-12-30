@@ -31,6 +31,17 @@ Checked on the sandbox in Mkrew Dark and Mkrew Light (screenshots `docs/screensh
 - [ ] **Another computer:** its window keeps the name in the computer chip; the tabs start right after the workspace name when the two do not fit in the sidebar's width.
 - [ ] **macOS:** the first tab lines up with the main area, in a window and in full screen; the empty room drags the window.
 
+### To verify - 2026-12-30 Tools pane (ADR 0151)
+
+Checked in the smoke sandbox (screenshots `docs/screenshots/tools-*`): palette, list, search, JSON good and broken, Hash with compare, Generate, JWT, Timestamp, Tab, a pane under 640 px, dark and light.
+The sandbox shares your clipboard, so copy and paste were not tried.
+
+- [ ] **Paste and copy:** paste JSON with Ctrl+V: the result is there at once; Ctrl+Shift+C and the Copy button copy it, and the button says "Copied".
+- [ ] **Big text:** paste a JSON file of about 4 MB, also a minified one (one line), and scroll it sideways: the window stays usable and the text follows; one over 5 MiB is refused with a message.
+- [ ] **Move:** drag the pane to another tab and to its own window: the text is still there.
+- [ ] **Database pane:** its SQL editor now shares its code with Tools: type, select with the mouse, paste, undo, switch SQL tabs, Ctrl+Enter.
+- [ ] **Vietnamese typing:** type with Unikey in the input and in the search.
+
 ### To verify - 2026-12-30 Connect to a computer (ADR 0147)
 
 Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.
@@ -195,6 +206,14 @@ Restart the daemon and the UI together after installing (protocol 73).
 - [ ] **Installed app:** the scan works from the installed Mkrew, not only from the source tree (it needs `security-rules` beside `bin`).
 - [ ] **After an update** of Mkrew, an ignored finding is still ignored.
 - [ ] **macOS and Linux:** install and one scan. Only Windows was tried.
+
+### To verify - 2026-12-30 Forgotten meeting (ADR 0132, SPEC §20O item 4)
+
+The automated tests use short times, a fake audio device and a fake provider.
+
+- [ ] **Forgotten:** start a real meeting, say a sentence, close the window and stay silent: a Windows notification comes after 10 minutes, and after 15 the meeting is ended with its text saved.
+- [ ] **Room noise:** the same with a fan or typing near the microphone; Soniox gives no text for it.
+- [ ] **Speech after the warning:** the meeting goes on.
 
 ### To verify - 2026-12-26 Meeting summary, audio file and copy (ADR 0133)
 

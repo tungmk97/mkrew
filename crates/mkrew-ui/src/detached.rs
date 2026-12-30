@@ -364,6 +364,8 @@ pub fn handles(command: Command) -> bool {
             | Command::E2eSmoke
             | Command::E2eRerunFailed
             | Command::E2eStop
+            | Command::ToolsOpen
+            | Command::ToolsCopy
             | Command::Layout(_)
             | Command::EqualizePanes
             | Command::Focus(_)
