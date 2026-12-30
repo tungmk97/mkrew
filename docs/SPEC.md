@@ -1432,7 +1432,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   A palette or menu whose window closes closes with it; an open dialog moves to the Space window used last with what was typed.
 - **A dialog in another window:** one dialog is open at a time, in one window. The panes of the other windows keep working; a press on their title bar, a shortcut or a menu there brings the dialog's window forward (restored when minimized).
 - `[ui] panel_side` (`right` default, `left`; both modes) puts the Files / Session / Git panel on that side of the panes; its resize edge and the toggle icon follow; the palette "Panel: Move to the other side" switches it.
-- `<data>/windows.json` version 2 keeps the Space windows (`spaces`: workspace, bounds, maximized, full screen; the one used last at the end, which gets the keyboard at start) and the detached windows.
+- `<data>/windows.json` version 2 keeps the Space windows (`spaces`: workspace, bounds, maximized, full screen; the one used last at the end, which gets the keyboard at start), the detached windows and the floating transcript's place and language (`meeting_float`).
   Mode 1 opens its one window where the window used last was, showing the workspace it showed before modes existed (the one with the newest live session); mode 2 restores every entry whose workspace is listed, the one used last in front.
   A version 1 file reads `main-window.json` once as the single Space window.
 
@@ -1961,7 +1961,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Browser pane | Focus the address field (selects all; Esc gives the keyboard back to the page) | Ctrl+L |
 | Browser pane | Back, Forward, Reload, Open in system browser | command palette only |
 | Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
-| Meeting | Open / Start or end / Keywords (§20O) | command palette only ("Meeting: …") |
+| Meeting | Open / Start or end / Float the transcript / Keywords (§20O) | command palette only ("Meeting: …") |
 | Agent Review | Open, scan and the actions on the selected finding (§20S) | command palette only ("Global: Agent Review", "Agent Review: …") |
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
@@ -2841,6 +2841,7 @@ input_device = ""           # "" = the Windows default
 translate = true
 record = false              # ADR 0133; save the audio
 recording_folder = ""       # a full path; "" = <data>/recordings (set in Settings, not by the form)
+hide_from_sharing = true    # ADR 0150; set in Settings, not by the form
 
 [security]                  # §20Q, ADR 0137
 osv_offline = false         # true: look packages up in OSV-Scanner's local database, not at osv.dev
@@ -3687,8 +3688,15 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
     "Summarize" on a finished meeting has the workspace's default agent, or the first installed one with an `ask` or `oneshot` command, write minutes in English from the transcript and the notes: Summary, Key points, Decisions, Next actions (owner, due date), Questions and answers, Open questions.
     The daemon runs it in the scratch folder for at most 5 minutes and saves the Markdown; closing the UI does not stop it.
     A failed try says why and keeps the summary there is; "Write again" replaces it.
-13. **Not done.**
-    Free questions about a meeting, names for speakers, a floating window, macOS and Linux, echo cancellation.
+13. **Floating transcript (ADR 0150).**
+    A button in the live header and "Meeting: Float the transcript" open one small window above all others, without taking the keyboard; the same again closes it.
+    It shows the words only: no notes, meters or End. The translation stands under the original, and a button goes through both, the original and the translation; a row without a translation shows its original.
+    Pin is on at each opening. "Back to the pane" brings the meeting's pane to the front, also out of the tray, or opens one, and closes the window.
+    When the meeting ends the words stay, with "Open meeting"; a deleted meeting closes it.
+    It stays when Mkrew goes to the tray and never keeps Mkrew alive. Its place and language are kept in `windows.json` (`meeting_float`); it does not open by itself.
+    `[meeting] hide_from_sharing` (default true) leaves it out of screen sharing and screenshots; if Windows refuses, the window says so.
+14. **Not done.**
+    Free questions about a meeting, names for speakers, macOS and Linux, echo cancellation.
 
 ### §20P E2E pane (outside the milestones, ADR 0136)
 

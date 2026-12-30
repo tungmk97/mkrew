@@ -21,6 +21,19 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-30 Floating transcript (ADR 0150)
+
+Checked on the hidden desktop with a fake speech service (screenshots `docs/screenshots/meeting-float-*`): opening, languages, scrolling, selection, pin, the way back, the end of the meeting, a lost service, a lost daemon and a restart.
+Windows reports the window as left out of capture while the setting is on; a real call was not at hand.
+
+- [ ] **Teams, whole screen shared:** the other person does not see the window; with the setting off they do.
+- [ ] **Zoom:** the same.
+- [ ] **Full screen call:** the window stays above it.
+- [ ] **Keyboard:** open the window from the palette, go on typing in the call app, scroll the window with the wheel.
+- [ ] **Mouse:** move the window by its header, resize it at its edges, select words and copy them with Ctrl+C.
+- [ ] **Two displays with different scale:** open, drag across, close, open again; then unplug the display that held it.
+- [ ] **Way back:** with Mkrew minimized, and with Mkrew in the tray.
+
 ### To verify - 2026-12-30 Connect to a computer (ADR 0147)
 
 Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.
