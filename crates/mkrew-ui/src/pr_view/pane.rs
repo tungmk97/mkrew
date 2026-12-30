@@ -1380,9 +1380,8 @@ impl PrPane {
             None => {
                 let hunk = self.hunk.unwrap_or(0);
                 let of_hunk = |(at, _): &&(usize, LineRef)| *at == hunk;
-                let changed = |(_, line): &&(usize, LineRef)| {
-                    line.old.is_none() || line.new.is_none()
-                };
+                let changed =
+                    |(_, line): &&(usize, LineRef)| line.old.is_none() || line.new.is_none();
                 let (_, line) = (lines.iter().filter(of_hunk).find(changed))
                     .or_else(|| lines.iter().find(of_hunk))
                     .or_else(|| lines.first())?;
@@ -1399,9 +1398,8 @@ impl PrPane {
             }
             Some((pick, at)) => {
                 let (hunk, head) = lines[at];
-                let fits = |&&(of, line): &&(usize, LineRef)| {
-                    of == hunk && line.side() == head.side()
-                };
+                let fits =
+                    |&&(of, line): &&(usize, LineRef)| of == hunk && line.side() == head.side();
                 let next = if down {
                     lines[at + 1..].iter().find(fits)
                 } else {

@@ -196,8 +196,8 @@ impl DiffList {
 
     /// Scrolls only as far as needed to show `row`.
     pub(super) fn reveal(&self, row: &Row) {
-        let at = (self.laid.borrow().as_ref())
-            .and_then(|laid| laid.rows.iter().position(|r| r == row));
+        let at =
+            (self.laid.borrow().as_ref()).and_then(|laid| laid.rows.iter().position(|r| r == row));
         if let Some(at) = at {
             self.list.scroll_to_reveal_item(at);
         }

@@ -190,6 +190,8 @@ impl Shell {
     ) -> gpui::AnyElement {
         let focused = self.pr_page_focus.is_focused(window);
         let connected = !self.prs.accounts().is_empty();
+        let mut notes = self.pr_account_notes(PrShown::Page, self.prs.accounts().iter(), theme, cx);
+        notes.extend(self.pr_list_notes(theme, cx));
         let column = div()
             .size_full()
             .max_w(px(theme::PR_PAGE_WIDTH))
