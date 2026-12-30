@@ -67,6 +67,11 @@ $bin = Join-Path $Root "bin"
 $marker = Join-Path $Root ".smoke-ps1"
 # The addresses of the fake hosts, written by mkrew-fakeforge.
 $forgeFile = Join-Path $Root "forge.json"
+# Every variable this script sets, as the caller had it: put back at the end.
+$callerEnv = @{}
+foreach ($name in "MKREW_DATA_DIR", "MKREW_CONFIG_DIR", "MKREW_SOCKET", "MKREW_SECRETS", "MKREW_NOTIFY", "MKREW_FORGE_FRESH_MS", "GH_CONFIG_DIR", "Path") {
+    $callerEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+}
 $env:MKREW_DATA_DIR = Join-Path $Root "data"
 $env:MKREW_CONFIG_DIR = Join-Path $Root "config"
 $env:MKREW_SOCKET = Join-Path $Root "mkrew.sock"
@@ -86,8 +91,7 @@ if ($(if ($Command -eq "start") { $Forge } else { Test-Path $forgeFile })) {
 # No folder of an installed Mkrew stays: a sandbox without its own daemon would else start the user's.
 # File.Exists says no to an entry that is no path at all; Test-Path would stop the script.
 $others = $env:Path -split ";" | Where-Object { $_ -and -not [System.IO.File]::Exists("$($_.Trim('"').TrimEnd('\'))\mkrew-daemon.exe") }
-$callerPath = $env:Path
-# The caller's PATH is put back however the command ends.
+# The caller's variables are put back however the command ends.
 try {
 $env:Path = (@($bin) + $others) -join ";"
 
@@ -570,5 +574,5 @@ switch ($Command) {
     }
 }
 } finally {
-    $env:Path = $callerPath
+    foreach ($name in $callerEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $callerEnv[$name]) }
 }
