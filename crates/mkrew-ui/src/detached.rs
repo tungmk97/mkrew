@@ -364,6 +364,11 @@ pub fn handles(command: Command) -> bool {
             | Command::PrDraftAdd
             | Command::PrDraftSend
             | Command::PrDraftContinue
+            | Command::PrOpenBrowser
+            | Command::PrDraftDiscard
+            | Command::PrUnlock
+            | Command::PrRefresh
+            | Command::PrSinceReview
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingStamp

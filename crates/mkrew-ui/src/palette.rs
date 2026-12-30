@@ -819,6 +819,11 @@ pub fn title(command: Command) -> String {
         Command::PrDraftAdd => "Pull request: Add the comment to the review".into(),
         Command::PrDraftSend => "Pull request: Send the comment now".into(),
         Command::PrDraftContinue => "Pull request: Continue the draft comment".into(),
+        Command::PrOpenBrowser => "Pull request: Open in browser".into(),
+        Command::PrDraftDiscard => "Pull request: Discard the draft comment".into(),
+        Command::PrUnlock => "Pull request: Unlock the review".into(),
+        Command::PrRefresh => "Pull request: Refresh".into(),
+        Command::PrSinceReview => "Pull request: Changes since my last review".into(),
         Command::GitToggleViewed => "Git: Mark file as viewed / not viewed".into(),
         Command::GitStageAll => "Git: Stage all (selected group, else every change)".into(),
         Command::GitUnstageAll => "Git: Unstage all".into(),
@@ -1034,7 +1039,12 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::PrReopen
         | Command::PrDraftAdd
         | Command::PrDraftSend
-        | Command::PrDraftContinue => context.pr_pane,
+        | Command::PrDraftContinue
+        | Command::PrOpenBrowser
+        | Command::PrDraftDiscard
+        | Command::PrUnlock
+        | Command::PrRefresh
+        | Command::PrSinceReview => context.pr_pane,
         Command::Card(_) => in_view(View::Board),
     }
 }

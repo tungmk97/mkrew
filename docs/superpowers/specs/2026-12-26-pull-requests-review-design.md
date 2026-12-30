@@ -254,8 +254,8 @@ A row opens the workspace and the PR pane; with several workspaces, the one on s
 
 `n` / `p`, `v` and `d` act as in the Diff pane. `]` / `[` go to the next / previous open thread.
 `Ctrl+Enter` in a comment field adds the comment to the review; elsewhere in the PR pane it opens the Submit dialog, and in that dialog it submits.
-The command palette has these actions of the pane as "Pull request: …": hunk and thread moves, the viewed mark, Unified / Split, Wrap, comment, add, send and continue a draft, reply, resolve, reopen, Submit, Merge, Checkout and remove the worktree.
-Open in browser, Discard, Unlock, Refresh and "Changes since my last review" are buttons only.
+Every action is in the command palette.
+The actions of the pane are there as "Pull request: …".
 
 ## 7. Refresh
 

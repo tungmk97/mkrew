@@ -21,7 +21,7 @@ use crate::*;
 
 pub(super) const BLANK: &str = "Write something first.";
 const NO_DRAFT: &str = "There is no one draft comment to act on. Use the buttons on its card.";
-const SHOWN_FIRST: &str = "The comment is on screen now. Run the command again to send it.";
+const SHOWN_FIRST: &str = "The comment is on screen now. Run the command again.";
 const MOVED_AWAY: &str = "The lines of this comment moved away.";
 const NOT_PLACED: &str = "The lines of this comment are not found on the new commits yet.";
 const MAY_BE_THERE: &str = "The comment may already be there.";
@@ -463,8 +463,9 @@ impl Shell {
         }
     }
 
-    /// Add to review, Send now and Continue of the palette, on the draft that has the keyboard or
-    /// had it last. The first two act on a card on screen only; else they bring it there.
+    /// Add to review, Send now, Continue and Discard of the palette, on the draft that has the
+    /// keyboard or had it last. All but Continue act on a card on screen only; else they bring it
+    /// there.
     pub(super) fn pr_draft_command(
         &mut self,
         command: Command,
@@ -485,26 +486,29 @@ impl Shell {
         else {
             return self.toast_info(NO_DRAFT, cx);
         };
-        if command == Command::PrDraftContinue {
-            return if ui.model.locked() {
-                self.toast_info(pane::LOCKED, cx)
-            } else if found.sending() {
-                self.toast_info(SENDING, cx)
-            } else {
-                self.bring_pr_draft(id, draft, window, cx)
-            };
+        // Nothing is done to a locked or sending draft, on screen or not.
+        if ui.model.locked() {
+            return self.toast_info(pane::LOCKED, cx);
         }
-        // Nothing is sent that the user cannot see.
+        if found.sending() {
+            return self.toast_info(SENDING, cx);
+        }
+        if command == Command::PrDraftContinue {
+            return self.bring_pr_draft(id, draft, window, cx);
+        }
+        // Nothing is sent or dropped that the user cannot see. A closed card has Discard too.
+        let discard = command == Command::PrDraftDiscard;
         let seen = (ui.draft_cards.get(&draft)).is_some_and(|card| card.seen.get());
-        if !(found.open && seen) {
+        if !(seen && (found.open || discard)) {
             self.bring_pr_draft(id, draft, window, cx);
             return self.toast_info(SHOWN_FIRST, cx);
+        }
+        if discard {
+            return self.discard_pr_draft(id, draft, window, cx);
         }
         let add = command == Command::PrDraftAdd;
         let why = if add {
             self.pr_add_blocked(ui, found).map(str::to_owned)
-        } else if found.sending() {
-            Some(SENDING.to_owned())
         } else {
             self.pr_send_blocked(ui, found)
         };

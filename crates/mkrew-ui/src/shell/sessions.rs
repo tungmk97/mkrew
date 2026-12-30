@@ -638,10 +638,19 @@ impl Shell {
             Command::PrReply | Command::PrResolve | Command::PrReopen => {
                 self.pr_thread_command(*command, window, cx);
             }
-            Command::PrDraftAdd | Command::PrDraftSend | Command::PrDraftContinue => {
+            Command::PrDraftAdd
+            | Command::PrDraftSend
+            | Command::PrDraftContinue
+            | Command::PrDraftDiscard => {
                 self.pr_draft_command(*command, window, cx);
             }
-            Command::PrMerge | Command::PrCheckout | Command::PrRemoveWorktree => {
+            Command::PrMerge
+            | Command::PrCheckout
+            | Command::PrRemoveWorktree
+            | Command::PrOpenBrowser
+            | Command::PrUnlock
+            | Command::PrRefresh
+            | Command::PrSinceReview => {
                 self.pr_action_command(*command, window, cx);
             }
             Command::GitStageAll => self.git_stage_all(git_view::Stage::Stage, window, cx),

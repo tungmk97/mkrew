@@ -282,6 +282,11 @@ fn detached_commands_are_an_explicit_list() {
         Command::PrDraftAdd,
         Command::PrDraftSend,
         Command::PrDraftContinue,
+        Command::PrOpenBrowser,
+        Command::PrDraftDiscard,
+        Command::PrUnlock,
+        Command::PrRefresh,
+        Command::PrSinceReview,
     ] {
         assert!(handles(command), "{command:?}");
     }

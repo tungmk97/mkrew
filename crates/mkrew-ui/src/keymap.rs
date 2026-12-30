@@ -370,6 +370,11 @@ pub enum Command {
     PrDraftSend,
     /// Pull request only: opens the draft comment written last.
     PrDraftContinue,
+    PrOpenBrowser,
+    PrDraftDiscard,
+    PrUnlock,
+    PrRefresh,
+    PrSinceReview,
 }
 
 /// Key context of a focused terminal pane (`key_context` on its root element).
@@ -578,6 +583,11 @@ impl Command {
             Command::PrDraftAdd,
             Command::PrDraftSend,
             Command::PrDraftContinue,
+            Command::PrOpenBrowser,
+            Command::PrDraftDiscard,
+            Command::PrUnlock,
+            Command::PrRefresh,
+            Command::PrSinceReview,
             Command::OpenKept,
             Command::DbNewConnection,
             Command::DbWrite,
@@ -788,6 +798,11 @@ impl Command {
             Command::PrDraftAdd => "pr_draft_add".into(),
             Command::PrDraftSend => "pr_draft_send".into(),
             Command::PrDraftContinue => "pr_draft_continue".into(),
+            Command::PrOpenBrowser => "pr_open_browser".into(),
+            Command::PrDraftDiscard => "pr_draft_discard".into(),
+            Command::PrUnlock => "pr_unlock".into(),
+            Command::PrRefresh => "pr_refresh".into(),
+            Command::PrSinceReview => "pr_since_review".into(),
             Command::PrPreviousThread => "pr_previous_thread".into(),
             Command::OpenKept => "open_kept".into(),
         }
@@ -1111,7 +1126,12 @@ impl Command {
             | Command::PrReopen
             | Command::PrDraftAdd
             | Command::PrDraftSend
-            | Command::PrDraftContinue => String::new(),
+            | Command::PrDraftContinue
+            | Command::PrOpenBrowser
+            | Command::PrDraftDiscard
+            | Command::PrUnlock
+            | Command::PrRefresh
+            | Command::PrSinceReview => String::new(),
             Command::PrPreviousThread => "[".into(),
             Command::OpenKept => "alt-enter".into(),
         }
@@ -1195,7 +1215,12 @@ impl Command {
             | Command::PrReopen
             | Command::PrDraftAdd
             | Command::PrDraftSend
-            | Command::PrDraftContinue => Some(PR_CONTEXT),
+            | Command::PrDraftContinue
+            | Command::PrOpenBrowser
+            | Command::PrDraftDiscard
+            | Command::PrUnlock
+            | Command::PrRefresh
+            | Command::PrSinceReview => Some(PR_CONTEXT),
             _ => None,
         }
     }

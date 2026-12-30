@@ -31,6 +31,32 @@ impl Shell {
         }
     }
 
+    /// Unlock of the palette: the dialog opens and asks, as its Unlock button does.
+    pub(super) fn unlock_pr_of_pane(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_loaded(id) else {
+            return;
+        };
+        if self.prs.send_state(&ui.model.pr, ui.model.review()) != SendState::Unknown {
+            return self.toast_info("There is no review to unlock.", cx);
+        }
+        // Dialogs are drawn by the primary Space window only.
+        if self.host_of(window) != self.primary_host() {
+            return self.in_window(self.primary_host(), cx, move |shell, window, cx| {
+                window.activate_window();
+                shell.unlock_pr_of_pane(id, window, cx);
+            });
+        }
+        self.open_pr_submit(id, window, cx);
+        if self.pr_submit.as_ref().is_some_and(|d| d.pane == id) {
+            self.unlock_pr_review(window, cx);
+        }
+    }
+
     /// Whether the pane with the keyboard can open the dialog.
     pub(crate) fn pr_submit_offered(&self, window: &Window) -> bool {
         matches!(self.focused_key(window), Some(PaneKey::Pr(id))

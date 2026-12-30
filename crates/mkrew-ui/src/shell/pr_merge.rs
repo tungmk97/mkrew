@@ -1,15 +1,19 @@
 //! Merge and Checkout of a pull request: `forge.merge`, `forge.checkout`, what is asked again
 //! after them, and the worktree of a checkout. The Merge dialog is drawn in `shell::pr_dialogs`;
-//! what decides it is in `mkrew_ui::pr_view`.
+//! what decides it is in `mkrew_ui::pr_view`. Also the palette actions of the pane that have no
+//! place of their own.
 
 use mkrew_protocol::files::{Commit, GitLogParams};
-use mkrew_protocol::{ForgeCheckoutParams, ForgeKind, PrRef, PrState, Task};
-use mkrew_ui::pr_view::pane::{self, CheckoutButton};
+use mkrew_protocol::{AccountState, ForgeCheckoutParams, ForgeKind, PrRef, PrState, Task};
+use mkrew_ui::pr_view::list;
+use mkrew_ui::pr_view::pane::{self, CheckoutButton, Since, Target};
 use mkrew_ui::pr_view::submit::{self, AfterMerge, MergeDialog};
 use mkrew_ui::worktree_dialog;
 use serde::de::IgnoredAny;
 
-use super::pr_pane::PrPaneUi;
+use super::pr_files::NOT_CONNECTED;
+use super::pr_list::clock;
+use super::pr_pane::{PrPaneUi, web};
 use crate::*;
 
 /// The daemon's words (`server/forge.rs`): a child repository has no checkout.
@@ -20,7 +24,8 @@ pub(super) const CHECKING_OUT: &str = "Checking out…";
 const NO_WORKTREE: &str = "This pull request has no worktree.";
 
 impl Shell {
-    /// "Merge", "Checkout" and "Remove the worktree" of the palette, on the focused pane.
+    /// The palette actions of the focused pane: merge, checkout, worktree, browser, refresh,
+    /// unlock and the changes since the last review.
     pub(crate) fn pr_action_command(
         &mut self,
         command: Command,
@@ -37,7 +42,58 @@ impl Shell {
             },
             Command::PrCheckout => self.press_pr_checkout(id, window, cx),
             Command::PrRemoveWorktree => self.remove_pr_worktree(id, window, cx),
+            Command::PrOpenBrowser => self.open_pr_in_browser(id, cx),
+            Command::PrRefresh => self.refresh_pr_pane(id, window, cx),
+            Command::PrSinceReview => self.show_pr_since_review(id, window, cx),
+            Command::PrUnlock => self.unlock_pr_of_pane(id, window, cx),
             _ => {}
+        }
+    }
+
+    fn open_pr_in_browser(&mut self, id: Ulid, cx: &mut Context<'_, Self>) {
+        let Some(url) = (self.pr_loaded(id))
+            .and_then(|ui| ui.model.detail())
+            .map(|detail| detail.summary.url.clone())
+        else {
+            return;
+        };
+        if web(&url) {
+            cx.open_url(&url);
+        } else {
+            self.toast_info("The host gave no web address for this pull request.", cx);
+        }
+    }
+
+    /// Asks the host again for what the pane shows.
+    fn refresh_pr_pane(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(account) = self.pr_loaded(id).map(|ui| ui.model.pr.account_id) else {
+            return;
+        };
+        if self.connection.is_none() {
+            return self.toast_info(NOT_CONNECTED, cx);
+        }
+        // A signed-out account refreshes nothing until the user signs in (spec §9).
+        let signed_out = (self.prs.account(account))
+            .filter(|a| a.state == AccountState::SignedOut)
+            .and_then(|a| list::note(a, clock));
+        if let Some(note) = signed_out {
+            return self.toast_info(note.text, cx);
+        }
+        self.load_pr_pane(id, window, cx);
+    }
+
+    /// "Changes since my last review".
+    fn show_pr_since_review(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(ui) = self.pr_loaded(id) else {
+            return;
+        };
+        let Some(detail) = ui.model.detail() else {
+            return;
+        };
+        match pane::since(detail) {
+            Since::Hidden => self.toast_info("Nothing changed since your last review.", cx),
+            Since::Offer(_) if ui.model.rewritten() => self.toast_info(pane::REWRITTEN, cx),
+            Since::Offer(head) => self.show_pr_target(id, Target::Since(head), window, cx),
         }
     }
 

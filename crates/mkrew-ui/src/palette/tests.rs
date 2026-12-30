@@ -16,6 +16,11 @@ fn every_action_on_a_thread_and_a_draft_is_offered_to_a_pull_request_pane() {
         Command::PrDraftAdd,
         Command::PrDraftSend,
         Command::PrDraftContinue,
+        Command::PrOpenBrowser,
+        Command::PrDraftDiscard,
+        Command::PrUnlock,
+        Command::PrRefresh,
+        Command::PrSinceReview,
     ];
     let mut context = context(View::Terminals);
     for command in commands {
