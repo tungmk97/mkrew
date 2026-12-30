@@ -65,7 +65,11 @@ $env:MKREW_DATA_DIR = Join-Path $Root "data"
 $env:MKREW_CONFIG_DIR = Join-Path $Root "config"
 $env:MKREW_SOCKET = Join-Path $Root "mkrew.sock"
 # No folder of an installed Mkrew stays: a sandbox without its own daemon would else start the user's.
-$others = $env:Path -split ";" | Where-Object { $_ -and -not (Test-Path -LiteralPath "$($_.Trim('"').TrimEnd('\'))\mkrew-daemon.exe") }
+# File.Exists says no to an entry that is no path at all; Test-Path would stop the script.
+$others = $env:Path -split ";" | Where-Object { $_ -and -not [System.IO.File]::Exists("$($_.Trim('"').TrimEnd('\'))\mkrew-daemon.exe") }
+$callerPath = $env:Path
+# The caller's PATH is put back however the command ends.
+try {
 $env:Path = (@($bin) + $others) -join ";"
 
 Add-Type -AssemblyName System.Drawing
@@ -388,4 +392,7 @@ switch ($Command) {
         Remove-Item $Root -Recurse -Force
         Write-Output "sandbox stopped and removed: $Root"
     }
+}
+} finally {
+    $env:Path = $callerPath
 }
