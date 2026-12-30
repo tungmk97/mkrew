@@ -348,24 +348,17 @@ impl Shell {
         self.pr_comment(id, window, cx);
     }
 
-    /// Whether `c` has lines to comment on.
-    pub(crate) fn pr_comment_offered(&self, window: &Window) -> bool {
-        (self.focused_pr_files(window))
-            .and_then(|id| self.pr_panes.get(&id))
-            .is_some_and(|ui| ui.model.pick().is_some() && ui.model.comment_blocked().is_none())
-    }
-
     /// Opens the field of a comment on the picked lines; the unfinished one there, if any.
     pub(super) fn pr_comment(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(ui) = self.pr_panes.get(&id) else {
             return;
         };
-        if ui.model.comment_blocked().is_some() {
-            return;
+        if let Some(why) = ui.model.comment_blocked() {
+            return self.toast_info(why, cx);
         }
         let Some((anchor, quote, head)) = ui.model.pick().and_then(|pick| ui.model.anchor_of(pick))
         else {
-            return;
+            return self.toast_info("Pick a line first: click it, or use the arrow keys.", cx);
         };
         let pr = ui.model.pr.clone();
         let there = (self.prs.drafts(&pr))

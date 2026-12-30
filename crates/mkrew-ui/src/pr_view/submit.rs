@@ -249,8 +249,11 @@ pub fn blocked_by(
     }
     let nothing = verdict == Verdict::Comment && tally.total == 0 && state != SendState::Partial;
     (summary.trim().is_empty() && (nothing || limits.summary_for.contains(&verdict)))
-        .then(|| "Write a summary first.".into())
+        .then(|| SUMMARY_NEEDED.into())
 }
+
+/// Why Submit is off while the host wants a summary: the field says it too.
+pub const SUMMARY_NEEDED: &str = "Write a summary first.";
 
 /// Why the host does not allow `verdict`.
 pub fn refused(limits: &PrLimits, verdict: Verdict) -> Option<&str> {
@@ -289,7 +292,8 @@ pub fn footer_of(state: SendState, comments: usize) -> String {
         SendState::Unknown => "Not sure what arrived".into(),
         SendState::Partial => "Comments sent, verdict missing".into(),
         SendState::Draft => match comments {
-            0 => "No comments yet".into(),
+            // Not "no comments": the pull request may have many; these are the unsent ones.
+            0 => "No draft comments".into(),
             1 => "1 comment, not sent".into(),
             n => format!("{n} comments, not sent"),
         },
@@ -863,7 +867,7 @@ mod tests {
             review.state = state;
             footer(&review)
         };
-        assert_eq!(in_state(0, SendState::Draft), "No comments yet");
+        assert_eq!(in_state(0, SendState::Draft), "No draft comments");
         assert_eq!(in_state(1, SendState::Draft), "1 comment, not sent");
         assert_eq!(in_state(2, SendState::Draft), "2 comments, not sent");
         assert_eq!(in_state(2, SendState::Sending), "Sending...");

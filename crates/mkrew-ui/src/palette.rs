@@ -79,10 +79,6 @@ pub struct Context {
     pub pr_files: bool,
     /// Its selected file can be marked as viewed now.
     pub pr_viewed: bool,
-    /// Lines are picked on the diff of the focused pull request pane.
-    pub pr_comment: bool,
-    /// A pull request pane has the keyboard and shows its pull request.
-    pub pr_submit: bool,
     /// A pull request pane has the keyboard and shows its pull request.
     pub pr_pane: bool,
     /// The selected board card offers "View changes".
@@ -1029,9 +1025,9 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::PrNextThread
         | Command::PrPreviousThread => context.pr_files,
         Command::PrToggleViewed => context.pr_viewed,
-        Command::PrComment => context.pr_comment,
-        Command::PrSubmit => context.pr_submit,
-        Command::PrMerge
+        Command::PrComment => context.pr_files,
+        Command::PrSubmit
+        | Command::PrMerge
         | Command::PrCheckout
         | Command::PrRemoveWorktree
         | Command::PrReply

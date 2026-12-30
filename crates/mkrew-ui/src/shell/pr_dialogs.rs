@@ -14,6 +14,7 @@ use super::widgets::{DialogControl, field_frame};
 use crate::*;
 
 const PLACEHOLDER: &str = "Summary (Markdown)";
+const PLACEHOLDER_NEEDED: &str = "Summary (Markdown, required)";
 const VERDICTS: [(Verdict, &str); 3] = [
     (Verdict::Comment, "pr-verdict-comment"),
     (Verdict::Approve, "pr-verdict-approve"),
@@ -55,12 +56,6 @@ impl Shell {
         if self.pr_submit.as_ref().is_some_and(|d| d.pane == id) {
             self.unlock_pr_review(window, cx);
         }
-    }
-
-    /// Whether the pane with the keyboard can open the dialog.
-    pub(crate) fn pr_submit_offered(&self, window: &Window) -> bool {
-        matches!(self.focused_key(window), Some(PaneKey::Pr(id))
-            if self.pr_loaded(id).is_some() && self.pr_submit_off(id).is_none())
     }
 
     /// Why there is nothing to open the dialog for: a merged or closed pull request takes no
@@ -570,7 +565,10 @@ impl Shell {
             input.as_str(),
             input.cursor(),
             input.selection(),
-            PLACEHOLDER,
+            match self.pr_submit_blocked(dialog) {
+                Some(why) if why == submit::SUMMARY_NEEDED => PLACEHOLDER_NEEDED,
+                _ => PLACEHOLDER,
+            },
             focused,
             theme,
         );

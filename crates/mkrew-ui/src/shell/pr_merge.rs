@@ -91,6 +91,9 @@ impl Shell {
             return;
         };
         match pane::since(detail) {
+            Since::Hidden if detail.reviewed_head.is_none() => {
+                self.toast_info("You have not reviewed this pull request yet.", cx);
+            }
             Since::Hidden => self.toast_info("Nothing changed since your last review.", cx),
             Since::Offer(_) if ui.model.rewritten() => self.toast_info(pane::REWRITTEN, cx),
             Since::Offer(head) => self.show_pr_target(id, Target::Since(head), window, cx),

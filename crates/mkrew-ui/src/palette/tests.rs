@@ -58,8 +58,6 @@ fn context(view: View) -> Context {
         diff_pane: false,
         pr_files: false,
         pr_viewed: false,
-        pr_comment: false,
-        pr_submit: false,
         pr_pane: false,
         task_changes: false,
         worktree_task: false,
