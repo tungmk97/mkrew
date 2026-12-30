@@ -568,6 +568,8 @@ pub struct PrPane {
     pub submitting: bool,
     /// The lines picked in the shown diff.
     pick: Option<Pick>,
+    /// The end of the pick the arrows move is its first line.
+    pick_head_first: bool,
     /// The outdated draft the next click on a line puts there.
     pub placing: Option<Ulid>,
     revision: u64,
@@ -618,6 +620,7 @@ impl PrPane {
             drafts_drawn: (0, false),
             submitting: false,
             pick: None,
+            pick_head_first: false,
             placing: None,
             revision: 0,
             texts: HashMap::new(),
@@ -1335,6 +1338,88 @@ impl PrPane {
             _ => return,
         };
         self.pick = Some(next);
+    }
+
+    /// ↓ / ↑ over the shown diff: one line is picked and moves over every line, removed ones
+    /// too. With `extend` (Shift) the pick grows or shrinks on its side, inside its hunk. With
+    /// nothing picked, the first changed line of the current hunk. Returns the row to bring
+    /// into view.
+    pub fn step_pick(&mut self, down: bool, extend: bool, mode: DiffMode) -> Option<Row> {
+        if self.comment_blocked().is_some() {
+            return None;
+        }
+        let DiffState::Shown(shown) = self.diff() else {
+            return None;
+        };
+        let lines: Vec<(usize, LineRef)> = (shown.diff.hunks.iter().enumerate())
+            .flat_map(|(hunk, h)| {
+                h.lines.iter().map(move |line| {
+                    let line = LineRef {
+                        old: line.old_line,
+                        new: line.new_line,
+                    };
+                    (hunk, line)
+                })
+            })
+            .collect();
+        let now = self.pick.and_then(|pick| {
+            let head = if self.pick_head_first {
+                pick.start
+            } else {
+                pick.end
+            };
+            let at = lines.iter().position(|(_, line)| {
+                line.side() == head.side() && line.number() == head.number()
+            })?;
+            Some((pick, at))
+        });
+        let (pick, head) = match now {
+            None => {
+                let hunk = self.hunk.unwrap_or(0);
+                let of_hunk = |(at, _): &&(usize, LineRef)| *at == hunk;
+                let changed = |(_, line): &&(usize, LineRef)| {
+                    line.old.is_none() || line.new.is_none()
+                };
+                let (_, line) = (lines.iter().filter(of_hunk).find(changed))
+                    .or_else(|| lines.iter().find(of_hunk))
+                    .or_else(|| lines.first())?;
+                (rows::pick(&shown.diff, None, *line, false), *line)
+            }
+            Some((_, at)) if !extend => {
+                let next = if down {
+                    (at + 1).min(lines.len() - 1)
+                } else {
+                    at.saturating_sub(1)
+                };
+                let line = lines[next].1;
+                (rows::pick(&shown.diff, None, line, false), line)
+            }
+            Some((pick, at)) => {
+                let (hunk, head) = lines[at];
+                let fits = |&&(of, line): &&(usize, LineRef)| {
+                    of == hunk && line.side() == head.side()
+                };
+                let next = if down {
+                    lines[at + 1..].iter().find(fits)
+                } else {
+                    lines[..at].iter().rev().find(fits)
+                };
+                let Some(&(_, line)) = next else {
+                    return None;
+                };
+                let still = if self.pick_head_first {
+                    pick.end
+                } else {
+                    pick.start
+                };
+                let alone = rows::pick(&shown.diff, None, still, false);
+                (rows::pick(&shown.diff, Some(alone), line, true), line)
+            }
+        };
+        let row = rows::diff_row(shown, mode, head);
+        self.pick_head_first = pick.start != pick.end && pick.start.number() == head.number();
+        self.pick = Some(pick);
+        row
     }
 
     /// Where a comment on `pick` of the selected file goes: its anchor, quote and head.
@@ -2441,6 +2526,65 @@ mod tests {
         pane.ask_diff(key.clone());
         let shown = diff(&key.path, hunks);
         assert!(pane.diff_loaded(key, Ok(shown)));
+    }
+
+    #[test]
+    fn the_arrows_reach_every_line_and_shift_keeps_one_side() {
+        let mut pane = loaded_pane();
+        let line = |kind, old_line, new_line| DiffLine {
+            kind,
+            text: "x".into(),
+            old_line,
+            new_line,
+            no_newline: false,
+            crlf: false,
+        };
+        use DiffLineKind::{Add, Context, Del};
+        let key = pane.diff_due().unwrap();
+        pane.ask_diff(key.clone());
+        let shown = git_view::Shown::new(FileDiff {
+            path: key.path.clone(),
+            old_path: None,
+            binary: false,
+            too_large: false,
+            added: 2,
+            removed: 1,
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_lines: 3,
+                new_start: 1,
+                new_lines: 4,
+                header: String::new(),
+                lines: vec![
+                    line(Context, Some(1), Some(1)),
+                    line(Del, Some(2), None),
+                    line(Add, None, Some(2)),
+                    line(Add, None, Some(3)),
+                    line(Context, Some(3), Some(4)),
+                ],
+            }],
+        });
+        assert!(pane.diff_loaded(key, Ok(Rc::new(shown))));
+        let mut step = |down, extend| {
+            pane.step_pick(down, extend, DiffMode::Unified);
+            let pick = pane.pick().unwrap();
+            let side = |l: LineRef| (l.side(), l.number());
+            (side(pick.start), side(pick.end))
+        };
+        use mkrew_protocol::DiffSide::{New, Old};
+        let one = |side, n| ((side, n), (side, n));
+        // The first changed line: the removed one.
+        assert_eq!(step(true, false), one(Old, 2));
+        assert_eq!(step(false, false), one(New, 1));
+        assert_eq!(step(true, false), one(Old, 2));
+        assert_eq!(step(true, false), one(New, 2));
+        // Shift grows over new lines only, and shrinks back to the line it started on.
+        assert_eq!(step(true, true), ((New, 2), (New, 3)));
+        assert_eq!(step(true, true), ((New, 2), (New, 4)));
+        assert_eq!(step(true, true), ((New, 2), (New, 4)));
+        assert_eq!(step(false, true), ((New, 2), (New, 3)));
+        assert_eq!(step(false, true), one(New, 2));
+        assert_eq!(step(false, true), ((New, 1), (New, 2)));
     }
 
     #[test]

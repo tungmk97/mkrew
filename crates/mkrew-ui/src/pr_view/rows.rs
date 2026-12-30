@@ -97,6 +97,12 @@ fn list_row(shown: &Shown, mode: DiffMode, row: usize) -> Option<usize> {
     }
 }
 
+/// The row of the list that draws the line `line` names.
+pub fn diff_row(shown: &Shown, mode: DiffMode, line: LineRef) -> Option<Row> {
+    let at = list_row(shown, mode, row_of(shown, line)?)?;
+    Some(Row::Diff(at))
+}
+
 /// The listed file whose diff shows the comments at `anchor`: the one under its new path, else
 /// the one listed under its old path (removed, or the old name of a rename).
 pub fn file_of<'a>(anchor: &PrAnchor, files: &'a [ChangedFile]) -> Option<&'a str> {
@@ -118,6 +124,15 @@ pub struct Splice {
     pub new: Range<usize>,
     /// The new place of the row that was on top; `None` when it is gone.
     pub top: Option<usize>,
+}
+
+/// The row to put on top so that the card at `at` shows with the lines over it: up to three of
+/// them. Never another card, which can be tall and push this one out of the view.
+pub fn card_top(rows: &[Row], at: usize) -> usize {
+    let lines = (rows[..at].iter().rev().take(3))
+        .take_while(|row| matches!(row, Row::Diff(_)))
+        .count();
+    at - lines
 }
 
 /// The one stretch in which `new` differs from `old`, whose row `top` is on top of the list.
@@ -200,6 +215,24 @@ mod tests {
     use mkrew_protocol::files::{DiffLine, DiffLineKind, FileDiff, Hunk};
 
     use super::*;
+
+    #[test]
+    fn a_card_is_shown_with_its_lines_and_no_card_over_it() {
+        let card = Row::Inline(Inline::Thread("t".into()));
+        let rows = [
+            Row::Diff(0),
+            Row::Diff(1),
+            Row::Diff(2),
+            Row::Diff(3),
+            Row::Diff(4),
+            card.clone(),
+        ];
+        assert_eq!(card_top(&rows, 5), 2);
+        assert_eq!(card_top(&rows, 1), 0);
+        // A thread two rows over the draft: the list starts under it.
+        let under = [Row::Diff(0), card.clone(), Row::Diff(1), card];
+        assert_eq!(card_top(&under, 3), 2);
+    }
 
     /// Lines: context 1/1, removed 2, added 2, added 3, context 3/4.
     fn shown() -> Shown {

@@ -549,6 +549,22 @@ impl Shell {
             }
             return;
         }
+        // ↓ / ↑ pick a line of the diff while the pane itself has the keyboard.
+        if matches!(event.keystroke.key.as_str(), "down" | "up") {
+            let mode = self.diff_mode;
+            if let Some(ui) = self.pr_panes.get_mut(&id)
+                && ui.model.section == Section::Files
+                && ui.focus.is_focused(window)
+            {
+                let down = event.keystroke.key == "down";
+                if let Some(row) = ui.model.step_pick(down, modifiers.shift, mode) {
+                    ui.files.diff.reveal(&row);
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }
+            return;
+        }
         if event.keystroke.key != "tab" {
             return;
         }

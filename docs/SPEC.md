@@ -1938,8 +1938,9 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Pull requests tab and page | Move / open the pull request / type in the filter / clear the filter | ↑↓ or J K / Enter / / / Esc |
 | Pull request pane (Files) | Next / previous hunk; mark the file viewed; Unified / Split; Wrap; next / previous open thread; comment on the picked lines. Text fields of the pane get these keys as text | N / P, V, D, W, ] / [, C |
 | Pull request pane | In a new comment or draft: add it to the review. In a reply: send it. Elsewhere in the pane: open the Submit dialog. In that dialog: submit | Ctrl+Enter |
+| Pull request pane (Files) | With the keyboard on the pane: pick a line of the diff and move it, removed lines too; with Shift grow or shrink the pick on its side, inside the hunk | ↑ ↓ / Shift+↑ ↓ |
 | Pull request pane | Stop placing a draft, else drop the picked lines | Esc |
-| Pull request pane | Merge…, Checkout, Remove the worktree…, Reply, Resolve and Reopen the thread, Send the comment now, Continue the draft comment (all "Pull request: …"). No key merges, also in the Merge dialog | command palette only |
+| Pull request pane | Merge…, Checkout, Remove the worktree…, Reply, Resolve and Reopen the thread, Send the comment now, Continue and Discard the draft comment, Open in browser, Refresh, Unlock the review, Changes since my last review (all "Pull request: …"). No key merges, also in the Merge dialog | command palette only |
 | Inbox | Jump to next / previous item needing attention (sessions asking for input first, then newest first) | Ctrl+Shift+I / Ctrl+Alt+I |
 | Task | New task / run selected task | Ctrl+Shift+N / Ctrl+Enter |
 | Board | Select a card (↑/↓ in the column, ←/→ the same row of the next column with cards) / move it one column (the same `task.move`s as a drag) | ↑↓←→ / Shift+← Shift+→ |

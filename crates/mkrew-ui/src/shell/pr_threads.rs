@@ -105,8 +105,8 @@ pub(super) fn follow_caret(
             else {
                 return;
             };
-            // The caret's line and the row of buttons under the field.
-            let line = layout.line_height() + px(theme::CONTROL_HEIGHT + space::XL);
+            // The caret's line, the row of buttons under the field and the end of the card.
+            let line = layout.line_height() + px(theme::CONTROL_HEIGHT + 2. * space::XL);
             // On the next frame: the diff list cannot be asked while it paints its own rows.
             window.on_next_frame(move |window, _| {
                 // How far down the content has to move for the caret to be in `view`.
@@ -171,6 +171,15 @@ impl DiffList {
 
     pub(super) fn scroll_to(&self, row: Row) {
         *self.scroll_to.borrow_mut() = Some(row);
+    }
+
+    /// Scrolls only as far as needed to show `row`.
+    pub(super) fn reveal(&self, row: &Row) {
+        let at = (self.laid.borrow().as_ref())
+            .and_then(|laid| laid.rows.iter().position(|r| r == row));
+        if let Some(at) = at {
+            self.list.scroll_to_reveal_item(at);
+        }
     }
 
     /// The first row on screen.
@@ -254,9 +263,8 @@ impl DiffList {
         if let Some(card) = self.show.borrow_mut().take()
             && let Some(at) = rows.iter().position(|row| card_of(row) == Some(&card))
         {
-            // With the lines over it.
             self.list.scroll_to(ListOffset {
-                item_ix: at.saturating_sub(3),
+                item_ix: rows::card_top(&rows, at),
                 offset_in_item: px(0.),
             });
         }
