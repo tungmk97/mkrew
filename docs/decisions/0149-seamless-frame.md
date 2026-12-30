@@ -16,6 +16,8 @@ The tabs started right after the workspace name, above the sidebar, and lined up
   It has no line to the panes and none under its icon tabs.
 - With the panel on the left, a 1 px line parts it from the sidebar, because both have the same color.
 - A tab without panes is on the page color, not on the frame color, so the frame is visible there too.
+- Lines on the frame use `Theme::frame_line` (`layer[1]`), not `divider`: in light themes `divider` on the frame reads 1.01 to 1.06:1.
+- The panel's search fields are filled with the page color: `text_subtle` on a translucent fill over the frame falls to about 4.0:1 in light themes.
 - While the full sidebar is open, the tabs start at its right edge and follow it when it is dragged.
   A left group wider than the sidebar pushes the tabs on; no text is cut for the alignment.
 - The rule before the tabs is not drawn while the full sidebar is open.

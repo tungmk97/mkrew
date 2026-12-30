@@ -1013,7 +1013,7 @@ impl Shell {
             .items_center()
             .overflow_hidden()
             .border_t(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.divider))
+            .border_color(gpui::rgba(theme.frame_line()))
             .text_size(font_size::META)
             .child(inbox)
             .children(self.voice_status(compact, theme))

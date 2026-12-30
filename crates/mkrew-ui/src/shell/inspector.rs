@@ -469,7 +469,7 @@ impl Shell {
             // for the sidebar. Beside the sidebar both are the frame, so a line parts them.
             .when(side == PanelSide::Left && self.sidebar_drawn(), |el| {
                 el.border_l(px(theme::BORDER_WIDTH))
-                    .border_color(rgb(theme.divider))
+                    .border_color(gpui::rgba(theme.frame_line()))
             })
             .bg(rgb(theme.sidebar))
             .font_family(theme.ui_font_family.clone())

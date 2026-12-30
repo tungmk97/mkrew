@@ -512,7 +512,7 @@ Screenshots: `docs/screenshots/tern-panes-<view>-<dark|light>.png`.
   The focused pane has a 2 px stripe along its top edge only while the tab has two or more panes; a lone pane has none.
   A pane that needs input has an amber stripe even when it is not focused; a colored pane keeps its color; amber wins over color, color wins over focus.
   Unfocused panes are dimmed a little.
-  The sidebar and the right panel keep their colors.
+  The sidebar and the right panel have the color of the frame (ADR 0149).
 - [ ] **Four panes:** one tab with an agent, a shell, a `.rs` file and a Markdown file in split mode, one pane focused and one (the fake agent) needing input.
   All four use the same frame, stripe and dim; the file panes keep header, gutter, find (Ctrl+F), save (Ctrl+S) and Markdown buttons; Ctrl+S saves the focused file pane only.
 - [ ] **No Editor or Diff view:** the title bar has no Editor or Diff chip, no view switch; a click on a file in the tree opens a tab with its icon and name; `Ctrl+Shift+6` does nothing; `Ctrl+W` in a file pane closes that pane (asking about unsaved text); `Ctrl+Shift+W` closes the tab.

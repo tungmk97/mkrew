@@ -756,8 +756,8 @@ pub(crate) fn grip_hover(
     grip: gpui::Stateful<gpui::Div>,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let tint = theme.divider;
-    grip.hover(move |style| style.bg(rgb(tint)))
+    let tint = theme.frame_line();
+    grip.hover(move |style| style.bg(gpui::rgba(tint)))
 }
 
 /// A surface you pick lines from with a mouse down (a diff line): a pointer and, unless it is
@@ -1125,7 +1125,7 @@ pub(crate) fn title_rule(theme: &Theme) -> gpui::Div {
         .w(px(theme::BORDER_WIDTH))
         .h(theme::rems_px(theme::TITLE_RULE_HEIGHT))
         .mx(px(space::XS))
-        .bg(rgb(theme.divider))
+        .bg(gpui::rgba(theme.frame_line()))
 }
 
 /// A status pill: a 6 px dot in `color` (hollow = a ring) and `label` in `fg` on `bg`.

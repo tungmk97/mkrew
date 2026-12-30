@@ -2218,7 +2218,9 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   Panes fill the tab area edge to edge with square corners: no gap between them and none at the area's edge, so they touch the sidebar, the right panel and the title bar.
   Two panes meet at a 1 px `divider` line.
   The sidebar and the right panel have no line to the panes: both sit on `pane_gap`, the title bar's ground, so the step to `bg` sets them apart (ADR 0117, ADR 0149).
-  With the panel on the left, a 1 px `divider` line parts it from the sidebar.
+  With the panel on the left, a 1 px line parts it from the sidebar.
+  Every line on `pane_gap` (this one, the title bar's rules, the lines in the sidebar and the panel, a grip's hover) is `Theme::frame_line` (`layer[1]`), because `divider` is tuned for `bg` and vanishes there in light themes.
+  The panel's search fields have a `bg` fill, so their placeholder keeps 4.5:1.
   The panel's tab row has no line under it.
   A tab without panes sits on `bg`, like the Board.
   A stripe runs along the pane's full top edge: 2 px (`PANE_ACCENT_WIDTH`) for needs input and a pane color, 1 px (`BORDER_WIDTH`) for the focus.

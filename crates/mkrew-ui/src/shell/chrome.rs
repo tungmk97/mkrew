@@ -557,7 +557,7 @@ impl Shell {
                             .w(px(theme::BORDER_WIDTH))
                             .h(theme::rems_px(theme::TITLE_RULE_HEIGHT))
                             .mr(px(space::XS))
-                            .bg(rgb(theme.divider)),
+                            .bg(gpui::rgba(theme.frame_line())),
                     )
                     .child(window_control(
                         "win-min",

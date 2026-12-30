@@ -287,7 +287,7 @@ impl Shell {
             .px(px(space::M))
             .py(px(space::S))
             .border_t(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.divider))
+            .border_color(gpui::rgba(theme.frame_line()))
             .children(
                 view.remotes
                     .error
@@ -431,7 +431,7 @@ impl Shell {
             .px(px(space::M))
             .py(px(space::S))
             .border_b(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.divider))
+            .border_color(gpui::rgba(theme.frame_line()))
             .child(
                 segmented(theme)
                     .w_full()
@@ -936,11 +936,11 @@ impl Shell {
             .gap(px(space::S))
             .p(px(space::M))
             .border_t(px(theme::BORDER_WIDTH))
-            .border_color(rgb(if focused {
-                theme.accent
+            .border_color(if focused {
+                rgb(theme.accent)
             } else {
-                theme.divider
-            }))
+                gpui::rgba(theme.frame_line())
+            })
             .child(
                 message
                 .max_h(px(theme::GIT_COMMIT_BOX_MAX_HEIGHT))

@@ -1343,7 +1343,7 @@ pub struct Theme {
     pub surface: u32,
     /// A raised control on a surface (selected segment, selected code line).
     pub surface_raised: u32,
-    /// The workspace sidebar: the page frame (`pane_gap`) in every theme.
+    /// The workspace sidebar and the right panel: the page frame (`pane_gap`) in every theme.
     pub sidebar: u32,
     /// Inputs and segmented controls on the title bar. The sidebar is `pane_gap`.
     pub chrome: u32,
@@ -1585,6 +1585,12 @@ impl Theme {
     /// `text_muted` (≥ 3:1), not the graphics-only `subtle`.
     pub fn chevron_color(&self) -> u32 {
         self.text_muted
+    }
+
+    /// A 1 px line on the frame (the title bar, the sidebar, the right panel), RGBA: `divider` is
+    /// tuned for `bg` and all but vanishes on the frame of a light theme (ADR 0149).
+    pub fn frame_line(&self) -> u32 {
+        self.layer[1]
     }
 
     /// This theme with the fonts of `settings.toml`.
@@ -4176,6 +4182,16 @@ mod tests {
         };
         let rules: Vec<&str> = problems(&broken).iter().map(|p| p.rule).collect();
         assert!(rules.contains(&"body text"), "{rules:?}");
+    }
+
+    #[test]
+    fn a_line_on_the_frame_shows_in_every_theme() {
+        for t in all_themes() {
+            let line = t.frame_line();
+            let drawn = glass_over(line >> 8, (line & 0xFF) as f32 / 255.0, t.sidebar);
+            let ratio = contrast(drawn, t.sidebar);
+            assert!(ratio >= 1.15, "{}: {ratio:.3}:1", t.name);
+        }
     }
 
     /// The right panel sits on the frame: its meta text, git letters and findings are checked
