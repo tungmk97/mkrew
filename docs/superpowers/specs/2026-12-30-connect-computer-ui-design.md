@@ -1,6 +1,6 @@
 # Connect to a computer: entry point, dialog and window identity
 
-Status: draft, waits for the user's review.
+Status: approved by the user on 2026-12-30.
 Builds on: `2026-10-29-remote-machine-design.md` and ADR 0089.
 ADR to write with the implementation: 0147 (check the number again before merging).
 
@@ -116,7 +116,7 @@ Name is read-only, because the window's saved layout and viewed state are stored
 Save runs the same check and offers the same `Save anyway`.
 
 A running window keeps the address it started with.
-After the save, a window started by this launcher is asked to quit and opens again when it reports `Closed`.
+After the save, a window started by this launcher is asked to quit and opens again if it is gone within 60 seconds.
 If the user keeps it open to save files, the new address applies the next time it opens.
 For a window this launcher did not start, a toast says "Close and reopen <name> to use the new address."
 
