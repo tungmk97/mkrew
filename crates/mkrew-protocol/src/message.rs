@@ -538,7 +538,7 @@ pub enum Request {
     SecurityCancelInstall,
     /// Queues a scan and returns it; one that waits or runs already is returned instead.
     #[serde(rename = "security.scan")]
-    SecurityScan(SecurityTarget),
+    SecurityScan(crate::security::ScanParams),
     #[serde(rename = "security.cancel")]
     SecurityCancel(SecurityTarget),
     /// Returns [`crate::security::SecurityList`].

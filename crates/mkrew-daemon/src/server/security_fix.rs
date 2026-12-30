@@ -9,8 +9,8 @@ use std::sync::Arc;
 use mkrew_core::PromptMode;
 use mkrew_core::security::prompt;
 use mkrew_protocol::security::{
-    Finding, FixCheck, FixCheckParams, FixParams, FixStarted, Handling, SecurityChangedEvent,
-    SecurityTarget,
+    Finding, FixCheck, FixCheckParams, FixParams, FixStarted, Handling, ScanParams,
+    SecurityChangedEvent, SecurityTarget,
 };
 use mkrew_protocol::{
     ErrorCode, Event, Outcome, Project, ResponseError, SessionSpawnResult, SessionState, Task,
@@ -300,7 +300,12 @@ impl Daemon {
         if let Err(e) = self.store().uncheck_security_fix(task.id) {
             tracing::warn!(task_id = %task.id, "the state of a security fix was not reset: {e}");
         }
-        if let Outcome::Error(e) = self.security_scan(target).await {
+        // Everything: the fix may bring a problem of another kind.
+        let all = ScanParams {
+            target,
+            categories: Vec::new(),
+        };
+        if let Outcome::Error(e) = self.security_scan(all).await {
             tracing::warn!(task_id = %task.id, "no scan after a security fix: {}", e.message);
         }
     }

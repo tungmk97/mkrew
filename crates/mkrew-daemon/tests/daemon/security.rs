@@ -7,9 +7,33 @@ use super::*;
 /// In every source line and secret; it must never leave the repo.
 const MARKER: &str = "pa55-marker";
 
+/// The rules the fake Opengrep knows, and one that reads no Python. The shipped set would make
+/// every scan read hundreds of files; `security/rules.rs` tests it.
+const RULES: [(&str, &str, &str, &str); 3] = [
+    (
+        "mkrew/command.yml",
+        "mkrew-fastapi-command-injection",
+        "python",
+        "CWE-78",
+    ),
+    (
+        "mkrew/xss.yml",
+        "mkrew-fastapi-cross-site-scripting",
+        "python",
+        "CWE-79",
+    ),
+    (
+        "third-party/jwt.yml",
+        "hardcoded-jwt-secret",
+        "javascript",
+        "CWE-798",
+    ),
+];
+
 struct Bench {
     env: Env,
     fake: PathBuf,
+    rules: PathBuf,
     repo: PathBuf,
 }
 
@@ -21,6 +45,15 @@ impl Bench {
         let fake = env.dir.path().join("fake");
         std::fs::create_dir_all(&fake).unwrap();
         std::fs::write(fake.join("advisories"), "G-1").unwrap();
+        let rules = env.dir.path().join("rules");
+        for (file, id, language, cwe) in RULES {
+            let path = rules.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = format!(
+                "rules:\n- id: {id}\n  languages: [{language}]\n  metadata:\n    cwe: {cwe}\n"
+            );
+            std::fs::write(path, text).unwrap();
+        }
         let program = built_bin("mkrew-fakeagent");
         let program = program.display();
         env.write_settings(&format!(
@@ -28,7 +61,12 @@ impl Bench {
         ));
         let repo = env.repo();
         std::fs::create_dir_all(repo.join("api")).unwrap();
-        let bench = Self { env, fake, repo };
+        let bench = Self {
+            env,
+            fake,
+            rules,
+            repo,
+        };
         bench.write("api/old.py", &format!("run(BAD, '{MARKER}')\n"));
         bench.write("keys.txt", &format!("TOKEN={MARKER}\n"));
         bench.write("package-lock.json", "4.17.15");
@@ -58,7 +96,10 @@ impl Bench {
     }
 
     fn start(&self) -> (Daemon, Client, SecurityTarget) {
-        let (daemon, mut client) = self.env.start_with(&[("MKREW_FAKE_SCANNER", &self.fake)]);
+        let (daemon, mut client) = self.env.start_with(&[
+            ("MKREW_FAKE_SCANNER", &self.fake),
+            ("MKREW_SECURITY_RULES", &self.rules),
+        ]);
         let target = SecurityTarget {
             project_id: client.add_project(&self.repo).id,
             task_id: None,
@@ -97,11 +138,23 @@ fn wait_idle(client: &mut Client, target: SecurityTarget) -> SecurityList {
     }
 }
 
+fn all_of(target: SecurityTarget) -> Request {
+    only(target, &[])
+}
+
+fn only(target: SecurityTarget, categories: &[Category]) -> Request {
+    Request::SecurityScan(ScanParams {
+        target,
+        categories: categories.to_vec(),
+    })
+}
+
 fn scan(client: &mut Client, target: SecurityTarget) -> SecurityList {
-    let started: Scan = client
-        .call(Request::SecurityScan(target))
-        .into_result()
-        .unwrap();
+    scan_only(client, target, &[])
+}
+
+fn scan_only(client: &mut Client, target: SecurityTarget, categories: &[Category]) -> SecurityList {
+    let started: Scan = client.call(only(target, categories)).into_result().unwrap();
     let list = wait_idle(client, target);
     assert_eq!(list.last.as_ref().map(|s| s.id), Some(started.id));
     list
@@ -239,10 +292,7 @@ fn a_task_scan_reads_its_worktree_and_leaves_the_workspace_alone() {
     client.call(kill).into_result::<()>().unwrap();
     client.wait_state(run.session_id, SessionState::Exited);
     bench.mode("opengrep", "hang");
-    let _: Scan = client
-        .call(Request::SecurityScan(of_task))
-        .into_result()
-        .unwrap();
+    let _: Scan = client.call(all_of(of_task)).into_result().unwrap();
     wait_file(&bench.fake.join("hanging"));
     let removed = client.call(Request::TaskRemoveWorktree(TaskConfirmParams {
         task_id: task.id,
@@ -252,6 +302,90 @@ fn a_task_scan_reads_its_worktree_and_leaves_the_workspace_alone() {
     assert!(!root.exists());
     assert!(list(&mut client, of_task).active.is_none());
     client.stop();
+}
+
+/// Only the chosen categories are looked for, and nothing is said about the others.
+#[test]
+fn a_scan_of_some_categories_leaves_the_others_as_they_are() {
+    let bench = Bench::new();
+    bench.write("api/page.py", "show(XSS)\n");
+    let (_daemon, mut client, target) = bench.start();
+    let everything = scan(&mut client, target);
+    assert_eq!(everything.findings.len(), 4, "{everything:?}");
+    assert!(everything.last.unwrap().categories.is_empty());
+
+    // All problems go, but only one kind is looked for.
+    bench.write("api/old.py", "run(good)\n");
+    bench.write("api/page.py", "show(good)\n");
+    bench.write("keys.txt", "nothing\n");
+    let secrets = bench.calls("gitleaks");
+    let packages = bench.calls("osv-scanner");
+    let list = scan_only(&mut client, target, &[Category::Xss]);
+    let last = list.last.as_ref().unwrap();
+    assert_eq!(last.categories, [Category::Xss]);
+    let ran: Vec<Scanner> = last.scanners.iter().map(|s| s.scanner).collect();
+    assert_eq!(ran, [Scanner::Opengrep]);
+    assert_eq!(states(&list), [ScannerState::Done]);
+    assert_eq!(last.base_note, None);
+    assert_eq!(bench.calls("gitleaks"), secrets);
+    assert_eq!(bench.calls("osv-scanner"), packages);
+    assert_eq!(at(&list, "api/page.py").handling, Handling::Fixed);
+    for path in ["api/old.py", "keys.txt", "package-lock.json"] {
+        assert_eq!(at(&list, path).handling, Handling::Open, "{path}");
+    }
+
+    let list = scan_only(&mut client, target, &[Category::Secrets]);
+    assert_eq!(states(&list), [ScannerState::Done]);
+    assert_eq!(at(&list, "keys.txt").handling, Handling::Fixed);
+    assert_eq!(at(&list, "api/old.py").handling, Handling::Open);
+}
+
+/// No rule about sign-in reads Python: that is not clean code.
+#[test]
+fn code_that_no_chosen_rule_reads_is_said() {
+    let bench = Bench::new();
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan_only(&mut client, target, &[Category::Auth]);
+    let source = &list.last.as_ref().unwrap().scanners[0];
+    assert_eq!(source.state, ScannerState::NothingToCheck);
+    assert_eq!(
+        source.note,
+        "Some code has no rule in the chosen categories."
+    );
+    let list = scan_only(&mut client, target, &[Category::Injection]);
+    assert_eq!(list.last.unwrap().scanners[0].note, "");
+}
+
+/// Its list is what the newest scan saw, so a limited one would hide the rest.
+#[test]
+fn a_task_is_never_scanned_for_some_categories() {
+    let bench = Bench::new();
+    let (_daemon, mut client, target) = bench.start();
+    let of_task = SecurityTarget {
+        task_id: Some(Ulid::new()),
+        ..target
+    };
+    let refused = client.call(only(of_task, &[Category::Xss]));
+    assert_eq!(error_code(refused), ErrorCode::InvalidRequest);
+}
+
+/// A scan of one kind must not make old problems of another kind look new, or the reverse.
+#[test]
+fn the_base_of_one_choice_is_not_the_base_of_another() {
+    let bench = Bench::new();
+    bench.write("api/new.py", "run(BAD)\nshow(XSS)\n");
+    let (_daemon, mut client, target) = bench.start();
+    let list = scan_only(&mut client, target, &[Category::Xss]);
+    assert_eq!(list.findings.len(), 1, "{list:?}");
+    assert_eq!(list.findings[0].new_in_branch, Some(true));
+    let list = scan(&mut client, target);
+    assert_eq!(at(&list, "api/old.py").new_in_branch, Some(false));
+    assert_eq!(at(&list, "keys.txt").new_in_branch, Some(false));
+    // The same choice again: its base is known, and there are no packages to look up.
+    let calls = bench.calls("opengrep");
+    scan_only(&mut client, target, &[Category::Xss]);
+    assert_eq!(bench.calls("opengrep"), calls + 1);
+    bench.assert_clean();
 }
 
 /// The dangerous mistake: a scanner that did not look makes a problem "fixed".
@@ -282,7 +416,7 @@ fn cancel_and_a_daemon_stop_end_a_scan_that_hangs() {
     let hanging = bench.fake.join("hanging");
 
     let start = |client: &mut Client| -> Scan {
-        let started = client.call(Request::SecurityScan(target));
+        let started = client.call(all_of(target));
         started.into_result().unwrap()
     };
     let one = start(&mut client);
@@ -409,7 +543,7 @@ fn a_scan_after_a_stop_is_a_new_one() {
     let (_daemon, mut client, target) = bench.start();
     bench.mode("opengrep", "hang");
     let start = |client: &mut Client| -> Scan {
-        let started = client.call(Request::SecurityScan(target));
+        let started = client.call(all_of(target));
         started.into_result().unwrap()
     };
     let stopped = start(&mut client);
@@ -437,6 +571,11 @@ fn a_scan_runs_with_the_scanners_that_are_there() {
     assert_eq!(states, [Done, Failed, Failed]);
     assert_eq!(last.scanners[1].note, "It is not installed.");
     assert_eq!(at(&list, "api/old.py").handling, Handling::Open);
+    // Saved as failed, so the app can offer the download.
+    let list = scan_only(&mut client, target, &[Category::Secrets]);
+    let scanners = list.last.unwrap().scanners;
+    assert_eq!(scanners.len(), 1);
+    assert_eq!(scanners[0].state, Failed);
 }
 
 #[test]
@@ -452,7 +591,7 @@ fn without_scanners_a_scan_says_so() {
             .iter()
             .all(|s| !s.installed && s.download.is_some())
     );
-    let refused = client.call(Request::SecurityScan(SecurityTarget {
+    let refused = client.call(all_of(SecurityTarget {
         project_id,
         task_id: None,
     }));

@@ -36,6 +36,11 @@ pub enum SecurityCommand {
     Scan {
         #[command(flatten)]
         at: Where,
+        /// Look only for these, separated by commas: injection, xss, files, ssrf,
+        /// deserialization, crypto, auth, web-config, dependencies, secrets, other.
+        /// Not with --task.
+        #[arg(long, value_delimiter = ',', value_parser = category, conflicts_with = "task")]
+        category: Vec<Category>,
         /// Only start it.
         #[arg(long)]
         no_wait: bool,
@@ -95,16 +100,21 @@ pub fn run(client: &mut Client, command: SecurityCommand) -> anyhow::Result<()> 
             Ok(())
         }
         SecurityCommand::Install => install(client),
-        SecurityCommand::Scan { at, no_wait } => {
+        SecurityCommand::Scan {
+            at,
+            category: categories,
+            no_wait,
+        } => {
             let target = target(client, at)?;
-            let started: Scan = client.call(Request::SecurityScan(target))?;
+            let params = ScanParams { target, categories };
+            let started: Scan = client.call(Request::SecurityScan(params))?;
             if no_wait {
                 return Ok(());
             }
             loop {
                 let list: SecurityList = client.call(Request::SecurityList(target))?;
                 if list.active.is_none() {
-                    print!("{}", result_of(started.id, &list)?);
+                    print!("{}", result_of(started.id, list)?);
                     return Ok(());
                 }
                 std::thread::sleep(POLL);
@@ -147,6 +157,12 @@ pub fn run(client: &mut Client, command: SecurityCommand) -> anyhow::Result<()> 
             Ok(())
         }
     }
+}
+
+/// `web-config` or `web_config`.
+fn category(name: &str) -> Result<Category, String> {
+    let name = name.trim().replace('-', "_");
+    serde_json::from_value(name.into()).map_err(|_| "no such category".to_owned())
 }
 
 fn target(client: &mut Client, at: Where) -> anyhow::Result<SecurityTarget> {
@@ -204,11 +220,13 @@ fn scanner_line(s: &ScannerInfo) -> String {
 }
 
 /// The report of the scan `id`, or of a newer one. An older one must not pass for its result.
-fn result_of(id: Ulid, list: &SecurityList) -> anyhow::Result<String> {
-    if list.last.as_ref().is_none_or(|last| last.id < id) {
+/// Only what the scan looked for: `mk security list` has the rest.
+fn result_of(id: Ulid, mut list: SecurityList) -> anyhow::Result<String> {
+    let Some(last) = list.last.as_ref().filter(|last| last.id >= id) else {
         bail!("the scan was stopped, or its result could not be saved");
-    }
-    Ok(report(list, false))
+    };
+    (list.findings).retain(|f| Category::of(&f.detail).is_in(&last.categories));
+    Ok(report(&list, false))
 }
 
 /// What the scan could not check comes first: without it an empty list looks like clean code.
@@ -217,12 +235,20 @@ fn report(list: &SecurityList, all: bool) -> String {
     let Some(scan) = &list.last else {
         return "not scanned yet; run `mk security scan`\n".into();
     };
+    if !scan.categories.is_empty() {
+        let names: Vec<&str> = scan.categories.iter().map(|c| c.label()).collect();
+        out.push_str(&format!("- looked only for: {}\n", names.join(", ")));
+    }
     let mut complete = true;
     for s in &scan.scanners {
         let state = match s.state {
             ScannerState::Partial => "did not read everything",
             ScannerState::Failed => "failed",
             ScannerState::Canceled => "was stopped",
+            ScannerState::Done | ScannerState::NothingToCheck if !s.note.is_empty() => {
+                out.push_str(&format!("- {}\n", s.note));
+                continue;
+            }
             ScannerState::Queued | ScannerState::Running | ScannerState::Done => continue,
             ScannerState::NothingToCheck => {
                 let name = scanner_name(s.scanner);
@@ -251,6 +277,7 @@ fn report(list: &SecurityList, all: bool) -> String {
         let absent = (scan.scanners.iter()).all(|s| s.state == ScannerState::NothingToCheck);
         out.push_str(match complete {
             true if absent => "nothing to check\n",
+            true if !scan.categories.is_empty() => "nothing found in these categories\n",
             true => "no findings\n",
             false => "nothing found in what was checked\n",
         });
@@ -326,6 +353,7 @@ mod tests {
                 started_at: 0,
                 ended_at: Some(1),
                 scanners: vec![run],
+                categories: Vec::new(),
                 base_note: None,
             }),
             findings: Vec::new(),
@@ -336,13 +364,34 @@ mod tests {
     fn a_stopped_scan_does_not_show_the_result_before_it() {
         let before = list(ScannerState::Done);
         let id = before.last.as_ref().unwrap().id;
-        assert!(result_of(id, &before).unwrap().starts_with("no findings\n"));
-        assert!(result_of(Ulid::from_parts(u64::MAX >> 16, 0), &before).is_err());
+        assert!((result_of(id, before.clone()).unwrap()).starts_with("no findings\n"));
+        assert!(result_of(Ulid::from_parts(u64::MAX >> 16, 0), before.clone()).is_err());
         let never = SecurityList {
             last: None,
             ..before
         };
-        assert!(result_of(id, &never).is_err());
+        assert!(result_of(id, never).is_err());
+    }
+
+    #[test]
+    fn the_result_of_a_limited_scan_has_no_findings_of_other_categories() {
+        let mut found = list(ScannerState::Done);
+        let secret = serde_json::json!({
+            "id": Ulid::new(), "project_id": Ulid::new(),
+            "detail": {"kind": "secret", "rule": "aws"},
+            "severity": "high", "rated": true, "impact": {"impact": "not_assessed"},
+            "handling": "open", "confidence": "suspected",
+            "place": {"path": "a.env", "start_line": 1, "end_line": 1},
+            "first_seen": 0, "last_seen": 0,
+        });
+        found.findings = vec![serde_json::from_value(secret).unwrap()];
+        let last = found.last.as_mut().unwrap();
+        let id = last.id;
+        last.categories = vec![Category::Xss];
+        let text = result_of(id, found.clone()).unwrap();
+        assert!(text.contains("nothing found in these categories"), "{text}");
+        found.last.as_mut().unwrap().categories = vec![Category::Secrets];
+        assert!(result_of(id, found).unwrap().contains("Secret: aws"));
     }
 
     /// "no findings" is a promise; a scan that missed something must not make it.
@@ -362,5 +411,17 @@ mod tests {
         assert!(!partial.contains("no findings"), "{partial}");
         assert!(!report(&list(ScannerState::Failed), false).contains("no findings"));
         assert!(report(&SecurityList::default(), false).contains("not scanned yet"));
+        let mut some = list(ScannerState::Done);
+        some.last.as_mut().unwrap().categories = vec![Category::Xss];
+        let some = report(&some, false);
+        assert!(some.starts_with("- looked only for: XSS\n"), "{some}");
+        assert!(!some.contains("no findings"), "{some}");
+    }
+
+    #[test]
+    fn a_category_is_written_as_in_the_help() {
+        assert_eq!(category("web-config"), Ok(Category::WebConfig));
+        assert_eq!(category(" xss"), Ok(Category::Xss));
+        assert!(category("sql").is_err());
     }
 }

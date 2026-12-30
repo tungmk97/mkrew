@@ -19,7 +19,13 @@ fn requests_have_their_names_and_stay_off_the_phone_page() {
         (Request::SecurityStatus, "security.status"),
         (Request::SecurityInstall, "security.install"),
         (Request::SecurityCancelInstall, "security.cancel_install"),
-        (Request::SecurityScan(target), "security.scan"),
+        (
+            Request::SecurityScan(ScanParams {
+                target,
+                categories: vec![Category::Injection, Category::Secrets],
+            }),
+            "security.scan",
+        ),
         (Request::SecurityCancel(target), "security.cancel"),
         (Request::SecurityList(target), "security.list"),
         (
@@ -61,6 +67,21 @@ fn requests_have_their_names_and_stay_off_the_phone_page() {
     });
     let value = serde_json::to_value(Message::Event(event)).unwrap();
     assert_eq!(value["event"], "security.changed");
+}
+
+#[test]
+fn every_category_or_none_stands_for_all() {
+    use Category::{Dependencies, Secrets, Xss};
+    assert_eq!(
+        Category::normal(vec![Secrets, Xss, Secrets]),
+        [Xss, Secrets]
+    );
+    assert!(Category::normal(Category::ALL.to_vec()).is_empty());
+    assert!(Category::ALL.iter().all(|c| c.is_in(&[])));
+    assert!(!Xss.is_in(&[Secrets]));
+    assert!(Scanner::Opengrep.is_for(&[]));
+    assert!(Scanner::Opengrep.is_for(&[Dependencies, Xss]));
+    assert!(!Scanner::Gitleaks.is_for(&[Dependencies, Xss]));
 }
 
 #[test]

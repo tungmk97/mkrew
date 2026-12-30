@@ -422,6 +422,8 @@ pub const BOARD_COLUMN_HEADER_HEIGHT: f32 = CONTROL_HEIGHT;
 
 /// Width of a popover menu (`render_menu`'s default).
 pub const MENU_WIDTH: f32 = 240.0;
+/// The Security tab's filter; with less room the category button goes under it.
+pub const SECURITY_FILTER_MIN_WIDTH: f32 = 120.0;
 /// A menu row's minimum height (Tern `.sf-menu-item`); a row with a second line grows.
 pub const MENU_ROW_HEIGHT: f32 = 28.0;
 /// A tooltip's widest and shortest box.

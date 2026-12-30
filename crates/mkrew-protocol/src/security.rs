@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+mod category;
+
+pub use category::Category;
+
 /// What the code rules cover. Said beside a result without findings, in the app and in `mk`.
 pub const RULES_COVER: &str = "Mkrew's code rules are for FastAPI, React, Next.js and Express. \
     Code of other frameworks, such as Django, Flask or NestJS, is checked only in part, and \
@@ -217,7 +221,11 @@ pub struct Scan {
     pub started_at: i64,
     #[serde(default)]
     pub ended_at: Option<i64>,
+    /// Only those that were asked.
     pub scanners: Vec<ScannerRun>,
+    /// What it looked for; empty = everything.
+    #[serde(default)]
+    pub categories: Vec<Category>,
     /// Why findings are not split into new and existing ones.
     #[serde(default)]
     pub base_note: Option<String>,
@@ -229,6 +237,16 @@ pub struct SecurityTarget {
     pub project_id: Ulid,
     #[serde(default)]
     pub task_id: Option<Ulid>,
+}
+
+/// `security.scan`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanParams {
+    #[serde(flatten)]
+    pub target: SecurityTarget,
+    /// What to look for; empty = everything.
+    #[serde(default)]
+    pub categories: Vec<Category>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -64,7 +64,14 @@ pub fn run(folder: &Path, args: Vec<String>) -> Result<i32> {
             let target = (1..args.len())
                 .find(|&i| args[i - 1] != "--config" && Path::new(&args[i]).is_dir())
                 .context("no folder to scan")?;
-            write(opengrep(Path::new(&args[target]))?, None)?;
+            let configs = (1..args.len()).filter(|&i| args[i - 1] == "--config");
+            let mut rules = String::new();
+            for file in configs.map(|i| files(Path::new(&args[i]))) {
+                for file in file? {
+                    rules.push_str(&std::fs::read_to_string(file)?);
+                }
+            }
+            write(opengrep(Path::new(&args[target]), &rules)?, None)?;
             Ok(0)
         }
         "gitleaks" => {
@@ -119,10 +126,17 @@ fn lines_with(file: &Path, mark: &str) -> Vec<(usize, String)> {
     lines.map(|(i, l)| (i + 1, l.to_owned())).collect()
 }
 
-fn opengrep(dir: &Path) -> Result<Value> {
+/// Finds only what `rules`, the text of the rule files, asks for, and reads Python only with a rule
+/// for it.
+fn opengrep(dir: &Path, rules: &str) -> Result<Value> {
+    let python = rules.lines().any(|line| {
+        let name = line.trim().trim_start_matches("languages:").trim();
+        let name = name.trim_matches(|c: char| "-[]\"' ".contains(c));
+        name.eq_ignore_ascii_case("python")
+    });
     let (mut results, mut scanned, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     for file in files(dir)? {
-        if file.extension().is_none_or(|e| e != "py") {
+        if !python || file.extension().is_none_or(|e| e != "py") {
             continue;
         }
         // Like the real one, without a word.
@@ -134,14 +148,24 @@ fn opengrep(dir: &Path) -> Result<Value> {
             scanned.push(file);
             continue;
         }
-        for (line, text) in lines_with(&file, "BAD") {
+        let marks = [
+            ("BAD", "mkrew-fastapi-command-injection", "CWE-78"),
+            ("XSS", "mkrew-fastapi-cross-site-scripting", "CWE-79"),
+        ];
+        let asked = |rule: &str| rules.lines().any(|l| l.trim() == format!("- id: {rule}"));
+        let marks = marks.into_iter().filter(|(_, rule, _)| asked(rule));
+        let found = marks.flat_map(|(mark, rule, cwe)| {
+            let lines = lines_with(&file, mark).into_iter();
+            lines.map(move |(line, text)| (line, text, rule, cwe))
+        });
+        for (line, text, rule, cwe) in found {
             let at = json!({"line": line, "col": 1, "offset": 0});
             results.push(json!({
-                "check_id": "mkrew-fastapi-command-injection",
+                "check_id": rule,
                 "path": file, "start": at, "end": at,
                 "extra": {
                     "message": "Data from a request reaches a shell command.",
-                    "metadata": {"cwe": "CWE-78", "security-severity": "Critical"},
+                    "metadata": {"cwe": cwe, "security-severity": "Critical"},
                     "severity": "ERROR", "lines": text,
                     "metavars": {"$X": {"abstract_content": text}},
                     "dataflow_trace": [{"kind": "source", "content": text,

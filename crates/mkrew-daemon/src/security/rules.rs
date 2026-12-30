@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use mkrew_protocol::security::Category;
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -12,6 +13,10 @@ pub struct Rules {
     pub ids: HashSet<String>,
     /// Those that come with Mkrew. Only their messages are known to quote no source.
     pub shipped: HashSet<String>,
+    /// The shipped files with their rules.
+    files: Vec<(PathBuf, Vec<(String, Category)>)>,
+    /// The user's folder.
+    own: Option<PathBuf>,
     /// Over every rule file: another set makes another base scan.
     pub hash: String,
 }
@@ -20,8 +25,9 @@ pub struct Rules {
 /// broken install is not taken for clean code.
 pub fn load(mut folders: Vec<PathBuf>, own: Option<PathBuf>) -> io::Result<Rules> {
     let (mut ids, mut shipped, mut sha) = (HashSet::new(), HashSet::new(), Sha256::new());
+    let mut shipped_files = Vec::new();
     let of_mkrew = folders.len();
-    folders.extend(own);
+    folders.extend(own.clone());
     for (n, folder) in folders.iter().enumerate() {
         let mut files = Vec::new();
         collect(folder, &mut files)?;
@@ -43,14 +49,61 @@ pub fn load(mut folders: Vec<PathBuf>, own: Option<PathBuf>) -> io::Result<Rules
             }
             sha.update((text.len() as u64).to_le_bytes());
             sha.update(text.as_bytes());
+            if n < of_mkrew {
+                let ids = text.lines().filter_map(rule_id);
+                shipped_files.push((file, ids.zip(categories(&text)).collect()));
+            }
         }
     }
     Ok(Rules {
         folders,
         ids,
         shipped,
+        files: shipped_files,
+        own,
         hash: sha.finalize().iter().map(|b| format!("{b:02x}")).collect(),
     })
+}
+
+impl Rules {
+    /// The folders and the single files that find `chosen`. The user's folder is always whole: how
+    /// its files name a weakness is not known, so what they find is sorted out afterwards.
+    pub fn pick(&self, chosen: &[Category]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        if chosen.is_empty() {
+            return (self.folders.clone(), Vec::new());
+        }
+        let files = (self.files.iter())
+            .filter(|(_, rules)| rules.iter().any(|(_, c)| c.is_in(chosen)))
+            .map(|(file, _)| file.clone())
+            .collect();
+        (self.own.iter().cloned().collect(), files)
+    }
+
+    /// The rules whose silence proves something after a scan for `chosen`. Not those of the user
+    /// when it was limited: a match may have been dropped as another category.
+    pub fn proving(&self, chosen: &[Category]) -> HashSet<String> {
+        if chosen.is_empty() {
+            return self.ids.clone();
+        }
+        (self.files.iter().flat_map(|(_, rules)| rules))
+            .filter(|(id, c)| c.is_in(chosen) && self.shipped.contains(id))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
+/// The categories of the rules in a shipped file, from its `cwe:` lines.
+fn categories(text: &str) -> Vec<Category> {
+    let number = |line: &str| {
+        let value = line.trim().strip_prefix("cwe:")?.trim().trim_matches('"');
+        let digits = value.strip_prefix("CWE-")?;
+        let end = digits.find(|c: char| !c.is_ascii_digit());
+        digits[..end.unwrap_or(digits.len())].parse().ok()
+    };
+    (text.lines())
+        .filter_map(number)
+        .map(|cwe| Category::of_cwe(Some(cwe)))
+        .collect()
 }
 
 fn collect(folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -74,6 +127,8 @@ fn rule_id(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use mkrew_protocol::security::Scanner;
+
     use super::*;
 
     /// Free rules that repeat Mkrew's own (spec 8.7). An update of the set must not bring one back.
@@ -113,6 +168,42 @@ mod tests {
         }
         assert_ne!(own.hash, free.hash);
         assert!(load(vec![shipped().join("mkrew").join("no-such-set")], None).is_err());
+    }
+
+    /// A rule without a category would run in no limited scan, and nobody would see it.
+    #[test]
+    fn every_shipped_rule_has_a_category_and_every_source_category_a_rule() {
+        let folders = vec![shipped().join("mkrew"), shipped().join("third-party")];
+        let rules = load(folders, None).unwrap();
+        for (file, of) in &rules.files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let ids = text.lines().filter_map(rule_id).count();
+            assert_eq!(of.len(), ids, "{}", file.display());
+        }
+        let source = |c: &Category| c.scanner() == Scanner::Opengrep;
+        for category in Category::ALL.into_iter().filter(source) {
+            let (folders, files) = rules.pick(&[category]);
+            assert!(folders.is_empty());
+            assert!(!files.is_empty(), "{category:?}");
+            assert!(files.len() < rules.files.len(), "{category:?}");
+        }
+    }
+
+    #[test]
+    fn the_rules_of_the_user_run_in_every_scan_of_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("own.yml"), "rules:\n  - id: mine\n").unwrap();
+        let own = dir.path().to_owned();
+        let rules = load(vec![shipped().join("mkrew")], Some(own.clone())).unwrap();
+        let (folders, files) = rules.pick(&[Category::Xss]);
+        assert_eq!(folders, [own]);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(rules.pick(&[]), (rules.folders.clone(), vec![]));
+        assert!(rules.proving(&[]).contains("mine"));
+        let proving = rules.proving(&[Category::Xss]);
+        assert!(proving.contains("mkrew-cross-site-scripting"));
+        assert!(!proving.contains("mine"), "its match may be dropped");
+        assert!(!proving.contains("mkrew-sql-injection"), "it did not run");
     }
 
     #[test]

@@ -12,7 +12,7 @@ use mkrew_core::security::finding;
 use mkrew_core::security::osv::Dependency;
 use mkrew_core::security::severity::Rating;
 use mkrew_protocol::security::{
-    Advisory, Detail, Finding, Impact, Place, Scanner, ScannerRun, ScannerState,
+    Advisory, Category, Detail, Finding, Impact, Place, Scanner, ScannerRun, ScannerState,
 };
 use mkrew_store::SeenFinding;
 use tokio::sync::watch;
@@ -50,6 +50,8 @@ pub struct Outcome {
     pub scanners: Vec<ScannerRun>,
     pub seen: Vec<SeenFinding>,
     pub base_note: Option<String>,
+    /// What was looked for; empty = everything.
+    categories: Vec<Category>,
     repos: Vec<Covered>,
 }
 
@@ -140,16 +142,18 @@ pub async fn run(
     })
     .await?;
     let mut outcome = Outcome {
-        scanners: [Scanner::Opengrep, Scanner::OsvScanner, Scanner::Gitleaks]
+        scanners: (Scanner::ALL.into_iter())
+            .filter(|s| s.is_for(&job.tools.categories))
             .map(|scanner| ScannerRun {
                 scanner,
                 state: ScannerState::NothingToCheck,
                 note: String::new(),
                 unread: Vec::new(),
             })
-            .into(),
+            .collect(),
         seen: Vec::new(),
         base_note: None,
+        categories: job.tools.categories.clone(),
         repos: Vec::new(),
     };
     for repo in &repos {
@@ -211,6 +215,9 @@ pub fn fixed(dir: &Path, open: &[(String, Finding)], outcome: &Outcome) -> Vec<U
         .map(|s| s.fingerprint.as_str())
         .collect();
     let gone = open.iter().filter(|(fingerprint, f)| {
+        if !Category::of(&f.detail).is_in(&outcome.categories) {
+            return false;
+        }
         let path = f.place.path.as_str();
         // The longest prefix: `be/x.py` belongs to the repo `be`, not to the workspace's own.
         let covered = (outcome.repos.iter())
@@ -252,13 +259,26 @@ async fn scan_repo(
         }
     }
 
-    let mut covered = coverage(&job.rules, &report, names, &prefix, tree_changed);
+    let chosen = &job.tools.categories;
+    // Code that nobody checked must not pass for clean.
+    if !chosen.is_empty()
+        && matches!(
+            report.source.state,
+            ScannerState::Done | ScannerState::NothingToCheck
+        )
+        && Scanner::Opengrep.is_for(chosen)
+        && scan::has_code_without_rule(&report.source, &dir, &names)
+    {
+        report.source.note = scan::NO_RULE.into();
+    }
+    let mut covered = coverage(&job.rules, chosen, &report, names, &prefix, tree_changed);
     covered.prefix.clone_from(&prefix);
     // Gitleaks says nothing about it.
     if empty && report.secrets.state == ScannerState::Done {
         report.secrets.state = ScannerState::NothingToCheck;
     }
-    for (run, (state, note, unread)) in outcome.scanners.iter_mut().zip(states(&report)) {
+    for run in &mut outcome.scanners {
+        let (state, note, unread) = state_of(&report, run.scanner);
         // The state that says most about what may be missing.
         if weight(state) > weight(run.state) {
             run.state = state;
@@ -296,11 +316,15 @@ fn weight(state: ScannerState) -> u8 {
 
 type State<'a> = (ScannerState, &'a str, &'a [String]);
 
-fn states(r: &Report) -> [State<'_>; 3] {
+fn state_of(r: &Report, scanner: Scanner) -> State<'_> {
     fn of<T>(p: &Part<T>) -> State<'_> {
         (p.state, &p.note, &p.unread)
     }
-    [of(&r.source), of(&r.dependencies), of(&r.secrets)]
+    match scanner {
+        Scanner::Opengrep => of(&r.source),
+        Scanner::OsvScanner => of(&r.dependencies),
+        Scanner::Gitleaks => of(&r.secrets),
+    }
 }
 
 /// The files Git does not ignore (all files that are not hidden or ignored without Git), with what
@@ -390,6 +414,7 @@ async fn drop_foreign(
 
 fn coverage(
     rules: &Rules,
+    chosen: &[Category],
     r: &Report,
     names: Vec<String>,
     prefix: &str,
@@ -409,7 +434,7 @@ fn coverage(
     Covered {
         prefix: String::new(),
         source: Coverage {
-            rules: Some(rules.ids.clone()),
+            rules: Some(rules.proving(chosen)),
             ..of(r.source.state, &r.source.found.scanned, &r.source.unread)
         },
         dependencies: of(
@@ -622,7 +647,10 @@ async fn base(
     let work = WorkFolder::new(&job.work).map_err(failed)?;
     let (tree, hooks) = (work.0.join("base"), work.0.join("no-hooks"));
     std::fs::create_dir_all(&hooks).map_err(failed)?;
-    let key = format!("{repo}|{commit}|{}|{}", job.versions, job.rules.hash);
+    let mut key = format!("{repo}|{commit}|{}|{}", job.versions, job.rules.hash);
+    if !job.tools.categories.is_empty() {
+        key.push_str(&format!("|{:?}", job.tools.categories));
+    }
     let known = cache.get(&key);
     let mut tools = job.tools.clone();
     if known.is_some() {
@@ -635,7 +663,11 @@ async fn base(
         repo: dir.to_owned(),
         path: tree.clone(),
     };
+    let asked = |scanner: Scanner| scanner.is_for(&job.tools.categories);
     let result = async {
+        if known.is_some() && !asked(Scanner::OsvScanner) {
+            return Ok((Vec::new(), Vec::new(), true));
+        }
         let command = git::base_checkout(dir, &tree, &commit, &hooks);
         match process::run(command, scan::LIMITS, None, cancel.clone()).await? {
             End::Exited { code: Some(0), .. } => {}
@@ -659,7 +691,8 @@ async fn base(
         // A note stands for something missed that has no name.
         let whole = report.dependencies.note.is_empty()
             && (known.is_some()
-                || (report.source.note.is_empty() && report.secrets.state == ScannerState::Done));
+                || (report.source.note.is_empty()
+                    && (!asked(Scanner::Gitleaks) || report.secrets.state == ScannerState::Done)));
         let unread = report
             .source
             .unread
