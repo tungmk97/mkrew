@@ -8,14 +8,15 @@ use mkrew_core::forge::quote_of;
 use mkrew_core::settings::DiffMode;
 use mkrew_protocol::files::{ChangedFile, Commit};
 use mkrew_protocol::{
-    LineRef, PrAnchor, PrDetail, PrDraft, PrFiles, PrRef, PrReview, PrThread, RepoRef, SendState,
-    Task,
+    LineRef, PrAnchor, PrCommit, PrDetail, PrDraft, PrFiles, PrRef, PrReview, PrThread, RepoRef,
+    SendState, Task,
 };
 use ulid::Ulid;
 
 use crate::docs::Shown;
 use crate::git_view;
 use crate::markdown::{Block, BlockKind, Run};
+use crate::pr_view::reply::answer_lost;
 use crate::pr_view::rows::{self, Pick, Row};
 
 /// The daemon's words for a `since` commit that is not an ancestor of the head
@@ -36,29 +37,72 @@ pub const LOCKED: &str = "This review is being sent; wait until Mkrew has checke
 pub enum CheckoutButton {
     Checkout,
     Running,
-    /// The task of an earlier checkout still has its worktree.
-    Open(Ulid),
+    /// The task of an earlier checkout still has its worktree. `project` is the task's own:
+    /// an earlier checkout may have been made from another workspace on the repository.
+    Open {
+        task: Ulid,
+        project: Ulid,
+    },
 }
 
-/// `task` is what `forge.pr` names: it may be gone since, or without its worktree.
+/// `task` is what `forge.pr` names: it may be gone since, or without its worktree. `tasks`
+/// are those of every workspace.
 pub fn checkout_button(running: bool, task: Option<Ulid>, tasks: &[Task]) -> CheckoutButton {
     if running {
         return CheckoutButton::Running;
     }
-    let there =
-        |id: &Ulid| (tasks.iter()).any(|task| task.id == *id && task.worktree_path.is_some());
-    match task.filter(there) {
-        Some(id) => CheckoutButton::Open(id),
+    let found = task.and_then(|id| tasks.iter().find(|task| task.id == id));
+    match found.filter(|task| task.worktree_path.is_some()) {
+        Some(task) => CheckoutButton::Open {
+            task: task.id,
+            project: task.project_id,
+        },
         None => CheckoutButton::Checkout,
     }
 }
 
-/// Whether the worktree with the history `log` lacks the head of the pull request. Commits of
-/// the user on top of the head are not "older". An empty log says nothing.
-// ponytail: `git.log` lists a limited number of commits; with more of the user's own on top of
-// the head it reads as older.
-pub fn older_checkout(head: &str, log: &[Commit]) -> bool {
-    !log.is_empty() && !log.iter().any(|commit| commit.hash == head)
+/// What "Open worktree" says when the worktree is in another workspace than the pane's.
+pub fn opens_in<'a>(
+    task_project: Ulid,
+    pane_project: Ulid,
+    mut names: impl Iterator<Item = (Ulid, &'a str)>,
+) -> Option<String> {
+    (task_project != pane_project).then(|| {
+        let name = names.find(|(id, _)| *id == task_project);
+        format!("Opens in {}.", name.map_or("another workspace", |n| n.1))
+    })
+}
+
+/// What a checkout says when the daemon's answer to it did not arrive.
+pub const CHECKOUT_UNKNOWN: &str = "The connection to the daemon was lost. Mkrew does not know \
+                                    whether the checkout was made; it looks again once the \
+                                    daemon is back.";
+
+/// What a failed checkout says.
+pub fn checkout_failed(error: String) -> String {
+    if answer_lost(&error) {
+        CHECKOUT_UNKNOWN.to_owned()
+    } else {
+        error
+    }
+}
+
+/// The notice to draw: a worktree that is there settles whether a checkout was made.
+pub fn notice_shown(notice: Option<&str>, checkout: CheckoutButton) -> Option<&str> {
+    let settled = matches!(checkout, CheckoutButton::Open { .. });
+    notice.filter(|text| !(settled && *text == CHECKOUT_UNKNOWN))
+}
+
+/// Whether the worktree with the history `log`, asked for at most `limit` commits, lacks
+/// `head`, the head of the pull request with the `commits`. Commits of the user on top of the
+/// head are not "older". An empty log says nothing. A full one without the head says "older"
+/// only when it reaches an earlier commit of the pull request: the head descends from those,
+/// so it would have been listed first.
+pub fn older_checkout(head: &str, log: &[Commit], limit: u32, commits: &[PrCommit]) -> bool {
+    let holds = |sha: &str| log.iter().any(|commit| commit.hash == sha);
+    !log.is_empty()
+        && !holds(head)
+        && (log.len() < limit as usize || commits.iter().any(|commit| holds(&commit.sha)))
 }
 
 /// The key of the description among the parsed texts; comment ids are never empty.
@@ -2562,7 +2606,10 @@ mod tests {
         assert_eq!(checkout_button(true, None, &[]), CheckoutButton::Running);
         assert_eq!(
             checkout_button(false, Some(id), &there),
-            CheckoutButton::Open(id)
+            CheckoutButton::Open {
+                task: id,
+                project: Ulid::from_parts(1, 1),
+            }
         );
         // Deleted, or its worktree removed: a checkout makes a new one.
         assert_eq!(
@@ -2572,6 +2619,42 @@ mod tests {
         assert_eq!(
             checkout_button(false, Some(id), &[task(None)]),
             CheckoutButton::Checkout
+        );
+    }
+
+    #[test]
+    fn a_checkout_of_another_workspace_opens_there() {
+        let (here, there) = (Ulid::from_parts(1, 1), Ulid::from_parts(1, 2));
+        let names = [(here, "api"), (there, "web")];
+        assert_eq!(opens_in(here, here, names.into_iter()), None);
+        assert_eq!(
+            opens_in(there, here, names.into_iter()).as_deref(),
+            Some("Opens in web.")
+        );
+        // Not listed (yet): the press still goes to it.
+        assert_eq!(
+            opens_in(there, here, std::iter::empty()).as_deref(),
+            Some("Opens in another workspace.")
+        );
+    }
+
+    #[test]
+    fn a_checkout_whose_answer_was_lost_is_not_known_until_its_worktree_is_seen() {
+        let lost = checkout_failed(crate::client::CLOSED_BEFORE_REPLY.into());
+        assert_eq!(lost, CHECKOUT_UNKNOWN);
+        assert_eq!(checkout_failed("git said no".into()), "git said no");
+        let open = CheckoutButton::Open {
+            task: Ulid::from_parts(5, 1),
+            project: Ulid::from_parts(1, 1),
+        };
+        assert_eq!(
+            notice_shown(Some(&lost), CheckoutButton::Checkout),
+            Some(CHECKOUT_UNKNOWN)
+        );
+        assert_eq!(notice_shown(Some(&lost), open), None);
+        assert_eq!(
+            notice_shown(Some("It has conflicts."), open),
+            Some("It has conflicts.")
         );
     }
 
@@ -2586,11 +2669,30 @@ mod tests {
             summary: "Add retry".into(),
             body: String::new(),
         };
-        assert!(!older_checkout("h2", &[commit("h2"), commit("h1")]));
-        // Commits of the user on top of the head.
-        assert!(!older_checkout("h2", &[commit("mine"), commit("h2")]));
-        assert!(older_checkout("h2", &[commit("h1")]));
-        // No commits: nothing is known.
-        assert!(!older_checkout("h2", &[]));
+        // The commits of the pull request; "h2" is its head.
+        let prs: Vec<PrCommit> = ["h1", "h2"]
+            .map(|sha| PrCommit {
+                sha: sha.into(),
+                title: String::new(),
+                author: "minh".into(),
+                created_at: 0,
+            })
+            .into();
+        let older = |log: &[&str]| {
+            let log: Vec<Commit> = log.iter().map(|hash| commit(hash)).collect();
+            older_checkout("h2", &log, 3, &prs)
+        };
+        // The head is there, also under commits of the user.
+        assert!(!older(&["h2", "h1"]));
+        assert!(!older(&["mine", "h2", "h1"]));
+        // A complete log without it.
+        assert!(older(&["h1"]));
+        assert!(!older(&[]));
+        // A log cut at its limit: an earlier commit of the pull request below the user's own
+        // shows that the head is not above it.
+        assert!(older(&["mine", "more", "h1"]));
+        // Nothing of the pull request in it: the head may lie further down, or the branch was
+        // rewritten.
+        assert!(!older(&["c3", "c2", "c1"]));
     }
 }

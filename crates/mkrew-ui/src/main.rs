@@ -1097,8 +1097,9 @@ struct Shell {
     pr_submit: Option<mkrew_ui::pr_view::submit::SubmitDialog>,
     /// The open Merge dialog and the pull request pane it was opened from.
     pr_merge: Option<(Ulid, mkrew_ui::pr_view::submit::MergeDialog)>,
-    /// The pull requests whose `forge.merge` is on its way.
-    pr_merging: HashSet<mkrew_protocol::PrRef>,
+    /// The pull requests whose `forge.merge`, and those whose `forge.checkout`, is on its way.
+    pr_merging: mkrew_ui::pr_view::OnePerPr,
+    pr_checking_out: mkrew_ui::pr_view::OnePerPr,
     pr_focus: FocusHandle,
     pr_menu: Option<shell::pr_list::PrRepoMenu>,
     /// The pull request pane whose menu of files is open (a narrow pane).

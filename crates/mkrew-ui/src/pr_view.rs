@@ -9,7 +9,29 @@ pub mod reply;
 pub mod rows;
 pub mod submit;
 
-use mkrew_protocol::ForgeKind;
+use std::collections::HashSet;
+
+use mkrew_protocol::{ForgeKind, PrRef};
+
+/// The pull requests with a request of one kind on its way: a second one is not sent, from
+/// whichever pane.
+#[derive(Default)]
+pub struct OnePerPr(HashSet<PrRef>);
+
+impl OnePerPr {
+    /// `false`: one runs already.
+    pub fn begin(&mut self, pr: &PrRef) -> bool {
+        !self.0.contains(pr) && self.0.insert(pr.clone())
+    }
+
+    pub fn end(&mut self, pr: &PrRef) {
+        self.0.remove(pr);
+    }
+
+    pub fn running(&self, pr: &PrRef) -> bool {
+        self.0.contains(pr)
+    }
+}
 
 /// Whether a refusal of `forge.remove` is the one the user may override. The daemon answers
 /// every refusal with the same code, so only its words tell (`server/forge.rs`).
@@ -56,6 +78,22 @@ pub fn long_noun(kind: ForgeKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_request_of_a_kind_per_pull_request() {
+        let pr = |number| PrRef {
+            account_id: ulid::Ulid::from_parts(1, 1),
+            path: "acme/shop".into(),
+            number,
+        };
+        let mut running = OnePerPr::default();
+        assert!(running.begin(&pr(12)));
+        assert!(!running.begin(&pr(12)));
+        assert!(running.running(&pr(12)) && !running.running(&pr(13)));
+        assert!(running.begin(&pr(13)));
+        running.end(&pr(12));
+        assert!(running.begin(&pr(12)));
+    }
 
     #[test]
     fn only_the_refusal_for_unsent_comments_asks_to_delete() {

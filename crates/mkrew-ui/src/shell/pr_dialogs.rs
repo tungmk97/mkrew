@@ -9,7 +9,6 @@ use mkrew_ui::pr_view::submit::{self, MergeDialog, ReviewBox, SubmitDialog, Tall
 
 use super::pr_list::note_line;
 use super::pr_merge::MERGING;
-use super::pr_pane::PrPaneUi;
 use super::pr_threads::{Around, follow_caret};
 use super::widgets::{DialogControl, field_frame};
 use crate::*;
@@ -35,7 +34,7 @@ impl Shell {
     /// Whether the pane with the keyboard can open the dialog.
     pub(crate) fn pr_submit_offered(&self, window: &Window) -> bool {
         matches!(self.focused_key(window), Some(PaneKey::Pr(id))
-            if self.pr_submittable(id).is_some() && self.pr_submit_off(id).is_none())
+            if self.pr_loaded(id).is_some() && self.pr_submit_off(id).is_none())
     }
 
     /// Why there is nothing to open the dialog for: a merged or closed pull request takes no
@@ -46,13 +45,6 @@ impl Shell {
         let typed = (self.prs.review_box(pr)).is_some_and(|r| !r.text().trim().is_empty());
         let unknown = self.prs.send_state(pr, ui.model.review()) != SendState::Draft;
         self.pr_over(pr).filter(|_| !typed && !unknown)
-    }
-
-    /// The pane, when its pull request is loaded and its account is still connected.
-    fn pr_submittable(&self, id: Ulid) -> Option<&PrPaneUi> {
-        (self.pr_panes.get(&id)).filter(|ui| {
-            ui.model.detail().is_some() && !self.prs.account_gone(ui.model.pr.account_id)
-        })
     }
 
     /// Opens the dialog, and asks `forge.review` for the comments on the host.
@@ -69,7 +61,7 @@ impl Shell {
                 shell.open_pr_submit(id, window, cx);
             });
         }
-        let Some(ui) = self.pr_submittable(id) else {
+        let Some(ui) = self.pr_loaded(id) else {
             return;
         };
         if self.modal_open() || self.pr_submit_off(id).is_some() {
@@ -398,13 +390,7 @@ impl Shell {
                 }))
                 .into_any_element()
         });
-        // The review as the UI knows it, with what the daemon does not have yet.
-        let pr = &ui.model.pr;
-        let warning = submit::warning_of(
-            self.prs.send_state(pr, ui.model.review()),
-            self.prs.tally(pr).total,
-            (self.prs.review_box(pr)).is_some_and(|r| !r.text().trim().is_empty()),
-        );
+        let warning = dialog.warning(&self.prs, &ui.model.pr, ui.model.review());
         content.extend(warning.map(|text| note_line(text, None, theme).px_0().into_any_element()));
         let error = dialog.error.clone();
         content.extend(error.map(|error| error_note(error, theme).into_any_element()));

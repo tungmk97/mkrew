@@ -15,9 +15,10 @@ use mkrew_protocol::{
 };
 use ulid::Ulid;
 
+use super::data::PrData;
 use super::long_noun;
 use super::pane::HEAD_MOVED;
-use super::reply::{answer_lost, shown};
+use super::reply::{CUT, answer_lost, shown};
 use crate::text_box::TextBox;
 
 /// The daemon's words when a comment is on an older head than the pull request
@@ -34,6 +35,12 @@ pub const LOST: &str = "The connection to the daemon was lost. Nothing is sent a
 /// What the dialog says when the connection was lost before `forge.submit` went out.
 pub const NOT_SENT: &str = "The connection to the daemon was lost before the review went out. \
                             Nothing was sent.";
+
+/// Why Merge waits after its dialog opened.
+pub const CHECKING: &str = "Checking your review…";
+
+/// The warning of a Merge dialog whose `forge.review` failed.
+pub const NOT_CHECKED: &str = "Mkrew could not check whether you have an unsent review.";
 
 /// Why the open Merge dialog cannot merge any more.
 pub const NEW_HEAD: &str = "New commits arrived.";
@@ -59,28 +66,48 @@ pub fn over(state: PrState, kind: ForgeKind) -> Option<String> {
     Some(format!("This {} is {word}.", long_noun(kind)))
 }
 
-/// What a merge leaves behind: a review of the pull request that did not arrive, as far as
-/// it is known.
-pub fn merge_warning(review: Option<&PrReview>) -> Option<String> {
-    let review = review?;
-    let summary = !review.summary.trim().is_empty();
-    warning_of(review.state, review.drafts.len(), summary)
-}
-
-/// [`merge_warning`] for comments that are counted already.
-pub fn warning_of(state: SendState, comments: usize, summary: bool) -> Option<String> {
-    let text = match state {
+/// What a merge leaves behind: a review of `pr` that did not arrive, as the UI knows it, with
+/// the drafts and the summary the daemon does not have yet. `daemon` is its last `forge.review`.
+pub fn merge_warning(prs: &PrData, pr: &PrRef, daemon: Option<&PrReview>) -> Option<String> {
+    let text = match prs.send_state(pr, daemon) {
         SendState::Unknown => "Mkrew does not know whether your review arrived.",
         SendState::Sending => "Your review is still being sent.",
         SendState::Partial => "The verdict of your review is not sent.",
-        SendState::Draft => match comments {
-            0 if !summary => return None,
+        SendState::Draft => match prs.tally(pr).total {
+            0 if (prs.review_box(pr)).is_none_or(|r| r.text().trim().is_empty()) => return None,
             0 => "Your review is not sent.",
             1 => "Your review with 1 comment is not sent.",
             n => return Some(format!("Your review with {n} comments is not sent.")),
         },
     };
     Some(text.to_owned())
+}
+
+/// What an answer of `forge.merge` does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AfterMerge {
+    Done,
+    /// The user has not seen that head: the dialog goes, the pane says this and reads again.
+    NewCommits(String),
+    /// It may have arrived: the dialog goes and the pane says this. Nothing is sent again.
+    Cut(String),
+    /// A refusal the open dialog shows, to be pressed again.
+    InDialog(String),
+    /// The same with the dialog closed meanwhile.
+    InPane(String),
+}
+
+/// `open`: the dialog that sent it is still there.
+pub fn after_merge(got: Result<(), String>, open: bool, kind: ForgeKind) -> AfterMerge {
+    match got {
+        Ok(()) => AfterMerge::Done,
+        Err(error) if error == HEAD_MOVED => {
+            AfterMerge::NewCommits(format!("The {} has new commits.", long_noun(kind)))
+        }
+        Err(error) if answer_lost(&error) => AfterMerge::Cut(CUT.to_owned()),
+        Err(error) if open => AfterMerge::InDialog(error),
+        Err(error) => AfterMerge::InPane(error),
+    }
 }
 
 /// Why the host does not allow a merge now.
@@ -101,6 +128,8 @@ pub struct MergeDialog {
     /// Why the last merge was refused.
     pub error: Option<String>,
     sending: bool,
+    /// Whether `forge.review`, asked as the dialog opened, was answered: `false` = it failed.
+    checked: Option<bool>,
 }
 
 impl MergeDialog {
@@ -116,11 +145,25 @@ impl MergeDialog {
             delete_branch: limits.delete_branch,
             error: None,
             sending: false,
+            checked: None,
         })
     }
 
     pub fn sending(&self) -> bool {
         self.sending
+    }
+
+    /// The review was answered (`true`) or could not be asked.
+    pub fn review_heard(&mut self, ok: bool) {
+        self.checked = Some(ok);
+    }
+
+    /// The warning over the buttons; none while the review is asked.
+    pub fn warning(&self, prs: &PrData, pr: &PrRef, daemon: Option<&PrReview>) -> Option<String> {
+        match self.checked? {
+            true => merge_warning(prs, pr, daemon),
+            false => Some(NOT_CHECKED.to_owned()),
+        }
     }
 
     /// One press, one request: `None` while one is on its way.
@@ -148,6 +191,7 @@ impl MergeDialog {
     pub fn blocked(&self, head: &str, limits: &PrLimits, down: Option<&str>) -> Option<String> {
         down.or_else(|| (head != self.head).then_some(NEW_HEAD))
             .or_else(|| merge_refused(limits))
+            .or_else(|| self.checked.is_none().then_some(CHECKING))
             .map(str::to_owned)
     }
 }
@@ -1142,24 +1186,76 @@ mod tests {
 
     #[test]
     fn a_merge_warns_about_a_review_that_is_not_sent() {
-        assert_eq!(merge_warning(None), None);
-        assert_eq!(merge_warning(Some(&review_with(0))), None);
+        let pr = pr(12);
+        let with = |daemon: &PrReview| {
+            let mut prs = PrData::default();
+            prs.merge_review(&daemon.pr, &daemon.drafts, 1);
+            prs.review_box_mut(&daemon.pr).adopt(daemon, 1);
+            merge_warning(&prs, &daemon.pr, Some(daemon))
+        };
+        assert_eq!(merge_warning(&PrData::default(), &pr, None), None);
+        assert_eq!(with(&review_with(0)), None);
         assert_eq!(
-            merge_warning(Some(&review_with(2))).unwrap(),
+            with(&review_with(2)).unwrap(),
             "Your review with 2 comments is not sent."
         );
         let mut unknown = review_with(1);
         unknown.state = SendState::Unknown;
         assert_eq!(
-            merge_warning(Some(&unknown)).unwrap(),
+            with(&unknown).unwrap(),
             "Mkrew does not know whether your review arrived."
         );
-        let mut summary_only = review_with(0);
-        summary_only.summary = "Good.".into();
+        // A summary the daemon does not have yet.
+        let mut prs = PrData::default();
+        prs.review_box_mut(&pr).edit(|field| field.insert("Good."));
         assert_eq!(
-            merge_warning(Some(&summary_only)).unwrap(),
+            merge_warning(&prs, &pr, None).unwrap(),
             "Your review is not sent."
         );
+    }
+
+    #[test]
+    fn a_merge_waits_for_the_review_and_says_when_it_could_not_look() {
+        let limits = PrLimits {
+            merge_methods: vec![MergeMethod::Merge],
+            ..PrLimits::default()
+        };
+        let prs = PrData::default();
+        let mut dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        assert_eq!(
+            dialog.blocked("h1", &limits, None).as_deref(),
+            Some("Checking your review…")
+        );
+        assert_eq!(dialog.warning(&prs, &pr(12), None), None);
+        dialog.review_heard(false);
+        assert_eq!(dialog.blocked("h1", &limits, None), None);
+        assert_eq!(
+            dialog.warning(&prs, &pr(12), None).unwrap(),
+            "Mkrew could not check whether you have an unsent review."
+        );
+        dialog.review_heard(true);
+        assert_eq!(dialog.warning(&prs, &pr(12), None), None);
+    }
+
+    #[test]
+    fn what_a_merge_answer_does() {
+        let github = ForgeKind::Github;
+        let after = |got: &str, open| after_merge(Err(got.into()), open, github);
+        assert_eq!(after_merge(Ok(()), true, github), AfterMerge::Done);
+        assert_eq!(
+            after(HEAD_MOVED, true),
+            AfterMerge::NewCommits("The pull request has new commits.".into())
+        );
+        for lost in [super::super::reply::CUT, crate::client::CLOSED_BEFORE_REPLY] {
+            assert_eq!(
+                after(lost, true),
+                AfterMerge::Cut(super::super::reply::CUT.into())
+            );
+        }
+        let why = "It needs more approvals.";
+        assert_eq!(after(why, true), AfterMerge::InDialog(why.into()));
+        // The dialog was closed while the merge ran.
+        assert_eq!(after(why, false), AfterMerge::InPane(why.into()));
     }
 
     #[test]
@@ -1187,7 +1283,8 @@ mod tests {
             merge_methods: vec![MergeMethod::Merge],
             ..PrLimits::default()
         };
-        let dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        let mut dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        dialog.review_heard(true);
         assert_eq!(dialog.blocked("h1", &limits, None), None);
         assert_eq!(
             dialog.blocked("h2", &limits, None).as_deref(),

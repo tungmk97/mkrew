@@ -52,13 +52,18 @@ impl Shell {
         );
     }
 
-    /// The answer of a request the dialog of the pane `id` waits for.
+    /// The answer of a request the Submit or Merge dialog of the pane `id` waits for. A good
+    /// one is the answer of `forge.review`.
     pub(super) fn pr_submit_heard(
         &mut self,
         id: Ulid,
         got: Result<(), String>,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some((_, dialog)) = self.pr_merge.as_mut().filter(|(pane, _)| *pane == id) {
+            dialog.review_heard(got.is_ok());
+            cx.notify();
+        }
         if let Some(dialog) = self.pr_submit.as_mut().filter(|d| d.pane == id) {
             dialog.answered(got);
             cx.notify();

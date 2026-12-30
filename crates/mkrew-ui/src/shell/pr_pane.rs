@@ -17,7 +17,7 @@ use mkrew_ui::preview::{self, Flavor};
 use super::pr_drafts::DraftCard;
 use super::pr_files::{ACCOUNT_GONE, PrFilesUi};
 use super::pr_list::{clock, note_line};
-use super::pr_merge::{MERGING, WORKSPACE_REPO_ONLY};
+use super::pr_merge::{CHECKING_OUT, MERGING, WORKSPACE_REPO_ONLY};
 use super::pr_threads::{CardUi, was_at};
 use super::widgets::DialogControl;
 use crate::shell::pr_connect::ConnectTo;
@@ -38,8 +38,6 @@ pub(crate) struct PrPaneUi {
     commits: UniformListScrollHandle,
     /// What the tab says: number and title.
     title: String,
-    /// `forge.checkout` is on its way.
-    pub(super) checking_out: bool,
     /// The task whose worktree lacks the head of the pull request.
     pub(super) older_checkout: Option<Ulid>,
     /// Why the last merge or checkout did not happen, where no dialog says it.
@@ -163,7 +161,6 @@ impl Shell {
                 draft_cards: HashMap::new(),
                 files: PrFilesUi::new(),
                 commits: UniformListScrollHandle::new(),
-                checking_out: false,
                 older_checkout: None,
                 notice: None,
             };
@@ -686,7 +683,8 @@ impl Shell {
             Section::Commits => self.pr_commits(id, ui, detail, now, theme, cx),
         };
         let actions = self.pr_actions(id, ui, width < theme::PR_NARROW_WIDTH, theme, cx);
-        let notice = (ui.notice.clone()).map(|text| {
+        let notice = pane::notice_shown(ui.notice.as_deref(), self.pr_checkout_button(ui));
+        let notice = notice.map(str::to_owned).map(|text| {
             let dismiss = row_action("pr-pane-notice-close".into(), "Dismiss", theme)
                 .text_color(rgb(theme.accent_text))
                 .focus_stop(theme)
@@ -1086,22 +1084,26 @@ impl Shell {
             };
             button.tooltip(tooltip(theme, &tip, "")).into_any_element()
         };
-        let on = |name: &'static str, label: &'static str, glyph: Icon| {
+        // An icon is named by its tooltip; `tip` says more about the press.
+        let on = |name: &'static str, label: &'static str, glyph: Icon, tip: Option<&str>| {
             if narrow {
+                let tip = tip.map_or_else(|| label.to_owned(), |tip| format!("{label}: {tip}"));
                 icon_button(name, glyph, theme)
-                    .tooltip(tooltip(theme, label, ""))
+                    .tooltip(tooltip(theme, &tip, ""))
                     .focus_stop(theme)
             } else {
-                secondary_button(name, label, theme).focusable_bordered(theme)
+                secondary_button(name, label, theme)
+                    .focusable_bordered(theme)
+                    .when_some(tip, |button, tip| button.tooltip(tooltip(theme, tip, "")))
             }
         };
         let child = !ui.model.at.repo.is_empty();
         let checkout = match self.pr_checkout_button(ui) {
             CheckoutButton::Running => off(
                 "pr-checkout",
-                "Checking out…",
+                CHECKING_OUT,
                 Icon::LoaderCircle,
-                "Checking out…",
+                CHECKING_OUT,
             ),
             CheckoutButton::Checkout if child => off(
                 "pr-checkout",
@@ -1110,11 +1112,16 @@ impl Shell {
                 WORKSPACE_REPO_ONLY,
             ),
             state => {
-                let (label, glyph) = match state {
-                    CheckoutButton::Open(_) => ("Open worktree", Icon::FolderOpen),
-                    _ => ("Checkout", Icon::GitBranch),
+                let (label, glyph, elsewhere) = match state {
+                    CheckoutButton::Open { project, .. } => {
+                        let names = (self.sidebar.projects().iter())
+                            .map(|project| (project.id, project.name.as_str()));
+                        let elsewhere = pane::opens_in(project, ui.project, names);
+                        ("Open worktree", Icon::FolderOpen, elsewhere)
+                    }
+                    _ => ("Checkout", Icon::GitBranch, None),
                 };
-                on("pr-checkout", label, glyph)
+                on("pr-checkout", label, glyph, elsewhere.as_deref())
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.press_pr_checkout(id, window, cx);
                     }))
@@ -1124,7 +1131,7 @@ impl Shell {
         let merge = match self.pr_merge_blocked(id) {
             Some(why) if why == MERGING => off("pr-merge", MERGING, Icon::LoaderCircle, MERGING),
             Some(why) => off("pr-merge", "Merge", Icon::GitMerge, &why),
-            None => on("pr-merge", "Merge", Icon::GitMerge)
+            None => on("pr-merge", "Merge", Icon::GitMerge, None)
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.open_pr_merge(id, window, cx);
                 }))
@@ -1143,11 +1150,11 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Option<gpui::Div> {
-        let CheckoutButton::Open(task_id) = self.pr_checkout_button(ui) else {
+        let CheckoutButton::Open { task, .. } = self.pr_checkout_button(ui) else {
             return None;
         };
         let over = detail.summary.state != PrState::Open;
-        let older = !over && ui.older_checkout == Some(task_id);
+        let older = !over && ui.older_checkout == Some(task);
         let strip = div()
             .flex_none()
             .flex()

@@ -4,10 +4,8 @@
 
 use mkrew_protocol::files::{Commit, GitLogParams};
 use mkrew_protocol::{ForgeCheckoutParams, ForgeKind, PrRef, PrState, Task};
-use mkrew_ui::pr_view::long_noun;
-use mkrew_ui::pr_view::pane::{self, CheckoutButton, HEAD_MOVED};
-use mkrew_ui::pr_view::reply::answer_lost;
-use mkrew_ui::pr_view::submit::{self, MergeDialog};
+use mkrew_ui::pr_view::pane::{self, CheckoutButton};
+use mkrew_ui::pr_view::submit::{self, AfterMerge, MergeDialog};
 use mkrew_ui::worktree_dialog;
 use serde::de::IgnoredAny;
 
@@ -18,6 +16,7 @@ use crate::*;
 pub(super) const WORKSPACE_REPO_ONLY: &str =
     "Checkout works for the repository of the workspace folder only.";
 pub(super) const MERGING: &str = "Merging…";
+pub(super) const CHECKING_OUT: &str = "Checking out…";
 const NO_WORKTREE: &str = "This pull request has no worktree.";
 
 impl Shell {
@@ -48,7 +47,7 @@ impl Shell {
     }
 
     /// The pane, when its pull request is loaded and its account is still connected.
-    fn pr_loaded(&self, id: Ulid) -> Option<&PrPaneUi> {
+    pub(super) fn pr_loaded(&self, id: Ulid) -> Option<&PrPaneUi> {
         (self.pr_panes.get(&id)).filter(|ui| {
             ui.model.detail().is_some() && !self.prs.account_gone(ui.model.pr.account_id)
         })
@@ -57,7 +56,7 @@ impl Shell {
     /// Why Merge of the pane `id` cannot be pressed.
     pub(super) fn pr_merge_blocked(&self, id: Ulid) -> Option<String> {
         let ui = self.pr_loaded(id)?;
-        if self.pr_merging.contains(&ui.model.pr) {
+        if self.pr_merging.running(&ui.model.pr) {
             return Some(MERGING.to_owned());
         }
         let limits = &ui.model.detail()?.limits;
@@ -95,6 +94,9 @@ impl Shell {
         self.pr_merge = Some((id, dialog));
         self.dialog_serial += 1;
         window.focus(&self.dialog_focus, cx);
+        // After the dialog is there: with no daemon the answer comes within the call. The
+        // pane may not have asked yet, it does so only after the host's refresh.
+        self.load_pr_review(id, window, cx);
         cx.notify();
     }
 
@@ -132,24 +134,23 @@ impl Shell {
         let Some(pr) = self.pr_panes.get(&id).map(|ui| ui.model.pr.clone()) else {
             return;
         };
-        if self.pr_merging.contains(&pr) {
-            return;
-        }
         let Some((_, dialog)) = self.pr_merge.as_mut() else {
             return;
         };
-        let Some(params) = dialog.begin(&pr) else {
+        if !self.pr_merging.begin(&pr) {
             return;
+        }
+        let Some(params) = dialog.begin(&pr) else {
+            return self.pr_merging.end(&pr);
         };
         // The button is off now: the keyboard goes back to the dialog.
         window.focus(&self.dialog_focus, cx);
-        self.pr_merging.insert(pr.clone());
         cx.notify();
         let head = params.head.clone();
         self.forge_request::<IgnoredAny>(
             Request::ForgeMerge(params),
             move |shell, got, window, cx| {
-                shell.pr_merging.remove(&pr);
+                shell.pr_merging.end(&pr);
                 shell.pr_merged(id, &head, got.map(drop), window, cx);
                 cx.notify();
             },
@@ -172,38 +173,29 @@ impl Shell {
         if let Err(error) = &got {
             tracing::warn!("forge.merge failed: {error}");
         }
-        // What the pane says afterwards; `None` = the dialog keeps it, or nothing is wrong.
-        let notice = match got {
-            Ok(()) => {
-                if open {
-                    self.close_pr_merge(window, cx);
-                }
+        let after = submit::after_merge(got, open, kind);
+        if open && !matches!(after, AfterMerge::InDialog(_)) {
+            self.close_pr_merge(window, cx);
+        }
+        // What the pane says afterwards; `None` = the dialog says it, or nothing is wrong.
+        let notice = match after {
+            AfterMerge::Done => {
                 self.toast_info("Merged", cx);
                 None
             }
-            // The user has not seen that head.
-            Err(error) if error == HEAD_MOVED => {
-                if open {
-                    self.close_pr_merge(window, cx);
-                }
+            AfterMerge::NewCommits(notice) => {
                 if let Some(ui) = self.pr_panes.get_mut(&id) {
                     ui.model.head_moved(head);
                 }
-                Some(format!("The {} has new commits.", long_noun(kind)))
+                Some(notice)
             }
-            Err(error) if answer_lost(&error) => {
-                if open {
-                    self.close_pr_merge(window, cx);
-                }
-                Some(mkrew_ui::pr_view::reply::CUT.to_owned())
-            }
-            Err(error) => match self.pr_merge.as_mut() {
-                Some((_, dialog)) if open => {
+            AfterMerge::InDialog(error) => {
+                if let Some((_, dialog)) = self.pr_merge.as_mut() {
                     dialog.failed(error);
-                    None
                 }
-                _ => Some(error),
-            },
+                None
+            }
+            AfterMerge::Cut(notice) | AfterMerge::InPane(notice) => Some(notice),
         };
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             if let Some(notice) = notice {
@@ -226,13 +218,15 @@ impl Shell {
         );
     }
 
-    /// What the Checkout button of the pane `id` is.
+    /// What the Checkout button of the pane is.
     pub(super) fn pr_checkout_button(&self, ui: &PrPaneUi) -> CheckoutButton {
         let task = ui.model.detail().and_then(|d| d.checkout_task);
-        pane::checkout_button(ui.checking_out, task, self.board.tasks())
+        let running = self.pr_checking_out.running(&ui.model.pr);
+        pane::checkout_button(running, task, self.board.tasks())
     }
 
-    /// "Checkout" or "Open worktree": one request per press, none for a worktree that is there.
+    /// "Checkout" or "Open worktree": one request per pull request, none for a worktree that
+    /// is there.
     pub(super) fn press_pr_checkout(
         &mut self,
         id: Ulid,
@@ -242,23 +236,26 @@ impl Shell {
         let Some(ui) = self.pr_loaded(id) else {
             return;
         };
-        let project_id = ui.project;
         match self.pr_checkout_button(ui) {
-            CheckoutButton::Running => return,
-            CheckoutButton::Open(task_id) => {
-                return self.open_worktree_git(project_id, task_id, window, cx);
+            // Only the palette gets here: the button is off.
+            CheckoutButton::Running => return self.toast_info(CHECKING_OUT, cx),
+            CheckoutButton::Open { task, project } => {
+                return self.open_worktree_git(project, task, window, cx);
             }
             CheckoutButton::Checkout => {}
         }
         if !ui.model.at.repo.is_empty() {
             return self.toast_info(WORKSPACE_REPO_ONLY, cx);
         }
+        let pr = ui.model.pr.clone();
         let params = ForgeCheckoutParams {
             at: ui.model.at.clone(),
-            pr: ui.model.pr.clone(),
+            pr: pr.clone(),
         };
+        if !self.pr_checking_out.begin(&pr) {
+            return;
+        }
         if let Some(ui) = self.pr_panes.get_mut(&id) {
-            ui.checking_out = true;
             ui.notice = None;
             // The button goes away with the keyboard on it.
             window.focus(&ui.focus, cx);
@@ -266,7 +263,7 @@ impl Shell {
         cx.notify();
         self.forge_request::<Task>(
             Request::ForgeCheckout(params),
-            move |shell, got, window, cx| shell.pr_checked_out(id, got, window, cx),
+            move |shell, got, window, cx| shell.pr_checked_out(id, &pr, got, window, cx),
             window,
             cx,
         );
@@ -275,23 +272,28 @@ impl Shell {
     fn pr_checked_out(
         &mut self,
         id: Ulid,
+        pr: &PrRef,
         got: Result<Task, String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let shown = self.prs_on_screen().contains(&id);
-        if let Some(ui) = self.pr_panes.get_mut(&id) {
-            ui.checking_out = false;
-        }
+        self.pr_checking_out.end(pr);
         cx.notify();
         match got {
             Ok(task) => {
                 let (project_id, task_id) = (task.project_id, task.id);
                 // Its event may come after the answer: the views look the task up.
                 self.board.apply(&Event::TaskUpdated(task));
-                // The answer names no pull request: the pane asks which task it checked out.
-                if self.connection.is_some() && self.pr_panes.contains_key(&id) {
-                    self.ask_pr_detail(id, false, |_, _, _| {}, window, cx);
+                // The answer names no pull request: its panes ask which task it checked out.
+                if self.connection.is_some() {
+                    let panes: Vec<Ulid> = (self.pr_panes.iter())
+                        .filter(|(_, ui)| ui.model.pr == *pr)
+                        .map(|(pane, _)| *pane)
+                        .collect();
+                    for pane in panes {
+                        self.ask_pr_detail(pane, false, |_, _, _| {}, window, cx);
+                    }
                 }
                 // A checkout can take long: nobody is pulled back from somewhere else.
                 if shown {
@@ -302,6 +304,7 @@ impl Shell {
             }
             Err(error) => {
                 tracing::warn!("forge.checkout failed: {error}");
+                let error = pane::checkout_failed(error);
                 match self.pr_panes.get_mut(&id) {
                     Some(ui) => ui.notice = Some(error),
                     None => self.toast_error(format!("Cannot check out: {error}"), cx),
@@ -320,7 +323,8 @@ impl Shell {
         let Some(ui) = self.pr_loaded(id) else {
             return;
         };
-        let CheckoutButton::Open(task_id) = self.pr_checkout_button(ui) else {
+        // The worktree is the task's, in whichever workspace it was made.
+        let CheckoutButton::Open { task, project } = self.pr_checkout_button(ui) else {
             return;
         };
         let Some(detail) = ui.model.detail() else {
@@ -332,8 +336,8 @@ impl Shell {
         }
         let head = detail.summary.head.clone();
         let params = GitLogParams {
-            project_id: ui.project,
-            worktree_task_id: Some(task_id),
+            project_id: project,
+            worktree_task_id: Some(task),
             repo: None,
             limit: GitLogParams::DEFAULT_LIMIT,
             path: None,
@@ -345,12 +349,15 @@ impl Shell {
                     return;
                 };
                 // Another head by now: its own answer follows.
-                if (ui.model.detail()).is_none_or(|d| d.summary.head != head) {
+                let detail = ui.model.detail().filter(|d| d.summary.head == head);
+                let Some(commits) = detail.map(|d| d.commits.as_slice()) else {
                     return;
-                }
+                };
                 match got {
                     Ok(log) => {
-                        let older = pane::older_checkout(&head, &log).then_some(task_id);
+                        let limit = GitLogParams::DEFAULT_LIMIT;
+                        let older = pane::older_checkout(&head, &log, limit, commits);
+                        let older = older.then_some(task);
                         if ui.older_checkout != older {
                             ui.older_checkout = older;
                             cx.notify();
@@ -383,10 +390,10 @@ impl Shell {
         let Some(ui) = self.pr_loaded(id) else {
             return;
         };
-        let CheckoutButton::Open(task_id) = self.pr_checkout_button(ui) else {
+        let CheckoutButton::Open { task, .. } = self.pr_checkout_button(ui) else {
             return self.toast_info(NO_WORKTREE, cx);
         };
-        self.open_worktree_dialog(worktree_dialog::Kind::Remove, task_id, window, cx);
+        self.open_worktree_dialog(worktree_dialog::Kind::Remove, task, window, cx);
     }
 
     /// Why nothing is written to `pr` any more: the newest of its panes knows its state.
