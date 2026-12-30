@@ -245,6 +245,44 @@ fn an_unreachable_host_keeps_its_last_list() {
 }
 
 #[test]
+fn a_choice_asks_no_host_of_another_repository() {
+    let env = Env::new();
+    let host = fake::Host::start(gitlab);
+    // It takes the sign-in and then answers nothing about a repository.
+    let failing = fake::Host::start(|asked| {
+        if asked.path.starts_with("/api/v4/projects/") {
+            fake::Say::Json(500, json!({}))
+        } else {
+            gitlab(asked)
+        }
+    });
+    let failing_url = failing.url.replace("127.0.0.1", "localhost");
+    let (_daemon, mut client) = start(&env);
+    let repo = repo_on(&env, &host.url);
+    let child = repo.join("lib");
+    std::fs::create_dir(&child).unwrap();
+    git_alone(&env, &child, &["init", "-q", "-b", "main"]);
+    let origin = format!("{failing_url}/acme/lib.git");
+    git_alone(&env, &child, &["remote", "add", "origin", &origin]);
+    let project = client.add_project(&repo);
+    connect(&mut client, &host.url);
+    connect(&mut client, &failing_url);
+
+    let before = failing.asked().len();
+    let request = Request::ForgeLink(ForgeLinkParams {
+        at: RepoRef {
+            project_id: project.id,
+            repo: String::new(),
+        },
+        remote: Some("origin".into()),
+        account_id: None,
+    });
+    let linked: ForgeRepo = client.call(request).into_result().unwrap();
+    assert!(linked.account_id.is_some());
+    assert_eq!(failing.asked().len(), before);
+}
+
+#[test]
 fn a_repository_shows_its_remote_and_account_and_takes_a_choice() {
     let env = Env::new();
     let host = fake::Host::start(gitlab);
@@ -1405,24 +1443,15 @@ fn a_new_review_request_notifies_once() {
         let (_daemon, mut client) = start_with(&env, &[("MKREW_FORGE_FRESH_MS", Path::new("0"))]);
         let project = client.add_project(&repo_on(&env, &host.url));
         connect(&mut client, &host.url);
-        let lines = || std::fs::read_to_string(env.notifications()).unwrap_or_default();
         let asked = |prs: &[PrList]| prs[0].prs.iter().filter(|p| p.needs_me).count();
         assert_eq!(asked(&list(&mut client, true)), 1);
 
         asks.store(true, Ordering::SeqCst);
         assert_eq!(asked(&list(&mut client, true)), 2);
         list(&mut client, true);
-        let deadline = Instant::now() + TIMEOUT;
-        while lines().lines().count() < expected {
-            assert!(Instant::now() < deadline, "no notification");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // Long enough for a second notice to show up.
-        std::thread::sleep(Duration::from_millis(500));
-        let text = lines();
-        assert_eq!(text.lines().count(), expected, "{text}");
-        if let Some(line) = text.lines().next() {
-            let notice: Value = serde_json::from_str(line).unwrap();
+        let lines = notice_lines(&env, expected);
+        assert_eq!(lines.len(), expected, "{lines:?}");
+        if let Some(notice) = lines.first() {
             // Not 12: the first load is no news.
             assert_eq!(notice["title"], "!13 Add retry");
             assert_eq!(notice["pr"]["project"], project.id.to_string());
@@ -1462,8 +1491,8 @@ fn view(client: &mut Client, pr: Option<PrRef>) {
     client.call(request).into_result::<()>().unwrap();
 }
 
-/// The titles of the notices, after at least `count` came and no more did.
-fn notices(env: &Env, count: usize) -> Vec<String> {
+/// The notices, after at least `count` came and no more did.
+fn notice_lines(env: &Env, count: usize) -> Vec<Value> {
     let lines = || std::fs::read_to_string(env.notifications()).unwrap_or_default();
     let deadline = Instant::now() + TIMEOUT;
     while lines().lines().count() < count {
@@ -1472,11 +1501,15 @@ fn notices(env: &Env, count: usize) -> Vec<String> {
     }
     // Long enough for one more notice to show up.
     std::thread::sleep(Duration::from_millis(500));
-    let title = |line| serde_json::from_str::<Value>(line).unwrap()["title"].clone();
     let text = lines();
     text.lines()
-        .map(|line| title(line).as_str().unwrap().to_owned())
+        .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+fn notices(env: &Env, count: usize) -> Vec<String> {
+    let title = |line: Value| line["title"].as_str().unwrap().to_owned();
+    notice_lines(env, count).into_iter().map(title).collect()
 }
 
 #[test]
@@ -1497,6 +1530,14 @@ fn a_pr_on_screen_gives_no_notice() {
     assert_eq!(list(&mut client, true)[0].prs.len(), 2);
     assert_eq!(notices(&env, 0), [""; 0]);
 
+    // Looking at 14 and leaving it: nothing is on screen when it asks.
+    view(
+        &mut client,
+        Some(PrRef {
+            number: 14,
+            ..pr_12(&account)
+        }),
+    );
     view(&mut client, None);
     stage.store(2, Ordering::SeqCst);
     list(&mut client, true);

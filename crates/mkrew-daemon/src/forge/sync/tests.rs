@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -172,11 +173,17 @@ impl Fixture {
     /// A project whose `origin` is `url`.
     fn repo(&self, name: &str, url: &str) {
         let repo = self.dir.path().join(name);
-        std::fs::create_dir(&repo).unwrap();
+        self.init(&repo, url);
+        self.accounts.hub.store().add_project(&repo, None).unwrap();
+    }
+
+    /// A repository in the folder `repo` whose `origin` is `url`.
+    fn init(&self, repo: &Path, url: &str) {
+        std::fs::create_dir(repo).unwrap();
         for args in [vec!["init", "-q"], vec!["remote", "add", "origin", url]] {
             let done = std::process::Command::new("git")
                 .arg("-C")
-                .arg(&repo)
+                .arg(repo)
                 .args(args)
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")
@@ -186,7 +193,15 @@ impl Fixture {
                 .unwrap();
             assert!(done.success());
         }
-        self.accounts.hub.store().add_project(&repo, None).unwrap();
+    }
+
+    /// A lookup of the one project that looks again, and what is kept of it after.
+    fn looked_up(&self) -> Option<Found> {
+        let project = self.accounts.hub.store().list_projects().unwrap().remove(0);
+        let epoch = lock(&self.accounts.known).epoch();
+        let all = self.accounts.hub.store().forge_accounts().unwrap();
+        known_links(&self.accounts, &all, &project, |_| true, true, epoch);
+        lock(&self.accounts.known).get(project.id, now_ms())
     }
 
     fn lists(&self, refresh: bool) -> Result<Vec<PrList>> {
@@ -575,6 +590,34 @@ fn only_a_yes_to_can_read_is_kept() {
     assert!(ask());
     assert!(ask());
     assert_eq!(host.asked().len(), 2);
+}
+
+#[test]
+fn a_repository_git_cannot_read_is_not_kept_and_ends_the_older_entry() {
+    let (host, _) = host(Mr::default());
+    let fixture = Fixture::new();
+    fixture.account(&host.url);
+    let url = format!("{}/acme/shop.git", host.url);
+    fixture.repo("shop", &url);
+    let child = fixture.dir.path().join("shop/lib");
+    fixture.init(&child, &url);
+    // The first yes of `can_read` drops what is being looked up.
+    fixture.looked_up();
+    assert_eq!(fixture.looked_up().map(|found| found.len()), Some(2));
+    std::fs::write(child.join(".git/config"), "[").unwrap();
+    assert!(fixture.looked_up().is_none());
+}
+
+#[test]
+fn a_question_that_fails_without_saying_anything_about_the_account_is_not_kept() {
+    let (host, _) = host(Mr::default());
+    let fixture = Fixture::new();
+    fixture.account(&host.url);
+    fixture.repo("shop", &format!("{}/acme/shop.git", host.url));
+    // The token cannot be read: `can_read` fails before the host is asked.
+    fixture.secrets.fail_get.store(true, Ordering::SeqCst);
+    assert!(fixture.looked_up().is_none());
+    assert_eq!(fixture.state().0, AccountState::Ok);
 }
 
 #[test]

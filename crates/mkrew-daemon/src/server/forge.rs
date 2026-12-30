@@ -867,8 +867,9 @@ fn link(accounts: &Accounts, params: mkrew_protocol::ForgeLinkParams) -> Outcome
         return store_outcome::<()>(Err(e));
     }
     accounts.forget_links();
-    // All of them: what is found is kept for the whole workspace.
-    match sync::repos(accounts, &project).map(|all| all.into_iter().find(|r| r.at == params.at)) {
+    // Only this one: another repository's host that does not answer would stall the choice.
+    // Nothing is kept, so the whole workspace is looked up again when it is next needed.
+    match sync::repo(accounts, &project, params.at.clone()) {
         Ok(Some(repo)) => ok(&repo),
         Ok(None) => no_repo(),
         Err(e) => outcome::<()>(Err(e)),

@@ -1,6 +1,7 @@
 //! Repository links, the cached lists and PRs, and the background refresh. Blocking, except
 //! [`run`].
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,6 +49,10 @@ impl KnownLinks {
         }
     }
 
+    fn forget(&mut self, project: Ulid) {
+        self.at.remove(&project);
+    }
+
     pub fn clear(&mut self) {
         self.at.clear();
         self.epoch += 1;
@@ -71,14 +76,16 @@ pub fn repos_of(git: &dyn GitBackend, root: &Path) -> Vec<String> {
 }
 
 /// The remote and account of a repository, and its path on that account's host. `may_ask` says
-/// whether an account may be asked now which repositories it reads.
+/// whether an account may be asked now which repositories it reads. The last answer: a question
+/// about that failed, so another look may find more.
 fn link(
     accounts: &Accounts,
     all: &[ForgeAccount],
     at: RepoRef,
     root: &Path,
     may_ask: impl Fn(Ulid) -> bool,
-) -> Result<(ForgeRepo, Option<String>)> {
+) -> Result<(ForgeRepo, Option<String>, bool)> {
+    let failed = Cell::new(false);
     let folder = if at.repo.is_empty() {
         root.to_path_buf()
     } else {
@@ -121,7 +128,10 @@ fn link(
             matches!(accounts.hub.store().pr_list(a.id, &path_on(a)), Ok(Some(_)))
         };
         let readable = |a: &&&ForgeAccount| {
-            may_ask(a.id) && matches!(accounts.can_read(a.id, &path_on(a)), Ok(true))
+            may_ask(a.id)
+                && (accounts.can_read(a.id, &path_on(a)))
+                    .inspect_err(|_| failed.set(true))
+                    .is_ok_and(|can| can)
         };
         let used = saved
             .or_else(|| found.iter().find(cached))
@@ -141,28 +151,40 @@ fn link(
             remotes,
         },
         path,
+        failed.get(),
     ))
 }
 
-/// [`link`] of every repository of `project`; one git cannot read is left out.
-fn links<'a>(
-    accounts: &'a Accounts,
-    all: &'a [ForgeAccount],
-    project: &'a Project,
-    may_ask: impl Fn(Ulid) -> bool + Copy + 'a,
-) -> impl Iterator<Item = (ForgeRepo, Option<String>)> + 'a {
+/// [`link`] of every repository of `project`; one git cannot read is left out. Also whether
+/// this is the whole answer: every repository was read, and none is without an account because a
+/// question failed or an account does not answer.
+fn links(
+    accounts: &Accounts,
+    all: &[ForgeAccount],
+    project: &Project,
+    may_ask: impl Fn(Ulid) -> bool + Copy,
+) -> (Found, bool) {
     let root = Path::new(&project.path);
-    repos_of(&*accounts.hub.git, root)
-        .into_iter()
-        .filter_map(move |repo| {
-            let at = RepoRef {
-                project_id: project.id,
-                repo,
-            };
-            link(accounts, all, at, root, may_ask)
-                .inspect_err(|e| tracing::debug!("repository skipped: {e}"))
-                .ok()
-        })
+    let mut found = Found::new();
+    let mut settled = true;
+    for repo in repos_of(&*accounts.hub.git, root) {
+        let at = RepoRef {
+            project_id: project.id,
+            repo,
+        };
+        match link(accounts, all, at, root, may_ask) {
+            Ok((repo, path, failed)) => {
+                settled &= repo.account_id.is_some()
+                    || !failed && repo.accounts.iter().all(|&a| accounts.answers(a));
+                found.push((repo, path));
+            }
+            Err(e) => {
+                tracing::debug!("repository skipped: {e}");
+                settled = false;
+            }
+        }
+    }
+    (found, settled)
 }
 
 /// [`links`], kept for [`STALE_MS`]. `again` looks in any case. `epoch` was read before `all`.
@@ -177,13 +199,13 @@ fn known_links(
     if !again && let Some(found) = lock(&accounts.known).get(project.id, now_ms()) {
         return found;
     }
-    let found: Found = links(accounts, all, project, may_ask).collect();
-    // A repository left without an account because one does not answer is looked up again.
-    let settled = found.iter().all(|(repo, _)| {
-        repo.account_id.is_some() || repo.accounts.iter().all(|&a| accounts.answers(a))
-    });
+    let (found, settled) = links(accounts, all, project, may_ask);
+    let mut known = lock(&accounts.known);
     if settled {
-        lock(&accounts.known).keep(project.id, now_ms(), epoch, found.clone());
+        known.keep(project.id, now_ms(), epoch, found.clone());
+    } else {
+        // What was kept before is not what there is now.
+        known.forget(project.id);
     }
     found
 }
@@ -202,7 +224,7 @@ pub fn repo(accounts: &Accounts, project: &Project, at: RepoRef) -> Result<Optio
         return Ok(None);
     }
     let all = stored(accounts.hub.store().forge_accounts())?;
-    let (repo, _) = link(accounts, &all, at, root, |_| true)?;
+    let (repo, ..) = link(accounts, &all, at, root, |_| true)?;
     Ok(Some(repo))
 }
 
@@ -433,7 +455,7 @@ fn placed(accounts: &Accounts, account: Ulid, news: Vec<News>) -> Vec<(Ulid, New
         if at.values().all(Option::is_some) {
             break;
         }
-        for (repo, path) in links(accounts, &all, project, |a| a == account) {
+        for (repo, path) in links(accounts, &all, project, |a| a == account).0 {
             if repo.account_id == Some(account)
                 && let Some(slot @ None) = path.and_then(|path| at.get_mut(&path))
             {
