@@ -1,7 +1,7 @@
 # Pull requests: review GitHub and GitLab changes inside Mkrew (design, phase 1)
 
 - Date: 2026-12-26
-- Status: engine implemented, UI open; engine plan `docs/superpowers/plans/2026-12-26-pull-requests-engine.md`
+- Status: engine implemented, UI open; engine plan `docs/superpowers/plans/2026-12-26-pull-requests-engine.md`; UI built on `feat/pull-requests-ui`, not merged (UI plan `docs/superpowers/plans/2026-12-27-pull-requests-ui.md`)
 - Inspired by: the pull request tool windows of IntelliJ IDEA
 - ADR: 0139
 - Protocol: +1 (71 when this was written); migration: next free number (0028 when this was written)
@@ -163,13 +163,22 @@ Five tables, in one migration:
 Viewed marks reuse `viewed_file` with the list key `pr:<account id>:<repository path>:<number>`; a mark falls when that file's diff text changes, as today.
 
 Removing an account asks first and names the number of unsent comments it deletes.
+When a window also holds typed text that the daemon does not have, there are two questions, and the second names the number.
+
+The UI keeps unsent replies, and the summaries and drafts that the daemon does not have as typed, in `replies.json` in its data folder (a machine window has its own file).
+They are UI state: per computer, and not seen by a second client.
 
 ## 6. UI
 
 All of it follows SPEC §14 and the skill `mkrew-ui-design`.
-One rule changes: status colors may also mark CI and review results, always with an icon and text.
+One rule changes: status colors may also mark CI and review results, always with an icon and text (in a list row the text of the CI mark is its tooltip).
+All views work in machine windows and use the accounts of that machine; the connect form says so.
 
-### 6.1 PRs tab (right panel, `Ctrl+Shift+8`)
+### 6.1 PRs tab (right panel, `Ctrl+Shift+9`, macOS `ctrl-cmd-9`)
+
+`Ctrl+Shift+8` belongs to the Security tab.
+The same key again, while the tab is on screen, opens the page of all pull requests, as `Ctrl+Shift+2` toggles Tasks and Jira.
+The links of a repository are kept for 5 min, so a changed git remote shows at the latest 5 min later, or at once with Refresh.
 
 - A filter field, then the groups **Needs my review**, **Mine**, **Others** (folded at first), each with its count.
 - "Needs my review" holds open, non-draft PRs that ask for the user's review, directly or (on GitHub) through a team, and that the user has not reviewed since it was last asked.
@@ -181,7 +190,7 @@ One rule changes: status colors may also mark CI and review results, always with
 ### 6.2 PR pane
 
 A new leaf of the split tree, so it opens as a tab or beside a terminal, and is restored after a restart.
-A PR opens at most once per window; opening it again focuses it.
+One pane per PR and workspace, because tabs belong to a workspace: opening a PR again focuses its pane inside that workspace.
 
 The header shows number, title, branches, CI, and the buttons Checkout, Merge and "Open in browser".
 The footer shows the unsent review ("2 drafts, not sent") and **Submit review**.
@@ -201,6 +210,7 @@ Raw HTML shows as text, and remote images show as links: loading them could leak
 - Threads and drafts are rows of the diff list right under their last line, in Unified and Split.
 - A sent thread has a solid border; a draft has a dashed accent border and the label "Draft".
 - Clicking a line, then Shift+click, picks a range on one side, old or new. The comment field opens under it.
+  An unchanged line belongs to the new side. A range on the old side starts and ends on removed lines.
 - **Add to review** (default, `Ctrl+Enter`) saves a draft. **Send now** posts that single comment; on lines it is refused when the head moved or the lines are not in the diff.
 - Reply, Resolve and Reopen go to the host at once. A reply to a GitHub conversation comment is posted as a new comment.
 - A resolved thread folds to one line. Threads whose line is no longer in the diff are listed at the top of the file as "Outdated".
@@ -217,11 +227,13 @@ On GitLab the dialog names the number of pending comments on the host, which Sub
 Submit carries that number (0 when none was shown) and is refused before anything is sent when the host has more.
 The number is unknown, not 0, when the host could not be asked.
 
-### 6.5 All pull requests (`Ctrl+Shift+9`)
+### 6.5 All pull requests (`Ctrl+Shift+9` on the PRs tab)
 
+The page has no key of its own.
 A page like the Board, with **Needs my review**, **Mine** and **All**, grouped by repository.
 It covers only repositories of workspaces in Mkrew. Two workspaces on one repository give one group.
-A row opens the workspace and the PR pane; with several workspaces, the most recently used one.
+A row opens the workspace and the PR pane; with several workspaces, the one on screen, else the most recently used one.
+"Most recently used" is kept in memory only, so after a start the first workspace of the sidebar order wins.
 
 ### 6.6 Merge and Checkout
 
@@ -242,7 +254,7 @@ A row opens the workspace and the PR pane; with several workspaces, the most rec
 
 `n` / `p`, `v` and `d` act as in the Diff pane. `]` / `[` go to the next / previous open thread.
 `Ctrl+Enter` in a comment field adds the comment to the review; elsewhere in the PR pane it opens the Submit dialog, and in that dialog it submits.
-Every action is in the command palette.
+The pane's actions are in the command palette as "Pull request: …".
 
 ## 7. Refresh
 
@@ -269,7 +281,7 @@ Rules:
   Several kinds of news about one PR name the first kind.
 - A repository that several workspaces share notifies once, for the first unarchived one.
 - The first load of an account or a repository never notifies, and neither do the user's own actions.
-- A PR whose pane is focused does not notify (UI).
+- A PR whose pane is focused does not notify. The daemon shows the notification, so the UI tells it the focused PR with `forge.viewing`.
 - A click opens the PR and its thread, or the all pull requests page for a combined one.
 - `[notify] pull_requests` (default on) turns them off; `sound` applies as today.
 
@@ -406,4 +418,3 @@ Two plans, as for meetings:
 2. **UI:** connect form, PRs tab, PR pane, threads, submit, page, merge, checkout.
 
 The first plan's first task, which reads the GitLab version and checks one real MR's `diff_refs` and capabilities with the user's token, read-only, has not run.
-It is still to be done before the branch is finished.

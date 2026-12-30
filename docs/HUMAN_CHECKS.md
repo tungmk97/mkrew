@@ -10,6 +10,11 @@ How to answer: write your answer under the item, move it to "Done", and if the l
 
 _Items that stop the loop until you answer._
 
+- [ ] **Release gate for the pull requests UI (ADR 0139).** Do not release a version that contains this UI before all three are done:
+  1. Run the GitLab probe `.superpowers/sdd/2026-12-26-pull-requests-engine/probe-gitlab.py`.
+  2. Connect the real GitLab over the VPN, and make sure that there is no certificate error.
+  3. Do one full review on a test MR, which includes "Request changes" by a user who is not a reviewer.
+
 - [ ] **In-app update — your commits (ADR 0071).** Commit the paths the agent may not:
   `.github/workflows/release.yml` (Inno setup, `--app`, tag check, no `--draft`),
   `packaging/mkrew.iss` (`LaunchAfterUpdate`), the deletion of `packaging/mkrew.wxs`, and
@@ -20,6 +25,29 @@ _Items that stop the loop until you answer._
 
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
+
+### To verify - 2026-12-30 Pull requests UI (ADR 0139, SPEC §20R)
+
+Restart the daemon and the UI together after installing (protocol 80).
+The open items of "Pull requests engine" below are still open.
+
+- [ ] **PRs tab:** check visually the groups, the filter, the CI mark and the open threads count, the title tooltip, the empty states, and the notes for offline and signed out, in dark and light.
+- [ ] **Sidebar:** check visually the count of waiting reviews, also on a workspace with no agent.
+- [ ] **Connect dialog:** check visually the token field, the "gh sign-in" choice and a refused token.
+- [ ] **Settings page of the accounts:** check visually each account state and Remove, also in the light theme.
+- [ ] **PR pane, Overview:** check visually the description, reviewers, checks, conversation and the threads outside the diff.
+- [ ] **PR pane, Files:** check visually the tree, the narrow menu, the diff in Unified and Split, "Getting the commits...", a binary file and Retry.
+- [ ] **PR pane, Commits and "Changes since my last review":** check visually one commit and the diff since your review.
+- [ ] **Threads and drafts:** check visually the cards, the comment field, Sending and Resolving, and the Tab order inside a card.
+- [ ] **Submit dialog:** check visually the verdicts with their reasons, a partial and an unknown send, and Unlock after 60 s.
+- [ ] **Merge dialog and Checkout:** check visually the warning, "Merging...", "Checking out...", "Open worktree" and a closed PR.
+- [ ] **All pull requests page:** check visually the three sections with two hosts.
+- [ ] **A real click on a Windows notification:** click the notification of a PR, and it opens that PR and its thread.
+- [ ] **A machine window:** connect a host there, open a PR, and the connect dialog names the machine.
+- [ ] **gh sign-in:** connect github.com with "Use gh sign-in" and your real `gh`.
+- [ ] **A relative `/uploads` link of a real GitLab:** find an MR with an attached file or image, and see where its link leads.
+- [ ] **A GitLab or test host on a custom port:** "Connect" on the empty PRs tab does not fill in the port. Type it by hand.
+- [ ] **Daemon restart with the UI open:** type a reply and a summary, restart the daemon, and the text is still there.
 
 ### To verify - 2026-12-29 Audio, video and PDF preview (ADR 0146)
 
@@ -80,7 +108,7 @@ Written without a build or a test run (drive C): `sh scripts/verify.sh` comes fi
 ### To verify - 2026-12-27 Pull requests engine (ADR 0139, SPEC §20R)
 
 Restart the daemon and the UI together after installing (protocol 75).
-The UI for pull requests is not built yet, so most of these need it first.
+The UI is built on `feat/pull-requests-ui` (see "Pull requests UI" above).
 
 - [ ] **GitLab against the real server:** not run yet. Check the version Mkrew reads, the reviewer states, a comment on several lines, and the pipeline of an MR from a fork.
 - [ ] **Certificate over the VPN:** connect the real GitLab, whose certificate comes from the company CA. It connects, with no certificate error.
@@ -88,7 +116,7 @@ The UI for pull requests is not built yet, so most of these need it first.
 - [ ] **A full review on a test MR** of the real GitLab over the VPN, on an MR you choose: read, comment on lines, submit with a verdict.
 - [ ] **A full review on a GitHub PR:** the same steps.
 - [ ] **GitHub reply with a pending review on the web:** start a review on the web and leave it pending, then reply from Mkrew. The reply is published at once and does not join that review.
-- [ ] **Click a PR notice** (after the UI part): it opens that PR and its thread. A combined notice opens the page of all pull requests.
+- [ ] **Click a PR notice:** it opens that PR and its thread. A combined notice opens the page of all pull requests.
 - [ ] **Leftover test daemons:** look for `mkrew-daemon.exe` processes of `target/debug` in Task Manager and end them. They lock the file and block a later link.
 
 ### To verify - 2026-12-27 E2E pane (ADR 0136, SPEC §20P)

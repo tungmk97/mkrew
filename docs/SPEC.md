@@ -698,8 +698,9 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `forge.repos` / `forge.link` | `project_id` / `at` (`RepoRef`: `project_id`, `repo`), `remote?`, `account_id?` | `ForgeRepo[]` / the `ForgeRepo` |
 | `forge.list` | `project_id?` (none = every workspace), `refresh?` | `PrList[]` |
 | `forge.pr` | `pr` (`PrRef`: `account_id`, `path`, `number`), `refresh?` | `PrDetail` |
-| `forge.files` / `forge.diff` | `at`, `pr`, `since?`, `commit?` / the same as `target`, and `path` | `{head, files[], viewed[]}` / the file's diff as `git.diff` answers |
-| `forge.set_viewed` | `at`, `pr`, `path`, `viewed` | ok |
+| `forge.files` / `forge.diff` | `at`, `pr`, `since?`, `commit?` / the same as `target`, `path`, and `head` (the commit on screen) | `{head, files[], viewed[]}` / the file's diff as `git.diff` answers; `forge.diff` is refused when the pull request has another head by now |
+| `forge.set_viewed` | `at`, `pr`, `path`, `viewed`, `head` | ok; refused when the pull request has another head by now |
+| `forge.viewing` | `pr?` (none = no pull request) | ok; the pull request this connection has on screen and focused, which gets no notification meanwhile (§20R) |
 | `forge.review` / `forge.review_set` | `pr` / `pr`, `summary`, `verdict` | `PrReview` / ok |
 | `forge.draft_save` / `forge.draft_remove` | `pr`, `draft` / `pr`, `id` | the `PrDraft` / ok |
 | `forge.submit` | `at`, `pr`, `head`, `other_drafts` | the `PrReview` left over, empty when all arrived (§20R) |
@@ -854,6 +855,8 @@ Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.cl
 
 Protocol 77 (ADR 0135): requests `agent_review.*`, event `agent_review.changed`.
 `mk web` refuses these requests and does not forward this event.
+
+Protocol 80 (ADR 0139): request `forge.viewing`, and `head` in `forge.diff` and `forge.set_viewed`.
 
 Protocol 41: `session.move` and `Session.position`.
 
@@ -1925,6 +1928,12 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | View | Show file tree (right panel, the tree gets the keyboard; ADR 0081) | Ctrl+Shift+3 |
 | Workspace | Schedules (palette "Workspace: Schedules"; right panel, the Schedules tab; ADR 0127) | Ctrl+Shift+6 |
 | Workspace | Security (palette "Workspace: Security"; right panel, the Security tab; ADR 0138); "Security: Scan", "Security: Stop the scan" and "Security: Fix with agent" have no key | Ctrl+Shift+8 |
+| Workspace | Pull requests (palette "Workspace: Pull requests"; right panel, the PRs tab; §20R). The same key while the tab is on screen opens the page of all pull requests, and on that page goes back to Terminals. "Pull requests: Connect a host" has no key | Ctrl+Shift+9 |
+| Pull requests tab and page | Move / open the pull request / type in the filter / clear the filter | ↑↓ or J K / Enter / / / Esc |
+| Pull request pane (Files) | Next / previous hunk; mark the file viewed; Unified / Split; Wrap; next / previous open thread; comment on the picked lines. Text fields of the pane get these keys as text | N / P, V, D, W, ] / [, C |
+| Pull request pane | In a new comment or draft: add it to the review. In a reply: send it. Elsewhere in the pane: open the Submit dialog. In that dialog: submit | Ctrl+Enter |
+| Pull request pane | Stop placing a draft, else drop the picked lines | Esc |
+| Pull request pane | Merge…, Checkout, Remove the worktree…, Reply, Resolve and Reopen the thread, Send the comment now, Continue the draft comment (all "Pull request: …"). No key merges, also in the Merge dialog | command palette only |
 | Inbox | Jump to next / previous item needing attention (sessions asking for input first, then newest first) | Ctrl+Shift+I / Ctrl+Alt+I |
 | Task | New task / run selected task | Ctrl+Shift+N / Ctrl+Enter |
 | Board | Select a card (↑/↓ in the column, ←/→ the same row of the next column with cards) / move it one column (the same `task.move`s as a drag) | ↑↓←→ / Shift+← Shift+→ |
@@ -2027,6 +2036,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Composer / chat view / send selection / Ask AI / voice input | ⇧⌘↩ / ⇧⌘T / ⇧⌘L / ⇧⌘G / ⌃⌘V |
 | Terminals, Board, File tree, Git, Docs / Diff | ⌃⌘1 … ⌃⌘5 / ⌃⌘7 |
 | Schedules | ⌃⌘6 |
+| Pull requests / add the comment, send the reply or submit | ⌃⌘9 / ⌘↩ |
 | Docs source / send comments / next / previous comment | ⇧⌘E / ⇧⌘S / ⌘] / ⌘[ |
 | File tree: show ignored | ⇧⌘H |
 | Media view: zoom in / out / copy | ⌘= / ⌘- / ⌘C |
@@ -2347,6 +2357,12 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
 - Update button (§20K): Lucide `circle-arrow-up` in `accent-text` in the title bar right before
   the Board icon while a newer release is known; dimmed (`opacity::DISABLED`) and not clickable
   while it downloads, with "Updating…" shown beside it.
+- Pull requests (§20R): status colors also mark CI results, review results and account states, always with an icon and a text.
+  In a row of a list the text of the CI mark is its tooltip.
+  CI: passed `circle-check` `success_text`, failed `circle-alert` `danger_text`, running `loader-circle` `status_needs_input`, no checks nothing.
+  Reviewer: approved `circle-check` `success_text`, changes requested `circle-alert` `danger_text`, waiting `clock` and commented `message-square` in `text_muted`.
+  A resolved thread is `circle-check` `success_text`.
+  The sidebar count of reviews that wait for the user is `git-pull-request` and a number in `accent_text`.
 - In-app toasts (`crates/mkrew-ui/src/toast.rs` queue, `shell/toasts.rs` card, a `pop_surface` glass card; an error toast is ringed in `status_exited` at 40 %): bottom-right over
   the content, at most 3 (a fourth drops the oldest; the same message again restarts its toast),
   each hides after about 4 s (`TOAST_DURATION`, expired on the 500 ms status tick, so 4.0–4.5 s) or
@@ -3799,7 +3815,8 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
 
 Reviews GitHub pull requests and GitLab merge requests inside Mkrew; design: `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`.
 "PR" means both.
-The daemon side is implemented; the UI of the design (section 6) is a later plan.
+The engine is implemented.
+The UI (items 16 to 22) is built on branch `feat/pull-requests-ui` and is not merged.
 
 1. **Accounts.** A host, a login and a token; one host can have several.
    `forge.connect` takes a token, or a login of `gh` (github.com only), and asks the host who it is before anything is saved.
@@ -3862,11 +3879,33 @@ The daemon side is implemented; the UI of the design (section 6) is a later plan
     The first load of a list or PR and the user's own actions are not news.
     What one refresh of an account finds is one OS notification, under `[notify] pull_requests` (default on) and `sound`.
     It belongs to the first unarchived workspace with that repository.
-    A click carries the PR and thread (`mkrew://pr` link or `forge.clicked`, §7); opening them is part of the UI plan.
+    A click carries the PR and thread (`mkrew://pr` link or `forge.clicked`, §7), and the UI opens them.
+    The PR that a client has focused gets no notification: the client tells the daemon with `forge.viewing`, from its active window.
 14. **Cache.** Lists and PRs are kept in SQLite, so loaded data and drafts stay usable offline.
 15. **Limits.** `mk` has no command for PRs and `mk web` refuses every `forge.*` request.
     This prevents accidents and is not a security boundary: an agent runs as the user.
     The GitLab client was written from the documentation and has not run against a real server (HUMAN_CHECKS).
+16. **PRs tab.** A tab of the right panel (`Ctrl+Shift+9`): a filter, then "Needs my review", "Mine" and "Others".
+    The sidebar shows the number of reviews that wait per workspace, and such a workspace is not parked with the empty ones.
+    While a list or an open PR is on screen, the UI asks again every 60 s.
+    The daemon keeps the repository links of a workspace for 5 min, so a changed git remote shows at the latest 5 min later, or at once with Refresh.
+17. **PR pane.** A leaf of the split tree with Overview, Files and Commits.
+    Opening a PR again focuses its pane inside that workspace.
+    An unchanged line belongs to the new side, so a range on the old side starts and ends on removed lines.
+    The Overview also lists the threads of files that are not in the diff and the typed replies whose thread is gone.
+    `forge.diff` and `forge.set_viewed` carry the head on screen, so a viewed mark is never saved for changes that were not on screen.
+18. **Unsent text.** Replies, and the summaries and draft comments that the daemon does not have as typed, are kept in `<data>/replies.json` (a machine window: `replies-<key>.json`), so a restart does not lose them.
+    A file that cannot be read is renamed to `….bad` and not written over.
+    This text is UI state: it stays on this computer and a second client does not see it.
+19. **Submit and Merge.** The Submit dialog stays locked until `forge.review` has answered, and a failed answer offers Retry.
+    A comment that is being sent with "Send now" blocks Submit.
+    The Merge dialog asks `forge.review` too, to warn about an unsent or unknown review; when that fails, it says so and still allows the merge.
+    "Open worktree" uses the workspace of the checkout task.
+20. **All pull requests page.** "Needs my review", "Mine" and "All", grouped by repository.
+    A row opens in the workspace on screen when it has the repository, else in the last used one.
+    Mkrew keeps "last used" in memory only, so after a start the first workspace of the sidebar order wins.
+21. **Machine windows.** All views work there with the accounts of that machine, and the connect dialog says that the token is stored on that machine.
+22. **Late answers.** A jump that waits for loading (a link, a notification click) is dropped when the user opens or changes something after it.
 
 ### §20S Agent Review (outside the milestones, ADR 0135)
 

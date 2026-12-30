@@ -1,7 +1,7 @@
 # 0139 - Pull requests: the daemon reviews GitHub and GitLab changes
 
 - Date: 2026-12-27
-- Status: accepted; engine implemented, UI open (design `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`)
+- Status: accepted; engine implemented, UI open (design `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`); UI built on `feat/pull-requests-ui`, not merged
 
 ## Context
 
@@ -43,6 +43,24 @@ These cases can still post a comment twice or take one comment for another, and 
 - The user publishes or deletes Mkrew's pending notes on the web during a cut send.
 - The user has an equal comment on the host within the time window of the check.
 - This computer's clock is corrected by more than a minute between a lost answer and the retry.
+
+### The UI
+
+- The PRs tab has `Ctrl+Shift+9`, because the Security tab has `Ctrl+Shift+8`.
+  The page of all pull requests has no key of its own: the same key toggles it.
+- A PR has one pane per workspace, not per window, because tabs belong to a workspace.
+- The daemon shows the OS notification, so the UI tells it the focused PR with `forge.viewing`.
+- `forge.diff` and `forge.set_viewed` carry the head on screen, and the daemon refuses when it moved.
+  A viewed mark or a comment position then never applies to changes that the user did not see.
+- Unsent replies, and text that the daemon does not have as typed, go to `replies.json` in the data folder of the UI.
+  This needs no protocol change or migration.
+  The cost: the text is per computer, and a second client does not see it.
+- The Submit dialog is locked until the daemon answers with the stored review, so it cannot post a summary twice from a stale state.
+- The Merge dialog waits for the same answer to warn about an unsent review.
+  A failed answer allows the merge, and no key merges.
+- Only the newest intent of the user counts: a jump that waits for loading is dropped after a newer action.
+- A GitLab relative `/uploads` link and a custom port are not handled.
+  "Connect" on an empty PRs tab fills in the host without its port, and a fix needs a new protocol field.
 
 ## Alternatives
 
