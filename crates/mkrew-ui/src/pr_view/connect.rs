@@ -80,6 +80,10 @@ impl ConnectForm {
     }
 
     pub fn set_kind(&mut self, kind: ForgeKind) {
+        // A token belongs to one host: it never goes to the other.
+        if self.kind != kind {
+            self.token = Input::default();
+        }
         self.kind = kind;
         self.sign_in = match (kind, self.gh_logins.first()) {
             (ForgeKind::Github, Some(login)) => SignIn::Gh(login.clone()),
@@ -286,6 +290,20 @@ mod tests {
         assert_eq!(sent.base_url, "https://git.example.com");
         assert!(sent.token.is_some() && sent.gh_login.is_none());
         assert!(!format!("{form:?}").contains("secret-value"));
+    }
+
+    #[test]
+    fn a_token_typed_for_one_host_never_goes_to_the_other() {
+        let setup = ForgeSetup {
+            keyring: true,
+            gh_logins: vec![],
+        };
+        let mut form = ConnectForm::new(&setup, Some("git.example.com"));
+        form.token.insert("secret-value");
+        form.set_kind(ForgeKind::Gitlab);
+        assert_eq!(form.token.as_str(), "secret-value");
+        form.set_kind(ForgeKind::Github);
+        assert_eq!(form.token.as_str(), "");
     }
 
     #[test]
