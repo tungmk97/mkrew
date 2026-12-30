@@ -11,7 +11,7 @@ use mkrew_core::tools::json::{self, Indent};
 use mkrew_core::tools::time::{self, Unit};
 use mkrew_core::tools::{INPUT_LIMIT, OUTPUT_LIMIT, Row, ToolError, hash, jwt};
 
-use crate::editor::Editor;
+use crate::editor::{Editor, Pos};
 use crate::highlight::{self, Code};
 use crate::icons::Icon;
 use crate::text_box::Input;
@@ -109,7 +109,7 @@ impl Tool {
     /// What an empty input says.
     pub fn hint(self) -> &'static str {
         match self {
-            Tool::Json => "Paste JSON on the input side.",
+            Tool::Json => "Paste JSON to format and check it.",
             Tool::Base64 => "Type a text to encode, or paste Base64 to decode.",
             Tool::Url => "Type a text to encode, or paste an encoded one to decode.",
             Tool::Jwt => "Paste a token. It stays on this computer.",
@@ -643,6 +643,20 @@ impl ToolsPane {
         self.state()?.error.as_ref()
     }
 
+    /// Puts the caret of the input on the error. Returns its line.
+    pub fn go_to_error(&mut self) -> Option<usize> {
+        let (line, column) = self.error()?.at?;
+        let line = line.checked_sub(1)?;
+        let input = self.input_mut()?;
+        let text = input.lines().get(line)?;
+        let col = (text.char_indices())
+            .nth(column.saturating_sub(1))
+            .map_or(text.len(), |(byte, _)| byte);
+        input.set_cursor(Pos::new(line, col), false);
+        self.field = Field::Input;
+        Some(line)
+    }
+
     /// Whether `extra` more bytes still fit in the input.
     pub fn fits(&self, extra: usize) -> bool {
         let used = self.input().map_or(0, |input| {
@@ -883,6 +897,16 @@ mod tests {
         go(&mut pane);
         assert!(pane.error().is_none());
         assert!(pane.copy_text().is_some());
+    }
+
+    #[test]
+    fn the_caret_goes_to_the_error() {
+        let mut pane = pane(Tool::Json, "{\n \"é\": x}");
+        assert_eq!(pane.go_to_error(), None, "no error yet");
+        go(&mut pane);
+        assert_eq!(pane.go_to_error(), Some(1));
+        // After ` "é": `, which has a letter of two bytes.
+        assert_eq!(pane.input().unwrap().cursor(), Pos::new(1, 7));
     }
 
     #[test]

@@ -297,7 +297,13 @@ impl Shell {
     }
 
     /// Why there is no result, under what the user typed.
-    fn tool_problem(&self, ui: &ToolsUi, theme: &Theme) -> Option<gpui::Div> {
+    fn tool_problem(
+        &self,
+        id: Ulid,
+        ui: &ToolsUi,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::Div> {
         let text = if ui.refused {
             "The input can hold 5 MiB. Nothing was pasted.".to_owned()
         } else {
@@ -309,13 +315,19 @@ impl Shell {
                 None => error.message.clone(),
             }
         };
-        Some(
-            div()
-                .flex_none()
-                .px(px(space::L))
-                .py(px(space::S))
-                .child(error_note(text, theme)),
-        )
+        let placed = !ui.refused && ui.model.error().is_some_and(|error| error.at.is_some());
+        Some(div().flex_none().px(px(space::L)).py(px(space::S)).child(
+            error_note(text, theme).items_center().when(placed, |el| {
+                el.child(
+                    quiet_button("tools-go-to-error", "Go to", theme)
+                        .focus_stop(theme)
+                        .tooltip(tooltip(theme, "Put the caret on the error", ""))
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.go_to_tool_error(id, window, cx);
+                        })),
+                )
+            }),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -392,7 +404,7 @@ impl Shell {
                 window,
                 cx,
             ))
-            .children(self.tool_problem(ui, theme))
+            .children(self.tool_problem(id, ui, theme, cx))
             .children(compare)
     }
 
@@ -491,7 +503,7 @@ impl Shell {
                         })),
                 ),
         )
-        .children(self.tool_problem(ui, theme))
+        .children(self.tool_problem(id, ui, theme, cx))
     }
 
     #[allow(clippy::too_many_arguments)]

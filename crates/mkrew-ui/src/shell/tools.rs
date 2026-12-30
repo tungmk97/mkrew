@@ -190,6 +190,22 @@ impl Shell {
         }
     }
 
+    /// The caret goes to the place the error names.
+    pub(crate) fn go_to_tool_error(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ui) = self.tools.get_mut(&id)
+            && let Some(line) = ui.model.go_to_error()
+        {
+            (ui.input.scroll).scroll_to_item(line, ScrollStrategy::Nearest);
+            window.focus(&ui.focus, cx);
+            cx.notify();
+        }
+    }
+
     /// Something of the shown tool changed through a button.
     pub(crate) fn change_tool(
         &mut self,
