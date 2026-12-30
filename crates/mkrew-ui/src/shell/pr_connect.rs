@@ -294,12 +294,16 @@ impl Shell {
             DialogKey::SwitchField => form.step(!event.keystroke.modifiers.shift),
             DialogKey::Paste => {
                 if let (Some(text), Some(field)) = (paste, focus) {
-                    form.input_mut(field).insert(&text);
+                    form.edit(field, |input| {
+                        input.insert(&text);
+                    });
                 }
             }
             DialogKey::Insert(text) => {
                 if let Some(field) = focus {
-                    form.input_mut(field).insert(&text);
+                    form.edit(field, |input| {
+                        input.insert(&text);
+                    });
                 }
             }
             // The token stays in its field.
@@ -307,7 +311,9 @@ impl Shell {
             other => {
                 if let Some(field) = focus {
                     copy_selection(&other, form.input(field), cx);
-                    form.input_mut(field).edit(&other);
+                    form.edit(field, |input| {
+                        input.edit(&other);
+                    });
                 }
             }
         }

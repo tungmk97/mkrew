@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use mkrew_core::forge::host_of;
 use mkrew_protocol::db::Secret;
 use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeSetup, TokenSource};
 
@@ -30,6 +31,8 @@ pub struct ConnectForm {
     /// GitLab's; GitHub is always github.com.
     pub address: Input,
     pub token: Input,
+    /// The host the token was typed for or sent to, once an address was there.
+    token_host: Option<String>,
     pub keyring: bool,
     pub gh_logins: Vec<String>,
     pub focus: Field,
@@ -62,6 +65,7 @@ impl ConnectForm {
             sign_in: SignIn::Token,
             address: Input::default(),
             token: Input::default(),
+            token_host: None,
             keyring: setup.keyring,
             gh_logins: setup.gh_logins.clone(),
             focus: Field::Token,
@@ -83,6 +87,7 @@ impl ConnectForm {
         // A token belongs to one host: it never goes to the other.
         if self.kind != kind {
             self.token = Input::default();
+            self.token_host = None;
         }
         self.kind = kind;
         self.sign_in = match (kind, self.gh_logins.first()) {
@@ -131,6 +136,29 @@ impl ConnectForm {
             Field::Address => &self.address,
             Field::Token => &self.token,
         }
+    }
+
+    /// A change of a field by the keyboard.
+    pub fn edit(&mut self, field: Field, change: impl FnOnce(&mut Input)) {
+        change(self.input_mut(field));
+        match field {
+            Field::Token if self.token.as_str().is_empty() => self.token_host = None,
+            Field::Token => self.token_host = self.host(),
+            // A token belongs to one host: it never goes to another.
+            Field::Address => {
+                let bound = self.token_host.as_ref();
+                if bound.is_some_and(|bound| self.host().is_some_and(|host| host != *bound)) {
+                    self.token = Input::default();
+                    self.token_host = None;
+                }
+            }
+        }
+    }
+
+    /// The host the typed address names.
+    fn host(&self) -> Option<String> {
+        let host = host_of(self.address.as_str().trim()).to_ascii_lowercase();
+        (self.kind == ForgeKind::Gitlab && !host.is_empty()).then_some(host)
     }
 
     pub fn input_mut(&mut self, field: Field) -> &mut Input {
@@ -251,6 +279,9 @@ impl ConnectForm {
         }
         self.busy = true;
         self.error = None;
+        if !self.token.as_str().is_empty() {
+            self.token_host = self.host();
+        }
         true
     }
 
@@ -370,5 +401,52 @@ mod tests {
             gitlab.keyring_note(),
             Some("This system has no keyring to store the token in.")
         );
+    }
+
+    fn keyring() -> ForgeSetup {
+        ForgeSetup {
+            keyring: true,
+            gh_logins: vec![],
+        }
+    }
+
+    fn retype(form: &mut ConnectForm, field: Field, text: &str) {
+        form.edit(field, |input| {
+            *input = Input::default();
+            input.insert(text);
+        });
+    }
+
+    #[test]
+    fn a_token_is_dropped_when_the_address_moves_to_another_host() {
+        let mut form = ConnectForm::new(&keyring(), Some("git.example.com"));
+        retype(&mut form, Field::Token, "secret-value");
+        retype(&mut form, Field::Address, "https://git.example.com/");
+        assert_eq!(form.token.as_str(), "secret-value");
+        retype(&mut form, Field::Address, "git.other.example.com");
+        assert_eq!(form.token.as_str(), "");
+    }
+
+    #[test]
+    fn an_address_typed_first_or_after_the_token_loses_nothing() {
+        let mut form = ConnectForm::new(&keyring(), None);
+        form.set_kind(ForgeKind::Gitlab);
+        for typed in ["g", "git", "git.example.com"] {
+            retype(&mut form, Field::Address, typed);
+        }
+        retype(&mut form, Field::Token, "secret-value");
+        assert_eq!(form.token.as_str(), "secret-value");
+        let mut form = ConnectForm::new(&keyring(), None);
+        form.set_kind(ForgeKind::Gitlab);
+        retype(&mut form, Field::Token, "secret-value");
+        for typed in ["g", "git", "git.example.com"] {
+            retype(&mut form, Field::Address, typed);
+        }
+        assert_eq!(form.token.as_str(), "secret-value");
+        // Once it was sent there, it is that host's.
+        assert!(form.begin());
+        form.failed("refused".into());
+        retype(&mut form, Field::Address, "git.other.example.com");
+        assert_eq!(form.token.as_str(), "");
     }
 }
