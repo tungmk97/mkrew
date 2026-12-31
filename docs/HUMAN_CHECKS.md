@@ -10,7 +10,8 @@ How to answer: write your answer under the item, move it to "Done", and if the l
 
 _Items that stop the loop until you answer._
 
-- [ ] **Release gate for the pull requests UI (ADR 0139).** Do not release a version that contains this UI before all three are done:
+- [ ] **Pull requests UI on the real GitLab (ADR 0139).** This was a release gate.
+  On 2026-12-31 the user chose to release v0.16.0 without it, so these three are still to do:
   1. Run the GitLab probe `.superpowers/sdd/2026-12-26-pull-requests-engine/probe-gitlab.py`.
      The script is not in git: it is in the main checkout only.
      It passes when the version is 15.9 or later, every request answers 200, and the MR shows `diff_refs` with `base_sha`, `start_sha` and `head_sha`.
