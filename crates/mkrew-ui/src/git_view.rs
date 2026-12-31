@@ -286,6 +286,17 @@ pub fn top_row(
     })
 }
 
+/// What the shown diff compares, beside its file: a diff list laid out again keeps its row only
+/// within one place. Staged and unstaged are both Working changes, so a stage keeps the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffPlace {
+    section: Section,
+    /// [`Target::commit`].
+    commit: Option<String>,
+    repo: Option<String>,
+    worktree_task_id: Option<Ulid>,
+}
+
 /// A loaded diff and its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
@@ -1132,6 +1143,16 @@ impl GitView {
             Status::Loaded(_) if self.status_files(false).is_empty() => NoFile::Clean,
             Status::Loaded(_) if self.files().is_empty() => NoFile::Filtered,
             Status::Loaded(_) => NoFile::Pick,
+        }
+    }
+
+    /// The [`DiffPlace`] of the selected file's diff.
+    pub fn diff_place(&self) -> DiffPlace {
+        DiffPlace {
+            section: self.section(),
+            commit: (self.selected.as_ref()).and_then(|target| target.commit.clone()),
+            repo: self.repo.clone(),
+            worktree_task_id: self.worktree_task_id,
         }
     }
 

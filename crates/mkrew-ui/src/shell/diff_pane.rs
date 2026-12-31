@@ -10,7 +10,7 @@ pub(crate) struct DiffViewState {
     pub(crate) list: ListState,
     /// What `list` was last laid out for (another resets it). The diff is held, so another one
     /// never has its address.
-    pub(crate) layout: RefCell<Option<(Rc<git_view::Shown>, DiffMode)>>,
+    pub(crate) layout: RefCell<Option<(Rc<git_view::Shown>, DiffMode, git_view::DiffPlace)>>,
     /// What changes row heights in place (wrap, picked lines: remeasured).
     pub(crate) looks: Cell<Option<(bool, Option<Selection>)>>,
     /// A row to scroll to once the list is laid out for the shown diff.
@@ -31,10 +31,12 @@ impl DiffViewState {
     }
 
     /// Brings `list` up to date with `shown` as it is drawn now: reset for another diff or mode
-    /// (a changed diff of the same file keeps its top row), remeasured when Wrap or the picked
-    /// lines change, then the row that was asked for.
+    /// (a changed diff of the same file in the same [`git_view::DiffPlace`] of `view` keeps its
+    /// top row), remeasured when Wrap or the picked lines change, then the row that was asked
+    /// for.
     pub(crate) fn sync(
         &self,
+        view: &GitView,
         shown: &Rc<git_view::Shown>,
         mode: DiffMode,
         wrap: bool,
@@ -42,12 +44,14 @@ impl DiffViewState {
     ) {
         let mut layout = self.layout.borrow_mut();
         let mut row = self.scroll_to.take();
-        if !matches!(&*layout, Some((laid, at)) if Rc::ptr_eq(laid, shown) && *at == mode) {
+        // The place only changes along with the diff: it is built when the list is laid out.
+        if !matches!(&*layout, Some((laid, at, _)) if Rc::ptr_eq(laid, shown) && *at == mode) {
+            let place = view.diff_place();
             let was = (layout.as_ref())
-                .filter(|(_, at)| *at == mode)
-                .map(|(laid, _)| (&**laid, self.list.logical_scroll_top().item_ix));
+                .filter(|(_, at, was)| *at == mode && *was == place)
+                .map(|(laid, ..)| (&**laid, self.list.logical_scroll_top().item_ix));
             row = Some(git_view::top_row(was, shown, mode, row));
-            *layout = Some((Rc::clone(shown), mode));
+            *layout = Some((Rc::clone(shown), mode, place));
             self.looks.set(Some((wrap, picked)));
             self.list.reset(shown.list_len(mode));
         } else if self.looks.get() != Some((wrap, picked)) {
@@ -185,5 +189,136 @@ impl Shell {
             .font_family(theme.ui_font_family.clone())
             .child(card)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mkrew_protocol::{ChangeKind, ChangedFile, DiffLine, DiffLineKind, GitStatus, Hunk};
+    use mkrew_ui::git_view::{Group, Origin, Section, Target};
+
+    /// A view listing `a.rs` as staged, unstaged and changed against base.
+    fn loaded(view: &mut GitView) {
+        assert!(view.begin_status().is_some());
+        let files = vec![ChangedFile {
+            path: "a.rs".into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            added: Some(1),
+            removed: Some(0),
+        }];
+        view.status_loaded(Ok(GitStatus {
+            staged: files.clone(),
+            unstaged: files.clone(),
+            against_base: files,
+            ..GitStatus::default()
+        }));
+    }
+
+    /// `lines` added lines of `a.rs` answer for the selected file, and the list draws them.
+    fn draw(state: &DiffViewState, view: &mut GitView, lines: u32) {
+        let target = view.selected.clone().expect("a selected file");
+        let diff = FileDiff {
+            path: "a.rs".into(),
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: lines,
+                header: "@@".into(),
+                lines: (1..=lines)
+                    .map(|n| DiffLine {
+                        kind: DiffLineKind::Add,
+                        old_line: None,
+                        new_line: Some(n),
+                        text: format!("line {n}"),
+                        crlf: false,
+                        no_newline: false,
+                    })
+                    .collect(),
+            }],
+            ..FileDiff::default()
+        };
+        view.begin_diff();
+        view.diff_loaded(&target, Ok(git_view::Shown::new(diff)));
+        let git_view::Diff::Shown(shown) = &view.diff else {
+            panic!("no diff shown");
+        };
+        state.sync(view, shown, DiffMode::Unified, false, None);
+    }
+
+    fn top(state: &DiffViewState) -> usize {
+        state.list.logical_scroll_top().item_ix
+    }
+
+    /// The working diff of `a.rs` (unstaged) drawn and scrolled to row 12.
+    fn scrolled() -> (DiffViewState, GitView) {
+        let (state, mut view) = (DiffViewState::new(), GitView::new(Ulid::new(), None));
+        loaded(&mut view);
+        view.select(Target {
+            group: Group::Unstaged,
+            path: "a.rs".into(),
+            commit: None,
+        });
+        draw(&state, &mut view, 40);
+        state.list.scroll_to(ListOffset {
+            item_ix: 12,
+            offset_in_item: px(0.),
+        });
+        (state, view)
+    }
+
+    #[test]
+    fn a_changed_diff_keeps_the_top_row() {
+        let (state, mut view) = scrolled();
+        draw(&state, &mut view, 50);
+        assert_eq!(top(&state), 12);
+    }
+
+    #[test]
+    fn staging_the_file_keeps_the_top_row() {
+        let (state, mut view) = scrolled();
+        view.select(Target {
+            group: Group::Staged,
+            path: "a.rs".into(),
+            commit: None,
+        });
+        draw(&state, &mut view, 50);
+        assert_eq!(top(&state), 12);
+    }
+
+    #[test]
+    fn the_same_file_in_another_section_or_since_another_commit_starts_at_the_top() {
+        let (state, mut view) = scrolled();
+        view.show(Section::Base);
+        loaded(&mut view);
+        draw(&state, &mut view, 40);
+        assert_eq!(top(&state), 0, "against base");
+        for checkpoint in ["one", "two"] {
+            state.list.scroll_to(ListOffset {
+                item_ix: 12,
+                offset_in_item: px(0.),
+            });
+            view.show_since(Since {
+                origin: Origin::Task(Ulid::new()),
+                label: String::new(),
+                checkpoint: checkpoint.into(),
+            });
+            loaded(&mut view);
+            draw(&state, &mut view, 40);
+            assert_eq!(top(&state), 0, "since {checkpoint}");
+        }
+    }
+
+    #[test]
+    fn the_same_file_of_another_repository_starts_at_the_top() {
+        let (state, view) = scrolled();
+        let mut other = GitView::new(view.project_id, None);
+        other.repo = Some("child".into());
+        loaded(&mut other);
+        other.select(view.selected.clone().expect("a selected file"));
+        draw(&state, &mut other, 40);
+        assert_eq!(top(&state), 0);
     }
 }

@@ -612,7 +612,7 @@ impl Shell {
         let wrap = self.diff_wrap;
         let picked = view.comments.selection;
         let can_comment = view.can_comment();
-        state.sync(shown, mode, wrap, picked);
+        state.sync(view, shown, mode, wrap, picked);
         let shown = Rc::clone(shown);
         let current = view.hunk;
         // Hunk headers get a stage / unstage action when the file can go by hunk.
