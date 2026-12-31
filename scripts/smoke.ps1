@@ -21,6 +21,7 @@ the real mouse. Input is posted to the window, so the user can keep working.
                                         (every answer takes 2 s, until fast), close (closes 14), ask-review (12 asks
                                         for your review again). The hosts write each request to requests.log in <Root>.
   smoke.ps1 open <mkrew:// link>        open a link in the sandbox UI (never run the sandbox's mkrew.exe yourself: it would show on the screen)
+  smoke.ps1 ui                          start the UI of a running sandbox again, after it quit ("Global: Quit Mkrew"): data and daemon stay
   smoke.ps1 mk <args...>                run the sandbox's mk (example: smoke.ps1 mk project list)
   smoke.ps1 shot -Out x.png [-Width 1400 -Height 860] [-Mode print|screen] [-AllWindows]
   smoke.ps1 drag -Phase down|move|up -FromX .2 -FromY .5 [-ToX .8 -ToY .5]   positions are fractions of the main window; "up" drops at -ToX -ToY
@@ -38,7 +39,7 @@ Use it only for what the hidden desktop cannot do: -Mode screen (when a PrintWin
 a web page of a browser pane, hover, moving a window by its title bar, the tray icon and toasts.
 #>
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "open", "mk", "shot", "drag", "click", "keys", "windows", "forge", "stop")][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "ui", "open", "mk", "shot", "drag", "click", "keys", "windows", "forge", "stop")][string]$Command,
     [switch]$Forge,
     [ValidateSet("offline", "online", "push", "allow-merge", "cut-write", "refuse-verdict", "slow", "fast", "close", "ask-review", "connect-github")][string]$Do,
     [ValidateSet("dark", "light")][string]$Theme = "dark",
@@ -454,6 +455,13 @@ switch ($Command) {
             $answer = Invoke-RestMethod -Method Post -Uri "$($hosts.gitlab)/_do/$Do" -TimeoutSec 30
             Write-Output "fake hosts: $($answer.done) done"
         }
+    }
+    "ui" {
+        # Without the marker the UI would open on the user's screen.
+        if (-not (Test-Path $marker)) { throw "no sandbox at $Root; run: smoke.ps1 start" }
+        if (Get-SandboxProcess | Where-Object { $_.ProcessName -eq "mkrew" }) { throw "the sandbox UI is running" }
+        Start-Ui ""
+        Start-Sleep -Seconds 3
     }
     "open" {
         if ("$Rest" -notmatch '^mkrew://[^\s"]+$') { throw "open needs one mkrew:// link" }
