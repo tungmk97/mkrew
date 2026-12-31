@@ -1146,7 +1146,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   - **Pane toggles** (ADR 0106; only while an agent pane has the focus and its terminals are on screen; they act on that pane): Terminal | Chat (`MessageSquare`, only for a pane that can chat, accent while Chat shows, Ctrl+Alt+T and the palette "Agent: Toggle chat view"; new agent panes follow `[ui] chat_default`; on an omp pane with TSP it restarts omp in the other view, see §11 and ADR 0121), Reading width (`AlignCenter`, accent while on, the palette "Pane: Reading width (on / off)") and, only with `[features] share`, Share (`Share2`, accent while following; its menu has "Follow in Zed").
   - History (palette "Global: History…"), the theme toggle (Ctrl+Shift+J, palette, Settings > Appearance), Phone access (palette "Global: Phone access…"), the branch chip and repository menu (the Git panel, Ctrl+Shift+4) and the logo are not in the bar.
   - Every icon is gray (`text-muted`, `text` on hover); color is for status (the tab's icon, §11) and the accent of a toggle or view icon that is on.
-    The Git tab's count comes from `git.repos` and one `git.status` per repository, asked for the shown workspace only, on a workspace switch and on its `git.changed`; no polling, nothing for hidden workspaces.
+    The Git tab's count comes from `git.repos` and one `git.status` per repository, asked for the shown workspace only, on a workspace switch and on its `git.changed`; no polling, nothing for hidden workspaces. It is read at most once per 2 s per workspace, with one trailing read for what changed meanwhile, and at once after the user's own git action in Mkrew. While the Git view of that workspace shows the working changes of a repository, the count takes the view's `git.status` answer for it instead of asking again. An older answer never replaces a newer one.
   - Window: the empty part (the drag space) is the drag area; it keeps a minimum width of 32 px so the window stays movable with many tabs.
     **Windows:** double-click maximizes or restores, ─ □ ✕ at the right (hovering □ shows the Windows 11 Snap Layouts flyout), all edges resize; ✕ and Alt+F4 hide the window to the tray while `[ui] close_to_tray` is on (§20J); the controls are hidden in full screen.
     **macOS:** native traffic lights at the left, centered in the bar at any `[ui] font_size` (no gap is left for them in full screen), drag and double-click as the OS does.
@@ -1288,7 +1288,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   files) with **Review diff**, which opens the Git tab and the diff of that repository (§12B); a workspace
   folder without `.git` still lists its child repositories (ADR 0029). Clean repositories have no
   line (`Working tree clean` when none changed); no repository, no card. The counts are the
-  shown workspace's git summary, refreshed on `git.changed`.
+  shown workspace's git summary, refreshed on `git.changed` (paced as for the Git tab's count, §14).
   **Plan card** (agent sessions, after Changes): `Plan <name> 6/20`, a progress bar and the
   checklist of the linked file's `- [ ]` / `- [x]` lines: the first unchecked item highlighted
   (two rows of context above it), at most 8 rows, `N more` for the rest. **Link plan…** (a file
@@ -3118,7 +3118,7 @@ without trees, like outside git.
    the working tree work like a commit). Header shows `Since turn 3 of claude #2`.
 4. **Changed by.** The Git view's file list gains a filter "Changed by: All | <session>…" listing
    sessions that have `files_changed`/hook edits in this project in the last 24 h; it keeps only
-   files attributed to that session (data: `session.files`, below).
+   files attributed to that session (data: `session.files`, below). `session.files` is read when the filter's menu opens, and with each `git.status` only while the menu is open or a session is picked; the filter is offered while the workspace has a session, and not in the History.
 5. **Follow in Zed.** The tab menu's "Follow in Zed" (also a palette command, and the `Share` toggle in the title bar with `[features] share`). While on, each
    hook-reported edit by that session runs `zed <path>:<line?>` (line from the hook payload when
    present), debounced by `zed.follow_debounce_ms` (the last path wins). Off by default; resets on

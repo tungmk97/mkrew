@@ -411,7 +411,7 @@ impl Shell {
     }
 
     /// "All ▾" (SPEC §20C.4): keeps only the files a session changed in the last 24 h;
-    /// hidden while no session changed any (and in the History).
+    /// hidden while the workspace has no session (and in the History).
     fn git_changed_by(
         &self,
         project_id: Ulid,
@@ -420,8 +420,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> Option<gpui::Div> {
         let sessions = self.sidebar.sessions();
-        let changers = view.changers(sessions);
-        if changers.is_empty() {
+        if !view.changed_by_offered(sessions) {
             return None;
         }
         let shown = view
@@ -455,8 +454,10 @@ impl Shell {
                         "Only the files a session changed in the last 24 h",
                         "",
                     ))
-                    .on_click(cx.listener(|shell, _, window, cx| {
+                    .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.open_git_menu(GitMenu::ChangedBy, window, cx);
+                        // Read now: nothing else asked while the menu was closed.
+                        shell.load_session_files(project_id, window, cx);
                     })),
                 )
                 .when(open, |el| {

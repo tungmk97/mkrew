@@ -600,7 +600,8 @@ impl Shell {
                 .flat_map(|(group, files)| {
                     (files.iter()).map(move |file| ("file", *project, group, file.path.as_str()))
                 });
-                arrivals.list(("git", project, view.at(), view.mode, since), files, now);
+                let at = (view.worktree_task_id, view.repo.clone());
+                arrivals.list(("git", project, at, view.mode, since), files, now);
             }
         }
     }

@@ -1,6 +1,14 @@
 //! Git view state: repos, status, log, diff, stage, commit, remotes.
 
 use crate::*;
+use mkrew_ui::git_summary::{self, Step, SummaryFeed};
+
+/// A shown workspace's title bar summary and its trailing read's timer.
+#[derive(Default)]
+pub(crate) struct SummarySlot {
+    feed: SummaryFeed,
+    timer: Option<Task<()>>,
+}
 
 impl Shell {
     /// The Git view of `project_id`, created on first use.
@@ -10,16 +18,12 @@ impl Shell {
             .or_insert_with(|| GitView::new(project_id, None))
     }
 
-    /// The Git view of `project_id` while it still shows `at` (task worktree, repository; an
-    /// answer sent for another is dropped).
-    pub(crate) fn git_at(
-        &mut self,
-        project_id: Ulid,
-        at: &(Option<Ulid>, Option<String>),
-    ) -> Option<&mut GitView> {
+    /// The Git view of `project_id` while it is still the one `at` was asked by (an
+    /// answer for a replaced view is dropped).
+    pub(crate) fn git_at(&mut self, project_id: Ulid, at: &git_view::At) -> Option<&mut GitView> {
         self.git
             .get_mut(&project_id)
-            .filter(|view| view.worktree_task_id == at.0 && view.repo == at.1)
+            .filter(|view| view.at() == *at)
     }
 
     /// The chooser picked `target` (SPEC §20E.1): the Git view starts over on it, in its
@@ -188,43 +192,92 @@ impl Shell {
 
     /// The summary of `project` (None until loaded, and for workspaces no window shows).
     pub(crate) fn git_summary(&self, project: Ulid) -> Option<&GitSummary> {
-        self.git_summaries.get(&project)
+        self.git_summaries.get(&project)?.feed.summary.as_ref()
     }
 
     /// `git.repos`, then one `git.status` per repository, for a shown workspace (title bar).
     /// Asked when a window shows it and on its `git.changed`, never polled and never for a
-    /// hidden workspace. One request set per workspace at a time: a change that arrives
-    /// meanwhile asks once more when it answers.
+    /// hidden workspace; [`SummaryFeed`] paces the reads.
     pub(crate) fn load_git_summary(&mut self, project_id: Ulid, cx: &mut Context<'_, Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        if !self.git_summary_busy.insert(project_id) {
-            self.git_summary_again.insert(project_id);
+        self.ask_git_summary(project_id, false, cx);
+    }
+
+    /// [`Self::load_git_summary`] after the user's own git action: without the wait.
+    pub(crate) fn load_git_summary_now(&mut self, project_id: Ulid, cx: &mut Context<'_, Self>) {
+        if self.on_screen_workspaces().contains(&project_id) {
+            self.ask_git_summary(project_id, true, cx);
+        }
+    }
+
+    fn ask_git_summary(&mut self, project_id: Ulid, at_once: bool, cx: &mut Context<'_, Self>) {
+        if self.connection.is_none() {
             return;
         }
-        // Not tied to a window: the asking one may close meanwhile, and the busy mark must
-        // still clear.
-        cx.spawn(async move |this, cx| {
-            let loaded = git_summary_of(&connection, project_id).await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.git_summary_busy.remove(&project_id);
-                let again = shell.git_summary_again.remove(&project_id);
-                let shown = shell.on_screen_workspaces().contains(&project_id);
-                match loaded {
-                    // An answer for a workspace that is no longer shown is dropped.
-                    Ok(summary) if shown => {
-                        if shell.git_summaries.get(&project_id) != Some(&summary) {
-                            shell.git_summaries.insert(project_id, summary);
-                            cx.notify();
+        let slot = self.git_summaries.entry(project_id).or_default();
+        let step = slot.feed.ask(Instant::now(), at_once);
+        self.git_summary_step(project_id, step, cx);
+    }
+
+    fn git_summary_step(&mut self, project_id: Ulid, step: Step, cx: &mut Context<'_, Self>) {
+        match step {
+            Step::Nothing => {}
+            Step::Run(run) => self.run_git_summary(project_id, run, cx),
+            Step::Wait(left) => {
+                let timer = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(left).await;
+                    let _ = this.update(cx, |shell, cx| {
+                        if let Some(slot) = shell.git_summaries.get_mut(&project_id) {
+                            let step = slot.feed.due(Instant::now());
+                            shell.git_summary_step(project_id, step, cx);
                         }
-                    }
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(%project_id, "git summary failed: {error:#}"),
+                    });
+                });
+                if let Some(slot) = self.git_summaries.get_mut(&project_id) {
+                    slot.timer = Some(timer);
                 }
-                if shown && again {
-                    shell.load_git_summary(project_id, cx);
+            }
+        }
+    }
+
+    /// The repository the Git view reads by itself on every change of `project_id`: the
+    /// summary takes that answer instead of asking again.
+    fn repo_read_by_git_view(&self, project_id: Ulid) -> Option<String> {
+        let repo = self.git.get(&project_id)?.followed_repo()?;
+        let shown = self
+            .spaces_shown()
+            .any(|(key, shown)| shown == Some(project_id) && self.git_shown(HostId::Space(key)));
+        let held = self.git_summaries.get(&project_id)?.feed.held(repo);
+        (shown && held.is_some()).then(|| repo.to_owned())
+    }
+
+    fn run_git_summary(&mut self, project_id: Ulid, run: u64, cx: &mut Context<'_, Self>) {
+        let Some(connection) = self.connection.clone() else {
+            // The trailing read of a lost connection: not sent.
+            if let Some(slot) = self.git_summaries.get_mut(&project_id) {
+                slot.feed.answered(run, Instant::now(), None, None);
+            }
+            return;
+        };
+        let skip = self.repo_read_by_git_view(project_id);
+        // Not tied to a window: the asking one may close meanwhile, and the read in flight
+        // must still be answered.
+        cx.spawn(async move |this, cx| {
+            let loaded = git_summary_of(&connection, project_id, skip.as_deref()).await;
+            let _ = this.update(cx, |shell, cx| {
+                let Some(slot) = shell.git_summaries.get_mut(&project_id) else {
+                    return;
+                };
+                let loaded = loaded
+                    .inspect_err(|error| {
+                        tracing::warn!(%project_id, "git summary failed: {error:#}");
+                    })
+                    .ok();
+                let (changed, next) =
+                    (slot.feed).answered(run, Instant::now(), loaded, skip.as_deref());
+                if changed {
+                    cx.notify();
                 }
+                shell.git_summary_step(project_id, next, cx);
             });
         })
         .detach();
@@ -239,7 +292,11 @@ impl Shell {
     ) {
         if requests.status {
             self.load_git_status(project_id, window, cx);
-            self.load_session_files(project_id, window, cx);
+            let menu_open = self.git_menu == Some(GitMenu::ChangedBy)
+                && self.workspace_of(self.menu_host) == Some(project_id);
+            if self.git_view(project_id).wants_session_files(menu_open) {
+                self.load_session_files(project_id, window, cx);
+            }
         }
         if let Some(target) = requests.diff {
             self.load_git_diff(project_id, target, window, cx);
@@ -271,7 +328,7 @@ impl Shell {
         let Some(params) = self.git_view(project_id).begin_log() else {
             return;
         };
-        let at = (params.worktree_task_id, params.repo.clone());
+        let at = self.git_view(project_id).at();
         let loaded = connection.call::<Vec<Commit>>(Request::GitLog(params));
         cx.spawn_in(window, async move |this, cx| {
             let loaded = loaded.await.map_err(|error| format!("{error:#}"));
@@ -301,7 +358,7 @@ impl Shell {
             return;
         };
         let params = self.git_view(project_id).show_params(hash.clone());
-        let at = (params.worktree_task_id, params.repo.clone());
+        let at = self.git_view(project_id).at();
         let loaded = connection.call::<CommitDetail>(Request::GitShow(params));
         cx.spawn_in(window, async move |this, cx| {
             let loaded = loaded.await.map_err(|error| format!("{error:#}"));
@@ -369,13 +426,22 @@ impl Shell {
         let Some(params) = self.git_view(project_id).begin_status() else {
             return;
         };
-        let at = (params.worktree_task_id, params.repo.clone());
+        let at = self.git_view(project_id).at();
+        let asked = params.clone();
+        let sent = git_summary::serial();
         let loaded = connection.call::<GitStatus>(Request::GitStatus(params));
         cx.spawn_in(window, async move |this, cx| {
             let loaded = loaded.await.map_err(|error| format!("{error:#}"));
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 if let Err(error) = &loaded {
                     tracing::warn!(%project_id, "git.status failed: {error}");
+                }
+                // The title bar's summary reads the same: whatever the view shows by now.
+                if let Ok(status) = &loaded
+                    && let Some(slot) = shell.git_summaries.get_mut(&project_id)
+                    && slot.feed.feed(&asked, status, sent)
+                {
+                    cx.notify();
                 }
                 let Some(view) = shell.git_at(project_id, &at) else {
                     return;
@@ -396,8 +462,9 @@ impl Shell {
         .detach();
     }
 
-    /// `session.files` of the last 24 h for the Git view's "Changed by" filter (SPEC §20C.4);
-    /// read with every status, so it follows the same refreshes. A failure keeps the last answer.
+    /// `session.files` of the last 24 h for the Git view's "Changed by" filter (SPEC §20C.4):
+    /// read when its menu opens, and with every status while the menu is open or a session is
+    /// picked. A failure keeps the last answer.
     pub(crate) fn load_session_files(
         &mut self,
         project_id: Ulid,
@@ -761,7 +828,7 @@ impl Shell {
             return;
         };
         let stage = change.stage;
-        let at = (change.params.worktree_task_id, change.params.repo.clone());
+        let at = self.git_view(project_id).at();
         let sent = connection.request(change.request());
         cx.spawn_in(window, async move |this, cx| {
             let result = match sent.await {
@@ -774,6 +841,7 @@ impl Shell {
                     tracing::warn!(%project_id, ?stage, "git stage/unstage failed: {error}");
                 }
                 let Some(view) = shell.git_at(project_id, &at) else {
+                    shell.load_git_summary_now(project_id, cx);
                     // The view moved to another repo or worktree: no row left for the failure.
                     if let Err(error) = result {
                         shell.toast_error(format!("{} failed: {error}", stage.label()), cx);
@@ -781,8 +849,9 @@ impl Shell {
                     return;
                 };
                 let (next, requests) = view.staged(result);
-                if let Some(next) = next {
-                    shell.send_stage(project_id, next, window, cx);
+                match next {
+                    Some(next) => shell.send_stage(project_id, next, window, cx),
+                    None => shell.load_git_summary_now(project_id, cx),
                 }
                 shell.git_requests(project_id, requests, window, cx);
                 cx.notify();
@@ -888,6 +957,7 @@ impl Shell {
                 if let Err(error) = &result {
                     tracing::warn!(%project_id, "git.commit failed: {error}");
                 }
+                shell.load_git_summary_now(project_id, cx);
                 let Some(view) = shell.git_at(project_id, &at) else {
                     if let Err(error) = result {
                         shell.toast_error(format!("Commit failed: {error}"), cx);
@@ -1008,10 +1078,12 @@ impl Shell {
 
 /// The repositories of `project_id` and each one's Working-mode status. Asking `git.repos`
 /// first means a root without `.git` never sends the status that would fail. The status
-/// requests go out together; a repository whose status fails is left out (logged).
+/// requests go out together; a repository whose status fails is left out (logged). `skip` is a
+/// repository whose status is not asked for: it is listed with nothing read.
 pub(crate) async fn git_summary_of(
     connection: &Connection,
     project_id: Ulid,
+    skip: Option<&str>,
 ) -> anyhow::Result<GitSummary> {
     let names = connection
         .call::<Vec<String>>(Request::GitRepos(ProjectRef { project_id }))
@@ -1026,12 +1098,20 @@ pub(crate) async fn git_summary_of(
                 mode: GitMode::Working,
                 since: None,
             };
-            let status = connection.call::<GitStatus>(Request::GitStatus(params));
+            let status = (skip != Some(name.as_str()))
+                .then(|| connection.call::<GitStatus>(Request::GitStatus(params)));
             (name, status)
         })
         .collect();
     let mut repos = Vec::new();
     for (name, status) in pending {
+        let Some(status) = status else {
+            repos.push(RepoSummary {
+                repo: name,
+                ..RepoSummary::default()
+            });
+            continue;
+        };
         match status.await {
             Ok(status) => repos.push(RepoSummary::of(&name, &status)),
             Err(error) => tracing::warn!(%project_id, repo = name, "git.status failed: {error:#}"),

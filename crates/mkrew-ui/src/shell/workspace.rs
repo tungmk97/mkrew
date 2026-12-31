@@ -82,12 +82,6 @@ impl Shell {
                 self.close_menus();
             }
             self.end_inspector_drag(cx);
-            // Nothing is kept for a workspace that no window shows any more.
-            if let Some(old) = before
-                && !self.on_screen_workspaces().contains(&old)
-            {
-                self.git_summaries.remove(&old);
-            }
         }
         // First: the daemon answers one connection's requests in order, so an attach sent
         // after the git/files loads below waits for all of them (a git.status can take 1 s).
@@ -739,6 +733,10 @@ impl Shell {
                 .and_then(|view| view.worktree_task_id);
             needs = needs.union(watches::Needs::of(project, files, git, []));
         }
+        // Nothing is kept for a workspace that no window shows any more, and its trailing
+        // summary read is not sent (the timer goes with its slot).
+        let shown = self.on_screen_workspaces();
+        self.git_summaries.retain(|id, _| shown.contains(id));
         let released = self.watch_needs.released(&needs);
         self.watch_needs = needs;
         let Some(connection) = self.connection.clone() else {

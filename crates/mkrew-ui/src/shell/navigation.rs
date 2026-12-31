@@ -1252,7 +1252,7 @@ impl Shell {
             let changes = match known {
                 Some(changes) => changes,
                 // A summary that cannot be read asks no question (git refuses a clobber).
-                None => crate::shell::git::git_summary_of(&connection, params.project_id)
+                None => crate::shell::git::git_summary_of(&connection, params.project_id, None)
                     .await
                     .ok()
                     .and_then(|summary| {
@@ -1285,6 +1285,7 @@ impl Shell {
             let _ = Shell::answer(&this, cx, |shell, window, cx| match done {
                 Ok(()) => {
                     shell.toast_info(format!("Switched to {branch}"), cx);
+                    shell.load_git_summary_now(project_id, cx);
                     if shell.git.contains_key(&project_id) {
                         shell.refresh_git(project_id, window, cx);
                     }

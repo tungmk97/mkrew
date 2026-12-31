@@ -638,8 +638,6 @@ impl Shell {
             pr_viewing: Default::default(),
             arrivals: Arrivals::default(),
             edits: Edits::default(),
-            git_summary_busy: HashSet::new(),
-            git_summary_again: HashSet::new(),
             menu_host: first,
             palette_host: first,
             picker_host: first,

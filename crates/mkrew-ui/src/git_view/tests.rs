@@ -721,7 +721,7 @@ fn a_repo_view_sends_its_repo_on_every_git_request() {
     let fe = Some("fe".to_owned());
     let mut view = GitView::new(Ulid::new(), None);
     view.repo = fe.clone();
-    assert_eq!(view.at(), (None, fe.clone()));
+    assert_eq!(view.at().1, fe);
     assert_eq!(view.begin_status().unwrap().repo, fe);
     view.status_loaded(Ok(working()));
     assert_eq!(view.show_params("abc".into()).repo, fe);
@@ -2470,5 +2470,66 @@ fn the_file_position_counts_the_files_the_arrows_move_between() {
     assert_eq!(
         view.file_position(),
         Some((1, files.len(), files[0].1.kind))
+    );
+}
+
+#[test]
+fn session_files_are_asked_for_only_when_needed() {
+    let mut view = loaded();
+    assert!(!view.wants_session_files(false), "nothing shows them");
+    assert!(view.wants_session_files(true), "the menu is open");
+    let (_, serial) = view.begin_session_files(0);
+    view.session_files_loaded(serial, SessionFiles::from([(Ulid(1), vec!["a.rs".into()])]));
+    view.filter_changed_by(Some(Ulid(1)));
+    assert!(
+        view.wants_session_files(false),
+        "the list is narrowed by them"
+    );
+    view.show(Section::History);
+    assert!(
+        !view.wants_session_files(false),
+        "the History has no filter"
+    );
+}
+
+#[test]
+fn changed_by_is_offered_before_session_files_are_read() {
+    let mut view = loaded();
+    assert!(!view.changed_by_offered(&[]));
+    let mine = Session {
+        project_id: view.project_id,
+        ..session(1, None, 1, SessionState::Idle)
+    };
+    assert!(view.changed_by_offered(&[mine.clone()]));
+    let other = session(2, None, 1, SessionState::Idle);
+    assert!(!view.changed_by_offered(&[other]), "another workspace's");
+    view.show(Section::History);
+    assert!(!view.changed_by_offered(&[mine]));
+}
+
+#[test]
+fn a_replaced_view_is_not_the_one_a_late_answer_was_asked_by() {
+    let project = Ulid::new();
+    assert_ne!(
+        GitView::new(project, None).at(),
+        GitView::new(project, None).at()
+    );
+}
+
+#[test]
+fn only_a_view_of_working_changes_reads_them_for_the_summary() {
+    let mut view = loaded();
+    assert_eq!(view.followed_repo(), Some(""));
+    view.repo = Some("fe".into());
+    assert_eq!(view.followed_repo(), Some("fe"));
+    view.refresh_error = Some("index.lock".into());
+    assert_eq!(view.followed_repo(), None, "its last read failed");
+    view.refresh_error = None;
+    view.show(Section::Base);
+    assert_eq!(view.followed_repo(), None);
+    assert_eq!(
+        GitView::new(Ulid::new(), None).followed_repo(),
+        None,
+        "not read yet"
     );
 }

@@ -101,6 +101,7 @@ impl Shell {
                     .git_discard
                     .as_mut()
                     .filter(|_| shell.dialog_serial == serial);
+                shell.load_git_summary_now(project_id, cx);
                 match failure {
                     None => {
                         if open.is_some() {

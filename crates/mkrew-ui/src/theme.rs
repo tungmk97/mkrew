@@ -84,6 +84,8 @@ pub mod motion {
     pub const SPRING_EPSILON: f32 = 0.01;
 }
 
+/// The title bar's git summary is read at most once in this long, with a trailing read (spec 5).
+pub const GIT_SUMMARY_GAP: Duration = Duration::from_secs(2);
 /// In-app toasts auto-hide after this long (expired on the [`STATUS_TICK`], so up to one tick
 /// later).
 pub const TOAST_DURATION: Duration = Duration::from_secs(4);

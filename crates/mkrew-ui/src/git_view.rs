@@ -689,6 +689,9 @@ pub fn pick_repo(shown: Option<&str>, repos: &[String]) -> Option<String> {
     repos.first().filter(|first| !first.is_empty()).cloned()
 }
 
+/// [`GitView::at`]: task worktree, repository, view.
+pub type At = (Option<Ulid>, Option<String>, u64);
+
 /// The "Changed by" filter: `session.files` of the last 24 h, and the session whose files are
 /// kept (`None` = All).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -759,6 +762,8 @@ impl NoFile {
 #[derive(Debug)]
 pub struct GitView {
     pub project_id: Ulid,
+    /// Tells this view from the one it replaced: see [`Self::at`].
+    id: u64,
     /// The task worktree shown instead of the project folder (SPEC §20E.1).
     pub worktree_task_id: Option<Ulid>,
     /// The child repository shown (ADR 0029); `None` = the workspace folder's. Set by
@@ -840,6 +845,7 @@ impl GitView {
     pub fn new(project_id: Ulid, worktree_task_id: Option<Ulid>) -> GitView {
         GitView {
             project_id,
+            id: crate::git_summary::serial(),
             worktree_task_id,
             repo: None,
             mode: GitMode::Working,
@@ -897,9 +903,21 @@ impl GitView {
     }
 
     /// What the view shows: the task worktree and the repository (late answers for another
-    /// are dropped).
-    pub fn at(&self) -> (Option<Ulid>, Option<String>) {
-        (self.worktree_task_id, self.repo.clone())
+    /// are dropped), and which view it is: the daemon may answer a replaced view's read after
+    /// the new one's.
+    pub fn at(&self) -> At {
+        (self.worktree_task_id, self.repo.clone(), self.id)
+    }
+
+    /// The repository (`""` = the workspace folder) whose working changes each
+    /// [`Self::refresh`] of this view reads, so the title bar's summary need not.
+    pub fn followed_repo(&self) -> Option<&str> {
+        let followed = self.worktree_task_id.is_none()
+            && self.mode == GitMode::Working
+            && self.since.is_none()
+            && self.refresh_error.is_none()
+            && matches!(self.status, Status::Loaded(_));
+        followed.then(|| self.repo.as_deref().unwrap_or(""))
     }
 
     /// A `git.status` is about to be sent: its params, or `None` when one is in flight already
@@ -1017,6 +1035,24 @@ impl GitView {
                 None
             }
         }
+    }
+
+    /// Whether a status is followed by `session.files` (`menu_open`: its "Changed by" menu).
+    pub fn wants_session_files(&self, menu_open: bool) -> bool {
+        self.history.is_none() && (menu_open || self.changed_by.session.is_some())
+    }
+
+    /// Whether "Changed by" is offered: `session.files` is read only when its menu opens, so a
+    /// session of the workspace is enough (and the files read before, of ended ones). Never in
+    /// the History.
+    pub fn changed_by_offered(&self, sessions: &[Session]) -> bool {
+        self.history.is_none()
+            && (sessions.iter().any(|s| s.project_id == self.project_id)
+                || self
+                    .changed_by
+                    .files
+                    .values()
+                    .any(|paths| !paths.is_empty()))
     }
 
     /// A `session.files` asking which sessions changed files in the last 24 h before `now_ms`
