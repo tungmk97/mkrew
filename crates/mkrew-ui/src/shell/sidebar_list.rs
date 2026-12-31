@@ -9,6 +9,9 @@ use mkrew_ui::window_mode::Cover;
 
 use crate::*;
 
+/// Whether each workspace ends with its Runs row and run commands. Off for now (ADR 0154).
+const SHOW_RUNS: bool = false;
+
 /// The list of the full sidebar: what it shows and where it is scrolled to.
 pub(crate) struct SideList {
     state: gpui::ListState,
@@ -182,7 +185,13 @@ impl Shell {
             .flatten();
         let items = placed.items(
             self.empty_workspaces_open,
-            |project_id| self.run_rows(project_id),
+            |project_id| {
+                if SHOW_RUNS {
+                    self.run_rows(project_id)
+                } else {
+                    Vec::new()
+                }
+            },
             &self.folded_runs,
         );
         self.side_list.sync(items, window.rem_size());

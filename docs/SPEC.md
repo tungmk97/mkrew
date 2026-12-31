@@ -1083,7 +1083,9 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   The shown workspace's header is filled only while none of its rows is the selected one (collapsed, filtered out, or no session focused; ADR 0068), so one highlight marks where you are.
   A **session row** has a status icon (§11; its hover says the state), a pin icon when pinned, the keyword in grey, the title (ellipsized, in full in its tooltip), the time in one unit (`24m`, `3h`, `1d`; the exact time in its tooltip) and ✕ (always on the selected row, else on hover over the end of the title).
   Agents come before terminals, whose title is `powershell · title`, without a time.
-  Run sessions are not session rows: a **Runs** row with the number of run commands closes the workspace; a click folds it, and folded it shows the ports.
+  Run sessions are not session rows.
+  The Runs rows described next are hidden for now (`SHOW_RUNS` in `shell/sidebar_list.rs`, ADR 0154); the palette's Run commands and the `run` tab do their work.
+  A **Runs** row with the number of run commands closes the workspace; a click folds it, and folded it shows the ports.
   Under it each run command has a green dot while running, a hollow ring when stopped or a red × after an exit, its name and its ports; a running one opens its pane on click (right-click: pane menu) and has Restart and Stop on hover, a stopped one has Start.
   The **footer** (inside the sidebar's width) has `Next that needs you` (hidden without one; it opens the next session as Ctrl+Shift+I does, unfolds its workspace and scrolls to its row), the voice input state while there is
   one (§20G; shown in the title bar while the sidebar is hidden) and the compact toggle.
@@ -1362,7 +1364,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   No link on screen: a toast says "No links on screen.".
 - **Run pill** (ADR 0018, ADR 0054) in the title bar, shown only with `[ui] run_button = true`
   (default `false`, a switch on Settings → General, applies live, ADR 0143; hidden, it stays hidden
-  while commands run, and the palette's Run commands and the sidebar's Runs rows do its work):
+  while commands run, and the palette's Run commands do its work; the sidebar's Runs rows are hidden for now, ADR 0154):
   while something runs a green pill
   `● 2 running :8080 :5180 ▾` (`run-pill-*` tokens; amber dot and `1/2 running` when some
   exited; a steady dot: a pulse would redraw the window for as long as a server runs, §15);
