@@ -123,6 +123,8 @@ pub(super) struct Overview {
     /// A Tab of this window waits for the frame that draws where it goes. Of one window, so
     /// that a window closed meanwhile does not end Tab in the pane.
     walking: Rc<Cell<Option<WindowId>>>,
+    /// Set when the list draws an item: a list that is not drawn keeps its old measures.
+    pub(super) painted: Rc<Cell<bool>>,
 }
 
 /// What `Overview::list` has.
@@ -142,6 +144,7 @@ impl Overview {
             show: RefCell::default(),
             ends: (cx.focus_handle(), cx.focus_handle()),
             walking: Rc::default(),
+            painted: Rc::default(),
         }
     }
 
@@ -225,6 +228,7 @@ impl Overview {
             focus: Rc::clone(&laid.focus),
             ends: self.ends.clone(),
             walking: Rc::clone(&self.walking),
+            painted: Rc::clone(&self.painted),
         };
         let from = window.focused(cx);
         if let Some(at) = from.as_ref().and_then(|from| self.index_of(from, window)) {
@@ -255,6 +259,7 @@ struct Walk {
     focus: Rc<Vec<(FocusHandle, FocusHandle)>>,
     ends: (FocusHandle, FocusHandle),
     walking: Rc<Cell<Option<WindowId>>>,
+    painted: Rc<Cell<bool>>,
 }
 
 impl Walk {
@@ -301,14 +306,15 @@ impl Walk {
         });
         self.walking.set(Some(window.window_handle().window_id()));
         let held = window.focused(cx);
+        self.painted.set(false);
         window.refresh();
         // The first callback runs before the scrolled frame is drawn, the second after it.
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
                 self.walking.set(None);
-                // A list that is no longer drawn measures nothing: the walk would go on over
-                // every item without seeing one.
-                if window.focused(cx) == held && self.list.bounds_for_item(at).is_some() {
+                // Over a list that is no longer drawn the walk would go on with old measures,
+                // and scroll what nobody sees.
+                if window.focused(cx) == held && self.painted.get() {
                     then(self, window, cx);
                 }
             });

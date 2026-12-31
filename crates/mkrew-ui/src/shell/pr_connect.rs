@@ -6,10 +6,11 @@ use mkrew_protocol::{
     Outcome,
 };
 use mkrew_ui::db_connect::mask;
-use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn};
+use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn, host_of_repo};
 use mkrew_ui::pr_view::{asks_to_delete, window_question};
 use mkrew_ui::settings_dialog::Tab;
 
+use super::pr_files::ACCOUNT_GONE;
 use crate::*;
 
 /// What "Sign in again" fills the form with: the address without `https://`, with its port.
@@ -31,14 +32,7 @@ pub(crate) enum ConnectTo {
 impl ConnectTo {
     /// The host of the remote `repo` uses.
     pub(crate) fn remote_of(repo: &ForgeRepo) -> Option<ConnectTo> {
-        let name = repo.remote.as_ref()?;
-        let remote = repo.remotes.iter().find(|r| &r.name == name)?;
-        let kind = if remote.host == "github.com" {
-            ForgeKind::Github
-        } else {
-            ForgeKind::Gitlab
-        };
-        Some(ConnectTo::Host(remote.address(), kind))
+        host_of_repo(repo).map(|(host, kind)| ConnectTo::Host(host, kind))
     }
 }
 
@@ -80,7 +74,11 @@ impl Shell {
                     return;
                 }
                 let account = match to {
-                    ConnectTo::Account(id) => shell.prs.account(id),
+                    ConnectTo::Account(id) => match shell.prs.account(id) {
+                        Some(account) => Some(account),
+                        // Not the GitHub form instead: the token would go to another host.
+                        None => return shell.toast_error(ACCOUNT_GONE, cx),
+                    },
                     _ => None,
                 };
                 let (host, kind) = match (&to, account) {

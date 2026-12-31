@@ -400,38 +400,38 @@ impl Shell {
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
-        let (pr, serial) = (ui.model.pr.clone(), ui.model.ask_review());
+        let (pr, serial, epoch) = (ui.model.pr.clone(), ui.model.ask_review(), ui.model.epoch());
         let asked = self.prs.tick();
         self.forge_request::<PrReview>(
             Request::ForgeReview(pr.clone()),
-            move |shell, reply, window, cx| match reply {
-                Ok(review) => {
-                    // An older answer brings no old text and no removed draft back.
-                    if (shell.pr_panes.get(&id)).is_some_and(|ui| !ui.model.review_current(serial))
-                    {
-                        return;
-                    }
-                    (shell.prs).merge_review(&pr, &review.drafts, review.state, asked);
-                    shell.prs.review_box_mut(&pr).adopt(&review, asked);
-                    shell.pr_submit_heard(id, Ok(()), cx);
-                    if (shell.pr_panes.get_mut(&id))
-                        .is_some_and(|ui| ui.model.review_loaded(serial, review))
-                    {
-                        cx.notify();
-                    }
-                    shell.sync_pr_drafts(&pr, window, cx);
-                    // What the file kept goes out; what the daemon has leaves it.
-                    shell.send_pr_drafts(window, cx);
-                    shell.save_replies_now();
-                    shell.show_focused_pr_draft(window, cx);
-                }
-                Err(error) => {
+            move |shell, reply, window, cx| {
+                if let Err(error) = &reply {
                     tracing::warn!("forge.review failed: {error}");
-                    if (shell.pr_panes.get(&id)).is_some_and(|ui| !ui.model.review_current(serial))
-                    {
-                        return;
+                }
+                // An older answer brings no old text and no removed draft back, and one asked
+                // before "Open again" is not for the pane opened again.
+                if (shell.pr_panes.get(&id))
+                    .is_some_and(|ui| ui.model.epoch() != epoch || !ui.model.review_current(serial))
+                {
+                    return;
+                }
+                match reply {
+                    Ok(review) => {
+                        (shell.prs).merge_review(&pr, &review.drafts, review.state, asked);
+                        shell.prs.review_box_mut(&pr).adopt(&review, asked);
+                        shell.pr_submit_heard(id, Ok(()), cx);
+                        if (shell.pr_panes.get_mut(&id))
+                            .is_some_and(|ui| ui.model.review_loaded(serial, review))
+                        {
+                            cx.notify();
+                        }
+                        shell.sync_pr_drafts(&pr, window, cx);
+                        // What the file kept goes out; what the daemon has leaves it.
+                        shell.send_pr_drafts(window, cx);
+                        shell.save_replies_now();
+                        shell.show_focused_pr_draft(window, cx);
                     }
-                    shell.pr_submit_heard(id, Err(error), cx);
+                    Err(error) => shell.pr_submit_heard(id, Err(error), cx),
                 }
             },
             window,

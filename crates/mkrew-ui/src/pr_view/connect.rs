@@ -3,9 +3,39 @@
 use std::fmt;
 
 use mkrew_protocol::db::Secret;
-use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeSetup, TokenSource};
+use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeRepo, ForgeSetup, RepoRef, TokenSource};
 
 use crate::text_box::Input;
+
+/// The address and kind of the host of the remote `repo` uses.
+pub fn host_of_repo(repo: &ForgeRepo) -> Option<(String, ForgeKind)> {
+    let name = repo.remote.as_ref()?;
+    let remote = repo.remotes.iter().find(|r| &r.name == name)?;
+    let kind = if remote.host == "github.com" {
+        ForgeKind::Github
+    } else {
+        ForgeKind::Gitlab
+    };
+    Some((remote.address(), kind))
+}
+
+/// [`host_of_repo`] of the repository `at`, when `repos` has it.
+pub fn remote_host(repos: &[ForgeRepo], at: &RepoRef) -> Option<(String, ForgeKind)> {
+    host_of_repo(repos.iter().find(|repo| repo.at == *at)?)
+}
+
+/// The host a pane's "Connect" opens the form for, from the answer of `forge.repos`; else why
+/// none can be named. Never a guess: the token typed there is sent to that host.
+pub fn asked_host(
+    answer: Result<Vec<ForgeRepo>, String>,
+    at: &RepoRef,
+) -> Result<(String, ForgeKind), String> {
+    let repos = answer
+        .map_err(|error| format!("Cannot tell the host: {error}. Connect it in Settings."))?;
+    remote_host(&repos, at).ok_or_else(|| {
+        "This repository has no remote on a host. Connect it in Settings.".to_owned()
+    })
+}
 
 const GITHUB: &str = "https://github.com";
 const NO_KEYRING_GITLAB: &str = "This system has no keyring to store the token in.";
@@ -320,9 +350,46 @@ fn authority(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::{ForgeKind, ForgeSetup, TokenSource};
+    use mkrew_protocol::{ForgeKind, ForgeRemote, ForgeSetup, TokenSource};
+    use ulid::Ulid;
 
     use super::*;
+
+    #[test]
+    fn a_pane_opens_the_form_for_its_remote_and_never_guesses_github() {
+        let at = RepoRef {
+            project_id: Ulid::nil(),
+            repo: String::new(),
+        };
+        let repo = ForgeRepo {
+            at: at.clone(),
+            remotes: vec![ForgeRemote {
+                name: "origin".into(),
+                host: "git.example.com".into(),
+                path: "acme/shop".into(),
+                port: None,
+                http: false,
+            }],
+            remote: Some("origin".into()),
+            accounts: Vec::new(),
+            account_id: None,
+        };
+        let gitlab = ("git.example.com".to_owned(), ForgeKind::Gitlab);
+        assert_eq!(
+            remote_host(std::slice::from_ref(&repo), &at),
+            Some(gitlab.clone())
+        );
+        assert_eq!(remote_host(&[], &at), None);
+        assert_eq!(asked_host(Ok(vec![repo.clone()]), &at), Ok(gitlab));
+        let failed = asked_host(Err("git is not there".into()), &at).unwrap_err();
+        assert!(failed.contains("git is not there"), "{failed}");
+        assert!(asked_host(Ok(Vec::new()), &at).is_err());
+        let no_remote = ForgeRepo {
+            remote: None,
+            ..repo
+        };
+        assert!(asked_host(Ok(vec![no_remote]), &at).is_err());
+    }
 
     #[test]
     fn the_form_asks_for_an_address_and_one_way_to_sign_in() {

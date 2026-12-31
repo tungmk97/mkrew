@@ -1,7 +1,12 @@
 //! How the pull request pane is drawn. Its state and requests are in `pr_pane`.
 
-use mkrew_protocol::{AccountState, ForgeKind, PrDetail, PrRef, PrState, ReviewState};
+use mkrew_protocol::files::ProjectRef;
+use mkrew_protocol::{
+    AccountState, ForgeKind, ForgeRepo, PrDetail, PrRef, PrState, RepoRef, ReviewState,
+};
 use mkrew_ui::git_history;
+use mkrew_ui::launch::Due;
+use mkrew_ui::pr_view::connect;
 use mkrew_ui::pr_view::list::{self, NoteAction};
 use mkrew_ui::pr_view::number;
 use mkrew_ui::pr_view::pane::{self, CheckoutButton, OverviewItem, Section, Target};
@@ -103,10 +108,7 @@ impl Shell {
                     let at = ui.model.at.clone();
                     primary_button("pr-pane-connect", "Connect", None, theme).on_click(cx.listener(
                         move |shell, _, window, cx| {
-                            let repo = (shell.prs.repos(at.project_id).into_iter().flatten())
-                                .find(|repo| repo.at == at);
-                            let to = repo.and_then(ConnectTo::remote_of);
-                            shell.open_connect_forge(to.unwrap_or(ConnectTo::Any), window, cx);
+                            shell.connect_pr_host(at.clone(), window, cx);
                         },
                     ))
                 }
@@ -252,6 +254,35 @@ impl Shell {
             .into_any_element()
     }
 
+    /// "Connect" of a pane whose account is gone with its host: the form opens for the host of
+    /// the pane's repository. The repositories are cached only while their PRs tab shows, so
+    /// else they are asked for.
+    fn connect_pr_host(&mut self, at: RepoRef, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let cached = self.prs.repos(at.project_id).unwrap_or_default();
+        if let Some((host, kind)) = connect::remote_host(cached, &at) {
+            return self.open_connect_forge(ConnectTo::Host(host, kind), window, cx);
+        }
+        let serial = self.intent.raise();
+        self.forge_request::<Vec<ForgeRepo>>(
+            Request::ForgeRepos(ProjectRef {
+                project_id: at.project_id,
+            }),
+            move |shell, reply, window, cx| {
+                if shell.intent.due(serial, true) != Due::Now {
+                    return;
+                }
+                match connect::asked_host(reply, &at) {
+                    Ok((host, kind)) => {
+                        shell.open_connect_forge(ConnectTo::Host(host, kind), window, cx);
+                    }
+                    Err(why) => shell.toast_error(why, cx),
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Description, reviewers, checks and the conversation, as one column: a list, so a long
     /// conversation costs a frame only what is on screen.
     fn pr_overview(
@@ -290,9 +321,11 @@ impl Shell {
         let (blocks, focus) = ui.overview.sync(blocks, revision, cx);
         let home = ui.focus.clone();
         let (before, after) = &ui.overview.ends;
+        let painted = Rc::clone(&ui.overview.painted);
         let items = list(
             ui.overview.list.clone(),
             cx.processor(move |shell, index: usize, window, cx| {
+                painted.set(true);
                 let theme = cx.theme().clone();
                 let (Some(block), Some((all, end))) = (blocks.get(index), focus.get(index)) else {
                     return div().into_any_element();
