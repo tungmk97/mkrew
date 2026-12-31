@@ -237,6 +237,32 @@ fn hook_events_take_priority_for_ten_seconds() {
 }
 
 #[test]
+fn the_screen_ends_needs_input_only_for_agents_that_do_not_report_the_answer() {
+    let c = clock();
+    // Claude, Copilot: no hook fires on an approval, so the screen has to end the wait.
+    let mut m = machine(StateMode::HookScreen);
+    m.on_hook(c.at(0), HookEvent::NeedsInput);
+    assert_eq!(m.on_output(c.at(11_000), BUSY), Some(Working));
+
+    // omp: a redraw or a long quiet time is not an answer.
+    let mut m = machine(StateMode::HookScreen);
+    m.on_hook(c.at(0), HookEvent::Asking);
+    assert_eq!(m.on_output(c.at(60_000), BUSY), None);
+    assert_eq!(m.tick(c.at(3_600_000), BUSY), None);
+    assert_eq!(m.state(), NeedsInput);
+    // The answer brings the screen back after the usual hook window.
+    assert_eq!(m.on_hook(c.at(3_600_000), HookEvent::Busy), Some(Working));
+    assert_eq!(m.tick(c.at(3_610_000), BUSY), Some(Idle));
+
+    // A question that ends with its turn, or with the process, does not hold either.
+    m.on_hook(c.at(3_620_000), HookEvent::Asking);
+    assert_eq!(m.on_hook(c.at(3_621_000), HookEvent::Done), Some(Done));
+    assert!(m.screen_active(c.at(3_631_000)));
+    m.on_hook(c.at(3_632_000), HookEvent::Asking);
+    assert_eq!(m.on_exit(), Some(Exited));
+}
+
+#[test]
 fn done_is_not_downgraded_to_idle_by_quiet_screen() {
     let c = clock();
     let mut m = machine(StateMode::HookScreen);

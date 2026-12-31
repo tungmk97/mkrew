@@ -535,7 +535,9 @@ Patterns above are starting points only. They must be refined by recording real 
 | unknown | cannot tell | default |
 
 Hook events take priority; screen detection applies only when the mode includes `screen` and no
-hook event arrived in the last 10 s. Patterns match the last lines of the **emulated screen**
+hook event arrived in the last 10 s.
+An omp `needs_input` holds until omp's next state hook (`busy` when the user answered, `done`) or the exit, however the screen changes meanwhile; Claude Code and Copilot report no answer, so the screen may end theirs after the 10 s (ADR 0015).
+Patterns match the last lines of the **emulated screen**
 (the daemon's per-session terminal emulator, §8), never the raw byte stream: TUIs redraw with
 cursor movement, so stripping ANSI from the raw stream gives garbage.
 
@@ -580,7 +582,8 @@ A session whose `tsp` is `live` (§11, ADR 0107) is hook-only while its surface 
   `notification_type` `permission_prompt`/`elicitation_*`/`agent_needs_input` (or none) →
   needs_input, `Stop` → done, `SessionStart` and other types → recorded only; Codex
   `agent-turn-complete` → done, `thread-id` = `native_session_id`; fake `busy`/`needs_input`/`done`;
-  omp `busy`/`needs_input`/`done` like fake; Copilot `userPromptSubmitted` → working,
+  omp `busy`/`needs_input`/`done` like fake, but its `needs_input` holds until the next of them;
+  Copilot `userPromptSubmitted` → working,
   `notification` `permission_prompt`/`elicitation_dialog` → needs_input, `agentStop` → done.
 
 ---
