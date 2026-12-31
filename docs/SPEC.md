@@ -1384,7 +1384,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   output) (the tab
   stays, empty after the last one). Restart puts the new session where the old pane was, so the
   tab shows one terminal per command, never an old one beside a new one. A run pane's title is
-  `<name> · :8080`; the sidebar's Runs rows list the commands. Ports load with `session.ports` per workspace on refresh
+  `<name> · :8080`. Ports load with `session.ports` per workspace on refresh
   and stay live through the `session.ports` event. **Run setup dialog:** command cards (Name,
   Folder, Command, Env file, Env as multi-line `KEY=VALUE`, and a `Close the pane when it ends`
   checkbox, off by default: on, an exit is typed after the command); only the card holding the
