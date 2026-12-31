@@ -1289,7 +1289,7 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let (modified, themes) = read.await;
-            Shell::with_primary(&this, cx, |shell, window, cx| {
+            let applied = Shell::with_primary(&this, cx, |shell, window, cx| {
                 shell.config_polling = false;
                 // A write of this window recorded itself while the read ran: it is newer.
                 if modified != shell.settings_modified && known == shell.settings_modified {
@@ -1302,6 +1302,10 @@ impl Shell {
                 }
             })
             .await;
+            // No window to apply it in now: the next tick reads again.
+            if applied.is_none() {
+                let _ = this.update(cx, |shell, _| shell.config_polling = false);
+            }
         })
         .detach();
     }

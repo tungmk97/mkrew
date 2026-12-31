@@ -535,13 +535,9 @@ fn ui_cpu_with_two_windows_a_working_agent_and_the_right_panel() {
     stop.1 = Some(window);
     wait_for(&lines, "first connected frame", launched);
     std::thread::sleep(SETTLE * 2);
-    let sessions: Vec<Session> =
-        block_on(connection.call(Request::SessionList(SessionListParams::default()))).unwrap();
-    let working = sessions
-        .iter()
-        .filter(|s| s.state == SessionState::Working)
-        .count();
-    assert_eq!(working, 1, "the arc of one tab must turn");
+    // In its first minute the working time reads differently every second, which redraws
+    // everything and hides what a turning arc alone costs.
+    wait_for_a_minute_of_work(&connection);
     let mut ui = Probe::new(window_pid);
     std::thread::sleep(IDLE_WINDOW);
     let (_, ui_cpu) = ui.sample();
@@ -549,6 +545,29 @@ fn ui_cpu_with_two_windows_a_working_agent_and_the_right_panel() {
         "measure: six panes in two windows, one working agent, right panel open: ui \
          {ui_cpu:.1}% of a core over {IDLE_WINDOW:?}"
     );
+}
+
+/// Waits until exactly one session works and has done so for over a minute.
+fn wait_for_a_minute_of_work(connection: &Connection) {
+    let started = Instant::now();
+    loop {
+        let sessions: Vec<Session> =
+            block_on(connection.call(Request::SessionList(SessionListParams::default()))).unwrap();
+        let working: Vec<_> = (sessions.iter())
+            .filter(|s| s.state == SessionState::Working)
+            .collect();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        if let [session] = working[..]
+            && now - session.state_changed_at > 60_000
+        {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(180),
+            "the arc of one tab must turn for a minute"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// Six omp panes as seen on 2026-11-25 (ADR 0118): one working omp sending 13 frames a second,
