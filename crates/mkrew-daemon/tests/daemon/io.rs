@@ -660,8 +660,8 @@ fn a_push_sent_right_after_a_commit_contains_it() {
     client.stop();
 }
 
-#[test]
-fn a_release_sent_right_after_a_git_read_leaves_no_watch() {
+/// A request that keeps its workspace watched, then `watch.release` at once: no watch stays.
+fn assert_release_leaves_no_watch(watching: impl Fn(&Project) -> Request) {
     let env = Env::new();
     let repo = env.repo();
     init_repo(&repo);
@@ -672,7 +672,7 @@ fn a_release_sent_right_after_a_git_read_leaves_no_watch() {
     let project = client.add_project(&repo);
     let sentinel = client.add_project(&other);
 
-    client.send(working_status(&project));
+    client.send(watching(&project));
     client.send(Request::WatchRelease(WatchReleaseParams {
         project_id: project.id,
         worktree_task_id: None,
@@ -691,6 +691,130 @@ fn a_release_sent_right_after_a_git_read_leaves_no_watch() {
     client.wait_event_where(of(sentinel.id));
     let stale = client.events.iter().any(of(project.id));
     assert!(!stale, "{:?}", client.events);
+    client.stop();
+}
+
+#[test]
+fn a_release_sent_right_after_a_git_read_leaves_no_watch() {
+    assert_release_leaves_no_watch(working_status);
+}
+
+#[test]
+fn a_release_sent_right_after_a_file_search_leaves_no_watch() {
+    assert_release_leaves_no_watch(|project| {
+        Request::FsFind(FsFindParams {
+            project_id: project.id,
+            worktree_task_id: None,
+            query: "a".into(),
+            limit: 10,
+        })
+    });
+}
+
+#[test]
+fn a_release_sent_right_after_a_doc_list_leaves_no_watch() {
+    assert_release_leaves_no_watch(|project| {
+        Request::DocList(DocListParams {
+            project_id: project.id,
+        })
+    });
+}
+
+#[test]
+fn git_reads_of_one_connection_run_four_at_a_time() {
+    let env = Env::new();
+    let repo = env.repo();
+    init_repo(&repo);
+    let started = env.dir.path().join("started");
+    std::fs::create_dir(&started).unwrap();
+    // A clean filter `git status` has to run for `a.txt`: it records itself, then waits.
+    std::fs::write(
+        env.dir.path().join("clean.sh"),
+        ": > ../started/$$\ni=0\nwhile [ ! -f ../go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\nexec cat\n",
+    )
+    .unwrap();
+    git(&repo, &["config", "filter.slow.clean", "sh ../clean.sh"]);
+    std::fs::write(repo.join(".git/info/attributes"), "a.txt filter=slow\n").unwrap();
+    // Same size, new time: only the content can tell whether it changed.
+    std::fs::write(repo.join("a.txt"), "b\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "n\n").unwrap();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+
+    let running = || std::fs::read_dir(&started).unwrap().count();
+    // Not a synchronization: these pauses give git the time to start all it is going to.
+    let settle = || std::thread::sleep(Duration::from_secs(2));
+    let mut reads = vec![client.send(working_status(&project))];
+    wait_until("the filter did not run", || running() > 0);
+    settle();
+    // One read alone runs the filter this often.
+    let per_read = running();
+    reads.extend((0..5).map(|_| client.send(working_status(&project))));
+    wait_until("four reads did not start", || running() >= 4 * per_read);
+    settle();
+    assert_eq!(running(), 4 * per_read);
+    // A write does not wait for a free place among the reads.
+    let stage = Request::GitStage(GitStageParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+        paths: vec!["new.txt".into()],
+        hunk: None,
+    });
+    client.call(stage).into_result::<()>().unwrap();
+
+    std::fs::write(env.dir.path().join("go"), "").unwrap();
+    let mut answered: Vec<u64> = reads
+        .iter()
+        .map(|_| {
+            let (id, outcome) = client.response();
+            outcome.into_result::<GitStatus>().unwrap();
+            id
+        })
+        .collect();
+    answered.sort_unstable();
+    assert_eq!(answered, reads);
+    client.stop();
+}
+
+#[test]
+fn a_checkout_sent_right_after_a_push_does_not_change_what_is_pushed() {
+    let env = Env::new();
+    let repo = waiting_commit(&env);
+    let remote = add_origin(&env, &repo);
+    let tree = git(&repo, &["rev-parse", "main^{tree}"]);
+    let elsewhere = git(
+        &repo,
+        &["commit-tree", &tree, "-p", "main", "-m", "elsewhere"],
+    );
+    git(&repo, &["branch", "other", &elsewhere]);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+
+    let commit = client.send(commit_two(&project));
+    let push = client.send(push(&project));
+    let checkout = client.send(Request::GitCheckout(GitCheckoutParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+        branch: "other".into(),
+    }));
+    let hooked = env.dir.path().join("hooked");
+    wait_until("the hook did not start", || hooked.exists());
+    std::fs::write(env.dir.path().join("go"), "").unwrap();
+    let mut answered = BTreeSet::new();
+    for _ in 0..3 {
+        let (id, outcome) = client.response();
+        outcome.into_result::<Value>().unwrap();
+        answered.insert(id);
+    }
+    assert_eq!(answered, BTreeSet::from([commit, push, checkout]));
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "other");
+    assert_eq!(git(&remote, &["log", "-1", "--format=%s", "main"]), "two");
+    assert_eq!(
+        git(&remote, &["branch", "--format=%(refname:short)"]),
+        "main"
+    );
     client.stop();
 }
 

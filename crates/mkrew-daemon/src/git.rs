@@ -133,8 +133,9 @@ pub trait GitBackend: Send + Sync {
     /// push) is `false`; any other git failure (e.g. an unknown `new`) is an error.
     fn is_ancestor(&self, dir: &Path, old: &str, new: &str) -> io::Result<bool>;
 
-    /// Pushes `branch` to `upstream`, fast-forward only (network). Never forces.
-    fn push(&self, dir: &Path, branch: &str, upstream: &Upstream) -> io::Result<()>;
+    /// Pushes `source` (a branch or a commit id) to `upstream`, fast-forward only (network).
+    /// Never forces.
+    fn push(&self, dir: &Path, source: &str, upstream: &Upstream) -> io::Result<()>;
 
     /// The index file of the (worktree of the) repo containing `dir`.
     fn index_path(&self, dir: &Path) -> io::Result<PathBuf>;
@@ -714,14 +715,14 @@ impl GitBackend for GitCli {
         }
     }
 
-    fn push(&self, dir: &Path, branch: &str, upstream: &Upstream) -> io::Result<()> {
+    fn push(&self, dir: &Path, source: &str, upstream: &Upstream) -> io::Result<()> {
         let mut command = network_git(dir);
-        // An explicit refspec without `+`: only this branch, only fast-forward, whatever the
+        // An explicit refspec without `+`: only this one ref, only fast-forward, whatever the
         // user's `push.default` or `remote.<name>.push` say.
         command
             .args(["push", "--quiet", "--"])
             .arg(&upstream.remote)
-            .arg(format!("{branch}:{}", upstream.merge));
+            .arg(format!("{source}:{}", upstream.merge));
         run(command).map(drop)
     }
 

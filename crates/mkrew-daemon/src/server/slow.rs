@@ -2,29 +2,57 @@
 //! the connection's read loop, so typing and `session.read` never wait for them.
 //!
 //! Git writes of one connection keep their order through its [`GitOrder`]; `git.fetch` and
-//! `git.push` wait for the earlier ones but hold no later one back, and git reads do not wait at
-//! all. Whatever a later request can end (a watch) is done on the read loop, before the job is
+//! `git.push` wait for the earlier ones and hold no later one back over the network. Git reads
+//! do not wait for writes, but only [`GIT_READS`] of one connection run at a time. Whatever a later request can end (a watch) is done on the read loop, before the job is
 //! returned.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mkrew_protocol::{ErrorCode, Outcome, Request};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 
 use super::Daemon;
 use super::db::Job;
 
-/// One connection's line of git writes: each place waits for the one before it.
-#[derive(Default)]
-pub(super) struct GitOrder(Mutex<Option<oneshot::Receiver<()>>>);
+/// How many git reads of one connection run at a time: a summary asks `git.status` of every
+/// child repository at once, and each runs several git processes.
+const GIT_READS: usize = 4;
+
+/// One connection's git requests: the line of its writes, where each place waits for the one
+/// before it, and the free places of its reads.
+pub(super) struct GitOrder {
+    last_write: Mutex<Option<oneshot::Receiver<()>>>,
+    reads: Arc<Semaphore>,
+}
+
+impl Default for GitOrder {
+    fn default() -> Self {
+        Self {
+            last_write: Mutex::default(),
+            reads: Arc::new(Semaphore::new(GIT_READS)),
+        }
+    }
+}
 
 impl GitOrder {
+    /// `job` once one of the [`GIT_READS`] places is free; it waits in the job, not on the loop.
+    fn read(&self, job: Job) -> Job {
+        let reads = Arc::clone(&self.reads);
+        Box::pin(async move {
+            // Held to the end of the job. Never closed, so never an error.
+            let _place = reads.acquire_owned().await;
+            job.await
+        })
+    }
+
     /// Takes the next place now. The future resolves once every earlier place is given up;
     /// what it returns holds this place until dropped.
     fn place(&self) -> impl Future<Output = oneshot::Sender<()>> + Send + 'static {
         let (done, next) = oneshot::channel();
         // Nothing can panic while the lock is held.
-        let before = (self.0.lock().unwrap_or_else(PoisonError::into_inner)).replace(next);
+        let before = (self.last_write.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(next);
         async move {
             if let Some(before) = before {
                 // An error is the sender being dropped: the earlier write is over.
@@ -46,15 +74,17 @@ impl Daemon {
         Ok(match request {
             // These three keep a folder watched, which `watch.release` can end: they do that
             // here, before their job.
-            Request::GitStatus(p) => self.git_status(p).await,
+            Request::GitStatus(p) => order.read(self.git_status(p).await),
             Request::FsFind(p) => self.fs_find(p).await,
             Request::DocList(p) => self.doc_list(p),
-            Request::GitRepos(p) => self.job(|d| async move { d.git_repos(p).await }),
-            Request::GitDiff(p) => self.job(|d| async move { d.git_diff(p).await }),
-            Request::GitViewed(p) => self.job(|d| async move { d.git_viewed(p).await }),
-            Request::GitLog(p) => self.job(|d| async move { d.git_log(p).await }),
-            Request::GitShow(p) => self.job(|d| async move { d.git_show(p).await }),
-            Request::GitBranches(p) => self.job(|d| async move { d.git_branches(p).await }),
+            Request::GitRepos(p) => order.read(self.job(|d| async move { d.git_repos(p).await })),
+            Request::GitDiff(p) => order.read(self.job(|d| async move { d.git_diff(p).await })),
+            Request::GitViewed(p) => order.read(self.job(|d| async move { d.git_viewed(p).await })),
+            Request::GitLog(p) => order.read(self.job(|d| async move { d.git_log(p).await })),
+            Request::GitShow(p) => order.read(self.job(|d| async move { d.git_show(p).await })),
+            Request::GitBranches(p) => {
+                order.read(self.job(|d| async move { d.git_branches(p).await }))
+            }
             Request::GitSetViewed(p) => {
                 self.git_write(order, |d| async move { d.git_set_viewed(p).await })
             }
@@ -73,12 +103,12 @@ impl Daemon {
             Request::GitCheckout(p) => {
                 self.git_write(order, |d| async move { d.git_checkout(p).await })
             }
-            Request::GitFetch(p) => {
-                self.git_remote_job(order, |d| async move { d.git_remote(p, false).await })
-            }
-            Request::GitPush(p) => {
-                self.git_remote_job(order, |d| async move { d.git_remote(p, true).await })
-            }
+            Request::GitFetch(p) => self.git_in_line(order, |d, place| async move {
+                d.git_remote(p, false, place).await
+            }),
+            Request::GitPush(p) => self.git_in_line(order, |d, place| async move {
+                d.git_remote(p, true, place).await
+            }),
             Request::SessionTranscript(p) => {
                 self.job(|d| async move { d.session_transcript(p).await })
             }
@@ -101,24 +131,21 @@ impl Daemon {
         Box::pin(work(Arc::clone(self)))
     }
 
-    /// [`Daemon::job`] that starts after the connection's earlier git writes and then leaves
-    /// the line: a remote that hangs must not block a later stage or commit.
-    fn git_remote_job<F>(
+    /// [`Daemon::job`] that starts after the connection's earlier git writes. It gets its
+    /// place in their line: later writes wait until that is dropped.
+    fn git_in_line<F>(
         self: &Arc<Self>,
         order: &GitOrder,
-        work: impl FnOnce(Arc<Self>) -> F + Send + 'static,
+        work: impl FnOnce(Arc<Self>, oneshot::Sender<()>) -> F + Send + 'static,
     ) -> Job
     where
         F: Future<Output = Outcome> + Send + 'static,
     {
         let place = order.place();
-        self.job(|daemon| async move {
-            drop(place.await);
-            work(daemon).await
-        })
+        self.job(|daemon| async move { work(daemon, place.await).await })
     }
 
-    /// [`Daemon::job`] that runs after the connection's earlier git writes.
+    /// [`Daemon::git_in_line`] that keeps its place to the end: a write of the repository.
     fn git_write<F>(
         self: &Arc<Self>,
         order: &GitOrder,
@@ -127,9 +154,8 @@ impl Daemon {
     where
         F: Future<Output = Outcome> + Send + 'static,
     {
-        let place = order.place();
-        self.job(|daemon| async move {
-            let _place = place.await;
+        self.git_in_line(order, |daemon, place| async move {
+            let _place = place;
             work(daemon).await
         })
     }

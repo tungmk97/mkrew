@@ -529,14 +529,21 @@ impl Daemon {
 
     /// `git.fetch` (refreshes the base and ahead/behind) and `git.push` (current branch to
     /// its upstream, never forced). Both may take long: they run beside the read loop, after
-    /// the connection's earlier git writes, and nothing waits for them.
-    pub(super) async fn git_remote(&self, params: GitRemoteParams, push: bool) -> Outcome {
+    /// the connection's earlier git writes. A push holds its `place` among them until it has
+    /// fixed what it sends; a fetch gives it up at once. Nothing waits for the network.
+    pub(super) async fn git_remote(
+        &self,
+        params: GitRemoteParams,
+        push: bool,
+        place: impl Send + 'static,
+    ) -> Outcome {
         let method = if push { "git.push" } else { "git.fetch" };
         let target = (params.project_id, params.worktree_task_id, params.repo);
         self.git_change(method, target, move |git, dir, _| {
             if push {
-                git_view::push(git, dir)
+                git_view::push(git, dir, place)
             } else {
+                drop(place);
                 Ok(git.fetch(dir)?)
             }
         })

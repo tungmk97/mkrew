@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use mkrew_protocol::{
     ChangeKind, FsBytes, FsContent, FsEntry, FsMatch, FsWritten, GitMarker, GitStatus,
@@ -33,7 +33,12 @@ struct Indexed {
     /// Bumped by every invalidation, so a walk that raced one is not cached.
     generation: u64,
     files: Option<Arc<Vec<String>>>,
+    /// The walk under way and the generation it was asked for: callers of that generation
+    /// wait for it instead of walking the folder again.
+    walking: Option<(u64, Walk)>,
 }
+
+type Walk = Arc<OnceLock<Arc<Vec<String>>>>;
 
 impl FileIndex {
     /// Files of `project` changed: walk again next time.
@@ -58,15 +63,36 @@ impl FileIndex {
         root: &Path,
         asked: u64,
     ) -> Arc<Vec<String>> {
-        if let Some(Indexed {
-            files: Some(files), ..
-        }) = lock(&self.projects).get(&project)
-        {
-            return Arc::clone(files);
-        }
-        let files = Arc::new(walk_files(git, root));
+        self.files_with(project, asked, || walk_files(git, root))
+    }
+
+    fn files_with(
+        &self,
+        project: Ulid,
+        asked: u64,
+        walk: impl FnOnce() -> Vec<String>,
+    ) -> Arc<Vec<String>> {
+        let running = {
+            let mut projects = lock(&self.projects);
+            let indexed = projects.entry(project).or_default();
+            if let Some(files) = &indexed.files {
+                return Arc::clone(files);
+            }
+            match &indexed.walking {
+                Some((generation, running)) if *generation == asked => Arc::clone(running),
+                _ => {
+                    let running = Walk::default();
+                    indexed.walking = Some((asked, Arc::clone(&running)));
+                    running
+                }
+            }
+        };
+        let files = Arc::clone(running.get_or_init(|| Arc::new(walk())));
         let mut projects = lock(&self.projects);
         let indexed = projects.entry(project).or_default();
+        if (indexed.walking.as_ref()).is_some_and(|(_, walk)| Arc::ptr_eq(walk, &running)) {
+            indexed.walking = None;
+        }
         if indexed.generation == asked {
             indexed.files = Some(Arc::clone(&files));
         }
@@ -903,6 +929,41 @@ mod tests {
         assert_eq!(files(0).len(), 3);
         write(root, "e.rs", b"e");
         assert_eq!(files(index.generation(project)).len(), 4);
+    }
+
+    #[test]
+    fn callers_during_a_walk_share_it_until_the_folder_changes() {
+        let index = FileIndex::default();
+        let project = Ulid::new();
+        let (started, starts) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let shared = &index;
+            let first = scope.spawn(move || {
+                shared.files_with(project, 0, || {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    vec!["one".to_owned()]
+                })
+            });
+            starts.recv().unwrap();
+            let second = scope.spawn(|| index.files_with(project, 0, || vec!["two".to_owned()]));
+            // Not a synchronization: it gives the second caller the time to reach the walk.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            release.send(()).unwrap();
+            assert_eq!(*first.join().unwrap(), ["one"]);
+            assert_eq!(*second.join().unwrap(), ["one"]);
+        });
+
+        // A change during a walk: whoever asks after it walks again, not waiting for the old.
+        index.invalidate(project);
+        let old = index.files_with(project, 1, || {
+            index.invalidate(project);
+            let new = index.files_with(project, 2, || vec!["new".to_owned()]);
+            assert_eq!(*new, ["new"]);
+            vec!["old".to_owned()]
+        });
+        assert_eq!(*old, ["old"]);
     }
 
     #[test]

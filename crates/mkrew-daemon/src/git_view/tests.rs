@@ -511,18 +511,18 @@ fn push_and_fetch_follow_the_upstream_without_forcing() {
     git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
 
     // No upstream yet; detached HEAD has no branch at all.
-    let error = push(&GitCli, &dir);
+    let error = push(&GitCli, &dir, ());
     assert!(
         matches!(&error, Err(ViewError::NoUpstream(b)) if b == "main"),
         "{error:?}"
     );
     git(root, &["push", "-q", "-u", "origin", "main"]);
     git(root, &["checkout", "-q", "--detach"]);
-    assert!(matches!(push(&GitCli, &dir), Err(ViewError::NoBranch)));
+    assert!(matches!(push(&GitCli, &dir, ()), Err(ViewError::NoBranch)));
     git(root, &["checkout", "-q", "main"]);
 
     git(root, &["commit", "-q", "--allow-empty", "-m", "local"]);
-    push(&GitCli, &dir).unwrap();
+    push(&GitCli, &dir, ()).unwrap();
     let head = git(root, &["rev-parse", "HEAD"]);
     assert_eq!(git(&bare, &["rev-parse", "main"]), head);
 
@@ -538,9 +538,49 @@ fn push_and_fetch_follow_the_upstream_without_forcing() {
     GitCli.fetch(&dir).unwrap();
     assert_eq!(git(root, &["rev-parse", "origin/main"]), theirs);
     git(root, &["commit", "-q", "--allow-empty", "-m", "mine"]);
-    let error = push(&GitCli, &dir);
-    assert!(matches!(error, Err(ViewError::Git(_))), "{error:?}");
+    let error = push(&GitCli, &dir, ());
+    let Err(ViewError::Git(refused)) = error else {
+        panic!("{error:?}");
+    };
+    // The words the UI shows name the branch, not the commit id that was sent.
+    let refused = refused.to_string();
+    assert!(refused.contains("main -> main"), "{refused}");
     assert_eq!(git(&bare, &["rev-parse", "main"]), theirs);
+}
+
+/// Runs its closure when dropped: stands for the queued writes that start once a push gives
+/// up its place in line.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+#[test]
+fn a_push_sends_what_the_branch_held_when_it_gave_up_its_place() {
+    let (repo, dir) = repo();
+    let root = repo.path();
+    let remotes = tempfile::tempdir().unwrap();
+    let bare = remotes.path().join("remote.git");
+    git(
+        remotes.path(),
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(root, &["push", "-q", "-u", "origin", "main"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "sent"]);
+    let sent = git(root, &["rev-parse", "HEAD"]);
+
+    let later = OnDrop(|| {
+        git(root, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        git(root, &["checkout", "-q", "-b", "other"]);
+        git(root, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
+    });
+    push(&GitCli, &dir, later).unwrap();
+    assert_eq!(git(&bare, &["rev-parse", "main"]), sent);
+    assert_eq!(git(&bare, &["branch", "--format=%(refname:short)"]), "main");
 }
 
 /// SPEC §15: a status refresh of a 10,000-file repo takes < 150 ms. Asserted in release
