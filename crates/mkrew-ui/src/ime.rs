@@ -398,6 +398,15 @@ mod tests {
     }
 
     #[test]
+    fn a_forgotten_composition_erases_nothing_in_the_same_field() {
+        let composing = Composing::default();
+        keys(composing.marked_for(&1), None, "viet", true);
+        composing.forget();
+        let presses = keys(composing.marked_for(&1), None, "x", false);
+        assert!(presses.iter().all(|press| press.key != "backspace"));
+    }
+
+    #[test]
     fn a_range_inside_the_composing_text_erases_back_to_it() {
         let marked = Marked::default();
         let mut presses = keys(&marked, None, "viet", true);

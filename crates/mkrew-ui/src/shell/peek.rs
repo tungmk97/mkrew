@@ -157,9 +157,7 @@ impl Shell {
             self.side_list
                 .reveal(Some(sidebar::Target::Session(session_id)));
         }
-        let had_keyboard = self
-            .put_peek_away()
-            .is_some_and(|peek_focused| peek_focused);
+        let had_keyboard = self.put_peek_away() == Some(true);
         self.sidebar_layout.show();
         let mut peek = Peek::new(session_id, focused || had_keyboard);
         self.peek_drafts.restore(&mut peek);
@@ -193,6 +191,10 @@ impl Shell {
     pub(crate) fn put_peek_away(&mut self) -> Option<bool> {
         let peek = self.peek.take()?;
         let focused = peek.focused;
+        // Every peek shares `peek_focus`: what still composes must not erase the next draft.
+        if focused {
+            self.ime_marked.forget();
+        }
         self.peek_drafts.keep(peek);
         Some(focused)
     }
