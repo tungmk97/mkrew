@@ -1,7 +1,7 @@
 # 0118 - Per-session pane redraws and omp 19 node kinds
 
 - Date: 2026-11-25
-- Status: accepted (amends ADR 0107 and ADR 0114; SPEC §11, §14)
+- Status: accepted (amends ADR 0107 and ADR 0114; SPEC §11, §14; amended by ADR 0155: the running arc and a composer key no longer redraw every pane)
 - Spec: `docs/superpowers/specs/2026-11-25-idle-perf-design.md`
 
 ## Context

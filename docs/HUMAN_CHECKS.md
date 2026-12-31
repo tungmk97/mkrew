@@ -35,6 +35,8 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 Tests cover the logic, and the sandbox showed the main paths; these need real agents, your keyboard or a real account.
 
 - [ ] **Typing during git work:** commit in a repository with a slow hook, or push over a slow network, and type in another pane: every key shows at once.
+- [ ] **Viewed marks:** press `v` quickly on several files: no mark goes away and comes back.
+- [ ] **Remove a worktree while its Fetch runs:** it either goes away or can be removed on the next try.
 - [ ] **Push:** push from the Git tab, then pick another branch at once: the branch you were on is the one on the remote.
 - [ ] **Diff:** scroll into a long diff while an agent edits that file: the place stays. Another section or commit starts at the top.
 - [ ] **Busy screen:** with your usual agents working in several windows, typing, scrolling and the right panel stay smooth; Task Manager shows less CPU for `mkrew.exe` than 0.16.0.

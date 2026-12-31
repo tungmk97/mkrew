@@ -69,3 +69,5 @@ The 500 ms status tick, each composer key and each `git.changed` redrew more tha
 - A power cut can lose the last commits of the database, never its consistency.
 - Work that starts right after a resize shows as `working` up to 500 ms late.
 - A hidden `git.fetch` no longer delays a commit, so both can run at once.
+- Restarting run commands, relaunching a session, and creating, removing or merging a worktree stay on the read loop, as before.
+  Keys typed in other panes can wait up to 10 s while one of them runs. Moving a restart would let a later Stop overtake it.

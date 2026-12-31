@@ -1,7 +1,7 @@
 # 0015 - Only visible screen changes count as activity
 
 - Date: 2026-10-07
-- Status: accepted
+- Status: accepted (amended by ADR 0155: a resize is not activity)
 - Milestone: post-M13 fixes
 
 ## Context
