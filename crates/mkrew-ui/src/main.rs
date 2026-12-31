@@ -899,6 +899,8 @@ struct Shell {
     e2e_harness: HashMap<Ulid, Option<bool>>,
     /// The popover of an E2E pane, open.
     e2e_menu: Option<shell::e2e::E2eMenu>,
+    /// A category menu of the Security tab, open.
+    security_menu: Option<shell::security::SecurityMenu>,
     /// A new Meeting pane that opens on the New meeting form.
     meeting_setup: Option<Ulid>,
     /// The device menu of a Meeting pane (the form's, or of a lost device), open.
@@ -911,8 +913,14 @@ struct Shell {
     meeting_ending: Option<Instant>,
     /// Why the stored speech key was refused when it was last tried.
     meeting_key_refused: Option<String>,
-    /// The workspace whose live meeting is shown once its tabs load (a click on the chip).
-    meeting_reveal: Option<Ulid>,
+    /// The workspace and the meeting of it to show once its tabs load (a click on the chip).
+    meeting_reveal: Option<(Ulid, Ulid)>,
+    /// The floating transcript (ADR 0153), from the press on its button on.
+    meeting_float: Option<shell::meeting_float::MeetingFloat>,
+    /// Bumped by every opening of it.
+    float_serial: u64,
+    /// `[meeting] hide_from_sharing`: it is left out of screen sharing.
+    hide_from_sharing: bool,
     /// Agent Review (ADR 0135): every pane of it shows this.
     review: shell::review::ReviewUi,
     /// What the daemon says about the one live meeting.
@@ -1192,4 +1200,6 @@ struct Shell {
     legacy_main_path: PathBuf,
     /// The saved Space windows of mode 2 waiting for the first listing (`restore_spaces`).
     saved_spaces: Vec<detached::SavedSpace>,
+    /// The floating transcript's last place and language (`windows.json`).
+    float_saved: Option<mkrew_ui::meeting_float::SavedFloat>,
 }

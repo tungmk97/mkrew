@@ -90,12 +90,20 @@ fn source_files_opengrep_left_out_are_named() {
     let ok = dir.path().join("api/ok.py");
     let json = serde_json::json!({"results": [], "paths": {"scanned": [ok]}, "errors": []});
     let mut part = read_opengrep(exited(0, &json.to_string(), ""), dir.path());
-    add_not_scanned(&mut part, dir.path(), &files);
+    // With some of the rules, no rule may be for its language.
+    add_not_scanned(&mut part, dir.path(), &files, false);
+    assert_eq!(part.state, ScannerState::Done);
+    let big = dir.path().join("api/big.py");
+    std::fs::write(big, "x".repeat(300_001)).unwrap();
+    let mut some = part.clone();
+    add_not_scanned(&mut some, dir.path(), &files, false);
+    assert_eq!(some.unread, ["api/big.py"]);
+    add_not_scanned(&mut part, dir.path(), &files, true);
     assert_eq!(part.state, ScannerState::Partial);
     assert_eq!(part.unread, ["api/big.py", "web/app.tsx"]);
 
     let mut failed = read_opengrep(exited(2, "", ""), dir.path());
-    add_not_scanned(&mut failed, dir.path(), &files);
+    add_not_scanned(&mut failed, dir.path(), &files, true);
     assert_eq!(failed.state, ScannerState::Failed);
     assert!(failed.unread.is_empty());
 }

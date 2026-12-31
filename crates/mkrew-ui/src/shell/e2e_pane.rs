@@ -1172,7 +1172,7 @@ impl Shell {
 }
 
 /// A dropdown button's content.
-fn chevron_label(label: String, theme: &Theme) -> gpui::Div {
+pub(crate) fn chevron_label(label: String, theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .items_center()

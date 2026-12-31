@@ -247,6 +247,51 @@ fn hook_reports_drive_the_state_of_live_sessions_only() {
     client.stop();
 }
 
+/// omp reports the answer to its question itself, so a dialog that keeps redrawing (a ticking
+/// elapsed time) must not end `needs_input` once the 10 s hook window is over.
+#[test]
+fn an_omp_question_needs_input_until_omp_reports_the_answer() {
+    let env = Env::new();
+    let scenario = env.dir.path().join("asking.toml");
+    std::fs::write(
+        &scenario,
+        "[[step]]\naction = \"spinner\"\ntext = \"Waiting\"\nms = 60000\n",
+    )
+    .unwrap();
+    env.write_fake_profile_as(
+        "asking",
+        &format!("['--scenario', '{}']", scenario.display()),
+    );
+    let path = env.dir.path().join("config/agents/asking.toml");
+    let screen = std::fs::read_to_string(&path).unwrap();
+    let hooked = screen.replace("mode = \"screen\"", "mode = \"hook+screen\"");
+    assert_ne!(hooked, screen);
+    env.write_profile("asking", &hooked);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let spawned: SessionSpawnResult = client.spawn(&project, "asking").into_result().unwrap();
+    let id = spawned.session_id;
+    client.wait_state(id, SessionState::Working);
+
+    client
+        .hook(id, "omp", "needs_input", Value::Null)
+        .into_result::<()>()
+        .unwrap();
+    let asked = client.wait_state(id, SessionState::NeedsInput);
+    std::thread::sleep(Duration::from_secs(12));
+    let waiting = client.session(id);
+    assert_eq!(waiting.state, SessionState::NeedsInput);
+    assert_eq!(waiting.state_changed_at, asked.state_changed_at);
+
+    client
+        .hook(id, "omp", "busy", Value::Null)
+        .into_result::<()>()
+        .unwrap();
+    let session = client.wait_state(id, SessionState::Working);
+    assert_eq!(session.state_source, StateSource::Hook);
+    client.stop();
+}
+
 #[test]
 fn screen_only_profiles_record_hooks_but_ignore_them() {
     let env = Env::new();

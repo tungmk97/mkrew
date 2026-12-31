@@ -13,11 +13,10 @@ use mkrew_protocol::{
 };
 use mkrew_ui::db_view::{self, Failure};
 use mkrew_ui::meeting_view::{
-    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Retry, Setup, Summary,
-    Transcript, Work,
+    self, Choices, Focus, Listed, Notes, Page, ProbeStep, ProbeWanted, Setup, Summary, Work,
 };
-use mkrew_ui::tsp::RowChange;
 
+use super::meeting_reader::Reader;
 use crate::*;
 
 /// One Meeting pane's state, keyed by its leaf id in `Shell.meetings`.
@@ -62,7 +61,7 @@ pub(crate) struct MeetingUi {
 pub(crate) struct OpenMeeting {
     /// Only `id` is sure until `notes.is_ready()`, which says the meeting was read.
     pub(crate) meeting: Meeting,
-    pub(crate) transcript: Transcript,
+    pub(crate) reader: Reader,
     pub(crate) notes: Notes,
     /// Bumped by every edit of the notes: an older save timer does nothing.
     pub(crate) notes_serial: u64,
@@ -72,13 +71,6 @@ pub(crate) struct OpenMeeting {
     pub(crate) notes_reveal: Rc<Cell<bool>>,
     /// The pane's width when it was last drawn.
     pub(crate) drawn_width: Cell<f32>,
-    /// One item per row, and one for the text that is not final.
-    pub(crate) rows: gpui::ListState,
-    /// The height of the lines over the list; its first row keeps that much above itself.
-    pub(crate) room: Rc<Cell<gpui::Pixels>>,
-    /// What the rows' heights were measured with: the columns, the font and its size.
-    pub(crate) drawn: Cell<Option<(bool, SharedString, gpui::Pixels)>>,
-    pub(crate) rows_drag: scrollbar::Drag,
     pub(crate) title: Option<Input>,
     /// A narrow pane shows the notes tab.
     pub(crate) notes_tab: bool,
@@ -89,35 +81,23 @@ pub(crate) struct OpenMeeting {
     pub(crate) summary_drag: scrollbar::Drag,
     /// The audio file.
     pub(crate) recording: Option<String>,
-    /// The cell with a text selection: row `seq`, the Vietnamese column, the cell's text.
-    pub(crate) selecting: Option<(u32, bool, Input)>,
-    /// Why the last read failed.
-    pub(crate) error: Option<String>,
-    /// When a failed read is tried again.
-    pub(crate) retry: Retry,
     /// The devices to pick from, when the live meeting's device is gone.
     pub(crate) devices: Option<AudioDevices>,
     /// The meeting was deleted while the pane showed it.
     pub(crate) gone: bool,
-    /// The search it was opened from, lowercase: its words are marked in the transcript.
-    pub(crate) find: Option<String>,
 }
 
 impl OpenMeeting {
     fn new(meeting: Meeting) -> Self {
         OpenMeeting {
             meeting,
-            transcript: Transcript::default(),
+            reader: Reader::new(false),
             notes: Notes::default(),
             notes_serial: 0,
             notes_scroll: ScrollHandle::new(),
             notes_drag: scrollbar::Drag::default(),
             notes_reveal: Rc::default(),
             drawn_width: Cell::new(0.0),
-            rows: new_rows(false),
-            room: Rc::default(),
-            drawn: Cell::new(None),
-            rows_drag: scrollbar::Drag::default(),
             title: None,
             notes_tab: false,
             summary_tab: false,
@@ -125,56 +105,10 @@ impl OpenMeeting {
             summary_scroll: ScrollHandle::new(),
             summary_drag: scrollbar::Drag::default(),
             recording: None,
-            selecting: None,
-            error: None,
-            retry: Retry::default(),
             devices: None,
             gone: false,
-            find: None,
         }
     }
-
-    /// After a full read; a reader who scrolled up stays at the row on top.
-    fn reset_rows(&mut self) {
-        let count = self.transcript.rows().len() + 1;
-        let (top, following) = (
-            self.rows.logical_scroll_top(),
-            self.rows.is_following_tail(),
-        );
-        self.rows.reset(count);
-        if following {
-            self.rows.set_follow_mode(gpui::FollowMode::Tail);
-        } else if top.item_ix < count {
-            self.rows.scroll_to(top);
-        }
-    }
-
-    /// Tells the list what an update changed.
-    pub(crate) fn tell_rows(&self, changes: Vec<RowChange>) {
-        for change in changes {
-            match change {
-                RowChange::Splice { range, count } => self.rows.splice(range, count),
-                RowChange::Remeasure(ix) => self.rows.remeasure_items(ix..ix + 1),
-            }
-        }
-        let tail = self.transcript.rows().len();
-        self.rows.remeasure_items(tail..tail + 1);
-    }
-}
-
-fn new_rows(follow: bool) -> gpui::ListState {
-    // Rows that were never drawn count as no height, and gpui lays out only the overdraw beyond
-    // the view. With more overdraw than a view is high, a page of scrolling stays among rows
-    // that have their height.
-    let rows = gpui::ListState::new(
-        1,
-        gpui::ListAlignment::Top,
-        px(theme::MEETING_LIST_OVERDRAW),
-    );
-    if follow {
-        rows.set_follow_mode(gpui::FollowMode::Tail);
-    }
-    rows
 }
 
 impl Shell {
@@ -246,6 +180,7 @@ impl Shell {
                     self.place_new_leaf(leaf, None, None, window, cx);
                 }
             },
+            Command::MeetingFloat => self.toggle_meeting_float(window, cx),
             Command::MeetingStamp => {
                 if let Some(id) = self.focused_meeting(window) {
                     self.stamp_meeting_notes(id, window, cx);
@@ -289,13 +224,33 @@ impl Shell {
     /// The title bar chip: the live meeting in its workspace, in the pane that shows it or a
     /// new one.
     pub(crate) fn open_live_meeting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(live) = self.live.live() else {
-            return;
-        };
-        let (meeting, project) = (live.meeting.id, live.meeting.project_id);
+        let live = (self.live.live()).map(|live| (live.meeting.project_id, live.meeting.id));
+        if let Some((project, meeting)) = live {
+            self.open_meeting_of(project, meeting, window, cx);
+        }
+    }
+
+    pub(crate) fn pane_of_meeting(&self, project: Ulid, meeting: Ulid) -> Option<Ulid> {
+        (self.meetings.iter())
+            .filter(|(_, ui)| {
+                ui.project == project
+                    && (ui.open.as_ref()).is_some_and(|open| open.meeting.id == meeting)
+            })
+            .map(|(id, _)| *id)
+            .min()
+    }
+
+    /// Shows `meeting` in its workspace, in the pane that shows it or a new one.
+    pub(crate) fn open_meeting_of(
+        &mut self,
+        project: Ulid,
+        meeting: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         // Its layout may hold a pane of it already: wait for the tabs.
         if !self.tabs.contains_key(&project) {
-            self.meeting_reveal = Some(project);
+            self.meeting_reveal = Some((project, meeting));
             if !self.acts_here(project, window) {
                 return self.in_workspace(project, window, cx, |_, _, _| {});
             }
@@ -303,14 +258,7 @@ impl Shell {
             self.activate_workspace(self.space_host(window), project, window, cx);
             return;
         }
-        let pane = (self.meetings.iter())
-            .filter(|(_, ui)| {
-                ui.project == project
-                    && (ui.open.as_ref()).is_some_and(|open| open.meeting.id == meeting)
-            })
-            .map(|(id, _)| *id)
-            .min();
-        match pane {
+        match self.pane_of_meeting(project, meeting) {
             Some(pane) => self.show_pane_in_workspace(project, PaneKey::Meeting(pane), window, cx),
             None => {
                 let leaf = Leaf::meeting(Some(meeting));
@@ -324,6 +272,12 @@ impl Shell {
     pub(crate) fn sync_meetings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.meetings_available() {
             return;
+        }
+        if let Some(float) = &mut self.meeting_float
+            && std::mem::take(&mut float.restart)
+        {
+            float.reader.settle();
+            self.load_meeting_float(cx);
         }
         let mut leaves: HashMap<Ulid, (Ulid, Option<Ulid>)> = HashMap::new();
         for (project, tabs) in &self.tabs {
@@ -407,11 +361,16 @@ impl Shell {
             self.read_keyword_count(project, cx);
         }
         self.sync_meeting_probes(window, cx);
+        self.finish_float_return(cx);
     }
 
     /// A new daemon connection: the next `sync_meetings` reads every pane again.
     pub(crate) fn restart_meetings(&mut self) {
         self.live.clear_level();
+        if let Some(float) = &mut self.meeting_float {
+            float.restart = true;
+            float.returning = false;
+        }
         for ui in self.meetings.values_mut() {
             ui.restart = true;
             // Answers of the dead connection are stale.
@@ -433,7 +392,7 @@ impl Shell {
             Page::List => self.load_meeting_list(id, window, cx),
             Page::Meeting(meeting) => {
                 if let Some(open) = &mut ui.open {
-                    open.transcript.settle();
+                    open.reader.settle();
                 }
                 self.load_meeting(id, meeting, window, cx);
             }
@@ -518,7 +477,7 @@ impl Shell {
     ) {
         let open = (self.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut());
         if let Some(open) = open {
-            open.error = None;
+            open.reader.error = None;
             cx.notify();
         }
         self.load_meeting(id, meeting, window, cx);
@@ -538,8 +497,8 @@ impl Shell {
         let Some(open) = (self.meetings.get_mut(&id)).and_then(|ui| ui.open.as_mut()) else {
             return;
         };
-        open.retry.started();
-        let serial = open.transcript.start_load();
+        open.reader.retry.started();
+        let serial = open.reader.transcript.start_load();
         let summary_serial = open.summary.serial();
         let call = connection.request(Request::MeetingGet(MeetingRef { id: meeting }));
         cx.spawn_in(window, async move |this, cx| {
@@ -560,43 +519,46 @@ impl Shell {
                 match detail {
                     Ok(detail) => {
                         let first = !open.notes.is_ready();
-                        if !open.transcript.loaded(serial, detail.segments) {
+                        if !open.reader.transcript.loaded(serial, detail.segments) {
                             return;
                         }
-                        open.error = None;
+                        open.reader.error = None;
                         open.meeting = detail.meeting;
                         open.recording = detail.recording;
                         (open.summary).loaded(summary_serial, detail.summary, detail.summarizing);
                         open.notes.loaded(held.unwrap_or(detail.notes));
-                        open.reset_rows();
+                        open.reader.reset_rows();
                         // A live meeting opens at its end, a finished one at its start;
                         // a search at the first row it found.
-                        let found = (open.find.as_deref()).filter(|_| first).and_then(|find| {
-                            meeting_view::first_match(open.transcript.rows(), find)
-                        });
+                        let found =
+                            (open.reader.find.as_deref())
+                                .filter(|_| first)
+                                .and_then(|find| {
+                                    meeting_view::first_match(open.reader.transcript.rows(), find)
+                                });
                         // Only the title or the notes matched: nothing is marked, so
                         // there is no step for Esc to go back.
                         if first && found.is_none() {
-                            open.find = None;
+                            open.reader.find = None;
                         }
                         if let Some(row) = found {
-                            open.rows.scroll_to(gpui::ListOffset {
+                            open.reader.rows.scroll_to(gpui::ListOffset {
                                 item_ix: row,
                                 offset_in_item: px(0.),
                             });
                         } else if first && open.meeting.state == MeetingState::Live {
-                            open.rows.set_follow_mode(gpui::FollowMode::Tail);
+                            open.reader.rows.set_follow_mode(gpui::FollowMode::Tail);
                         }
                     }
                     Err(Failure { code, message }) => {
-                        if !open.transcript.load_failed(serial) {
+                        if !open.reader.transcript.load_failed(serial) {
                             return;
                         }
                         if code == Some(ErrorCode::NotFound) {
                             open.gone = true;
                         } else {
-                            open.error = Some(message);
-                            open.retry.failed(Instant::now());
+                            open.reader.error = Some(message);
+                            open.reader.retry.failed(Instant::now());
                         }
                     }
                 }
@@ -681,7 +643,7 @@ impl Shell {
         self.open_meeting(pane, meeting, window, cx);
         let open = (self.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut());
         if let Some(open) = open {
-            open.find = find;
+            open.reader.find = find;
         }
     }
 
@@ -869,6 +831,10 @@ impl Shell {
 
     /// Every pane says the new title at once.
     fn rename_shown_meeting(&mut self, meeting: Ulid, title: &str) {
+        let float = (self.meeting_float.as_mut()).filter(|float| float.meeting.id == meeting);
+        if let Some(float) = float {
+            title.clone_into(&mut float.meeting.title);
+        }
         for ui in self.meetings.values_mut() {
             if let Some(open) = ui.open.as_mut().filter(|open| open.meeting.id == meeting) {
                 title.clone_into(&mut open.meeting.title);
@@ -940,6 +906,9 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.meeting_outbox.forget(meeting);
+        if (self.meeting_float.as_ref()).is_some_and(|float| float.meeting.id == meeting) {
+            self.close_meeting_float(cx);
+        }
         let mut lists = Vec::new();
         let mut back = false;
         for (id, ui) in &mut self.meetings {
@@ -1392,8 +1361,8 @@ impl Shell {
             input_device: choices.input,
             translate: choices.translate,
             record: choices.record,
-            // The form does not write it.
-            recording_folder: String::new(),
+            // The form does not write the others.
+            ..MeetingSettings::default()
         };
         if let Err(error) = mkrew_core::settings::write_meeting(&self.settings_file, &saved) {
             self.settings_write_failed("the meeting's devices", error, cx);
@@ -1469,15 +1438,20 @@ impl Shell {
                     else {
                         continue;
                     };
-                    let applied = open.transcript.apply(update.clone());
-                    open.tell_rows(applied.changes);
-                    if applied.gap && open.retry.allows(now) {
+                    if open.reader.take(update.clone(), now) {
                         again.push(*pane);
                     }
                 }
+                let float_again = (self.meeting_float.as_mut())
+                    .filter(|float| float.meeting.id == update.id)
+                    .is_some_and(|float| float.reader.take(update.clone(), now));
                 for pane in again {
                     self.load_meeting(pane, update.id, window, cx);
                 }
+                if float_again {
+                    self.load_meeting_float(cx);
+                }
+                self.notify_meeting_float(cx);
                 let id = update.id;
                 self.notify_meeting_panes_where(cx, |ui| {
                     (ui.open.as_ref()).is_some_and(|open| open.meeting.id == id)
@@ -1502,16 +1476,22 @@ impl Shell {
                 let Some(open) = ui.open.as_mut().filter(|open| open.meeting.id == ended) else {
                     continue;
                 };
-                open.transcript.settle();
+                open.reader.settle();
                 // Until the read says how it ended.
                 open.meeting.state = MeetingState::Ended;
                 open.meeting.ended_at.get_or_insert_with(status::now_ms);
-                open.tell_rows(Vec::new());
                 panes.push(*pane);
             }
             // The last updates may be lost, and no later one would show it.
             for pane in panes {
                 self.load_meeting(pane, ended, window, cx);
+            }
+            let float = (self.meeting_float.as_mut()).filter(|float| float.meeting.id == ended);
+            if let Some(float) = float {
+                float.reader.settle();
+                float.meeting.state = MeetingState::Ended;
+                float.meeting.ended_at.get_or_insert_with(status::now_ms);
+                self.load_meeting_float(cx);
             }
         }
         if before != self.live.live().map(|live| live.meeting.id) {
@@ -1568,6 +1548,8 @@ impl Shell {
     pub(crate) fn meeting_tick(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let now = Instant::now();
         if self.live.live().is_some() {
+            // Its running time.
+            self.notify_meeting_float(cx);
             if self.live.drop_stale(now) {
                 self.notify_meter_panes(cx);
             }
@@ -1578,10 +1560,13 @@ impl Shell {
         if self.connection.is_none() {
             return;
         }
+        if (self.meeting_float.as_ref()).is_some_and(|float| float.reader.retry.due(now)) {
+            self.load_meeting_float(cx);
+        }
         let due: Vec<(Ulid, Ulid)> = (self.meetings.iter_mut())
             .filter_map(|(pane, ui)| {
                 let open = ui.open.as_mut()?;
-                let due = open.summary.ask_again(now) || open.retry.due(now);
+                let due = open.summary.ask_again(now) || open.reader.retry.due(now);
                 due.then_some((*pane, open.meeting.id))
             })
             .collect();

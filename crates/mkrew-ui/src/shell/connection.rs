@@ -39,6 +39,7 @@ impl Shell {
         let jira_on = !settings.jira.site.trim().is_empty();
         let jira_mine = settings.jira.mine;
         let jira_layout = settings.jira.layout;
+        let hide_from_sharing = settings.meeting.hide_from_sharing;
         let ui = settings.ui;
         let diff_mode = ui.diff_mode;
         let diff_wrap = ui.diff_wrap;
@@ -309,13 +310,13 @@ impl Shell {
             .join(detached::main_file((!local).then_some(id.as_str())));
         // Mode 2 (ADR 0115): the saved Space windows open after the first listing, the first
         // window showing the workspace of the one used last.
+        let layout = detached::load_layout(&windows_path, &legacy_main_path);
+        let float_saved = layout.meeting_float;
         let saved_spaces: Vec<detached::SavedSpace> = if ui.window_mode == WindowMode::PerWorkspace
         {
-            (detached::load_layout(&windows_path, &legacy_main_path)
-                .spaces
-                .into_iter())
-            .filter(|saved| !saved.workspace.is_nil())
-            .collect()
+            (layout.spaces.into_iter())
+                .filter(|saved| !saved.workspace.is_nil())
+                .collect()
         } else {
             Vec::new()
         };
@@ -510,12 +511,16 @@ impl Shell {
             tools: HashMap::new(),
             e2e_harness: HashMap::new(),
             e2e_menu: None,
+            security_menu: None,
             meeting_setup: None,
             keywords: None,
             keyword_counts: HashMap::new(),
             meeting_ending: None,
             meeting_key_refused: None,
             meeting_reveal: None,
+            meeting_float: None,
+            float_serial: 0,
+            hide_from_sharing,
             meeting_menu: None,
             review: shell::review::ReviewUi::new(cx),
             live: Default::default(),
@@ -658,6 +663,7 @@ impl Shell {
             windows_dirty: false,
             restore: None,
             restored_once: false,
+            float_saved,
             windows_path,
             windows_save_failed: false,
             legacy_main_path,
@@ -1311,6 +1317,7 @@ impl Shell {
                         settings.terminal.option_as_meta,
                     ));
                     self.notify = settings.notify;
+                    self.apply_hide_from_sharing(settings.meeting.hide_from_sharing, cx);
                     if !self.notify.flash_taskbar {
                         self.desktop.flash(false);
                     }

@@ -2,7 +2,7 @@
 
 Status: design approved in chat by the user on 2026-12-30; this written spec waits for review.
 Builds on: `2026-12-23-meetings-live-design.md`, SPEC §20O, ADR 0132 and ADR 0133.
-ADR to write with the implementation: 0150 (0149 is taken by `feat/seamless-frame`; check the number again before merging).
+ADR to write with the implementation: 0153 (0149 is taken by `feat/seamless-frame`; check the number again before merging).
 Protocol and migration: none.
 
 ## 1. Goal
@@ -145,8 +145,8 @@ They move into a `Reader`: transcript, list state, measured layout, scroll bar d
 | `desktop::{set_topmost, set_hidden_from_capture}` | The Windows calls; no-ops elsewhere |
 | `mkrew_core::settings` | `hide_from_sharing` and its row in Settings |
 
-- It is a normal GPUI window made topmost with `SetWindowPos`.
-  `WindowKind::PopUp` is topmost too, but it has no resize border and no way to unpin.
+- It is a `WindowKind::PopUp` that gets a resize border and a taskbar button through its window styles; the pin uses `SetWindowPos`.
+  A probe on 2026-12-30 showed why: Windows ignores `HWND_TOPMOST` for a normal GPUI window that opens without the keyboard, while a popup is topmost from its creation.
 - It is not a `HostId`: it has no tabs, panes, workspace or place in the activation order.
   `host_of` takes an unknown window for the primary Space window, so its handlers never pass their own window to code that asks for the host.
 - Requests for its data do not depend on its window, so closing it during a read is safe.
@@ -192,7 +192,7 @@ Manual, in HUMAN_CHECKS:
 
 ## 10. Documents
 
-With the implementation: SPEC §20O (a new item, and "a floating window" leaves "Not done"), the `[meeting]` settings block, the palette table, the `windows.json` text, ADR 0150, HUMAN_CHECKS and PROGRESS.
+With the implementation: SPEC §20O (a new item, and "a floating window" leaves "Not done"), the `[meeting]` settings block, the palette table, the `windows.json` text, ADR 0153, HUMAN_CHECKS and PROGRESS.
 
 ## 11. Not in this work
 

@@ -1,7 +1,7 @@
 //! `security.*` requests (SPEC §20Q, ADR 0137).
 
 use mkrew_protocol::security::{
-    FindingIgnoreParams, FindingRef, SecurityChangedEvent, SecurityList, SecurityTarget,
+    FindingIgnoreParams, FindingRef, ScanParams, SecurityChangedEvent, SecurityList, SecurityTarget,
 };
 use mkrew_protocol::{ErrorCode, Event, Outcome};
 use mkrew_store::StoreError;
@@ -9,13 +9,20 @@ use mkrew_store::StoreError;
 use super::{Daemon, ok, store_outcome};
 
 impl Daemon {
-    pub(super) async fn security_scan(&self, t: SecurityTarget) -> Outcome {
+    pub(super) async fn security_scan(&self, p: ScanParams) -> Outcome {
+        let t = p.target;
+        // The list of a task is what its newest scan saw: a limited one would hide the rest, also
+        // the problems that a fix brought in.
+        if t.task_id.is_some() && !p.categories.is_empty() {
+            let why = "A task is always scanned for everything.";
+            return Outcome::error(ErrorCode::InvalidRequest, why);
+        }
         let target = match self.target(t.project_id, t.task_id, None).await {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
         match (self.security)
-            .scan(target.project, t.task_id, target.dir)
+            .scan(target.project, t.task_id, target.dir, p.categories)
             .await
         {
             Ok(scan) => ok(&scan),

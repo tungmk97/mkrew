@@ -73,6 +73,7 @@ impl Db {
             started_at: at,
             ended_at: Some(at),
             scanners: Vec::new(),
+            categories: Vec::new(),
             base_note: None,
         };
         self.store.save_security_scan(&scan, seen, fixed).unwrap();

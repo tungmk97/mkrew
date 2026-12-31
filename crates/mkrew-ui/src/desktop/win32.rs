@@ -47,6 +47,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COPYDATA,
     WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity,
+    SetWindowLongPtrW, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW, WS_SYSMENU, WS_THICKFRAME,
+};
 use windows::core::{Owned, PCWSTR, w};
 
 use super::escape_menu;
@@ -871,6 +877,59 @@ pub fn set_window_shown(window: &gpui::Window, shown: bool) {
                 (true, false) => SW_SHOW,
             };
             let _ = ShowWindow(hwnd, command);
+        }
+    }
+}
+
+/// Keeps `window` above every other window, or stops that; it does not take the keyboard.
+pub fn set_topmost(window: &gpui::Window, on: bool) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: `hwnd` is the live window gpui just handed us.
+    if let Err(error) = unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) } {
+        tracing::warn!("cannot change a window's place in the stack: {error}");
+    }
+}
+
+/// Leaves `window` out of screen sharing and screenshots (Windows 10 2004 or later), or shows it
+/// there again. `false` when Windows refused.
+pub fn set_hidden_from_capture(window: &gpui::Window, hidden: bool) -> bool {
+    let Some(hwnd) = hwnd_of(window) else {
+        return false;
+    };
+    let affinity = if hidden {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    // SAFETY: `hwnd` is the live window gpui just handed us.
+    unsafe { SetWindowDisplayAffinity(hwnd, affinity) }
+        .inspect_err(|error| tracing::warn!("cannot hide a window from capture: {error}"))
+        .is_ok()
+}
+
+/// Gives a popup `window` edges that resize it and a taskbar button. Without a maximize box a
+/// double click on its title bar does nothing.
+pub fn add_resize_border(window: &gpui::Window) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    // SAFETY: `hwnd` is the live window gpui just handed us; only its style bits change.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            style | (WS_THICKFRAME | WS_SYSMENU).0 as isize,
+        );
+        let more = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !(WS_EX_TOOLWINDOW.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, more | WS_EX_APPWINDOW.0 as isize);
+        if let Err(error) = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) {
+            tracing::warn!("cannot give a window its frame: {error}");
         }
     }
 }

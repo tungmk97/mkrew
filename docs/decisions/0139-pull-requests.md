@@ -59,8 +59,8 @@ These cases can still post a comment twice or take one comment for another, and 
 - The Merge dialog waits for the same answer to warn about an unsent review.
   A failed answer allows the merge, and no key merges.
 - Only the newest intent of the user counts: a jump that waits for loading is dropped after a newer action.
-- A GitLab relative `/uploads` link and a custom port are not handled.
-  "Connect" on an empty PRs tab fills in the host without its port, and a fix needs a new protocol field.
+- A GitLab relative `/uploads` link is not handled.
+- "Connect" on an empty PRs tab fills in the host with the port of an http or https remote (protocol 82); an ssh port is never used, and accounts are matched by host name.
 
 ## Alternatives
 

@@ -30,7 +30,7 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 
 ### To verify - 2026-12-30 Pull requests UI (ADR 0139, SPEC §20R)
 
-Restart the daemon and the UI together after installing (protocol 80).
+Restart the daemon and the UI together after installing (protocol 82).
 The open items of "Pull requests engine" below are still open.
 
 - [ ] **PRs tab:** check visually the groups, the filter, the CI mark and the open threads count, the title tooltip, the empty states, and the notes for offline and signed out, in dark and light.
@@ -53,8 +53,21 @@ The open items of "Pull requests engine" below are still open.
 - [ ] **A machine window:** connect a host there, open a PR, and the connect dialog names the machine.
 - [ ] **gh sign-in:** connect github.com with "Use gh sign-in" and your real `gh`.
 - [ ] **A relative `/uploads` link of a real GitLab:** find an MR with an attached file or image, and see where its link leads.
-- [ ] **A GitLab or test host on a custom port:** "Connect" on the empty PRs tab does not fill in the port. Type it by hand.
+- [ ] **A GitLab or test host on a custom port:** "Connect" on the empty PRs tab fills in the address with the port of an http or https remote.
 - [ ] **Daemon restart with the UI open:** type a reply and a summary, restart the daemon, and the text is still there.
+
+### To verify - 2026-12-30 Floating transcript (ADR 0153)
+
+Checked on the hidden desktop with a fake speech service (screenshots `docs/screenshots/meeting-float-*`): opening, languages, scrolling, selection, pin, the way back, the end of the meeting, a lost service, a lost daemon and a restart.
+Windows reports the window as left out of capture while the setting is on; a real call was not at hand.
+
+- [ ] **Teams, whole screen shared:** the other person does not see the window; with the setting off they do.
+- [ ] **Zoom:** the same.
+- [ ] **Full screen call:** the window stays above it.
+- [ ] **Keyboard:** open the window from the palette, go on typing in the call app, scroll the window with the wheel.
+- [ ] **Mouse:** move the window by its header, resize it at its edges, select words and copy them with Ctrl+C.
+- [ ] **Two displays with different scale:** open, drag across, close, open again; then unplug the display that held it.
+- [ ] **Way back:** with Mkrew minimized, and with Mkrew in the tray.
 
 ### To verify - 2026-12-31 Flat sidebar (ADR 0152)
 
@@ -214,6 +227,14 @@ Do the checks in the dark and in the light theme.
 - [ ] **Collapsed:** the active tab stays; the label shows the count and a bell when a hidden agent asks.
 - [ ] **Restart Mkrew:** names, colors and collapsed groups are back.
 - [ ] **Two windows:** a grouped tab torn off and moved back is in its group again.
+
+### To verify - 2026-12-30 Security categories (ADR 0150)
+
+Restart the daemon and the UI together after installing (protocol 81).
+
+- [ ] **Limited scan with the real scanners:** choose Injection and scan a FastAPI or Next.js project; only Code runs, the tab says "Only Injection" after the age, and secrets and packages found before stay open.
+- [ ] **Same results:** the Injection findings of that scan are the ones a scan of all categories shows under the Injection filter.
+- [ ] **Filter, pick, fix:** filter by Injection, Ctrl+A, Fix with agent: the dialog lists only those.
 
 ### To verify - 2026-12-29 Fix findings with an agent (ADR 0145)
 

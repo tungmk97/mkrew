@@ -608,7 +608,11 @@ impl Shell {
                 })
             }))
             .collect();
-        let layout = detached::Layout { spaces, windows };
+        let layout = detached::Layout {
+            spaces,
+            windows,
+            meeting_float: self.float_saved.clone(),
+        };
         match detached::save(&self.windows_path, &layout) {
             Ok(()) => {
                 self.windows_save_failed = false;

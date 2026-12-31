@@ -476,7 +476,7 @@ impl Daemon {
                 self.security.cancel_install();
                 (ok(&()), After::Continue)
             }
-            Request::SecurityScan(t) => (self.security_scan(t).await, After::Continue),
+            Request::SecurityScan(p) => (self.security_scan(p).await, After::Continue),
             Request::SecurityCancel(t) => {
                 self.security.cancel(t);
                 (ok(&()), After::Continue)

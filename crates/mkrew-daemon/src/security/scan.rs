@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mkrew_core::security::osv::{self, Dependency};
 use mkrew_core::security::parse::{self, SecretMatch, SourceReport};
-use mkrew_protocol::security::ScannerState;
+use mkrew_protocol::security::{Category, Scanner, ScannerState};
 use tokio::sync::watch;
 use ulid::Ulid;
 
@@ -22,7 +22,7 @@ pub(super) const LIMITS: Limits = Limits {
     errors: 8 * 1024 * 1024,
 };
 /// One bundled file made a scan take minutes (spec 8.6).
-const MAX_SOURCE_BYTES: &str = "300000";
+const MAX_SOURCE_BYTES: u64 = 300_000;
 /// Seconds for one rule on one file.
 const RULE_TIMEOUT: &str = "30";
 /// Opengrep skips these by itself. Named as a target, a folder is scanned.
@@ -54,7 +54,12 @@ pub struct Tools {
     pub opengrep: Option<PathBuf>,
     pub osv_scanner: Option<PathBuf>,
     pub gitleaks: Option<PathBuf>,
+    /// Folders with rules.
     pub rules: Vec<PathBuf>,
+    /// Single rule files, next to `rules`.
+    pub rule_files: Vec<PathBuf>,
+    /// What to look for; empty = everything.
+    pub categories: Vec<Category>,
     /// OSV-Scanner uses its local database.
     pub osv_offline: bool,
 }
@@ -76,6 +81,14 @@ impl<T: Default> Part<T> {
             note: note.into(),
             unread: Vec::new(),
             found: T::default(),
+        }
+    }
+
+    /// The part of a scanner that was not asked.
+    fn not_asked() -> Self {
+        Self {
+            state: ScannerState::NothingToCheck,
+            ..Self::failed("")
         }
     }
 
@@ -143,18 +156,37 @@ pub async fn scan(
     std::fs::write(&osv_config, "")?;
     let (secrets, packages) = (work.join("secrets.sarif"), work.join("packages.json"));
 
+    let asked = |scanner: Scanner| scanner.is_for(&tools.categories);
+    let mut rules = tools.rules.clone();
+    if asked(Scanner::Opengrep) && !tools.rule_files.is_empty() {
+        // In a folder: all their paths would not fit into a command line of Windows.
+        let folder = work.join("rules");
+        std::fs::create_dir_all(&folder)?;
+        for (n, file) in tools.rule_files.iter().enumerate() {
+            std::fs::copy(file, folder.join(format!("{n}.yml")))?;
+        }
+        rules.push(folder);
+    }
+
     let source = async {
+        if !asked(Scanner::Opengrep) {
+            return Part::not_asked();
+        }
         let Some(program) = &tools.opengrep else {
             return Part::failed(NOT_INSTALLED);
         };
         let (extra, complete) = skipped_folders(files);
-        let command = opengrep(program, &tools.rules, dir, &extra, work);
+        let command = opengrep(program, &rules, dir, &extra, work);
         let end = process::run(command, LIMITS, None, cancel.clone()).await;
         let at = dir.to_owned();
         let files = files.to_owned();
+        let chosen = tools.categories.clone();
         let read = move || {
             let mut part = read_opengrep(end, &at);
-            add_not_scanned(&mut part, &at, &files);
+            // A rule of the user may be for another category.
+            let wanted = |cwe| Category::of_cwe(cwe).is_in(&chosen);
+            part.found.matches.retain(|m| wanted(m.cwe));
+            add_not_scanned(&mut part, &at, &files, chosen.is_empty());
             // No rule is for this code: that is not the same as clean code.
             if part.state == ScannerState::Done && part.found.scanned.is_empty() {
                 part.state = ScannerState::NothingToCheck;
@@ -169,6 +201,9 @@ pub async fn scan(
         part
     };
     let dependencies = async {
+        if !asked(Scanner::OsvScanner) {
+            return Part::not_asked();
+        }
         let Some(program) = &tools.osv_scanner else {
             return Part::failed(NOT_INSTALLED);
         };
@@ -185,6 +220,9 @@ pub async fn scan(
         off_thread(move || read_osv(end, &packages, &at)).await
     };
     let found_secrets = async {
+        if !asked(Scanner::Gitleaks) {
+            return Part::not_asked();
+        }
         let Some(program) = &tools.gitleaks else {
             return Part::failed(NOT_INSTALLED);
         };
@@ -201,6 +239,8 @@ pub async fn scan(
     })
 }
 
+/// About a limited scan.
+pub(super) const NO_RULE: &str = "Some code has no rule in the chosen categories.";
 const NOT_INSTALLED: &str = "It is not installed.";
 const UNREADABLE: &str = "Its report could not be read.";
 const TOO_MUCH: &str = "It wrote more than 64 MB.";
@@ -275,7 +315,7 @@ fn opengrep(
     command.env("PYTHONUTF8", "1");
     command.args(["scan", "--json", "--quiet", "--disable-nosem"]);
     command.args(["--no-rewrite-rule-ids", "--dataflow-traces"]);
-    command.args(["--max-target-bytes", MAX_SOURCE_BYTES]);
+    command.args(["--max-target-bytes", &MAX_SOURCE_BYTES.to_string()]);
     command.args(["--timeout", RULE_TIMEOUT, "--timeout-threshold", "0"]);
     // A name no repo can hold, so its `.semgrepignore` has no effect.
     command.arg("--semgrepignore-filename");
@@ -391,12 +431,9 @@ fn read_opengrep(end: io::Result<End>, dir: &Path) -> Part<SourceReport> {
     }
 }
 
-/// Adds the source files of `files` that Opengrep left out without a word. Not the code of others:
-/// a scan would never be complete then.
-fn add_not_scanned(part: &mut Part<SourceReport>, dir: &Path, files: &[String]) {
-    if !matches!(part.state, ScannerState::Done | ScannerState::Partial) {
-        return;
-    }
+/// The source files of `files` that Opengrep left out without a word. Not the code of others: a
+/// scan would never be complete then.
+fn left_out(part: &Part<SourceReport>, dir: &Path, files: &[String]) -> Vec<String> {
     let scanned: HashSet<&str> = part.found.scanned.iter().map(String::as_str).collect();
     let wanted = |file: &&String| {
         let name = file.rsplit('/').next().unwrap_or(file);
@@ -410,7 +447,33 @@ fn add_not_scanned(part: &mut Part<SourceReport>, dir: &Path, files: &[String]) 
             // Not a link, and not a file that is deleted but still in Git's index.
             && std::fs::symlink_metadata(dir.join(file)).is_ok_and(|m| m.is_file())
     };
-    let mut missing: Vec<String> = files.iter().filter(wanted).cloned().collect();
+    files.iter().filter(wanted).cloned().collect()
+}
+
+/// After a limited scan: a source file was readable, but no chosen rule is for its language.
+pub(super) fn has_code_without_rule(
+    part: &Part<SourceReport>,
+    dir: &Path,
+    files: &[String],
+) -> bool {
+    let left_out = left_out(part, dir, files);
+    left_out.iter().any(|file| !part.unread.contains(file))
+}
+
+/// Adds the files of [`left_out`]. Without `all_rules` a file can also be left out because no rule
+/// reads its language, so only a file that nobody could read counts.
+fn add_not_scanned(part: &mut Part<SourceReport>, dir: &Path, files: &[String], all_rules: bool) {
+    if !matches!(part.state, ScannerState::Done | ScannerState::Partial) {
+        return;
+    }
+    let mut missing = left_out(part, dir, files);
+    if !all_rules {
+        missing.retain(|file| {
+            let path = dir.join(file);
+            let large = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_SOURCE_BYTES);
+            large || std::fs::File::open(path).is_err()
+        });
+    }
     if missing.is_empty() {
         return;
     }

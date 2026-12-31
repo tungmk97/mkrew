@@ -3,11 +3,13 @@
 
 use gpui::{ScrollStrategy, uniform_list};
 use mkrew_protocol::security::{
-    Finding, Impact, InstallProgress, Scan, SecurityList, SecurityStatus, SecurityTarget, Severity,
+    Category, Finding, Impact, InstallProgress, Scan, ScanParams, SecurityList, SecurityStatus,
+    SecurityTarget, Severity,
 };
 use mkrew_ui::security_view::{self, Body, Row, SecurityView, Show};
 use serde::de::{DeserializeOwned, IgnoredAny};
 
+use super::e2e_pane::chevron_label;
 use super::widgets::DialogControl;
 use crate::*;
 
@@ -19,6 +21,15 @@ pub(crate) struct SecurityUi {
     /// The filter has the keyboard; it shares `security_focus` with the list.
     typing: bool,
     scroll: UniformListScrollHandle,
+}
+
+/// The two menus with categories, by workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecurityMenu {
+    /// What the next scan looks for.
+    Scan(Ulid),
+    /// What the list shows.
+    List(Ulid),
 }
 
 /// The icon and color of how bad a finding is; the word is always drawn too.
@@ -228,16 +239,149 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.scan_security_for(project_id, None, window, cx);
+    }
+
+    /// As [`Self::scan_security`], but never without `also`: the category of a finding that the
+    /// user wants to see checked again.
+    pub(crate) fn scan_security_for(
+        &mut self,
+        project_id: Ulid,
+        also: Option<Category>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.no_scanner() {
             return self.show_security_panel(window, cx);
         }
+        let ui = self.security.get(&project_id);
+        let mut categories = ui.map_or_else(Vec::new, |ui| ui.view.scan_for().to_vec());
+        if !categories.is_empty() {
+            categories.extend(also);
+        }
         self.security_request::<Scan>(
-            Request::SecurityScan(target(project_id)),
+            Request::SecurityScan(ScanParams {
+                target: target(project_id),
+                categories,
+            }),
             "Cannot start the scan",
             |_, _, _| {},
             window,
             cx,
         );
+    }
+
+    fn open_security_menu(
+        &mut self,
+        menu: SecurityMenu,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.begin_menu(window, cx);
+        self.security_menu = Some(menu);
+        self.finish_menu(window.last_input_was_keyboard(), window, cx);
+    }
+
+    /// All categories, then each one; the menu stays open for several.
+    pub(crate) fn security_menu_rows(&self, menu: SecurityMenu) -> Rows {
+        let (SecurityMenu::Scan(id) | SecurityMenu::List(id)) = menu;
+        let Some(view) = self.security.get(&id).map(|ui| &ui.view) else {
+            return vec![MenuRow::Note("Loading…".into())];
+        };
+        let choose = move |category: Option<Category>| {
+            act(move |shell, _, cx| {
+                let Some(ui) = shell.security.get_mut(&id) else {
+                    return;
+                };
+                match menu {
+                    SecurityMenu::Scan(_) => ui.view.choose_scan(category),
+                    SecurityMenu::List(_) => {
+                        ui.view.choose_only(category);
+                        ui.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    }
+                }
+                cx.notify();
+            })
+        };
+        let (chosen, categories) = match menu {
+            SecurityMenu::Scan(_) => {
+                let all = Category::ALL.into_iter().map(|category| (category, None));
+                (view.scan_for(), all.collect::<Vec<_>>())
+            }
+            SecurityMenu::List(_) => {
+                let found = view.categories().into_iter();
+                (&view.only[..], found.map(|(c, n)| (c, Some(n))).collect())
+            }
+        };
+        let all = MenuItem::new(security_view::categories_label(&[]), choose(None))
+            .checked(chosen.is_empty())
+            .toggle()
+            .row();
+        let mut rows = vec![all, MenuRow::Separator];
+        rows.extend(categories.into_iter().map(|(category, count)| {
+            let mut item = MenuItem::new(category.label(), choose(Some(category)))
+                .checked(chosen.contains(&category))
+                .toggle();
+            if let Some(count) = count {
+                item = item.detail(count.to_string());
+            }
+            item.row()
+        }));
+        rows
+    }
+
+    /// A button that names the chosen categories, with its menu under it.
+    fn category_dropdown(
+        &self,
+        name: &'static str,
+        tip: &str,
+        chosen: &[Category],
+        menu: SecurityMenu,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let label = chevron_label(security_view::categories_label(chosen), theme);
+        let open = self.security_menu == Some(menu);
+        div()
+            .flex_none()
+            .child(
+                quiet_button(name, label, theme)
+                    .focus_stop(theme)
+                    // It would cover the menu.
+                    .when(!open, |el| el.tooltip(tooltip(theme, tip, "")))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.open_security_menu(menu, window, cx);
+                    })),
+            )
+            .when(open, |el| {
+                el.child(render_menu(
+                    self.menu_state(),
+                    "security-menu",
+                    self.security_menu_rows(menu),
+                    None,
+                    Place::Dropdown,
+                    theme,
+                    cx,
+                ))
+            })
+    }
+
+    /// What the next scan looks for.
+    fn scan_dropdown(
+        &self,
+        project_id: Ulid,
+        view: &SecurityView,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        self.category_dropdown(
+            "security-scan-for",
+            "What to scan for",
+            view.scan_for(),
+            SecurityMenu::Scan(project_id),
+            theme,
+            cx,
+        )
     }
 
     fn stop_security_scan(
@@ -408,6 +552,7 @@ impl Shell {
                 None,
             )
             .child(self.scanner_list(theme))
+            .child(self.scan_dropdown(project_id, &ui.view, theme, cx))
             .map(|el| match installing {
                 Some(progress) => el.child(self.download_block(progress, theme, cx)),
                 None => el
@@ -437,6 +582,7 @@ impl Shell {
                 "Checks code, packages and secrets.".into(),
                 Some("Package names are sent to osv.dev.".into()),
             )
+            .child(self.scan_dropdown(project_id, &ui.view, theme, cx))
             .child(
                 primary_button("security-first", "Scan", None, theme)
                     .mt(px(space::XS))
@@ -535,8 +681,9 @@ impl Shell {
     ) -> gpui::Div {
         let list = ui.view.found();
         let active = list.and_then(|list| list.active.as_ref());
-        let ended = list.and_then(|list| list.last.as_ref()?.ended_at);
-        let words = match (active, ended) {
+        let last = list.and_then(|list| list.last.as_ref());
+        let ended = last.and_then(|scan| scan.ended_at);
+        let mut words = match (active, ended) {
             (Some(scan), _) => format!(
                 "Scanning · {}",
                 security_view::elapsed(scan.started_at, now)
@@ -547,6 +694,9 @@ impl Shell {
             },
             (None, None) => String::new(),
         };
+        if let Some(scan) = active.or(last) {
+            words.push_str(&security_view::limited(scan));
+        }
         let action = if active.is_some() {
             secondary_button("security-stop", "Stop", theme)
                 .tooltip(tooltip(
@@ -579,20 +729,24 @@ impl Shell {
         div()
             .flex_none()
             .flex()
-            .items_center()
+            .flex_col()
             .gap(px(space::S))
             .px(px(space::M))
             .pt(px(space::S))
-            .child(action.focusable_bordered(theme))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(meta_line(theme, words.into()).truncate())
-                    .when(active.is_none() && ui.view.code_changed, |el| {
-                        el.child(notice(theme.status_needs_input, "Code changed".into()))
-                    }),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(space::S))
+                    .child(action.focusable_bordered(theme))
+                    // Also during a scan: an open menu must not lose the button it hangs from.
+                    .child(self.scan_dropdown(project_id, &ui.view, theme, cx)),
             )
+            .child(meta_line(theme, words.into()))
+            .when(active.is_none() && ui.view.code_changed, |el| {
+                el.child(notice(theme.status_needs_input, "Code changed".into()))
+            })
     }
 
     #[allow(clippy::too_many_arguments)] // The panel's, with its state.
@@ -706,8 +860,26 @@ impl Shell {
                 div()
                     .flex_none()
                     .px(px(space::M))
-                    // On `bg`: a translucent fill over the frame is too dark for the placeholder.
-                    .child(search_box(field, None, typing, theme).bg(rgb(theme.bg))),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(space::XS))
+                    .child(
+                        // On `bg`: a translucent fill over the frame is too dark for the
+                        // placeholder.
+                        search_box(field, None, typing, theme)
+                            .bg(rgb(theme.bg))
+                            .flex_1()
+                            .min_w(px(theme::SECURITY_FILTER_MIN_WIDTH)),
+                    )
+                    .child(self.category_dropdown(
+                        "security-only",
+                        "Show only some categories",
+                        &view.only,
+                        SecurityMenu::List(project_id),
+                        theme,
+                        cx,
+                    )),
             )
             .child(content)
             .children(self.pick_bar(project_id, view.marked.len(), theme, cx))

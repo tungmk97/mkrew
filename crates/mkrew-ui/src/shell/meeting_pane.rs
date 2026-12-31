@@ -3,18 +3,20 @@
 
 use std::ops::Range;
 
-use gpui::{ClipboardItem, ElementId, HighlightStyle, KeyDownEvent, StyledText, relative};
+use gpui::{ElementId, HighlightStyle, KeyDownEvent, StyledText, relative};
 use mkrew_protocol::{
     LiveMeeting, Meeting, MeetingSetParams, MeetingSource, MeetingState, PendingText,
 };
 use mkrew_ui::db_connect::{mask, unmask_at};
 use mkrew_ui::dialog_focus::{self, Nav};
 use mkrew_ui::field::selection_bg;
+use mkrew_ui::meeting_float::{self, Cell as TextCell};
 use mkrew_ui::meeting_view::{self, Fix, Focus, ListEnter, LiveHeader, Page, Setup, Tab, Work};
 use mkrew_ui::task_dialog::DialogKey;
 use mkrew_ui::voice;
 
 use super::meeting::{MeetingUi, OpenMeeting};
+use super::meeting_reader::{Reader, ReaderId, RowLayout};
 use crate::*;
 
 const COLUMNS: [&str; 2] = ["English", "Vietnamese"];
@@ -148,7 +150,7 @@ pub(super) struct Column {
 
 impl Column {
     /// `width` is the pane's: a narrow one spends less on its sides, as the Database pane does.
-    fn new(max: f32, width: f32) -> Self {
+    pub(super) fn new(max: f32, width: f32) -> Self {
         let pad = if meeting_view::is_narrow(width) {
             space::L
         } else {
@@ -225,8 +227,16 @@ pub(super) fn filling(theme: &Theme, sentence: impl Into<SharedString>) -> gpui:
     message(theme, None, sentence.into(), None).flex_1()
 }
 
+/// What is wrong with the sources of `live`.
+pub(super) fn problems_of(live: &LiveMeeting) -> Vec<(MeetingSource, meeting_view::Problem)> {
+    meeting_view::problems(&live.sources, |source| match source {
+        MeetingSource::Client => !live.output.is_empty(),
+        MeetingSource::Me => !live.input.is_empty(),
+    })
+}
+
 /// A view that could not be read: what failed, why, and `retry`.
-fn failed(
+pub(super) fn failed(
     theme: &Theme,
     title: &'static str,
     error: &str,
@@ -1458,7 +1468,7 @@ impl Shell {
         let live = self.live.live().filter(|l| l.meeting.id == open.meeting.id);
         // A live meeting has its columns from the start, so that nothing moves with the first
         // translation; turned off later, the Vietnamese there is stays.
-        let two = live.is_some_and(|l| l.translate) || open.transcript.has_translation();
+        let two = live.is_some_and(|l| l.translate) || open.reader.transcript.has_translation();
         // One width for every meeting, so that nothing moves when its translation arrives.
         let column = Column::new(theme::MEETING_TRANSCRIPT_WIDTH, width);
         let page = match live {
@@ -1517,12 +1527,13 @@ impl Shell {
             return page.children(lines).child(sheet);
         }
         if !ready {
-            return page.child(match &open.error {
+            return page.child(match &open.reader.error {
                 Some(error) => failed(theme, "Cannot load this meeting", error, retry(cx)),
                 None => filling(theme, "Loading…"),
             });
         }
-        let silent = open.transcript.rows().is_empty() && open.transcript.pending().is_empty();
+        let silent =
+            open.reader.transcript.rows().is_empty() && open.reader.transcript.pending().is_empty();
         let wordless = silent && live.is_none();
         let heads = column
             .wrap(
@@ -1554,14 +1565,25 @@ impl Shell {
                 .flex_col()
                 .child(filling(theme, said))
         } else {
-            self.meeting_transcript(id, open, two, column, theme, window, cx)
+            let (reader, layout) = (&open.reader, RowLayout::Columns { two });
+            let id = ReaderId::Pane(id);
+            self.meeting_transcript(
+                id,
+                reader,
+                live.is_some(),
+                layout,
+                column,
+                theme,
+                window,
+                cx,
+            )
         };
         // Over the words, under the column names: nothing moves when a line comes or goes.
         let mut lines = live.map_or_else(Vec::new, |live| {
             self.live_problems(id, live, column, width, theme, cx)
         });
         // A later read failed: the rows stay.
-        if let Some(error) = &open.error {
+        if let Some(error) = &open.reader.error {
             let row = div()
                 .flex()
                 .items_center()
@@ -1572,10 +1594,10 @@ impl Shell {
             lines.insert(0, column.wrap(row).flex_none());
         }
         if lines.is_empty() {
-            make_room(&open.rows, &open.room, px(0.));
+            make_room(&open.reader.rows, &open.reader.room, px(0.));
         }
         let over = (!lines.is_empty()).then(|| {
-            let (rows, room) = (open.rows.clone(), Rc::clone(&open.room));
+            let (rows, room) = (open.reader.rows.clone(), Rc::clone(&open.reader.room));
             div()
                 .absolute()
                 .top_0()
@@ -1934,6 +1956,24 @@ impl Shell {
         let header = div().flex().flex_col();
         let keywords = self.keywords_button(id, ui, compact, theme, cx);
         let copy = self.meeting_copy_button(id, open, theme, cx);
+        let floating =
+            (self.meeting_float.as_ref()).is_some_and(|float| float.meeting.id == live.meeting.id);
+        let float_tip = if floating {
+            "Close the floating transcript"
+        } else {
+            "Float the transcript"
+        };
+        let float = toggle_icon_button("meeting-float", Icon::AppWindow, floating, theme)
+            .focus_stop(theme)
+            .tooltip(tooltip(
+                theme,
+                float_tip,
+                self.keymap.label(Command::MeetingFloat),
+            ))
+            .on_press(
+                true,
+                cx.listener(|shell, _, window, cx| shell.toggle_meeting_float(window, cx)),
+            );
         // In a narrow pane the title keeps its room: Keywords goes down with the meters.
         let header = if layout.two_rows {
             header.child(top.child(end)).child(
@@ -1942,6 +1982,7 @@ impl Shell {
                     .children(meters)
                     .child(div().flex_1())
                     .child(switch)
+                    .child(float)
                     .child(copy)
                     .child(keywords),
             )
@@ -1955,6 +1996,7 @@ impl Shell {
                         .gap(px(space::M))
                         .children(meters)
                         .child(switch)
+                        .child(float)
                         .child(copy)
                         .child(keywords)
                         .child(end),
@@ -1974,10 +2016,6 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Vec<gpui::Div> {
-        let named = |source| match source {
-            MeetingSource::Client => !live.output.is_empty(),
-            MeetingSource::Me => !live.input.is_empty(),
-        };
         // A narrow pane puts the buttons under the words.
         let stacked = LiveHeader::for_width(width).two_rows;
         let recording = live.recording_error.as_ref().map(|error| {
@@ -1986,154 +2024,152 @@ impl Shell {
             let row = div().pb(px(space::S)).child(error_note(said, theme));
             column.wrap(row).flex_none()
         });
-        let sources = meeting_view::problems(&live.sources, named)
-            .into_iter()
-            .map(|(source, problem)| {
-                let ids = match source {
-                    MeetingSource::Client => [
-                        "meeting-retry-client",
-                        "meeting-key-client",
-                        "meeting-pick-client",
-                    ],
-                    MeetingSource::Me => ["meeting-retry-me", "meeting-key-me", "meeting-pick-me"],
-                };
-                let failed = matches!(problem.fix, Fix::Retry { .. });
-                let line = if failed {
-                    error_note(problem.text, theme)
-                } else {
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(space::S))
-                        .px(px(space::M))
-                        .py(px(space::S))
-                        .rounded(px(radius::MEDIUM))
-                        .bg(rgb(theme.warning_bg))
-                        .text_size(font_size::META)
-                        .text_color(rgb(theme.text))
-                        .child(icon_svg(
-                            Icon::CircleAlert,
-                            theme::ICON_SIZE_SMALL,
-                            theme.status_needs_input,
-                        ))
-                        .child(div().flex_1().min_w_0().child(problem.text))
-                };
-                let mut actions = Vec::new();
-                match problem.fix {
-                    Fix::Wait => {}
-                    Fix::Retry { change_key } => {
+        let sources = problems_of(live).into_iter().map(|(source, problem)| {
+            let ids = match source {
+                MeetingSource::Client => [
+                    "meeting-retry-client",
+                    "meeting-key-client",
+                    "meeting-pick-client",
+                ],
+                MeetingSource::Me => ["meeting-retry-me", "meeting-key-me", "meeting-pick-me"],
+            };
+            let failed = matches!(problem.fix, Fix::Retry { .. });
+            let line = if failed {
+                error_note(problem.text, theme)
+            } else {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(space::S))
+                    .px(px(space::M))
+                    .py(px(space::S))
+                    .rounded(px(radius::MEDIUM))
+                    .bg(rgb(theme.warning_bg))
+                    .text_size(font_size::META)
+                    .text_color(rgb(theme.text))
+                    .child(icon_svg(
+                        Icon::CircleAlert,
+                        theme::ICON_SIZE_SMALL,
+                        theme.status_needs_input,
+                    ))
+                    .child(div().flex_1().min_w_0().child(problem.text))
+            };
+            let mut actions = Vec::new();
+            match problem.fix {
+                Fix::Wait => {}
+                Fix::Retry { change_key } => {
+                    actions.push(
+                        secondary_button(ids[0], "Try again", theme)
+                            .focusable_bordered(theme)
+                            .on_press(
+                                true,
+                                cx.listener(|shell, _, _, cx| {
+                                    shell.set_live_meeting(MeetingSetParams::default(), cx);
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                    if change_key {
                         actions.push(
-                            secondary_button(ids[0], "Try again", theme)
+                            secondary_button(ids[1], "Change key", theme)
                                 .focusable_bordered(theme)
                                 .on_press(
                                     true,
-                                    cx.listener(|shell, _, _, cx| {
-                                        shell.set_live_meeting(MeetingSetParams::default(), cx);
+                                    cx.listener(move |shell, _, window, cx| {
+                                        shell.change_meeting_key(id, window, cx);
                                     }),
                                 )
                                 .into_any_element(),
                         );
-                        if change_key {
-                            actions.push(
-                                secondary_button(ids[1], "Change key", theme)
-                                    .focusable_bordered(theme)
-                                    .on_press(
-                                        true,
-                                        cx.listener(move |shell, _, window, cx| {
-                                            shell.change_meeting_key(id, window, cx);
-                                        }),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                    }
-                    Fix::PickDevice => {
-                        let open = self.meeting_menu == Some((id, source));
-                        let accent = rgb(theme.accent);
-                        let trigger = dropdown_trigger(ids[2], "Choose another", open, true, theme)
-                            .h(theme::rems_px(theme::CONTROL_HEIGHT))
-                            .tab_index(0)
-                            .focus_visible(move |style| style.border_color(accent))
-                            .on_press(
-                                true,
-                                cx.listener(move |shell, _, window, cx| {
-                                    shell.begin_menu(window, cx);
-                                    shell.meeting_menu = Some((id, source));
-                                    shell.finish_menu(window.last_input_was_keyboard(), window, cx);
-                                    shell.load_live_devices(id, window, cx);
-                                }),
-                            );
-                        let menu = open.then(|| {
-                            render_menu(
-                                self.menu_state(),
-                                "meeting-live-device-menu",
-                                self.meeting_menu_rows(id, source),
-                                None,
-                                Place::Dropdown,
-                                theme,
-                                cx,
-                            )
-                        });
-                        actions.push(
-                            div()
-                                .flex_none()
-                                .child(trigger)
-                                .children(menu)
-                                .into_any_element(),
-                        );
                     }
                 }
-                let row = div().flex().gap(px(space::S)).pb(px(space::S));
-                let row = if stacked && !actions.is_empty() {
-                    row.flex_col().child(line).child(
+                Fix::PickDevice => {
+                    let open = self.meeting_menu == Some((id, source));
+                    let accent = rgb(theme.accent);
+                    let trigger = dropdown_trigger(ids[2], "Choose another", open, true, theme)
+                        .h(theme::rems_px(theme::CONTROL_HEIGHT))
+                        .tab_index(0)
+                        .focus_visible(move |style| style.border_color(accent))
+                        .on_press(
+                            true,
+                            cx.listener(move |shell, _, window, cx| {
+                                shell.begin_menu(window, cx);
+                                shell.meeting_menu = Some((id, source));
+                                shell.finish_menu(window.last_input_was_keyboard(), window, cx);
+                                shell.load_live_devices(id, window, cx);
+                            }),
+                        );
+                    let menu = open.then(|| {
+                        render_menu(
+                            self.menu_state(),
+                            "meeting-live-device-menu",
+                            self.meeting_menu_rows(id, source),
+                            None,
+                            Place::Dropdown,
+                            theme,
+                            cx,
+                        )
+                    });
+                    actions.push(
                         div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(space::S))
-                            .children(actions),
-                    )
-                } else {
-                    row.items_center()
-                        .child(line.flex_1().min_w_0())
-                        .children(actions)
-                };
-                column.wrap(row).flex_none()
-            });
+                            .flex_none()
+                            .child(trigger)
+                            .children(menu)
+                            .into_any_element(),
+                    );
+                }
+            }
+            let row = div().flex().gap(px(space::S)).pb(px(space::S));
+            let row = if stacked && !actions.is_empty() {
+                row.flex_col().child(line).child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(space::S))
+                        .children(actions),
+                )
+            } else {
+                row.items_center()
+                    .child(line.flex_1().min_w_0())
+                    .children(actions)
+            };
+            column.wrap(row).flex_none()
+        });
         recording.into_iter().chain(sources).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn meeting_transcript(
+    pub(super) fn meeting_transcript(
         &self,
-        id: Ulid,
-        open: &OpenMeeting,
-        two: bool,
+        id: ReaderId,
+        reader: &Reader,
+        live: bool,
+        layout: RowLayout,
         column: Column,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         // A second column or another font changes the height of every row.
-        let drawn = (two, theme.ui_font_family.clone(), window.rem_size());
-        if (open.drawn.replace(Some(drawn.clone()))).is_some_and(|before| before != drawn) {
-            open.rows.remeasure();
+        let drawn = (layout, theme.ui_font_family.clone(), window.rem_size());
+        if (reader.drawn.replace(Some(drawn.clone()))).is_some_and(|before| before != drawn) {
+            reader.rows.remeasure();
         }
         let shell = cx.entity().downgrade();
         let row_theme = theme.clone();
-        let room = Rc::clone(&open.room);
-        let rows = open.rows.clone();
+        let room = Rc::clone(&reader.room);
+        let rows = reader.rows.clone();
         let below = more_below(&rows);
         let measured = rows.clone();
         let jump = below.then(|| {
             let follow = cx.listener(move |shell: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                let open = (shell.meetings.get(&id)).and_then(|ui| ui.open.as_ref());
-                if let Some(open) = open {
-                    open.rows.set_follow_mode(gpui::FollowMode::Tail);
+                if let Some(reader) = shell.reader(id) {
+                    reader.rows.set_follow_mode(gpui::FollowMode::Tail);
                 }
                 cx.notify();
             });
             let at = div().absolute().left_0().right_0().bottom(px(space::S));
-            if self.live.is_live(open.meeting.id) {
+            if live {
                 at.flex().justify_center().child(
                     secondary_button("meeting-back-to-live", "Back to live", theme)
                         .focusable_bordered(theme)
@@ -2168,7 +2204,10 @@ impl Shell {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |shell, _, _, cx| {
-                    let Some(ui) = shell.meetings.get_mut(&id) else {
+                    let ReaderId::Pane(pane) = id else {
+                        return;
+                    };
+                    let Some(ui) = shell.meetings.get_mut(&pane) else {
                         return;
                     };
                     // The side used last is the tab a narrow pane shows.
@@ -2190,7 +2229,7 @@ impl Shell {
                     gpui::list(rows.clone(), move |ix, _, cx| {
                         let row = shell
                             .update(cx, |shell, cx| {
-                                shell.meeting_row(id, ix, two, column, &row_theme, cx)
+                                shell.meeting_row(id, ix, layout, column, &row_theme, cx)
                             })
                             .unwrap_or_else(|_| div().into_any_element());
                         if ix == 0 && room.get() > px(0.) {
@@ -2217,7 +2256,7 @@ impl Shell {
             )
             .child(scrollbar::bar(
                 scrollbar::Source::List(rows),
-                Rc::clone(&open.rows_drag),
+                Rc::clone(&reader.rows_drag),
                 theme,
             ))
             .children(jump)
@@ -2225,18 +2264,19 @@ impl Shell {
 
     fn meeting_row(
         &self,
-        pane: Ulid,
+        id: ReaderId,
         ix: usize,
-        two: bool,
+        layout: RowLayout,
         column: Column,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
-        let Some(open) = self.meetings.get(&pane).and_then(|ui| ui.open.as_ref()) else {
+        let Some(reader) = self.reader(id) else {
             return div().into_any_element();
         };
-        let transcript = &open.transcript;
+        let transcript = &reader.transcript;
         let rows = transcript.rows();
+        let two = matches!(layout, RowLayout::Columns { two: true });
         // Unfinished words of their own stand where their row will be: above this one.
         let unfinished = (transcript.before(ix).enumerate())
             .map(|(n, text)| {
@@ -2267,12 +2307,39 @@ impl Shell {
             .then(|| head_line(meeting_view::speaker_label(s), Some(time), me, theme));
         let color = if me { theme.text_muted } else { theme.text };
         let open_words = transcript.continuing(s.seq).map_or("", |p| p.text.as_str());
-        let left = self.meeting_text(open, pane, s.seq, false, &s.text, open_words, theme, cx);
-        // An empty cell keeps the columns of a "Me" row.
-        let right = two.then(|| match &s.translation {
-            Some(text) => self.meeting_text(open, pane, s.seq, true, text, "", theme, cx),
-            None => div().into_any_element(),
-        });
+        let cell = |which: TextCell, open_words: &str, cx: &mut Context<'_, Self>| {
+            let (vietnamese, text) = match which {
+                TextCell::Original => (false, s.text.as_str()),
+                TextCell::Translation => (true, s.translation.as_deref().unwrap_or_default()),
+            };
+            self.meeting_text(reader, id, s.seq, vietnamese, text, open_words, theme, cx)
+        };
+        let texts = match layout {
+            RowLayout::Columns { two } => {
+                let left = cell(TextCell::Original, open_words, cx);
+                // An empty cell keeps the columns of a "Me" row.
+                let right = two.then(|| match s.translation {
+                    Some(_) => cell(TextCell::Translation, "", cx),
+                    None => div().into_any_element(),
+                });
+                columns(left, right)
+            }
+            RowLayout::Stacked(language) => {
+                let (first, under) = meeting_float::cells(language, s.translation.is_some());
+                let first = cell(first, open_words, cx);
+                let under = under.map(|under| {
+                    div()
+                        .text_color(rgb(theme.text_muted))
+                        .child(cell(under, "", cx))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::XS))
+                    .child(first)
+                    .children(under)
+            }
+        };
         let top = if head.is_some() { space::L } else { space::S };
         let row = column.wrap(
             div()
@@ -2282,7 +2349,7 @@ impl Shell {
                 .gap(px(space::XS))
                 .children(head)
                 .child(
-                    columns(left, right)
+                    texts
                         .text_size(font_size::BODY)
                         .line_height(relative(theme::doc::CHAT_LINE_HEIGHT))
                         .text_color(rgb(color)),
@@ -2296,8 +2363,8 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn meeting_text(
         &self,
-        open: &OpenMeeting,
-        pane: Ulid,
+        reader: &Reader,
+        id: ReaderId,
         seq: u32,
         vietnamese: bool,
         text: &str,
@@ -2306,11 +2373,11 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         // Offsets into a text that has only grown since it was clicked.
-        let selected = (open.selecting.as_ref())
+        let selected = (reader.selecting.as_ref())
             .filter(|(s, v, _)| (*s, *v) == (seq, vietnamese))
             .and_then(|(.., input)| input.selection())
             .filter(|range| text.get(range.clone()).is_some());
-        let found = open.find.as_deref().map_or_else(Vec::new, |find| {
+        let found = reader.find.as_deref().map_or_else(Vec::new, |find| {
             let mark = HighlightStyle {
                 background_color: Some(rgb(theme.terminal_match_bg).into()),
                 ..HighlightStyle::default()
@@ -2340,23 +2407,24 @@ impl Shell {
         let shown =
             StyledText::new(shown).with_highlights(gpui::combine_highlights(found, highlights));
         let layout = shown.layout().clone();
-        let id = ElementId::from(("meeting-text", u64::from(seq) << 1 | u64::from(vietnamese)));
-        let cell = div().id(id).cursor(CursorStyle::IBeam).child(shown);
+        let cell_id =
+            ElementId::from(("meeting-text", u64::from(seq) << 1 | u64::from(vietnamese)));
+        let cell = div().id(cell_id).cursor(CursorStyle::IBeam).child(shown);
         let text = text.to_owned();
         caret_mouse(cell, &cx.entity(), Some(layout), move |shell, caret| {
-            let open = (shell.meetings.get_mut(&pane)).and_then(|ui| ui.open.as_mut());
-            let Some(open) = open else {
+            let Some(reader) = shell.reader_mut(id) else {
                 return;
             };
-            let here = matches!(&open.selecting, Some((s, v, _)) if (*s, *v) == (seq, vietnamese));
+            let here =
+                matches!(&reader.selecting, Some((s, v, _)) if (*s, *v) == (seq, vietnamese));
             if !here || !caret.extend {
                 // A drag that only passes over this cell does not move the selection here.
                 if caret.extend {
                     return;
                 }
-                open.selecting = Some((seq, vietnamese, Input::from(text.as_str())));
+                reader.selecting = Some((seq, vietnamese, Input::from(text.as_str())));
             }
-            if let Some((.., input)) = &mut open.selecting {
+            if let Some((.., input)) = &mut reader.selecting {
                 input.click(caret.at, caret.extend, caret.clicks);
             }
         })
@@ -2617,34 +2685,15 @@ impl Shell {
                 return true;
             }
         }
-        let page = open.rows.viewport_bounds().size.height;
-        match keystroke.key.as_str() {
-            "escape" => {
-                // A plain click leaves an empty selection behind: that is no step to go back.
-                let selected = (open.selecting.take())
-                    .is_some_and(|(.., input)| input.selected_text().is_some());
-                // The marks of a search are one step too.
-                if !selected && open.find.take().is_none() {
-                    self.show_meeting_list(id, window, cx);
-                } else {
-                    self.notify_meeting_panes(cx);
-                }
+        if keystroke.key == "escape" {
+            // The marks of a search are one step too.
+            if !open.reader.clear_selection() && open.reader.find.take().is_none() {
+                self.show_meeting_list(id, window, cx);
+            } else {
+                self.notify_meeting_panes(cx);
             }
-            "c" if keystroke.modifiers.secondary() => {
-                let selected = (open.selecting.as_ref()).and_then(|(.., i)| i.selected_text());
-                let Some(selected) = selected else {
-                    return false;
-                };
-                cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
-            }
-            "up" => open.rows.scroll_by(-line),
-            "down" => open.rows.scroll_by(line),
-            "pageup" => open.rows.scroll_by(-page),
-            "pagedown" => open.rows.scroll_by(page),
-            "home" => open.rows.scroll_to(gpui::ListOffset::default()),
-            "end" => open.rows.set_follow_mode(gpui::FollowMode::Tail),
-            _ => return false,
+            return true;
         }
-        true
+        open.reader.key(keystroke, cx)
     }
 }

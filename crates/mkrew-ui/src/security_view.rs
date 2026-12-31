@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use mkrew_protocol::security::{
-    Confidence, Detail, Finding, Fix, FixState, Handling, Impact, ImpactBasis, RULES_COVER, Scan,
-    Scanner, ScannerRun, ScannerState, SecurityList, SecurityStatus, Severity,
+    Category, Confidence, Detail, Finding, Fix, FixState, Handling, Impact, ImpactBasis,
+    RULES_COVER, Scan, Scanner, ScannerRun, ScannerState, SecurityList, SecurityStatus, Severity,
 };
 use ulid::Ulid;
 
@@ -31,6 +31,10 @@ pub struct SecurityView {
     /// `None` = loading.
     pub list: Option<Result<SecurityList, String>>,
     pub filter: Input,
+    /// The categories on the list; empty = all.
+    pub only: Vec<Category>,
+    /// What the next scan looks for (empty = everything); `None` = the same as the last one.
+    scan_for: Option<Vec<Category>>,
     pub show: Show,
     /// The row under the keyboard; it follows the finding, not the position.
     pub selected: Option<Ulid>,
@@ -70,6 +74,8 @@ impl SecurityView {
             project_id,
             list: None,
             filter: Input::default(),
+            only: Vec::new(),
+            scan_for: None,
             show: Show::Open,
             selected: None,
             marked: BTreeSet::new(),
@@ -97,6 +103,46 @@ impl SecurityView {
             .collect();
         self.marked.retain(|id| open.contains(id));
         Ok(())
+    }
+
+    /// What the next scan looks for; empty = everything.
+    pub fn scan_for(&self) -> &[Category] {
+        let last = || self.found()?.last.as_ref();
+        match &self.scan_for {
+            Some(chosen) => chosen,
+            None => last().map_or(&[], |scan| &scan.categories),
+        }
+    }
+
+    /// Adds or removes a category of the next scan; `None` = everything.
+    pub fn choose_scan(&mut self, category: Option<Category>) {
+        let mut chosen = self.scan_for().to_vec();
+        choose(&mut chosen, category);
+        self.scan_for = Some(chosen);
+    }
+
+    /// Adds or removes a category of the list; `None` = all.
+    pub fn choose_only(&mut self, category: Option<Category>) {
+        choose(&mut self.only, category);
+    }
+
+    /// The categories the list can show with the number of their findings, and those it is limited
+    /// to.
+    pub fn categories(&self) -> Vec<(Category, usize)> {
+        let count = |category| {
+            let findings = self.found().map_or(&[][..], |list| &list.findings);
+            let of = |f: &&Finding| shows(self.show, f) && Category::of(&f.detail) == category;
+            findings.iter().filter(of).count()
+        };
+        (Category::ALL.into_iter())
+            .map(|category| (category, count(category)))
+            .filter(|(category, n)| *n > 0 || self.only.contains(category))
+            .collect()
+    }
+
+    /// The list is limited by words or by categories.
+    fn filtered(&self) -> bool {
+        !self.filter.as_str().trim().is_empty() || !self.only.is_empty()
     }
 
     /// Picks the selected row; one that the filter hides stays as it is.
@@ -202,6 +248,7 @@ impl SecurityView {
         let mut shown: Vec<usize> = (0..list.findings.len())
             .filter(|&at| shows(self.show, &list.findings[at]))
             .filter(|&at| words.is_empty() || matches(&list.findings[at], &words))
+            .filter(|&at| Category::of(&list.findings[at].detail).is_in(&self.only))
             .collect();
         shown.sort_by(|&a, &b| {
             let (a, b) = (&list.findings[a], &list.findings[b]);
@@ -270,7 +317,7 @@ impl SecurityView {
 
     /// What the rules cover, beside an empty list: without it unchecked code looks clean.
     pub fn coverage(&self) -> Option<&'static str> {
-        let all = self.show == Show::Open && self.filter.as_str().trim().is_empty();
+        let all = self.show == Show::Open && !self.filtered();
         all.then_some(RULES_COVER)
     }
 
@@ -280,18 +327,50 @@ impl SecurityView {
         let complete = last.is_some_and(|scan| gaps(scan).is_empty());
         let absent =
             |scan: &Scan| (scan.scanners.iter()).all(|s| s.state == ScannerState::NothingToCheck);
+        let limited = last.is_some_and(|scan| !scan.categories.is_empty());
         match self.show {
-            _ if !self.filter.as_str().trim().is_empty() => "No matching findings",
+            _ if self.filtered() => "No matching findings",
             Show::Fixed => "No fixed findings",
             Show::Ignored => "No ignored findings",
             Show::Open if last.is_some_and(absent) => "Nothing to check",
             Show::Open if !complete => "Nothing found in what was checked.",
+            Show::Open if limited => "Nothing found in the scanned categories.",
             Show::Open if self.found().is_some_and(|l| !l.findings.is_empty()) => {
                 "No open findings"
             }
             Show::Open => "No findings",
         }
     }
+}
+
+fn choose(chosen: &mut Vec<Category>, category: Option<Category>) {
+    let Some(category) = category else {
+        return chosen.clear();
+    };
+    if chosen.contains(&category) {
+        chosen.retain(|c| *c != category);
+    } else {
+        chosen.push(category);
+        *chosen = Category::normal(std::mem::take(chosen));
+    }
+}
+
+/// The word on a button for `chosen`.
+pub fn categories_label(chosen: &[Category]) -> String {
+    match chosen {
+        [] => "All categories".to_owned(),
+        [one] => one.label().to_owned(),
+        more => format!("{} categories", more.len()),
+    }
+}
+
+/// What a scan is limited to, after its age; empty = it looks for everything.
+pub fn limited(scan: &Scan) -> String {
+    let names: Vec<&str> = scan.categories.iter().map(|c| c.label()).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(" · Only {}", names.join(", "))
 }
 
 fn shows(show: Show, f: &Finding) -> bool {
@@ -514,10 +593,12 @@ pub fn gaps(scan: &Scan) -> Vec<String> {
 }
 
 /// What was not there to check, in words: "No findings" says nothing about it.
-pub fn absent(scan: &Scan) -> Vec<&'static str> {
+pub fn absent(scan: &Scan) -> Vec<&str> {
+    let noted = |run: &ScannerRun| run.state == ScannerState::Done && !run.note.is_empty();
     (scan.scanners.iter())
-        .filter(|run| run.state == ScannerState::NothingToCheck)
+        .filter(|run| run.state == ScannerState::NothingToCheck || noted(run))
         .map(|run| match run.scanner {
+            _ if !run.note.is_empty() => run.note.as_str(),
             Scanner::Opengrep => "No code in a language the rules know.",
             Scanner::OsvScanner => "No package list to check.",
             Scanner::Gitleaks => "No files to search for secrets.",
@@ -615,6 +696,7 @@ mod tests {
                     unread: vec![],
                 })
                 .collect(),
+            categories: vec![],
             base_note: None,
         }
     }
@@ -668,6 +750,57 @@ mod tests {
         view.filter = Input::default();
         view.show = Show::Ignored;
         assert_eq!(paths(&view), ["Ignored 1", "z.py:1"]);
+    }
+
+    #[test]
+    fn the_list_can_be_limited_to_categories() {
+        let mut secret = source("keys.env", 1, Severity::High, Some(true));
+        secret.detail = Detail::Secret { rule: "key".into() };
+        let mut fixed = secret.clone();
+        fixed.id = Ulid::new();
+        fixed.handling = Handling::Fixed;
+        let sql = source("a.py", 1, Severity::High, Some(true));
+        let mut view = view(vec![sql, secret.clone(), fixed]);
+        use Category::{Injection, Secrets, Xss};
+        assert_eq!(view.categories(), [(Injection, 1), (Secrets, 1)]);
+        view.choose_only(Some(Secrets));
+        assert_eq!(paths(&view), ["New in this branch 1", "keys.env:1"]);
+        // Ctrl+A picks what is on the list.
+        view.mark_shown(None);
+        assert_eq!(view.marked, BTreeSet::from([secret.id]));
+        // The words count, too.
+        view.filter.insert("a.py");
+        assert!(view.rows().is_empty());
+        assert_eq!(view.nothing(), "No matching findings");
+        view.filter = Input::default();
+        view.choose_only(Some(Xss));
+        assert_eq!(view.categories().len(), 3, "a chosen one can be removed");
+        view.choose_only(None);
+        assert_eq!(view.rows().len(), 3);
+        view.show = Show::Fixed;
+        assert_eq!(view.categories(), [(Secrets, 1)]);
+    }
+
+    #[test]
+    fn the_next_scan_looks_for_the_same_until_the_user_changes_it() {
+        use Category::{Secrets, Xss};
+        let mut view = SecurityView::new(Ulid::nil());
+        assert!(view.scan_for().is_empty());
+        let mut last = scan([ScannerState::Done; 3]);
+        last.categories = vec![Xss];
+        assert_eq!(limited(&last), " · Only XSS");
+        let list = SecurityList {
+            last: Some(last),
+            ..Default::default()
+        };
+        view.loaded(Ok(list)).unwrap();
+        assert_eq!(view.nothing(), "Nothing found in the scanned categories.");
+        assert_eq!(view.scan_for(), [Xss]);
+        view.choose_scan(Some(Secrets));
+        assert_eq!(view.scan_for(), [Xss, Secrets]);
+        view.choose_scan(Some(Xss));
+        view.choose_scan(Some(Secrets));
+        assert!(view.scan_for().is_empty(), "nothing chosen is everything");
     }
 
     #[test]
@@ -767,6 +900,10 @@ mod tests {
         ]);
         assert!(gaps(&last).is_empty());
         assert_eq!(absent(&last), ["No code in a language the rules know."]);
+        let mut limited = scan([ScannerState::Done; 3]);
+        limited.scanners[0].note = "Some code has no rule.".into();
+        assert!(gaps(&limited).is_empty());
+        assert_eq!(absent(&limited), ["Some code has no rule."]);
     }
 
     #[test]

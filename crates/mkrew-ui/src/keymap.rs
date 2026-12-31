@@ -106,6 +106,8 @@ pub enum Command {
     MeetingStamp,
     /// The keywords of the workspace's meetings.
     MeetingKeywords,
+    /// Show the live transcript in a small window on top, or close it (ADR 0153).
+    MeetingFloat,
     /// Open or focus the Agent Review pane (ADR 0135).
     ReviewOpen,
     /// Agent Review only: scan, or cancel the running scan.
@@ -630,6 +632,7 @@ impl Command {
             Command::MeetingToggle,
             Command::MeetingStamp,
             Command::MeetingKeywords,
+            Command::MeetingFloat,
             Command::ReviewOpen,
             Command::ReviewScan,
             Command::ReviewAssess,
@@ -693,6 +696,7 @@ impl Command {
             Command::MeetingToggle => "meeting_toggle".into(),
             Command::MeetingStamp => "meeting_stamp".into(),
             Command::MeetingKeywords => "meeting_keywords".into(),
+            Command::MeetingFloat => "meeting_float".into(),
             Command::ReviewOpen => "review_open".into(),
             Command::ReviewScan => "review_scan".into(),
             Command::ReviewAssess => "review_assess".into(),
@@ -1013,6 +1017,7 @@ impl Command {
             | Command::MeetingOpen
             | Command::MeetingToggle
             | Command::MeetingKeywords
+            | Command::MeetingFloat
             | Command::ReviewOpen
             | Command::ReviewScan
             | Command::ReviewAssess

@@ -535,7 +535,9 @@ Patterns above are starting points only. They must be refined by recording real 
 | unknown | cannot tell | default |
 
 Hook events take priority; screen detection applies only when the mode includes `screen` and no
-hook event arrived in the last 10 s. Patterns match the last lines of the **emulated screen**
+hook event arrived in the last 10 s.
+An omp `needs_input` holds until omp's next state hook (`busy` when the user answered, `done`) or the exit, however the screen changes meanwhile; Claude Code and Copilot report no answer, so the screen may end theirs after the 10 s (ADR 0015).
+Patterns match the last lines of the **emulated screen**
 (the daemon's per-session terminal emulator, §8), never the raw byte stream: TUIs redraw with
 cursor movement, so stripping ANSI from the raw stream gives garbage.
 
@@ -580,7 +582,8 @@ A session whose `tsp` is `live` (§11, ADR 0107) is hook-only while its surface 
   `notification_type` `permission_prompt`/`elicitation_*`/`agent_needs_input` (or none) →
   needs_input, `Stop` → done, `SessionStart` and other types → recorded only; Codex
   `agent-turn-complete` → done, `thread-id` = `native_session_id`; fake `busy`/`needs_input`/`done`;
-  omp `busy`/`needs_input`/`done` like fake; Copilot `userPromptSubmitted` → working,
+  omp `busy`/`needs_input`/`done` like fake, but its `needs_input` holds until the next of them;
+  Copilot `userPromptSubmitted` → working,
   `notification` `permission_prompt`/`elicitation_dialog` → needs_input, `agentStop` → done.
 
 ---
@@ -709,7 +712,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `forge.unlock` | `pr` | the `PrReview`, editable again |
 | `forge.comment` | `at`, `pr`, `head`, `body`, `anchor?` | ok |
 | `forge.reply` / `forge.resolve` | `pr`, `thread`, `body` / `pr`, `thread`, `resolved` | ok; `invalid_state` for a thread that is not in the cached pull request |
-| `forge.merge` | `pr`, `head`, `method` (`merge`/`squash`/`rebase`), `delete_branch` | ok |
+| `forge.merge` | `pr`, `head`, `target` (the target branch on screen), `method` (`merge`/`squash`/`rebase`), `delete_branch` | ok; refused when the pull request has another head or target branch by now |
 | `forge.checkout` | `at`, `pr` | the `Task` |
 | `git.status` | `project_id`, `mode` (`working`/`base`), `since?` (base mode: compare from this commit instead of the merge-base, e.g. `task.checkpoint`; `merge_base` = it) | `branch?`, `head?`, `upstream?`, `ahead`/`behind`, `base_ref?` + `base_auto`, `merge_base?` (base mode); changed files (`path`, `old_path?`, `kind`, `added?`/`removed?`) in `staged`/`unstaged`/`untracked` (working mode; conflicts are `unstaged`) or `against_base` (base mode) |
 | `git.diff` | `project_id`, `path`, `mode`, `staged?` (working mode: index side), `commit?`, `since?` (base mode, as in `git.status`) | `binary`, `too_large`, `added`/`removed`, `hunks[]` (`old/new_start/lines`, `header`, `lines[]` with `kind`, `text`, `old_line?`/`new_line?`, `no_newline`, `crlf`) |
@@ -850,6 +853,8 @@ Protocol 72 (ADR 0136): requests `e2e.*`, event `e2e.changed`, and a layout leaf
 
 Protocol 73 (ADR 0137): requests `security.status`, `security.install`, `security.scan`, `security.cancel`, `security.list`, `security.get`, `security.ignore` and `security.reopen`, event `security.changed { project_id }` (`null` = the install). `mk web` refuses the requests and does not forward the event.
 
+Protocol 81 (ADR 0150): `security.scan` takes `categories?` (empty = everything) and `Scan` has `categories`. 80 was never released: the pull requests UI takes 82.
+
 Protocol 76 (ADR 0140): request `tab.arrange` and `TerminalTab.group`; `tab.move` is gone.
 
 Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.clicked`.
@@ -858,7 +863,7 @@ Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.cl
 Protocol 77 (ADR 0135): requests `agent_review.*`, event `agent_review.changed`.
 `mk web` refuses these requests and does not forward this event.
 
-Protocol 80 (ADR 0139): request `forge.viewing`, and `head` in `forge.diff` and `forge.set_viewed`.
+Protocol 82 (ADR 0139): request `forge.viewing`; `head` in `forge.diff` and `forge.set_viewed`; `target` in `forge.merge`; `port` of a remote in `forge.repos`.
 
 Protocol 41: `session.move` and `Session.position`.
 
@@ -994,7 +999,7 @@ mk schedule run <id>                   # runs it now; prints the session or task
 mk schedule runs <id> [--limit 20] [--json]
 mk security status [--json]            # the scanners, and what would be downloaded
 mk security install                    # downloads the missing ones
-mk security scan [project] [--task ID] [--no-wait]
+mk security scan [project] [--task ID] [--category injection,secrets] [--no-wait]
 mk security cancel [project] [--task ID]
 mk security list [project] [--task ID] [--all] [--json]
 mk security show <id> [--task ID]      # --task: as the list of that task shows it
@@ -1431,7 +1436,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   A palette or menu whose window closes closes with it; an open dialog moves to the Space window used last with what was typed.
 - **A dialog in another window:** one dialog is open at a time, in one window. The panes of the other windows keep working; a press on their title bar, a shortcut or a menu there brings the dialog's window forward (restored when minimized).
 - `[ui] panel_side` (`right` default, `left`; both modes) puts the Files / Session / Git panel on that side of the panes; its resize edge and the toggle icon follow; the palette "Panel: Move to the other side" switches it.
-- `<data>/windows.json` version 2 keeps the Space windows (`spaces`: workspace, bounds, maximized, full screen; the one used last at the end, which gets the keyboard at start) and the detached windows.
+- `<data>/windows.json` version 2 keeps the Space windows (`spaces`: workspace, bounds, maximized, full screen; the one used last at the end, which gets the keyboard at start), the detached windows and the floating transcript's place and language (`meeting_float`).
   Mode 1 opens its one window where the window used last was, showing the workspace it showed before modes existed (the one with the newest live session); mode 2 restores every entry whose workspace is listed, the one used last in front.
   A version 1 file reads `main-window.json` once as the single Space window.
 
@@ -1965,7 +1970,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Browser pane | Focus the address field (selects all; Esc gives the keyboard back to the page) | Ctrl+L |
 | Browser pane | Back, Forward, Reload, Open in system browser | command palette only |
 | Database pane | Write Changes / Execute / Execute current statement / Filter in any column (§20N) | Ctrl+S / Ctrl+Enter / Ctrl+Alt+Enter / Ctrl+F |
-| Meeting | Open / Start or end / Keywords (§20O) | command palette only ("Meeting: …") |
+| Meeting | Open / Start or end / Float the transcript / Keywords (§20O) | command palette only ("Meeting: …") |
 | Agent Review | Open, scan and the actions on the selected finding (§20S) | command palette only ("Global: Agent Review", "Agent Review: …") |
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
@@ -2864,6 +2869,7 @@ input_device = ""           # "" = the Windows default
 translate = true
 record = false              # ADR 0133; save the audio
 recording_folder = ""       # a full path; "" = <data>/recordings (set in Settings, not by the form)
+hide_from_sharing = true    # ADR 0153; set in Settings, not by the form
 
 [security]                  # §20Q, ADR 0137
 osv_offline = false         # true: look packages up in OSV-Scanner's local database, not at osv.dev
@@ -3710,8 +3716,15 @@ Spec: `docs/superpowers/specs/2026-12-23-meetings-live-design.md`.
     "Summarize" on a finished meeting has the workspace's default agent, or the first installed one with an `ask` or `oneshot` command, write minutes in English from the transcript and the notes: Summary, Key points, Decisions, Next actions (owner, due date), Questions and answers, Open questions.
     The daemon runs it in the scratch folder for at most 5 minutes and saves the Markdown; closing the UI does not stop it.
     A failed try says why and keeps the summary there is; "Write again" replaces it.
-13. **Not done.**
-    Free questions about a meeting, names for speakers, a floating window, macOS and Linux, echo cancellation.
+13. **Floating transcript (ADR 0153).**
+    A button in the live header and "Meeting: Float the transcript" open one small window above all others, without taking the keyboard; the same again closes it.
+    It shows the words only: no notes, meters or End. The translation stands under the original, and a button goes through both, the original and the translation; a row without a translation shows its original.
+    Pin is on at each opening. "Back to the pane" brings the meeting's pane to the front, also out of the tray, or opens one, and closes the window.
+    When the meeting ends the words stay, with "Open meeting"; a deleted meeting closes it.
+    It stays when Mkrew goes to the tray and never keeps Mkrew alive. Its place and language are kept in `windows.json` (`meeting_float`); it does not open by itself.
+    `[meeting] hide_from_sharing` (default true) leaves it out of screen sharing and screenshots; if Windows refuses, the window says so.
+14. **Not done.**
+    Free questions about a meeting, names for speakers, macOS and Linux, echo cancellation.
 
 ### §20P E2E pane (outside the milestones, ADR 0136)
 
@@ -3817,7 +3830,7 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    `MKREW_SECURITY_RULES` names another folder, and `MKREW_FAKE_SCANNER` turns `mkrew-fakeagent` into the scanners.
 9. **Security tab.** It covers the workspace folder; a task's worktree is scanned with `mk security scan --task`.
    Before the first scan it lists the scanners with version and size, says that package names go to osv.dev, and **Download and scan** starts a scan when the download ends; **Cancel** stops the download.
-   Then: Scan or Stop, the age of the results, "Code changed" when Git reported a change after the scan while the app ran, a filter, and the open findings, new in this branch first, then the worst.
+   Then: Scan or Stop, the categories of the next scan, the age of the results, "Code changed" when Git reported a change after the scan while the app ran, a filter by words and one by categories, and the open findings, new in this branch first, then the worst.
    A row has the severity (icon, color and word), the impact of the fix and the place; the footer opens the fixed and the ignored ones.
    Old results stay during a scan. A scan that is not complete says what was not read and offers Retry, or the download when a scanner is missing.
    Keys: ↑ ↓ move, Enter opens, `/` filters.
@@ -3833,6 +3846,15 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    A secret or a hard-coded credential needs the user's consent first.
    After every turn of that agent Mkrew scans its folder: "Fixed in task" and "Still there after the fix" come from this scan, and the finding becomes Fixed only by a scan of the workspace after the merge.
    Problems that only the task has are listed in the Finding pane.
+12. **Categories** (ADR 0150).
+   Every finding has one: Injection, XSS, Files & paths, SSRF & redirect, XML & deserialization, Crypto & TLS, Auth & session, Web config, Dependencies, Secrets or Other.
+   For source it follows from the CWE; a CWE without a category, or none, is Other.
+   A scan can be limited to some of them; an empty choice is everything, and the next scan keeps the choice of the last one.
+   A limited scan runs only the scanners and shipped rules it needs, names its categories, says when some code has no rule in them, and never changes findings of the others.
+   A task's worktree is always scanned for everything.
+   The rules in `rules_dir` run in every scan of source, and matches of other categories are dropped.
+   Rescan in the Finding pane adds the category of its finding; the scan after "Fix with agent" looks for everything.
+   The list has a filter by category with counts. It works together with the words and does not change the next scan.
 
 ### §20R Pull requests (outside the milestones, ADR 0139)
 
@@ -3889,7 +3911,7 @@ The UI (items 16 to 22) is built on branch `feat/pull-requests-ui` and is not me
 10. **Single writes.** Send now (`forge.comment`), `forge.reply`, `forge.resolve` and `forge.merge` are sent once, never again by themselves.
     A comment on lines is refused when the head moved or the lines are not in the diff.
     A reply to a GitHub conversation comment is posted as a new comment.
-    A merge loads the PR again and is refused when the head moved or the host does not allow it now.
+    A merge loads the PR again and is refused when the head moved, the target branch changed or the host does not allow it now.
     A GitHub branch is deleted after a merge only while it is still at the merged commit.
     A reply or resolve is refused, without a request, for a thread that is not in the cached PR.
     A 2xx answer to a write counts only with the field the host documents (such as `id`); else the answer is lost.

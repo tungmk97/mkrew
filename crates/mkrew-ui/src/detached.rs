@@ -9,6 +9,7 @@ use std::path::Path;
 use ulid::Ulid;
 
 use crate::keymap::Command;
+use crate::meeting_float::SavedFloat;
 
 /// A detached window, local to this UI process (never reused within it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -380,6 +381,7 @@ pub fn handles(command: Command) -> bool {
             | Command::MeetingToggle
             | Command::MeetingStamp
             | Command::MeetingKeywords
+            | Command::MeetingFloat
             | Command::ReviewOpen
             | Command::ReviewScan
             | Command::ReviewAssess
@@ -500,6 +502,8 @@ pub struct SavedSpace {
 pub struct Layout {
     pub spaces: Vec<SavedSpace>,
     pub windows: Vec<SavedWindow>,
+    /// The floating transcript's last place (ADR 0153).
+    pub meeting_float: Option<SavedFloat>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -508,6 +512,9 @@ struct File {
     #[serde(default)]
     spaces: Vec<SavedSpace>,
     windows: Vec<FileWindow>,
+    /// Raw: a value this build cannot read must not lose the other windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meeting_float: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -538,6 +545,8 @@ pub fn to_json(layout: &Layout) -> String {
                 active: window.active,
             })
             .collect(),
+        meeting_float: (layout.meeting_float.as_ref())
+            .and_then(|float| serde_json::to_value(float).ok()),
     };
     // A struct of plain fields always serializes.
     serde_json::to_string(&file).unwrap_or_default()
@@ -552,6 +561,7 @@ pub fn from_json(text: &str) -> Result<Layout, String> {
     Ok(Layout {
         spaces: file.spaces,
         windows: saved_windows(file.windows),
+        meeting_float: (file.meeting_float).and_then(|float| serde_json::from_value(float).ok()),
     })
 }
 

@@ -14,9 +14,7 @@ A plan that is not listed here showed no sign of being open; its manual checks a
 
 ## 2. Implemented on a branch, not merged
 
-| Feature | State | Source |
-|---|---|---|
-| Tern font settings (ADR 0120) | 9 commits on `feat/tern-fonts`, worktree `.worktrees/tern-fonts`. A merge into master conflicts in 7 files: core `settings.rs`, UI `detached_actions.rs`, `sessions.rs`, `sidebar.rs`, `widgets.rs`, and `HUMAN_CHECKS.md`, `SPEC.md`. | `plans/2026-11-27-tern-font-settings.md` |
+None.
 
 ## 3. Partly done: the performance plan
 

@@ -185,6 +185,7 @@ impl Shell {
         self.db_menu = None;
         self.meeting_menu = None;
         self.e2e_menu = None;
+        self.security_menu = None;
         self.schedule_menu = None;
         self.schedule_repeat_menu = false;
         self.db_cell_menu = None;
