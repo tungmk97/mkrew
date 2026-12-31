@@ -1,6 +1,6 @@
 # Tools pane: small developer tools inside Mkrew
 
-Status: written on 2026-12-30, waiting for the user's review.
+Status: approved by the user on 2026-12-30.
 Builds on: typed panes (ADR 0108), the `+` row (SPEC §10), the palette (SPEC §13).
 ADR to write with the implementation: the next free number when the work merges (0149 and 0150 are taken by other branches).
 SPEC section to write: §20T (check the letter again before merging).
@@ -98,8 +98,8 @@ An encrypted token (JWE, five parts) shows its header and says that the payload 
 All results at once, one row each with Copy: SHA-256, SHA-512, SHA-1, MD5.
 SHA-1 and MD5 are marked "not for security".
 
-- Text is hashed as UTF-8, and a line states the byte count and the line endings (LF or CRLF), because both change the hash.
-  The editor gives every line the same ending; for exact bytes, hash the file.
+- Text is hashed as UTF-8 with LF or CRLF line ends, which the user chooses, and a line states both and the byte count, because they change the hash.
+  The editor cannot keep the line ends of a pasted text; for exact bytes, hash the file.
 - "Choose file…" hashes a file in blocks, with progress and Cancel.
   The file is on the computer that shows the window, also in another computer's window.
 - "HMAC key" is a masked field; with a key every row is the HMAC of the same input.

@@ -194,7 +194,8 @@ Rust stable, one Cargo workspace. When adding a crate, check its latest version 
 | Audio capture | `cpal` | voice input (§20G, UI; WASAPI on Windows, ALSA on Linux); meetings (§20O, daemon, Windows only: microphone and output loopback) |
 | WebSocket to the speech provider | `tokio-tungstenite` (rustls) | meetings (§20O), in the daemon |
 | HTTPS client | `ureq` (rustls) | voice input speech to text (§20G); Jira REST (§20I) |
-| Base64 | `base64` | Jira Basic auth header (§20I) |
+| Base64 | `base64` | Jira Basic auth header (§20I), Base64 and JWT tools (§20T) |
+| Hashes, ids, URL encoding | `sha1`, `sha2`, `md-5`, `uuid`, `getrandom`, `percent-encoding` | Tools pane (§20T) |
 | Errors | `thiserror` (libs), `anyhow` (bins) | |
 | Logging | `tracing`, `tracing-subscriber`, `tracing-appender` | |
 | Tests | `insta`, `tempfile` | |
@@ -368,7 +369,8 @@ v2 migrations 0008 (M11) and 0009 (M13) are listed in §20; `0010_session_interr
 Split-tree example (`terminal_tab.layout`): vertical split, right half split horizontally.
 `vertical` = children side by side (first left), `horizontal` = stacked (first on top); `ratio`
 is the first child's share; every split has exactly two children; `null` = a tab without panes.
-Leaves are sessions, files, the diff, web pages, databases, meetings, E2E panes or Agent Review (ADR 0108, 0111, 0123, 0132, 0135, 0136).
+Leaves are sessions, files, the diff, web pages, databases, meetings, E2E panes, Agent Review or Tools (ADR 0108, 0111, 0123, 0132, 0135, 0136, 0151).
+A Tools pane (§20T) is `{"tools": "<tool id or empty>", "id": "<pane id>"}`; `""`, or a tool this version does not know, is the list, and what was typed there is never saved.
 An Agent Review pane (§20S) is `{"review": true}`.
 An E2E pane (§20P) is `{"e2e": "<task id or empty>", "id": "<pane id>"}`; both keys are always written, and `""` = the project folder.
 The other leaves are: `{"session": "<ulid>", "chat": true}` (`chat` optional), `{"file": "src/a.rs", "task": "<ulid>", "md": "split", "preview": true}` (`task`, `md` and `preview` optional; the path is relative to the folder the file is of, with `/`, or absolute for a note in an absolute notes folder; `task` = the task worktree the file is of, absent = the project folder, which is what a layout of protocol 58 or 60 means), `{"diff": true}`, `{"web": "https://example.com/", "id": "<ulid>"}` (a browser pane, ADR 0111; `""` before its first page; `id` is required, so two panes can show the same URL) and `{"db": "<connection id>", "id": "<pane id>"}` (a database pane, ADR 0123; `id` is required). A Meeting pane is `{"meeting": "<meeting id or empty>", "id": "<pane id>"}` (ADR 0132; both keys are always present: `""` = the list).
@@ -1112,11 +1114,11 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     A tab shows its status icon (see Terminals below), a pin icon when pinned, its keyword, its title and ×; the active tab has a solid `tab_active` fill (never equal to `pane_gap`, a `theme::problems()` rule) and a stronger outline, the others are transparent with a hover fill (§14); a click activates the tab and shows Terminals, a middle click closes it.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
-    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O; the E2E item only in a workspace with `e2e/e2e.config.ts`, §20P).
+    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [tools] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O; the E2E item only in a workspace with `e2e/e2e.config.ts`, §20P).
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
-    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a list-checks icon (tooltip "New E2E pane", §20P; the `▾` menu has no row for it), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
+    The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a wrench (tooltip "New tools pane", §20T), a list-checks icon (tooltip "New E2E pane", §20P; the `▾` menu has no row for it), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
     A click on an agent, shell or note item opens a new tab right after the active one; a drag starts the same thing as a leaf at the drop edge of a pane (see Drops below) or a new tab on the tab area.
-    `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Meeting, Empty tab; each row opens a new tab; it is not draggable.
+    `▾` (tooltip "More…") opens the menu of before: one row per installed agent profile (the workspace's default first with ✓ and Ctrl+Shift+A), "Agent" when none is listed, Shell (Ctrl+Shift+T), Browser, Database, Tools, Meeting, Empty tab; each row opens a new tab; it is not draggable.
     Keyboard: Tab reaches `+`, ← / → move between the items, Enter picks, Esc collapses.
     While a session starts the row shows the starting spinner (loading dots) instead.
     Every item is a `Look::Icon` button with a focus ring.
@@ -1968,6 +1970,9 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
 | E2E | Open / Run smoke / Rerun failed / Stop (§20P; only in a workspace with `e2e/`) | command palette only ("E2E: …"), no default shortcut |
 | E2E pane | Move in the case list / show the case / filter / back or leave the filter | ↑ ↓ / Enter / `/` / Esc |
+| Tools | Open the list, or one tool (§20T) | command palette only ("Tools: …"), no default shortcut |
+| Tools pane | Copy the result / new values in Generate | Ctrl+Shift+C / Ctrl+Enter |
+| Tools pane | Next or previous field and button / back to the list | Tab, Shift+Tab / Esc |
 | Terminal | Copy / paste | Ctrl+Shift+C (or Ctrl+C while text is selected) / Ctrl+V or Ctrl+Shift+V |
 | Terminal / Editor / Docs | Find in scrollback / in the opened file / filter the Docs list | Ctrl+Shift+F |
 | Terminal | Page up / down | Shift+PgUp / Shift+PgDn |
@@ -2249,6 +2254,7 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   its natural size (a tall one scrolls); Esc or Close closes it.
 - Meeting pane (ADR 0132): the tokens above. The notes are a third column from `MEETING_WIDE_MIN` (900) pane width, `MEETING_NOTES_MIN_WIDTH` to `MEETING_NOTES_MAX_WIDTH` (300 to 440) wide, else a `Transcript | Notes` tab; a two-column transcript is at most `MEETING_TRANSCRIPT_WIDTH` (1120) wide and centered; the live header is one row from `MEETING_ONE_ROW_MIN` (860); below `MEETING_COMPACT_WIDTH` (480) Keywords and the list's New meeting are icons, and below `MEETING_SWITCH_WORD_MIN` (400) the translate switch has no word; search matches are marked with `terminal_match_bg`. The Keywords dialog is `KEYWORDS_DIALOG_WIDTH` by `KEYWORDS_DIALOG_HEIGHT` (640 by 600), the device menu `MEETING_MENU_WIDTH` (480). Waits: notes are saved `MEETING_NOTES_DELAY` (500 ms) after typing stops, a close waits `MEETING_CLOSE_WAIT` (2 s) for unsaved notes or keywords, a form renews its probe every `MEETING_PROBE_RENEW` (5 s), and an end without an answer is stuck after `MEETING_END_WAIT` (14 s). `MEETING_LIST_OVERDRAW` (2400 px) of rows is laid out beyond the view.
 - E2E pane (ADR 0136): colors, spacing and radius from the tokens above; the case list is `E2E_LIST_WIDTH` wide, a pane under `E2E_NARROW_WIDTH` (640 px) shows the list or the case, a screenshot thumbnail is `E2E_SHOT_WIDTH` × `E2E_SHOT_HEIGHT`, program output scrolls at `E2E_MONO_MAX_HEIGHT`; status is always an icon, a color and the kit's word.
+- Tools pane (ADR 0151): the tokens above. Input and output are side by side from `TOOLS_NARROW_WIDTH` (640) pane width, else one above the other; a result's labels are `TOOLS_LABEL_WIDTH` wide, the number fields of Generate `TOOLS_NUMBER_WIDTH`; a tool runs `TOOLS_RUN_DELAY` (150 ms) after the last key, and Copy says "Copied" for `TOOLS_COPIED`.
 - Database pane (ADR 0123): colors, spacing and radius from the tokens above; a grid row is `DB_ROW_HEIGHT` (26 px), the row-number gutter `DB_GUTTER_WIDTH`, a cell pads `DB_CELL_PAD`, a column is `DB_COLUMN_MIN_CHARS` to `DB_COLUMN_MAX_CHARS` characters wide; the table picker is `DB_PICKER_WIDTH`, "Filter in any column" `DB_SEARCH_WIDTH`, "Go to row" `DB_GOTO_WIDTH`, the pane's password field `DB_PASSWORD_WIDTH`, the dialog's port field `DB_PORT_WIDTH`, the SQL editor at least `DB_EDITOR_MIN_HEIGHT` and the log strip at most `DB_LOG_MAX_HEIGHT` tall; a filter waits `DB_FILTER_DELAY` (200 ms) and the pane state saves after `DB_SAVE_DELAY` (1 s).
   Every grid cell, text and number, is drawn in the mono font at body size; cells are a selection surface with no hover color (mkrew-ui-design rule 11).
   The dark `syntax_keyword` is `0xB69CF8` (SQL keywords, and the Files editor).
@@ -3938,3 +3944,38 @@ One Agent Review pane per workspace (leaf `{"review": true}`) shows it; all of t
    Keys: Up and Down select, Enter shows the finding in a narrow pane, Esc goes back, Tab reaches every control; every action is also a palette command "Agent Review: …".
 7. **Not done.**
    `mk` commands, the phone page, scheduled scans, Codex file reads (it reads through shell commands).
+
+### §20T Tools pane (outside the milestones, ADR 0151)
+
+Small developer tools in a pane, so that a task such as formatting JSON does not need a web page or another app.
+Spec: `docs/superpowers/specs/2026-12-30-dev-tools-design.md`.
+Part 1 has seven tools; part 2 (Convert, QR code, Cron, Regex, Diff, Text, and files and HMAC in Hash) is not built.
+
+1. **Opening.**
+   The palette has "Tools: Open" for the list and one entry per tool.
+   An entry uses the Tools pane of the shown tab, else splits right of the focused pane, else opens a tab.
+   The `+` row and its `▾` menu make a new pane.
+   A pane belongs to a workspace, so there is no entry without one.
+2. **Pane.**
+   The list has a search and the tools by group; Up, Down and Enter pick one.
+   A tool has a header with its choices, the input and the output; Esc goes back to the list.
+   The result follows the input after a pause of 150 ms, at once after a paste or a choice.
+   An error names its line and column, and "Go to" puts the caret there; the last good result then fades with "From the earlier input" and cannot be copied.
+3. **Tools.**
+   - **JSON:** format, minify, escape, unescape.
+     Only white space between tokens changes: key order, duplicate keys and the digits of numbers stay.
+   - **Base64:** both alphabets, padding on or off; decoding reads all of them, and bytes that are not text show as hex.
+   - **URL encode:** a component, or a form where a space is `+`.
+   - **JWT decode:** header, payload, and `iat`, `nbf`, `exp` in local time; the signature is never verified, and the pane says so.
+   - Base64, URL encode, JSON escape and Hash have a choice of LF or CRLF line ends, because the input keeps only the lines.
+   - **Hash:** SHA-256, SHA-512, SHA-1 and MD5 of the UTF-8 text, and a field to compare with an expected value.
+   - **Generate:** UUID v4 and v7, ULID, and secrets as hex, base64url or letters and digits, 1 to 100 at a time, from the operating system's random source.
+   - **Timestamp:** Unix time (its unit follows from its size, or is chosen) or a date, in both directions; a date without an offset is local time.
+4. **Limits.**
+   An input is at most 5 MiB and a result at most 20 MiB; both refusals say so.
+   Tools run off the UI thread, one run per tool of a pane at a time, and an older result is dropped.
+5. **Privacy.**
+   No tool uses the network or starts a program.
+   What is typed stays in memory: it is not in the layout, a log, a toast or an error message, and it is gone when the pane closes or Mkrew quits.
+6. **Not done.**
+   Part 2, an HTTP client, tools on selected text, guessing the tool from the clipboard, history, and the tools in `mk` and `mk web`.

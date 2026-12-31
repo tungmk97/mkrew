@@ -1788,6 +1788,9 @@ pub struct RowMarks {
     pub change: Option<crate::gutter::Change>,
     /// A lower row of a wrapped line: no line number.
     pub continued: bool,
+    /// The text is a part of a long line (`editor::part_on_screen`): the cell it starts at, and
+    /// the cells of the whole line.
+    pub part: Option<(usize, usize)>,
 }
 
 /// One row of the Files editor (SPEC §12A): its number, then `text` (tabs already spaces) in
@@ -1840,6 +1843,7 @@ pub fn code_row(
             div()
                 .relative()
                 .flex_1()
+                .when_some(marks.part, |el, (_, all)| el.min_w(cells(all)))
                 .text_color(rgb(theme.text))
                 .child(
                     canvas(
@@ -1858,7 +1862,11 @@ pub fn code_row(
                         .w(cells(selected.end - selected.start))
                         .bg(rgb(theme.terminal_selection_bg))
                 }))
-                .child(code_line(text, spans, &marks.found, theme))
+                .child(
+                    div()
+                        .when_some(marks.part, |el, (from, _)| el.ml(cells(from)))
+                        .child(code_line(text, spans, &marks.found, theme)),
+                )
                 .children(marks.caret.map(|at| {
                     div()
                         .absolute()

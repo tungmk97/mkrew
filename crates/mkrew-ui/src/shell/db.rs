@@ -11,8 +11,8 @@ use mkrew_ui::db_execute;
 use mkrew_ui::db_grid::{self, GridKey, Jump, Step};
 use mkrew_ui::db_view::{self, Area, CellAt, ConnState, Failure, Focus as DbFocus, Load};
 
-use super::db_execute::SqlCode;
 use super::db_grid::GridKind;
+use super::plain_editor::EditorView;
 
 use crate::*;
 
@@ -45,14 +45,12 @@ pub(crate) struct DbPaneUi {
     /// The Browse grid's sideways scroll and its bar.
     pub(crate) grid_side: ScrollHandle,
     pub(crate) grid_side_drag: scrollbar::Drag,
-    pub(crate) sql_scroll: UniformListScrollHandle,
-    pub(crate) sql_drag: scrollbar::Drag,
+    /// The editor of the shown SQL tab.
+    pub(crate) sql: EditorView,
     pub(crate) result_scroll: UniformListScrollHandle,
     pub(crate) result_drag: scrollbar::Drag,
     pub(crate) result_side: ScrollHandle,
     pub(crate) result_side_drag: scrollbar::Drag,
-    /// Left edge of the text of the field being typed in, for the IME and the caret.
-    pub(crate) text_left: Rc<Cell<Pixels>>,
     /// Bumped by every change of the saved state; a save sent 1 s later runs only if it is
     /// still the newest (`save_db_pane_state`).
     pub(crate) save_serial: u64,
@@ -74,8 +72,6 @@ pub(crate) struct DbPaneUi {
     pub(crate) col_widths: Vec<usize>,
     /// A `db.write` is out: no new edit may start, so `written()` cannot clear a later one.
     pub(crate) writing: bool,
-    /// The highlighted text of the shown SQL tab.
-    pub(crate) sql_code: Option<SqlCode>,
     /// Counts runs: the reply of an older run (Stop, then run again) is not wanted.
     pub(crate) run_serial: u64,
     /// The editor line the running text starts on, for the log's `At line`.
@@ -304,13 +300,11 @@ impl Shell {
                     grid_drag: scrollbar::Drag::default(),
                     grid_side: ScrollHandle::new(),
                     grid_side_drag: scrollbar::Drag::default(),
-                    sql_scroll: UniformListScrollHandle::new(),
-                    sql_drag: scrollbar::Drag::default(),
+                    sql: EditorView::new(),
                     result_scroll: UniformListScrollHandle::new(),
                     result_drag: scrollbar::Drag::default(),
                     result_side: ScrollHandle::new(),
                     result_side_drag: scrollbar::Drag::default(),
-                    text_left: Rc::new(Cell::new(px(0.0))),
                     save_serial: 0,
                     goto: Input::default(),
                     goto_row: None,
@@ -320,7 +314,6 @@ impl Shell {
                     page_again: false,
                     col_widths: Vec::new(),
                     writing: false,
-                    sql_code: None,
                     run_serial: 0,
                     run_first_line: 1,
                     result_selected: None,

@@ -246,6 +246,7 @@ impl Shell {
             let focus = match &key {
                 PaneKey::Meeting(id) => self.meetings.get(id).map(|ui| &ui.focus),
                 PaneKey::E2e(id) => self.e2es.get(id).map(|ui| &ui.focus),
+                PaneKey::Tools(id) => self.tools.get(id).map(|ui| &ui.focus),
                 PaneKey::Finding => self.findings.get(&project_id).map(|ui| &ui.focus),
                 _ => None,
             };

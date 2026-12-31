@@ -251,6 +251,8 @@ fn detached_commands_are_an_explicit_list() {
         Command::E2eSmoke,
         Command::E2eRerunFailed,
         Command::E2eStop,
+        Command::ToolsOpen,
+        Command::ToolsCopy,
         Command::Layout(Preset::Grid),
         Command::EqualizePanes,
         Command::Focus(Direction::Left),
