@@ -156,7 +156,7 @@ fn an_old_card_moved_into_done_is_drawn_and_the_column_stays_cut() {
     assert_eq!(titles(&done_column(&board, project))[0], "old");
 
     // The daemon refuses the move: put back, and it counts as old again.
-    board.swap(back);
+    board.put_back(back);
     assert_eq!(done_column(&board, project).hidden, 0);
     let mut newer = task(project, "newer", TaskStatus::Done, 200.0);
     newer.updated_at = 200;
@@ -169,6 +169,23 @@ fn an_old_card_moved_into_done_is_drawn_and_the_column_stays_cut() {
         "the daemon's task ranks by its time"
     );
     assert!(titles(&column).contains(&done[1].title.as_str()));
+}
+
+/// Putting a refused move back is not a move into Done: an old card stays old.
+#[test]
+fn a_refused_move_out_of_done_does_not_make_the_card_newest() {
+    let project = Ulid::new();
+    let (mut board, done) = done_board(project, 31);
+    let back = board
+        .swap(Edit::TaskPlace(done[1].id, TaskStatus::Review, 0.0))
+        .expect("the card");
+    board.put_back(back);
+    let mut newer = task(project, "newer", TaskStatus::Done, 200.0);
+    newer.updated_at = 200;
+    board.apply(&Event::TaskUpdated(newer));
+    let column = done_column(&board, project);
+    assert_eq!(column.hidden, 2);
+    assert_eq!(titles(&column)[0], "d2", "d0 and d1 are the oldest");
 }
 
 #[test]

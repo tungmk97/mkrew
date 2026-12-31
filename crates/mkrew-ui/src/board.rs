@@ -470,6 +470,18 @@ impl Board {
         ))
     }
 
+    /// [`Board::swap`] for a refused edit: going back into Done is not a move there.
+    pub fn put_back(&mut self, edit: Edit) {
+        let Edit::TaskPlace(id, ..) = edit else {
+            return;
+        };
+        let moved = self.moved_done.contains(&id);
+        self.swap(edit);
+        if !moved {
+            self.moved_done.remove(&id);
+        }
+    }
+
     /// Every workspace's tasks.
     pub fn tasks(&self) -> &[Task] {
         &self.tasks

@@ -60,6 +60,7 @@ pub(crate) fn board_column(
                 cx.listener(|shell, _, window, cx| shell.show_all_done(window, cx)),
             )
     });
+    let cut = show_all.is_some();
     div()
         .flex_1()
         .min_w(px(theme::BOARD_COLUMN_MIN_WIDTH))
@@ -126,6 +127,8 @@ pub(crate) fn board_column(
                     drop_slot(status, None, theme, cx)
                         .flex_1()
                         .min_h(px(space::XL))
+                        // As tall as the button: an overflowing column would cut it.
+                        .when(cut, |el| el.min_h(theme::rems_px(theme::CONTROL_HEIGHT)))
                         .flex()
                         .flex_col()
                         .children(show_all),

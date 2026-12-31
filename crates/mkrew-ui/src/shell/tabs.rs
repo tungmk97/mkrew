@@ -522,7 +522,10 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 for (token, edit) in &sent {
                     if let Some(back) = shell.edits.answered(*token, edit, answer.is_ok()) {
-                        shell.swap_edit(back);
+                        match back {
+                            Edit::TaskPlace(..) => shell.board.put_back(back),
+                            _ => drop(shell.swap_edit(back)),
+                        }
                     }
                 }
                 if let Err(error) = answer {

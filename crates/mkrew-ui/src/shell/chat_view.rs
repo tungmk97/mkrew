@@ -735,9 +735,13 @@ impl Shell {
                 }
                 ui.reveal.set(stop);
                 if matches!(stop, Some(Stop::Row(_) | Stop::Earlier)) {
-                    // Off the end, else the list follows it again: a pause alone, within
-                    // 1 px of the end, is undone at the next layout.
-                    ui.rows.scroll_by(px(-theme::CHAT_UNFOLLOW_NUDGE));
+                    // Still at its end (`reveal_turn` did not scroll): off it, else the list
+                    // follows again, as a pause alone, within 1 px of the end, is undone at the
+                    // next layout. Not after a scroll: gpui counts turns not measured yet as
+                    // 0 px high, so `scroll_by` would land on another turn.
+                    if ui.rows.is_following_tail() {
+                        ui.rows.scroll_by(px(-theme::CHAT_UNFOLLOW_NUDGE));
+                    }
                 }
                 cx.stop_propagation();
                 window.focus(&to, cx);
