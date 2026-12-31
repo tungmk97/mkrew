@@ -575,6 +575,91 @@ fn git_writes_of_one_connection_keep_their_order() {
     client.stop();
 }
 
+/// Gives the repository of [`waiting_commit`] a bare `origin` beside it, `main` pushed there.
+fn add_origin(env: &Env, repo: &Path) -> PathBuf {
+    let remote = env.dir.path().join("remote.git");
+    std::fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+    git(&remote, &["config", "core.hooksPath", "hooks"]);
+    git(repo, &["remote", "add", "origin", "../remote.git"]);
+    git(repo, &["push", "-q", "-u", "origin", "main"]);
+    remote
+}
+
+fn push(project: &Project) -> Request {
+    Request::GitPush(GitRemoteParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+    })
+}
+
+#[test]
+fn a_push_waiting_for_its_remote_does_not_hold_later_git_writes() {
+    let env = Env::new();
+    let repo = waiting_commit(&env);
+    let remote = add_origin(&env, &repo);
+    std::fs::write(env.dir.path().join("go"), "").unwrap();
+    git(&repo, &["commit", "-q", "-m", "two"]);
+    std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+    // The remote's hook waits for `received-go`, about a minute at most.
+    let hook = remote.join("hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n: > ../received\ni=0\nwhile [ ! -f ../received-go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\ntest -f ../received-go\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+
+    let push = client.send(push(&project));
+    let received = env.dir.path().join("received");
+    wait_until("the push did not reach the remote", || received.exists());
+    // `call` asserts that the next reply is its own: the push's has not come.
+    let stage = Request::GitStage(GitStageParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+        paths: vec!["b.txt".into()],
+        hunk: None,
+    });
+    client.call(stage).into_result::<()>().unwrap();
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "b.txt");
+
+    std::fs::write(env.dir.path().join("received-go"), "").unwrap();
+    let (got, outcome) = client.response();
+    assert_eq!(got, push);
+    outcome.into_result::<()>().unwrap();
+    client.stop();
+}
+
+#[test]
+fn a_push_sent_right_after_a_commit_contains_it() {
+    let env = Env::new();
+    let repo = waiting_commit(&env);
+    let remote = add_origin(&env, &repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+
+    let commit = client.send(commit_two(&project));
+    let push = client.send(push(&project));
+    let hooked = env.dir.path().join("hooked");
+    wait_until("the hook did not start", || hooked.exists());
+    // Not a synchronization: it gives a push that jumps the queue the time to show itself.
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(env.dir.path().join("go"), "").unwrap();
+    let (first, committed) = client.response();
+    let (second, pushed) = client.response();
+    assert_eq!((first, second), (commit, push));
+    committed.into_result::<GitCommitResult>().unwrap();
+    pushed.into_result::<()>().unwrap();
+    assert_eq!(git(&remote, &["log", "-1", "--format=%s", "main"]), "two");
+    client.stop();
+}
+
 #[test]
 fn a_release_sent_right_after_a_git_read_leaves_no_watch() {
     let env = Env::new();

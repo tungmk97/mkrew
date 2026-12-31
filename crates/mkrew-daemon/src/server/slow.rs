@@ -1,9 +1,10 @@
 //! The requests that can take long (git, transcripts, folder walks, the port scan) run beside
 //! the connection's read loop, so typing and `session.read` never wait for them.
 //!
-//! Git writes of one connection keep their order through its [`GitOrder`]; git reads do not
-//! wait in it. Whatever a later request can end (a watch) is done on the read loop, before the
-//! job is returned.
+//! Git writes of one connection keep their order through its [`GitOrder`]; `git.fetch` and
+//! `git.push` wait for the earlier ones but hold no later one back, and git reads do not wait at
+//! all. Whatever a later request can end (a watch) is done on the read loop, before the job is
+//! returned.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -73,10 +74,10 @@ impl Daemon {
                 self.git_write(order, |d| async move { d.git_checkout(p).await })
             }
             Request::GitFetch(p) => {
-                self.git_write(order, |d| async move { d.git_remote(p, false).await })
+                self.git_remote_job(order, |d| async move { d.git_remote(p, false).await })
             }
             Request::GitPush(p) => {
-                self.git_write(order, |d| async move { d.git_remote(p, true).await })
+                self.git_remote_job(order, |d| async move { d.git_remote(p, true).await })
             }
             Request::SessionTranscript(p) => {
                 self.job(|d| async move { d.session_transcript(p).await })
@@ -98,6 +99,23 @@ impl Daemon {
         F: Future<Output = Outcome> + Send + 'static,
     {
         Box::pin(work(Arc::clone(self)))
+    }
+
+    /// [`Daemon::job`] that starts after the connection's earlier git writes and then leaves
+    /// the line: a remote that hangs must not block a later stage or commit.
+    fn git_remote_job<F>(
+        self: &Arc<Self>,
+        order: &GitOrder,
+        work: impl FnOnce(Arc<Self>) -> F + Send + 'static,
+    ) -> Job
+    where
+        F: Future<Output = Outcome> + Send + 'static,
+    {
+        let place = order.place();
+        self.job(|daemon| async move {
+            drop(place.await);
+            work(daemon).await
+        })
     }
 
     /// [`Daemon::job`] that runs after the connection's earlier git writes.

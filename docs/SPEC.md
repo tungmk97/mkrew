@@ -789,9 +789,11 @@ so a later request can be answered first and clients match replies by `id`: `git
 `fs.search`, `slash.list`, `port.list`, and the requests marked "runs beside the read loop" above.
 `session.input`, `tsp.event`, resize, attach, detach and tab, task and project edits are handled in
 the loop, in order. The git writes of one connection (`git.stage`/`unstage`, `git.discard`,
-`git.commit`, `git.checkout`, `git.fetch`/`push`, `git.set_viewed`) run one at a time in the order
-they were sent; git reads do not wait for them, so a client that needs to read what it wrote waits
-for the write's reply first. What keeps a folder watched (`git.status`, `fs.find`, `doc.list`) is
+`git.commit`, `git.checkout`, `git.set_viewed`) run one at a time in the order they were sent.
+`git.fetch`/`push` start after the writes sent before them (a push sees the commit) but no later
+request waits for them, so a hung remote blocks no stage or commit. Git reads wait for none of
+these, so a client that needs to read what it wrote waits for the write's reply first.
+What keeps a folder watched (`git.status`, `fs.find`, `doc.list`) is
 done in the loop, so a later `watch.release` wins. A request whose connection closed still runs to
 its end; its reply is dropped.
 
