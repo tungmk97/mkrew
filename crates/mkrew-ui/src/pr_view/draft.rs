@@ -161,6 +161,8 @@ impl DraftBox {
             at: 0,
             listed: false,
         });
+        // A lost Send now asks again: another client may have submitted the daemon's copy.
+        back.draft.finished &= !back.send.lost() || back.submitted.is_some();
         back
     }
 
@@ -846,6 +848,23 @@ mod tests {
         refused.begin_send();
         refused.send_failed("git.example.com cannot be reached".into());
         assert!(refused.draft().finished);
+    }
+
+    #[test]
+    fn a_lost_send_now_comes_back_unfinished_unless_it_was_submitted_since() {
+        let mut field = typed("a");
+        field.begin_send();
+        field.send_failed(crate::pr_view::reply::CUT.into());
+        field.finish();
+        let kept = field.saved().unwrap();
+        assert!(kept.draft.finished);
+        let back = DraftBox::restored(kept.clone());
+        assert!(!back.draft().finished && back.again());
+        let submitted = KeptDraft {
+            submitted: Some("a".into()),
+            ..kept
+        };
+        assert!(DraftBox::restored(submitted).draft().finished);
     }
 
     #[test]
