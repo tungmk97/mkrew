@@ -270,6 +270,9 @@ impl Shell {
             return self.pr_submit_heard(id, Err(ACCOUNT_GONE.to_owned()), cx);
         }
         let (pr, epoch) = (ui.model.pr.clone(), ui.model.epoch());
+        let Some(serial) = self.pr_panes.get_mut(&id).map(|ui| ui.model.ask_detail()) else {
+            return;
+        };
         self.forge_request::<PrDetail>(
             Request::ForgePr(ForgePrParams { pr, refresh }),
             move |shell, reply, window, cx| {
@@ -277,7 +280,7 @@ impl Shell {
                 else {
                     return;
                 };
-                if ui.model.detail_loaded(reply) {
+                if ui.model.detail_answered(serial, reply) {
                     shell.pr_detail_changed(id, cx);
                 }
                 // First: what it asks for, `pr_show` does not ask a second time.
@@ -381,7 +384,7 @@ impl Shell {
                     {
                         return;
                     }
-                    shell.prs.merge_review(&pr, &review.drafts, asked);
+                    (shell.prs).merge_review(&pr, &review.drafts, review.state, asked);
                     shell.prs.review_box_mut(&pr).adopt(&review, asked);
                     shell.pr_submit_heard(id, Ok(()), cx);
                     if (shell.pr_panes.get_mut(&id))

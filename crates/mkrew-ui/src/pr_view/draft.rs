@@ -83,6 +83,18 @@ pub struct KeptDraft {
     /// The texts of Send now that may be on the host already.
     #[serde(default)]
     pub maybe: Vec<String>,
+    /// The text that went out with a `forge.submit`.
+    #[serde(default)]
+    pub submitted: Option<String>,
+}
+
+/// A draft that went out with `forge.submit`.
+struct Sent {
+    text: String,
+    /// The tick of the submit: a review asked for before says nothing about it.
+    at: u64,
+    /// A review asked for since lists it, so the daemon still has it.
+    listed: bool,
 }
 
 pub struct DraftBox {
@@ -109,6 +121,7 @@ pub struct DraftBox {
     answered_at: u64,
     moved: bool,
     send: Post,
+    submitted: Option<Sent>,
 }
 
 impl DraftBox {
@@ -130,6 +143,7 @@ impl DraftBox {
             answered_at: 0,
             moved: false,
             send: Post::default(),
+            submitted: None,
         }
     }
 
@@ -142,6 +156,11 @@ impl DraftBox {
         back.removed = kept.removed;
         back.posted = kept.posted;
         back.send = Post::restored(&back.draft.body, kept.maybe);
+        back.submitted = kept.submitted.map(|text| Sent {
+            text,
+            at: 0,
+            listed: false,
+        });
         back
     }
 
@@ -157,13 +176,75 @@ impl DraftBox {
         if !removal && !unsent {
             return None;
         }
+        let mut draft = self.draft.clone();
+        // A quit during Send now: it may be on the host, so it is not part of a review.
+        draft.finished &= !self.send.running;
         Some(KeptDraft {
-            draft: self.draft.clone(),
+            draft,
             placed: self.placed > self.saved,
             removed: self.removed,
             posted: self.posted,
             maybe: self.send.kept(&self.draft.body),
+            submitted: self.submitted.as_ref().map(|sent| sent.text.clone()),
         })
+    }
+
+    /// `forge.submit` goes out at the tick `at`: a finished draft the daemon has as it is here
+    /// is part of it.
+    pub fn went_out(&mut self, at: u64) {
+        let settled = self.version == self.saved && self.in_flight.is_none();
+        if self.known && !self.removed && self.draft.finished && settled {
+            self.submitted = Some(Sent {
+                text: self.draft.body.clone(),
+                at,
+                listed: false,
+            });
+        }
+    }
+
+    /// The submit of the tick `at` did not go out after all.
+    pub fn stayed(&mut self, at: u64) {
+        if self.submitted.as_ref().is_some_and(|sent| sent.at == at) {
+            self.submitted = None;
+        }
+    }
+
+    /// A review asked for at `asked` lists it, and no submit runs on it.
+    pub fn listed(&mut self, asked: u64) {
+        if let Some(sent) = &mut self.submitted
+            && asked >= sent.at
+        {
+            sent.listed = true;
+        }
+    }
+
+    /// A review asked for at `asked` does not list it. `true`: it went out with a submit and
+    /// is published, so it goes. Text changed since then stays, as a new unfinished draft.
+    pub fn published(&mut self, asked: u64) -> bool {
+        let Some(sent) = &self.submitted else {
+            return false;
+        };
+        let busy = self.send.running || self.in_flight.is_some() || self.answered_at > asked;
+        if self.removed || busy || asked < sent.at {
+            return false;
+        }
+        if sent.text == self.draft.body {
+            return true;
+        }
+        self.submitted = None;
+        self.known = false;
+        self.draft.finished = false;
+        self.closing = false;
+        self.refused = None;
+        self.version += 1;
+        false
+    }
+
+    /// Its text went out with a submit and no review has listed it since: a save could put a
+    /// published comment back.
+    fn held(&self) -> bool {
+        let unlisted = |sent: &Sent| !sent.listed && sent.text == self.draft.body;
+        !self.removed && self.submitted.as_ref().is_some_and(unlisted)
     }
 
     pub fn id(&self) -> Ulid {
@@ -239,7 +320,7 @@ impl DraftBox {
     /// What to send now; it counts as on its way from here on.
     pub fn due(&mut self) -> Option<Save> {
         let refused = self.refused.as_ref().map(|(version, _)| *version);
-        if self.in_flight.is_some() || refused == Some(self.version) {
+        if self.in_flight.is_some() || refused == Some(self.version) || self.held() {
             return None;
         }
         let blank = self.field.is_blank();
@@ -261,6 +342,9 @@ impl DraftBox {
     /// What a quit sends: all the daemon has not confirmed, also what is newer than a save on
     /// its way.
     pub fn quit_save(&self) -> Option<Save> {
+        if self.held() {
+            return None;
+        }
         let unsaved = self.version != self.saved;
         if self.removed || (unsaved && self.field.is_blank()) {
             return self.known.then_some(Save::Remove(self.draft.id));
@@ -290,6 +374,10 @@ impl DraftBox {
             Ok(daemon) => {
                 self.saved = flight.version;
                 self.refused = None;
+                // The daemon has another text now than the one that was submitted.
+                if (self.submitted.as_ref()).is_some_and(|sent| sent.text != daemon.body) {
+                    self.submitted = None;
+                }
                 if self.placed <= flight.version {
                     self.take_place(&daemon);
                 }
@@ -501,6 +589,12 @@ impl DraftBox {
     }
 
     pub fn send_failed(&mut self, error: String) {
+        // It may be on the host: a submit would post it again without asking.
+        if answer_lost(&error) && self.draft.finished {
+            self.draft.finished = false;
+            self.closing = false;
+            self.version += 1;
+        }
         self.send.failed(&self.draft.body, error);
     }
 
@@ -729,6 +823,29 @@ mod tests {
         field.sent();
         assert!(field.hidden());
         assert_eq!(typed(" ").begin_send(), None);
+    }
+
+    #[test]
+    fn a_lost_send_now_leaves_a_finished_draft_unfinished() {
+        let mut field = typed("a");
+        field.finish();
+        let mut sent = empty_draft();
+        sent.body = "a".into();
+        sent.finished = true;
+        field.answered(Ok(sent));
+        assert!(field.draft().finished);
+        field.begin_send();
+        // Quit while it runs: the file keeps it unfinished.
+        assert!(!field.saved().unwrap().draft.finished);
+        field.send_failed(crate::pr_view::reply::CUT.into());
+        assert!(!field.draft().finished);
+        assert!(!put(&mut field).finished);
+        // A refusal the host gave leaves it as it was.
+        let mut refused = typed("a");
+        refused.finish();
+        refused.begin_send();
+        refused.send_failed("git.example.com cannot be reached".into());
+        assert!(refused.draft().finished);
     }
 
     #[test]

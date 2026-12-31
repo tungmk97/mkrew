@@ -104,19 +104,39 @@ impl Shell {
                     }),
                 ),
             };
-            return pane
-                .child(
-                    empty_state(
-                        theme,
-                        Some(Icon::GitPullRequest),
-                        None,
-                        ACCOUNT_GONE.into(),
-                        None,
-                    )
-                    .size_full()
-                    .child(button.mt(px(space::XS)).focus_stop_filled(theme)),
-                )
-                .into_any_element();
+            let gone = empty_state(
+                theme,
+                Some(Icon::GitPullRequest),
+                None,
+                ACCOUNT_GONE.into(),
+                None,
+            )
+            .child(button.mt(px(space::XS)).focus_stop_filled(theme));
+            // What was typed for it can still be read, copied and discarded.
+            let pr = &ui.model.pr;
+            let typed: Vec<_> = (self.prs.replies_of(pr).into_iter())
+                .map(|(thread, reply)| {
+                    let text = reply.text.text();
+                    self.pr_gone_reply(pr, thread, text, "Unsent reply.", theme, cx)
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(theme::PR_TEXT_WIDTH))
+                })
+                .collect();
+            if typed.is_empty() {
+                return pane.child(gone.size_full()).into_any_element();
+            }
+            let column = div()
+                .id("pr-pane-gone")
+                .size_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(space::L))
+                .p(px(space::L))
+                .child(gone.flex_none())
+                .children(typed);
+            return pane.child(column).into_any_element();
         }
         let Some(detail) = ui.model.detail() else {
             let Some(error) = ui.model.detail_error() else {
@@ -334,7 +354,8 @@ impl Shell {
             card(thread, at, cx)
         }));
         column.extend((gone.into_iter()).map(|(thread, reply)| {
-            block().child(self.pr_gone_reply(pr, thread, reply.text.text(), theme, cx))
+            let why = "Unsent reply. Its thread was deleted.";
+            block().child(self.pr_gone_reply(pr, thread, reply.text.text(), why, theme, cx))
         }));
         // The drafts no line of the diff shows: general ones, those of a file it lost, and all of
         // them while the files are not listed.

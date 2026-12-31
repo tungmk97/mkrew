@@ -150,7 +150,7 @@ impl Shell {
         asked: u64,
         cx: &mut Context<'_, Self>,
     ) {
-        self.prs.merge_review(pr, &review.drafts, asked);
+        (self.prs).merge_review(pr, &review.drafts, review.state, asked);
         self.prs.review_box_mut(pr).adopt(review, asked);
         for ui in self.pr_panes.values_mut().filter(|ui| ui.model.pr == *pr) {
             if ui.model.apply_review(review.clone()) {
@@ -311,10 +311,25 @@ impl Shell {
 
     /// `forge.submit`, sent once; the answer is for the pull request, with or without a dialog.
     fn post_pr_submit(&mut self, pr: PrRef, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some((params, written)) = self.replies_file.take_submit(&mut self.prs, &pr) else {
+        let Some(taken) = self.replies_file.take_submit(&mut self.prs, &pr) else {
             return;
         };
-        self.replies_written(written);
+        let params = match taken {
+            Ok(params) => {
+                self.replies_written(Ok(()));
+                params
+            }
+            Err(error) => {
+                let why = format!("{}: {error}", submit::UNSAVED);
+                self.replies_written(Err(error));
+                if (self.pr_submit.as_ref()).is_none_or(|d| d.pr != pr) {
+                    self.toast_error(why.clone(), cx);
+                }
+                self.prs.review_box_mut(&pr).not_sent(why);
+                self.sync_pr_drafts(&pr, window, cx);
+                return;
+            }
+        };
         let head = params.head.clone();
         let stamp = self.prs.stamp();
         let asked = self.prs.tick();

@@ -79,6 +79,12 @@ impl Shell {
                 });
             }
             ui.model.set_drafts(places.clone(), drawn);
+            // The draft whose field had the keyboard is gone: published or removed.
+            let orphaned = (ui.draft_cards.iter())
+                .any(|(id, card)| !ids.contains(id) && card.ui.focus.is_focused(window));
+            if orphaned {
+                window.focus(&ui.focus, cx);
+            }
         }
         self.watch_pr_drafts(window, cx);
         cx.notify();
@@ -567,8 +573,26 @@ impl Shell {
         cx.notify();
     }
 
-    /// Add to review.
+    /// Add to review. After a lost Send now the user is asked first: the review posts it again.
     pub(super) fn finish_pr_draft(
+        &mut self,
+        id: Ulid,
+        draft: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let again = (self.pr_panes.get(&id))
+            .and_then(|ui| self.prs.draft(&ui.model.pr, draft))
+            .is_some_and(DraftBox::again);
+        if !again {
+            return self.add_pr_draft_to_review(id, draft, window, cx);
+        }
+        ask_send_again(MAY_BE_THERE, window, cx, move |shell, window, cx| {
+            shell.add_pr_draft_to_review(id, draft, window, cx);
+        });
+    }
+
+    fn add_pr_draft_to_review(
         &mut self,
         id: Ulid,
         draft: Ulid,

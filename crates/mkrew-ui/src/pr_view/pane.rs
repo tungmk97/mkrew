@@ -548,6 +548,9 @@ pub struct PrPane {
     epoch: u64,
     files_serial: u64,
     review_serial: u64,
+    /// Counts the `forge.pr` requests; `detail_heard` is the last one whose answer is shown.
+    detail_serial: u64,
+    detail_heard: u64,
     /// The head the files of the target were asked for.
     files_asked: Option<String>,
     /// The `since` commit is not in the branch any more.
@@ -611,6 +614,8 @@ impl PrPane {
             epoch: 0,
             files_serial: 0,
             review_serial: 0,
+            detail_serial: 0,
+            detail_heard: 0,
             files_asked: None,
             rewritten: false,
             wanted: None,
@@ -709,9 +714,27 @@ impl PrPane {
         self.submitting = false;
     }
 
-    /// The answer of `forge.pr`; returns whether something drawn changed. A failure keeps what
-    /// is shown, and a copy older than it is ignored.
-    pub fn detail_loaded(&mut self, got: Result<PrDetail, String>) -> bool {
+    /// A `forge.pr` request goes out; the serial of its answer.
+    pub fn ask_detail(&mut self) -> u64 {
+        self.detail_serial += 1;
+        self.detail_serial
+    }
+
+    /// The answer to the request `serial`; returns whether something drawn changed. One to a
+    /// request older than the one shown is dropped. The order is that of the requests, not of
+    /// `loaded_at`, which follows a clock that can be set back.
+    pub fn detail_answered(&mut self, serial: u64, got: Result<PrDetail, String>) -> bool {
+        if serial < self.detail_heard {
+            return false;
+        }
+        if got.is_ok() {
+            self.detail_heard = serial;
+        }
+        self.detail_loaded(got)
+    }
+
+    /// Takes an answer of `forge.pr`. A failure keeps what is shown.
+    fn detail_loaded(&mut self, got: Result<PrDetail, String>) -> bool {
         let mut new = match got {
             Ok(new) => new,
             Err(error) => {
@@ -722,9 +745,6 @@ impl PrPane {
                 return true;
             }
         };
-        if (self.detail.as_ref()).is_some_and(|old| old.loaded_at > new.loaded_at) {
-            return false;
-        }
         let cleared = self.detail_error.take().is_some();
         if let Some(old) = &mut self.detail {
             // When it was loaded is not drawn.
@@ -2063,10 +2083,22 @@ mod tests {
         let mut same = detail(12);
         same.loaded_at = 20;
         assert!(!pane.detail_loaded(Ok(same)));
+        // The answer to an older request comes late.
+        let (first, second) = (pane.ask_detail(), pane.ask_detail());
+        let mut shown = detail(12);
+        shown.loaded_at = 20;
+        assert!(!pane.detail_answered(second, Ok(shown)));
         let mut old = detail(12);
-        old.loaded_at = 5;
+        old.loaded_at = 50;
         old.summary.title = "Stale".into();
-        assert!(!pane.detail_loaded(Ok(old)));
+        assert!(!pane.detail_answered(first, Ok(old)));
+        assert!(!pane.detail_answered(first, Err("late".into())));
+        // The clock was set back: a later request still wins.
+        let third = pane.ask_detail();
+        let mut set_back = detail(12);
+        set_back.loaded_at = 1;
+        set_back.summary.title = "Set back".into();
+        assert!(pane.detail_answered(third, Ok(set_back)));
         assert!(pane.detail_loaded(Err("offline".into())));
         assert!(!pane.detail_loaded(Err("offline".into())));
         let mut new = detail(12);

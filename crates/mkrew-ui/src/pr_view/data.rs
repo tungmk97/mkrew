@@ -563,8 +563,20 @@ impl PrData {
         self.tick
     }
 
-    /// The drafts of a review that was asked for at `asked`.
-    pub fn merge_review(&mut self, pr: &PrRef, daemon: &[PrDraft], asked: u64) {
+    /// `forge.submit` of `pr` goes out: the drafts that are in it are marked. Returns its tick.
+    pub fn mark_submitted(&mut self, pr: &PrRef) -> u64 {
+        let at = self.tick();
+        self.drafts_mut(pr).for_each(|draft| draft.went_out(at));
+        at
+    }
+
+    /// The submit marked at `at` did not go out.
+    pub fn unmark_submitted(&mut self, pr: &PrRef, at: u64) {
+        self.drafts_mut(pr).for_each(|draft| draft.stayed(at));
+    }
+
+    /// The drafts of a review that was asked for at `asked`, with the review in `state`.
+    pub fn merge_review(&mut self, pr: &PrRef, daemon: &[PrDraft], state: SendState, asked: u64) {
         let last = self.reviewed.entry(pr.clone()).or_default();
         if asked < *last {
             return;
@@ -572,8 +584,19 @@ impl PrData {
         *last = asked;
         self.tallies.get_mut().remove(pr);
         let drafts = self.drafts.entry(pr.clone()).or_default();
-        drafts.retain(|draft| {
-            daemon.iter().any(|d| d.id == draft.id()) || !draft.gone_from_daemon(asked)
+        let removed = &mut self.removed_drafts;
+        drafts.retain_mut(|draft| {
+            if daemon.iter().any(|d| d.id == draft.id()) {
+                if matches!(state, SendState::Draft | SendState::Partial) {
+                    draft.listed(asked);
+                }
+                return true;
+            }
+            if draft.published(asked) {
+                removed.insert(draft.id());
+                return false;
+            }
+            !draft.gone_from_daemon(asked)
         });
         for new in daemon {
             match drafts.iter_mut().find(|draft| draft.id() == new.id) {
@@ -1525,7 +1548,12 @@ mod tests {
         let pr = shop(ACCOUNT);
         let mut data = PrData::default();
         let asked = data.tick();
-        data.merge_review(&pr, &[draft(1, "one"), draft(2, "two")], asked);
+        data.merge_review(
+            &pr,
+            &[draft(1, "one"), draft(2, "two")],
+            SendState::Draft,
+            asked,
+        );
         let ids = |data: &PrData| -> Vec<String> {
             data.drafts(&pr).map(|d| d.text().to_owned()).collect()
         };
@@ -1536,12 +1564,99 @@ mod tests {
         assert_eq!(data.due_drafts().len(), 1);
         data.draft_mut(&pr, two).unwrap().removed(Ok(()));
         data.drop_done_drafts();
-        data.merge_review(&pr, &[draft(1, "one"), draft(2, "two")], asked);
+        data.merge_review(
+            &pr,
+            &[draft(1, "one"), draft(2, "two")],
+            SendState::Draft,
+            asked,
+        );
         assert_eq!(ids(&data), ["one"]);
         // Sent with the review: it goes.
         let asked = data.tick();
-        data.merge_review(&pr, &[], asked);
+        data.merge_review(&pr, &[], SendState::Draft, asked);
         assert!(ids(&data).is_empty());
+    }
+
+    /// One finished draft the daemon has, then a submit that went out.
+    fn submitted(change: impl FnOnce(&mut DraftBox)) -> (PrData, PrRef, Ulid) {
+        let pr = shop(ACCOUNT);
+        let mut data = PrData::default();
+        let mut one = draft(1, "Cap the wait.");
+        one.finished = true;
+        let asked = data.tick();
+        data.merge_review(&pr, std::slice::from_ref(&one), SendState::Draft, asked);
+        change(data.draft_mut(&pr, one.id).unwrap());
+        data.mark_submitted(&pr);
+        (data, pr, one.id)
+    }
+
+    /// "Send now" lost its answer, then "Add to review" was confirmed and saved.
+    fn lost_then_added(found: &mut DraftBox) {
+        found.begin_send();
+        found.send_failed(crate::pr_view::reply::CUT.into());
+        let Some(Save::Put(saved)) = found.finish() else {
+            panic!("no save");
+        };
+        found.answered(Ok(saved));
+    }
+
+    #[test]
+    fn a_published_draft_goes_when_its_field_is_open_or_a_send_was_lost() {
+        for (state, change) in [
+            (SendState::Draft, (|d| d.open = true) as fn(&mut DraftBox)),
+            (SendState::Partial, lost_then_added),
+        ] {
+            let (mut data, pr, id) = submitted(change);
+            let mut one = draft(1, "Cap the wait.");
+            one.finished = true;
+            // Asked before the submit: it says nothing about it.
+            data.merge_review(&pr, std::slice::from_ref(&one), SendState::Draft, 1);
+            assert!(data.draft(&pr, id).is_some());
+            let asked = data.tick();
+            data.merge_review(&pr, &[], state, asked);
+            assert!(data.draft(&pr, id).is_none(), "{state:?}");
+            assert!(data.unsent_drafts().is_empty() && data.due_drafts().is_empty());
+            // An answer that comes late does not bring it back.
+            let late = data.tick();
+            data.merge_review(&pr, &[one], state, late);
+            assert!(data.draft(&pr, id).is_none());
+        }
+    }
+
+    #[test]
+    fn text_changed_after_the_submit_stays_as_a_new_unfinished_draft() {
+        let (mut data, pr, id) = submitted(|d| d.open = true);
+        data.draft_mut(&pr, id)
+            .unwrap()
+            .set("Cap the wait at 30 s.");
+        let asked = data.tick();
+        data.merge_review(&pr, &[], SendState::Draft, asked);
+        let due = data.due_drafts();
+        let [(_, Save::Put(new))] = due.as_slice() else {
+            panic!("{due:?}")
+        };
+        assert_eq!(
+            (new.body.as_str(), new.finished),
+            ("Cap the wait at 30 s.", false)
+        );
+    }
+
+    #[test]
+    fn a_draft_the_review_still_lists_stays_and_is_saved_again() {
+        let (mut data, pr, id) = submitted(|_| ());
+        let mut one = draft(1, "Cap the wait.");
+        one.finished = true;
+        data.draft_mut(&pr, id).unwrap().finish();
+        // Not sure what arrived: nothing is saved over it.
+        let asked = data.tick();
+        data.merge_review(&pr, std::slice::from_ref(&one), SendState::Unknown, asked);
+        data.draft_mut(&pr, id).unwrap().set("Cap the wait.!");
+        data.draft_mut(&pr, id).unwrap().set("Cap the wait.");
+        assert!(data.due_drafts().is_empty());
+        // Refused: the daemon has it, so it is saved again.
+        let asked = data.tick();
+        data.merge_review(&pr, &[one], SendState::Draft, asked);
+        assert_eq!(data.due_drafts().len(), 1);
     }
 
     fn spot(start: u32, end: u32) -> Spot {
@@ -1771,13 +1886,26 @@ mod tests {
     }
 
     #[test]
+    fn replies_of_an_account_removed_elsewhere_can_still_be_read_and_discarded() {
+        let mut data = connected();
+        let pr = shop(ACCOUNT);
+        data.reply_mut(&pr, "t1").text.insert("Done.");
+        data.set_accounts(Vec::new());
+        assert!(data.account_gone(ACCOUNT));
+        assert_eq!(data.replies_of(&pr).len(), 1);
+        data.discard_reply(&pr, "t1");
+        assert!(data.replies_of(&pr).is_empty());
+    }
+
+    #[test]
     fn an_older_review_answer_restores_nothing() {
         let pr = shop(ACCOUNT);
         let mut data = PrData::default();
         let older = data.tick();
         let newer = data.tick();
-        data.merge_review(&pr, &[draft(1, "new body")], newer);
-        data.merge_review(&pr, &[draft(1, "old body"), draft(2, "removed")], older);
+        data.merge_review(&pr, &[draft(1, "new body")], SendState::Draft, newer);
+        let stale = [draft(1, "old body"), draft(2, "removed")];
+        data.merge_review(&pr, &stale, SendState::Draft, older);
         let texts: Vec<&str> = data.drafts(&pr).map(DraftBox::text).collect();
         assert_eq!(texts, ["new body"]);
     }

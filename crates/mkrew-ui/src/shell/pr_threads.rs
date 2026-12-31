@@ -814,12 +814,13 @@ impl Shell {
         })))
     }
 
-    /// The typed reply of a thread the host does not have any more: its text, Copy, Discard.
+    /// A typed reply that cannot be sent: `why`, its text, Copy, Discard.
     pub(super) fn pr_gone_reply(
         &self,
         pr: &PrRef,
         thread: &str,
         text: &str,
+        why: &'static str,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
@@ -834,10 +835,7 @@ impl Shell {
             .rounded(px(radius::MEDIUM))
             .border(px(theme::BORDER_WIDTH))
             .border_color(rgb(theme.border))
-            .child(meta_line(
-                theme,
-                "Unsent reply. Its thread was deleted.".into(),
-            ))
+            .child(meta_line(theme, why.into()))
             .child(div().min_w_0().child(text.to_owned()))
             .child(
                 div()

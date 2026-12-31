@@ -48,6 +48,7 @@ The open items of "Pull requests engine" below are still open.
 - [ ] **Submit dialog:** check visually the verdicts with their reasons, a partial and an unknown send, and Unlock after 60 s.
 - [ ] **Merge dialog and Checkout:** check visually the warning, "Merging...", "Checking out...", "Open worktree" and a closed PR.
 - [ ] **All pull requests page:** check visually the three sections with two hosts.
+- [ ] **A big pull request:** on the real screen, open a pull request with 300 files and scroll the file tree, the diff and the Overview: no stutter, also while a reply is typed.
 - [ ] **A real click on a Windows notification:** click the notification of a PR, and it opens that PR and its thread.
 - [ ] **A machine window:** connect a host there, open a PR, and the connect dialog names the machine.
 - [ ] **gh sign-in:** connect github.com with "Use gh sign-in" and your real `gh`.

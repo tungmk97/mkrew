@@ -312,17 +312,21 @@ impl Unsent {
         Ok(())
     }
 
-    /// What `forge.submit` of `pr` goes out with, once the file is written without the summary:
-    /// the daemon has it by now, and after a crash it cannot come back as unsaved when the host
-    /// has published it. With it, whether the write worked.
+    /// What `forge.submit` of `pr` goes out with, once the file is written without the summary
+    /// and with the drafts that go out marked: after a crash neither comes back as unsaved
+    /// when the host has published it. An error: the file cannot be written, nothing is sent.
     pub fn take_submit(
         &mut self,
         prs: &mut PrData,
         pr: &PrRef,
-    ) -> Option<(ForgeSubmitParams, io::Result<()>)> {
+    ) -> Option<io::Result<ForgeSubmitParams>> {
         let params = prs.review_box_mut(pr).params.take()?;
+        let at = prs.mark_submitted(pr);
         let written = self.save(prs);
-        Some((params, written))
+        if written.is_err() {
+            prs.unmark_submitted(pr, at);
+        }
+        Some(written.map(|()| params))
     }
 
     /// Writes what `prs` holds unsent, joined with a file that could not be read before.
@@ -417,7 +421,7 @@ impl<H: Copy + PartialEq> HeldField<H> {
 
 #[cfg(test)]
 mod tests {
-    use mkrew_protocol::{ForgeSubmitParams, PrRef, RepoRef};
+    use mkrew_protocol::{ForgeSubmitParams, PrDraft, PrRef, RepoRef, SendState};
 
     use crate::pr_view::draft::{DraftBox, Save};
     use crate::pr_view::submit::{Drafts, Next};
@@ -454,7 +458,14 @@ mod tests {
         // It is answered: the file is written before the submit goes out.
         let next = data.review_box_mut(&pr).answered(Ok(()));
         assert_eq!(next, Some(Next::Submit));
-        data.review_box_mut(&pr).params = Some(ForgeSubmitParams {
+        data.review_box_mut(&pr).params = Some(params(&pr));
+        file.take_submit(&mut data, &pr).unwrap().unwrap();
+        // There is nothing to send before the file is written.
+        assert_eq!(restart(), None);
+    }
+
+    fn params(pr: &PrRef) -> ForgeSubmitParams {
+        ForgeSubmitParams {
             at: RepoRef {
                 project_id: Ulid::from_parts(1, 2),
                 repo: String::new(),
@@ -462,11 +473,62 @@ mod tests {
             pr: pr.clone(),
             head: "h1".into(),
             other_drafts: 0,
-        });
-        let (_, written) = file.take_submit(&mut data, &pr).unwrap();
-        written.unwrap();
-        // There is nothing to send before the file is written.
-        assert_eq!(restart(), None);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_stops_the_submit() {
+        let (dir, file) = temp();
+        // A folder under the name of the file.
+        std::fs::create_dir(&file).unwrap();
+        let mut prs = PrData::default();
+        let mut unsent = Unsent::open(file, &mut prs);
+        prs.review_box_mut(&pr()).params = Some(params(&pr()));
+        assert!(unsent.take_submit(&mut prs, &pr()).unwrap().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A lost "Send now", then a submit whose answer never came, then a restart: the file has
+    /// the draft, and it must not go back to the daemon that published it.
+    #[test]
+    fn a_submitted_draft_is_not_saved_back_after_a_restart() {
+        let (dir, file) = temp();
+        let mut prs = PrData::default();
+        let mut unsent = Unsent::open(file.clone(), &mut prs);
+        let draft = PrDraft {
+            id: Ulid::from_parts(5, 5),
+            author: "user".into(),
+            body: "Cap the wait.".into(),
+            finished: true,
+            anchor: None,
+            quote: String::new(),
+            head: "h1".into(),
+            diff_hash: None,
+            outdated: false,
+        };
+        let id = draft.id;
+        let asked = prs.tick();
+        prs.merge_review(&pr(), &[draft], SendState::Draft, asked);
+        let found = prs.draft_mut(&pr(), id).unwrap();
+        found.begin_send();
+        found.send_failed(CUT.into());
+        let Some(Save::Put(sent)) = found.finish() else {
+            panic!("no save");
+        };
+        found.answered(Ok(sent));
+        prs.review_box_mut(&pr()).params = Some(params(&pr()));
+        unsent.take_submit(&mut prs, &pr()).unwrap().unwrap();
+        let mut after = PrData::default();
+        let mut unsent = Unsent::open(file.clone(), &mut after);
+        assert!(after.draft(&pr(), id).is_some());
+        // Nothing goes out before the daemon has said whether it still has it.
+        assert!(after.due_drafts().is_empty() && after.quit_saves().is_empty());
+        let asked = after.tick();
+        after.merge_review(&pr(), &[], SendState::Draft, asked);
+        assert!(after.draft(&pr(), id).is_none());
+        unsent.save(&mut after).unwrap();
+        assert!(load(&file).unwrap().drafts.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn typed(text: &str) -> ReplyBox {
