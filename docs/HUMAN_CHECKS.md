@@ -230,7 +230,7 @@ Do the checks in the dark and in the light theme.
 
 ### To verify - 2026-12-30 Security categories (ADR 0150)
 
-Restart the daemon and the UI together after installing (protocol 81).
+Restart the daemon and the UI together after installing (protocol 82).
 
 - [ ] **Limited scan with the real scanners:** choose Injection and scan a FastAPI or Next.js project; only Code runs, the tab says "Only Injection" after the age, and secrets and packages found before stay open.
 - [ ] **Same results:** the Injection findings of that scan are the ones a scan of all categories shows under the Injection filter.
