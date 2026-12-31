@@ -578,18 +578,13 @@ impl Shell {
             detail.threads.iter().find(|t| t.id == thread)
         });
         if command == Command::PrFoldThread {
-            // `]` and `[` stop at open threads only: else the first resolved one on screen.
-            let on_screen = || {
-                (ui.model.detail()?.threads.iter()).find(|t| {
-                    t.resolved && (ui.cards.get(&t.id)).is_some_and(|card| card.seen.get())
-                })
+            // `]` and `[` stop at open threads only, so a resolved card on screen goes first.
+            let threads = ui.model.detail().map_or(&[][..], |d| &d.threads);
+            let seen = |id: &str| (ui.cards.get(id)).is_some_and(|card| card.seen.get());
+            let thread = match pane::fold_target(thread, threads, seen) {
+                Ok(thread) => thread,
+                Err(why) => return self.toast_info(why, cx),
             };
-            let Some(thread) = thread.or_else(on_screen) else {
-                return self.toast_info(pane::NO_THREAD, cx);
-            };
-            if !thread.resolved {
-                return self.toast_info(pane::NOT_RESOLVED, cx);
-            }
             let reply = self.prs.reply(&ui.model.pr, &thread.id);
             let open = ui
                 .model

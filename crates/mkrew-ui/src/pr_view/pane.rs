@@ -830,6 +830,7 @@ impl PrPane {
                     self.lay_out();
                     self.touch_diff();
                 }
+                self.drop_hidden_pick();
                 moved || cleared || !same
             }
             Err(error) if error == REWRITTEN && matches!(self.target, Target::Since(_)) => {
@@ -1158,7 +1159,17 @@ impl PrPane {
                 self.marks.remove(path);
             }
         }
-        self.viewed_queue.answered(path, got)
+        let next = self.viewed_queue.answered(path, got);
+        // A refused toggle may close the diff again.
+        self.drop_hidden_pick();
+        next
+    }
+
+    /// A closed diff has no picked line and no current hunk.
+    fn drop_hidden_pick(&mut self) {
+        if self.collapsed() {
+            (self.pick, self.hunk) = (None, None);
+        }
     }
 
     /// After `v` marked the selected file `path`: the next file that is not viewed, wrapping.
@@ -1337,10 +1348,29 @@ impl PrPane {
 
     /// The draft being placed and where the picked line puts it; placing is then over.
     pub fn place_picked(&mut self) -> Option<(Ulid, PrAnchor, String, String)> {
-        let draft = self.placing?;
+        // Only a line that is on screen.
+        let draft = self.placing.filter(|_| self.section == Section::Files)?;
         let (anchor, quote, head) = self.anchor_of(self.pick?)?;
         (self.placing, self.pick) = (None, None);
         Some((draft, anchor, quote, head))
+    }
+
+    /// Goes to `section`.
+    pub fn set_section(&mut self, section: Section) {
+        self.section = section;
+        // A draft is placed on a line of the diff, in Files only.
+        if section != Section::Files {
+            self.placing = None;
+        }
+    }
+
+    /// Why "Show all changes" does nothing.
+    pub fn show_all_refused(&self) -> Option<&'static str> {
+        if self.detail.is_none() {
+            Some(NOT_LOADED)
+        } else {
+            (self.target == Target::Whole).then_some(ALL_SHOWN)
+        }
     }
 
     pub fn pick(&self) -> Option<Pick> {
@@ -1805,6 +1835,26 @@ impl Viewing {
         }
     }
 }
+
+/// The thread "Fold or open" acts on: `picked` (of the reply field, else of `]` / `[`) when it
+/// is resolved, else the first resolved one whose card is on screen.
+pub fn fold_target<'a>(
+    picked: Option<&'a PrThread>,
+    threads: &'a [PrThread],
+    seen: impl Fn(&str) -> bool,
+) -> Result<&'a PrThread, &'static str> {
+    let on_screen = || threads.iter().find(|t| t.resolved && seen(&t.id));
+    (picked.filter(|t| t.resolved))
+        .or_else(on_screen)
+        .ok_or(if picked.is_some() {
+            NOT_RESOLVED
+        } else {
+            NO_THREAD
+        })
+}
+
+pub const NOT_LOADED: &str = "The pull request is not loaded yet.";
+pub const ALL_SHOWN: &str = "All changes are shown already.";
 
 /// Whether the part of an element between `top` and `bottom` that the eye gets, the part
 /// inside `from..to`, is more than a sliver.
@@ -3170,6 +3220,7 @@ mod tests {
         let mut pane = loaded_pane();
         answer_lines(&mut pane);
         let draft = Ulid::from_parts(3, 3);
+        pane.section = Section::Files;
         pane.placing = Some(draft);
         assert_eq!(pane.place_picked(), None, "nothing picked yet");
         assert_eq!(pane.placing, Some(draft));
@@ -3225,5 +3276,69 @@ mod tests {
         // A short one is seen when all of it is.
         assert!(visible_enough(10.0, 18.0, 0.0, 500.0));
         assert!(!visible_enough(498.0, 506.0, 0.0, 500.0));
+    }
+
+    #[test]
+    fn leaving_the_files_ends_placing() {
+        let mut pane = loaded_pane();
+        answer_lines(&mut pane);
+        pane.section = Section::Files;
+        pane.placing = Some(Ulid::from_parts(3, 3));
+        pane.step_pick(true, false, DiffMode::Unified);
+        pane.set_section(Section::Overview);
+        assert_eq!(pane.placing, None);
+        assert_eq!(pane.place_picked(), None);
+        // Also when something else than the tabs left the Files: no line is on screen.
+        pane.section = Section::Files;
+        pane.placing = Some(Ulid::from_parts(3, 3));
+        pane.section = Section::Overview;
+        assert_eq!(pane.place_picked(), None);
+    }
+
+    #[test]
+    fn fold_prefers_the_resolved_card_on_screen_to_an_open_thread() {
+        let thread = |id, resolved| on_line(id, "a.rs", resolved);
+        let all = [
+            thread("open", false),
+            thread("away", true),
+            thread("seen", true),
+        ];
+        let seen = |id: &str| id == "seen" || id == "open";
+        let got = |picked| fold_target(picked, &all, seen).map(|t| t.id.as_str());
+        assert_eq!(got(Some(&all[0])), Ok("seen"));
+        assert_eq!(got(Some(&all[1])), Ok("away"));
+        assert_eq!(got(None), Ok("seen"));
+        let none = |_: &str| false;
+        assert_eq!(
+            fold_target(Some(&all[0]), &all, none).err(),
+            Some(NOT_RESOLVED)
+        );
+        assert_eq!(fold_target(None, &all, none).err(), Some(NO_THREAD));
+    }
+
+    #[test]
+    fn show_all_changes_says_why_it_does_nothing() {
+        let at = RepoRef {
+            project_id: Ulid::from_parts(1, 1),
+            repo: String::new(),
+        };
+        assert_eq!(PrPane::new(pr(12), at).show_all_refused(), Some(NOT_LOADED));
+        let mut pane = loaded_pane();
+        assert_eq!(pane.show_all_refused(), Some(ALL_SHOWN));
+        pane.show(Target::Commit("c1".into()));
+        assert_eq!(pane.show_all_refused(), None);
+    }
+
+    #[test]
+    fn a_viewed_mark_of_the_host_takes_the_pick() {
+        let mut pane = loaded_pane();
+        answer_lines(&mut pane);
+        pane.step_pick(true, false, DiffMode::Unified);
+        let mut listed = files(&["a.rs", "b.rs"]);
+        listed.viewed = vec!["a.rs".into()];
+        let serial = pane.ask_files();
+        pane.files_loaded(serial, Ok(listed));
+        assert!(pane.collapsed());
+        assert_eq!(pane.pick(), None);
     }
 }

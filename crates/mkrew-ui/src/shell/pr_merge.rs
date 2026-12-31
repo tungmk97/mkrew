@@ -11,7 +11,7 @@ use mkrew_ui::pr_view::submit::{self, AfterMerge, MergeDialog};
 use mkrew_ui::worktree_dialog;
 use serde::de::IgnoredAny;
 
-use super::pr_files::NOT_CONNECTED;
+use super::pr_files::{ACCOUNT_GONE, NOT_CONNECTED};
 use super::pr_list::clock;
 use super::pr_pane::{PrPaneUi, web};
 use crate::*;
@@ -22,7 +22,6 @@ pub(super) const WORKSPACE_REPO_ONLY: &str =
 pub(super) const MERGING: &str = "Merging…";
 pub(super) const CHECKING_OUT: &str = "Checking out…";
 const NO_WORKTREE: &str = "This pull request has no worktree.";
-const ALL_SHOWN: &str = "All changes are shown already.";
 const NOTHING_CLOSED: &str =
     "No diff is closed here. Only the diff of a file marked as viewed is, in Files.";
 
@@ -53,12 +52,19 @@ impl Shell {
             Command::PrFiles => self.set_pr_section(id, Section::Files, window, cx),
             Command::PrCommits => self.set_pr_section(id, Section::Commits, window, cx),
             Command::PrShowDiff => self.show_pr_diff(id, window, cx),
-            Command::PrShowAllChanges => match self.pr_loaded(id) {
-                Some(ui) if *ui.model.target() == Target::Whole => {
-                    self.toast_info(ALL_SHOWN, cx);
+            Command::PrShowAllChanges => {
+                let why = (self.pr_panes.get(&id)).map_or(Some(pane::NOT_LOADED), |ui| {
+                    if self.prs.account_gone(ui.model.pr.account_id) {
+                        Some(ACCOUNT_GONE)
+                    } else {
+                        ui.model.show_all_refused()
+                    }
+                });
+                match why {
+                    Some(why) => self.toast_info(why, cx),
+                    None => self.show_pr_target(id, Target::Whole, window, cx),
                 }
-                _ => self.show_pr_target(id, Target::Whole, window, cx),
-            },
+            }
             _ => {}
         }
     }
