@@ -12,6 +12,8 @@ pub struct SchedulesView {
     pub expanded: Option<Ulid>,
     /// Runs of the expanded schedule, newest first; `None` = loading.
     pub runs: Option<Result<Vec<ScheduleRun>, String>>,
+    /// The row the arrows chose; see [`Self::cursor`].
+    selected: Option<Ulid>,
 }
 
 impl SchedulesView {
@@ -21,6 +23,7 @@ impl SchedulesView {
             list: None,
             expanded: None,
             runs: None,
+            selected: None,
         }
     }
 
@@ -33,7 +36,40 @@ impl SchedulesView {
             self.expanded = None;
             self.runs = None;
         }
+        // A deleted selection goes to the row that took its place, else the last one.
+        if let (Ok(new), Some(selected), Some(Ok(old))) = (&list, self.selected, &self.list)
+            && !new.iter().any(|s| s.id == selected)
+        {
+            let at = old.iter().position(|s| s.id == selected).unwrap_or(0);
+            self.selected = new.get(at).or_else(|| new.last()).map(|s| s.id);
+        }
         self.list = Some(list);
+    }
+
+    /// The row the keys act on: the chosen one, else the first.
+    pub fn cursor(&self) -> Option<&Schedule> {
+        let list = self.list.as_ref()?.as_ref().ok()?;
+        list.iter()
+            .find(|s| Some(s.id) == self.selected)
+            .or_else(|| list.first())
+    }
+
+    pub fn select(&mut self, id: Ulid) {
+        self.selected = Some(id);
+    }
+
+    /// Moves the cursor one row and returns its index; `None` = no rows.
+    pub fn step(&mut self, down: bool) -> Option<usize> {
+        let id = self.cursor()?.id;
+        let list = self.list.as_ref()?.as_ref().ok()?;
+        let at = list.iter().position(|s| s.id == id)?;
+        let next = if down {
+            (at + 1).min(list.len() - 1)
+        } else {
+            at.saturating_sub(1)
+        };
+        self.selected = Some(list[next].id);
+        Some(next)
     }
 
     /// Expands `id` (closing another) or collapses it; `true` = now expanded (fetch its runs).
@@ -199,5 +235,57 @@ mod tests {
             ..s
         };
         assert_eq!(subtitle(&cmd, 0), "Weekdays 09:00 · command · in 3h");
+    }
+
+    fn named(name: &str) -> Schedule {
+        Schedule {
+            id: Ulid::new(),
+            project_id: Ulid::new(),
+            name: name.into(),
+            enabled: true,
+            action: ScheduleAction::Command,
+            agent_profile: None,
+            prompt: String::new(),
+            command: "x".into(),
+            target: ScheduleTarget::Session,
+            worktree: false,
+            when: When::Cron("0 9 * * 1-5".into()),
+            grace_min: 60,
+            next_run_at: None,
+            created_at: 0,
+            updated_at: 0,
+            last_run: None,
+        }
+    }
+
+    #[test]
+    fn arrows_move_the_selection_and_it_clamps_after_a_delete() {
+        let all = vec![named("a"), named("b"), named("c")];
+        let [a, b, c] = [all[0].id, all[1].id, all[2].id];
+        let mut view = SchedulesView::new(Ulid::new());
+        assert_eq!(view.cursor(), None);
+        assert_eq!(view.step(true), None);
+        view.loaded(Ok(all.clone()));
+        // The first row has the cursor before any key.
+        assert_eq!(view.cursor().map(|s| s.id), Some(a));
+        assert_eq!(view.step(false), Some(0));
+        assert_eq!(view.step(true), Some(1));
+        assert_eq!(view.step(true), Some(2));
+        assert_eq!(view.step(true), Some(2));
+        assert_eq!(view.cursor().map(|s| s.id), Some(c));
+        // The last one is deleted: the one above.
+        view.loaded(Ok(all[..2].to_vec()));
+        assert_eq!(view.cursor().map(|s| s.id), Some(b));
+        // One in the middle: the one that took its place.
+        view.loaded(Ok(all.clone()));
+        view.select(b);
+        view.loaded(Ok(vec![all[0].clone(), all[2].clone()]));
+        assert_eq!(view.cursor().map(|s| s.id), Some(c));
+        // A failed read keeps it.
+        view.loaded(Err("gone".into()));
+        view.loaded(Ok(all.clone()));
+        assert_eq!(view.cursor().map(|s| s.id), Some(c));
+        view.loaded(Ok(Vec::new()));
+        assert_eq!(view.cursor(), None);
     }
 }

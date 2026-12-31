@@ -139,6 +139,9 @@ impl Shell {
         {
             self.focus_center(window, cx);
         }
+        if !self.schedules_shown(host) && self.schedules_focus.is_focused(window) {
+            self.focus_center(window, cx);
+        }
         if !self.security_shown(host) && self.security_focus.is_focused(window) {
             self.focus_center(window, cx);
         }
@@ -182,7 +185,9 @@ impl Shell {
         let sideways = matches!(direction, Direction::Left | Direction::Right);
         let in_panel = (self.file_tree_shown(self.space_host(window))
             && self.files_focus.is_focused(window))
-            || (self.git_panel_shown(self.space_host(window)) && self.git_focus.is_focused(window));
+            || (self.git_panel_shown(self.space_host(window)) && self.git_focus.is_focused(window))
+            || (self.schedules_shown(self.space_host(window))
+                && self.schedules_focus.is_focused(window));
         if sideways && in_panel {
             if direction == Direction::Left {
                 self.focus_center(window, cx);
@@ -213,6 +218,8 @@ impl Shell {
                     window.focus(&self.files_focus, cx);
                 } else if drawn && self.git_panel_shown(self.space_host(window)) {
                     window.focus(&self.git_focus, cx);
+                } else if drawn && self.schedules_shown(self.space_host(window)) {
+                    window.focus(&self.schedules_focus, cx);
                 }
             }
             _ => {}

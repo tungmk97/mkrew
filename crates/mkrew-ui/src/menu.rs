@@ -400,6 +400,7 @@ pub enum Owner {
     },
     SidebarRow(Target),
     Card(Ulid),
+    Schedule(Ulid),
     /// No owner: the active workspace's menu.
     Workspace,
 }
@@ -419,6 +420,8 @@ pub struct Focus {
     pub files_cursor: Option<(String, bool)>,
     /// The Board's selected card, when this workspace has it.
     pub card: Option<Ulid>,
+    /// The Schedules list has the keyboard, on this row.
+    pub schedule: Option<Ulid>,
 }
 
 /// The menu a right-click would open on what has the keyboard (SPEC §13). The tree is a
@@ -440,6 +443,9 @@ pub fn owner(focus: &Focus) -> Owner {
     }
     if focus.git_focused {
         return Owner::Workspace;
+    }
+    if let Some(id) = focus.schedule {
+        return Owner::Schedule(id);
     }
     match focus.view {
         View::Board => focus.card.map_or(Owner::Workspace, Owner::Card),
@@ -509,6 +515,11 @@ mod tests {
         // Nothing focused, a filter with nothing highlighted, a tree without a cursor and
         // without a tab, a Board without a selected card, Docs and Git: the workspace menu.
         assert_eq!(owner(&Focus::default()), Owner::Workspace);
+        let schedules = Focus {
+            schedule: Some(id(5)),
+            ..Focus::default()
+        };
+        assert_eq!(owner(&schedules), Owner::Schedule(id(5)));
         for view in [View::Terminals, View::Docs] {
             let focus = Focus {
                 view,

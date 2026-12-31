@@ -723,6 +723,8 @@ struct Shell {
     run_reveal: Option<Ulid>,
     /// Ports of live run sessions (SPEC §10).
     ports: Ports,
+    /// Run requests the daemon has not finished.
+    run_pending: run::Pending,
     /// Profile id → `icon` (ADR 0025), reloaded on every refresh.
     agent_icons: HashMap<String, String>,
     /// The agent profiles of the last refresh: what the `+` menu and the palette offer a new pane.
@@ -1118,6 +1120,11 @@ struct Shell {
     git_summaries: HashMap<Ulid, shell::git::SummarySlot>,
     /// The Schedules tab of each workspace it was shown for.
     schedules: HashMap<Ulid, SchedulesView>,
+    /// Schedules whose Run now is in flight.
+    run_now_pending: HashSet<Ulid>,
+    /// The Schedules list has the keyboard.
+    schedules_focus: FocusHandle,
+    schedules_scroll: ScrollHandle,
     /// The Security tab of each workspace on screen: its count shows on the tab button.
     security: HashMap<Ulid, shell::security::SecurityUi>,
     /// The scanners, and the download that runs.

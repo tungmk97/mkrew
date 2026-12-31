@@ -28,15 +28,26 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        // One already on its way: a second click sends nothing.
+        let sessions = self.sidebar.sessions();
+        let Some(ticket) = (self.run_pending).begin(project_id, name.as_deref(), action, sessions)
+        else {
+            return;
+        };
+        cx.notify();
         if action == RunAction::Stop {
             let stopped =
                 connection.call::<()>(Request::ProjectRunStop(RunStopParams { project_id, name }));
             cx.spawn_in(window, async move |this, cx| {
                 let stopped = stopped.await;
                 let _ = this.update(cx, |shell, cx| {
-                    if let Err(error) = stopped {
-                        tracing::warn!(%project_id, "project.run_stop failed: {error:#}");
-                        shell.toast_error(format!("Cannot stop: {error:#}"), cx);
+                    match stopped {
+                        Ok(()) => (shell.run_pending).replied(ticket, shell.sidebar.sessions()),
+                        Err(error) => {
+                            shell.run_pending.failed(ticket);
+                            tracing::warn!(%project_id, "project.run_stop failed: {error:#}");
+                            shell.toast_error(format!("Cannot stop: {error:#}"), cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -64,6 +75,7 @@ impl Shell {
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 match started {
                     Ok(run) => {
+                        (shell.run_pending).replied(ticket, shell.sidebar.sessions());
                         // A late answer takes nobody away from what they asked for since.
                         if reveal && shell.intent.due(serial, true) == mkrew_ui::launch::Due::Now {
                             let tab = run.tab_id;
@@ -75,6 +87,7 @@ impl Shell {
                         }
                     }
                     Err(error) => {
+                        shell.run_pending.failed(ticket);
                         tracing::warn!(%project_id, "run failed: {error:#}");
                         shell.toast_error(format!("Cannot run: {error:#}"), cx);
                     }
@@ -345,6 +358,7 @@ impl Shell {
         } else {
             summary.tooltip()
         };
+        let pending = (self.run_pending).shown(project_id, self.sidebar.sessions());
         let fg = if live {
             theme.run_pill_text
         } else {
@@ -396,7 +410,12 @@ impl Shell {
                     theme.status_done,
                 ))
             })
-            .child(summary.label())
+            .map(|el| match pending {
+                Some(action) => el
+                    .child(run::pending_text(action))
+                    .child(loading_dots(status::now_ms(), rgb(fg))),
+                None => el.child(summary.label()),
+            })
             .children(summary.ports_text().map(|ports| {
                 div()
                     .font_family(theme.terminal_font_family.clone())
@@ -465,7 +484,10 @@ impl Shell {
                 RowState::Exited => Dot::Exited,
                 RowState::Stopped => Dot::Stopped,
             };
-            let detail = if running {
+            let pending = (self.run_pending).state(project_id, &row.name, self.sidebar.sessions());
+            let detail = if let Some(action) = pending {
+                run::pending_text(action).to_owned()
+            } else if running {
                 let ports: Vec<String> = row.ports.iter().map(|p| format!(":{p}")).collect();
                 ports.join(" ")
             } else {
@@ -482,8 +504,9 @@ impl Shell {
             let mut item = MenuItem::new(row.name.clone(), run(main, Some(row.name.clone())))
                 .lead(Lead::Dot(dot))
                 .detail(detail)
-                .tip(tip);
-            for &(icon, tip, action) in controls {
+                .tip(if pending.is_some() { "" } else { tip });
+            // Nothing to press while the last press is on its way.
+            for &(icon, tip, action) in controls.iter().filter(|_| pending.is_none()) {
                 item = item.trail(Trail {
                     icon,
                     tone: if action == RunAction::Stop {

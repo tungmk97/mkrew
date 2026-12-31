@@ -276,6 +276,127 @@ pub fn controls(live: bool, configured: bool) -> &'static [Control] {
     }
 }
 
+/// The run requests in flight (spec 4.4), by workspace and command; a request for all commands
+/// (`None`) covers each of them.
+#[derive(Debug, Default)]
+pub struct Pending {
+    requests: Vec<PendingRun>,
+    /// Tells a request from a later one for the same command.
+    last: u64,
+}
+
+#[derive(Debug)]
+struct PendingRun {
+    project_id: Ulid,
+    name: Option<String>,
+    action: RunAction,
+    ticket: u64,
+}
+
+impl PendingRun {
+    /// Still to show. A stop is over once nothing it asked about runs.
+    fn holds(&self, sessions: &[Session]) -> bool {
+        self.action != RunAction::Stop
+            || sessions.iter().any(|s| {
+                s.project_id == self.project_id
+                    && s.state != SessionState::Exited
+                    && command_name(s)
+                        .is_some_and(|name| self.name.as_deref().is_none_or(|n| n == name))
+            })
+    }
+}
+
+impl Pending {
+    /// Remembers a request about to be sent; `None` = one in flight covers it, send nothing.
+    pub fn begin(
+        &mut self,
+        project_id: Ulid,
+        name: Option<&str>,
+        action: RunAction,
+        sessions: &[Session],
+    ) -> Option<u64> {
+        self.exited(sessions);
+        let covered = match name {
+            Some(name) => self.state(project_id, name, sessions).is_some(),
+            None => (self.requests.iter()).any(|r| r.project_id == project_id && r.name.is_none()),
+        };
+        if covered {
+            return None;
+        }
+        if name.is_none() {
+            self.requests.retain(|r| r.project_id != project_id);
+        }
+        self.last += 1;
+        self.requests.push(PendingRun {
+            project_id,
+            name: name.map(str::to_owned),
+            action,
+            ticket: self.last,
+        });
+        Some(self.last)
+    }
+
+    /// What `name` is waiting for: its own request, else the one for all.
+    pub fn state(&self, project_id: Ulid, name: &str, sessions: &[Session]) -> Option<RunAction> {
+        let of = |wanted: Option<&str>| {
+            (self.requests.iter())
+                .find(|r| r.project_id == project_id && r.name.as_deref() == wanted)
+        };
+        let request = of(Some(name)).or_else(|| of(None))?;
+        match request.action {
+            // A command that is gone has nothing left to stop, also while others of "all" run.
+            RunAction::Stop => sessions.iter().any(|s| {
+                s.project_id == project_id
+                    && s.state != SessionState::Exited
+                    && command_name(s) == Some(name)
+            }),
+            RunAction::Start | RunAction::Restart => true,
+        }
+        .then_some(request.action)
+    }
+
+    /// The workspace's newest request still to show (the Run pill).
+    pub fn shown(&self, project_id: Ulid, sessions: &[Session]) -> Option<RunAction> {
+        (self.requests.iter().rev())
+            .find(|r| r.project_id == project_id && r.holds(sessions))
+            .map(|r| r.action)
+    }
+
+    /// The daemon answered. A stop's answer only says it asked (it kills after 5 s), so it
+    /// stays while the command lives.
+    pub fn replied(&mut self, ticket: u64, sessions: &[Session]) {
+        self.requests
+            .retain(|r| r.ticket != ticket || (r.action == RunAction::Stop && r.holds(sessions)));
+    }
+
+    pub fn failed(&mut self, ticket: u64) {
+        self.requests.retain(|r| r.ticket != ticket);
+    }
+
+    /// A session exited. A restart stops the old one first, so only stops end here.
+    pub fn exited(&mut self, sessions: &[Session]) {
+        self.requests.retain(|r| r.holds(sessions));
+    }
+
+    /// Nothing will answer any more.
+    pub fn disconnected(&mut self) {
+        self.requests.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.requests.is_empty()
+    }
+}
+
+/// The words of a request in flight.
+pub fn pending_text(action: RunAction) -> &'static str {
+    match action {
+        RunAction::Start => "Starting…",
+        RunAction::Stop => "Stopping…",
+        RunAction::Restart => "Restarting…",
+    }
+}
+
 /// The title of a pane (the drag chip, the tab tooltip): a live run session shows `name · :port …`,
 /// an exited one its name, any other session its own title.
 pub fn pane_title(session: &Session, ports: &[u16]) -> Option<String> {
@@ -497,5 +618,133 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_second_click_is_ignored_and_all_covers_each_command() {
+        let p = project(&["BE", "FE"]);
+        let mut pending = Pending::default();
+        let none: [Session; 0] = [];
+        assert!(
+            pending
+                .begin(p.id, Some("BE"), RunAction::Start, &none)
+                .is_some()
+        );
+        assert!(
+            pending
+                .begin(p.id, Some("BE"), RunAction::Start, &none)
+                .is_none()
+        );
+        assert!(
+            pending
+                .begin(p.id, Some("FE"), RunAction::Start, &none)
+                .is_some()
+        );
+        // All takes over the named ones, and then covers every command.
+        assert!(
+            pending
+                .begin(p.id, None, RunAction::Restart, &none)
+                .is_some()
+        );
+        assert!(
+            pending
+                .begin(p.id, None, RunAction::Restart, &none)
+                .is_none()
+        );
+        assert!(
+            pending
+                .begin(p.id, Some("BE"), RunAction::Start, &none)
+                .is_none()
+        );
+        for name in ["BE", "FE"] {
+            assert_eq!(pending.state(p.id, name, &none), Some(RunAction::Restart));
+        }
+        assert_eq!(pending.shown(p.id, &none), Some(RunAction::Restart));
+        assert_eq!(pending.state(Ulid::new(), "BE", &none), None);
+    }
+
+    #[test]
+    fn a_reply_clears_start_and_restart_but_stop_waits_for_the_exit() {
+        let p = project(&["BE"]);
+        let mut live = vec![run(&p, "BE", SessionState::Working, 1)];
+        for action in [RunAction::Start, RunAction::Restart] {
+            let mut pending = Pending::default();
+            let ticket = pending.begin(p.id, Some("BE"), action, &live).unwrap();
+            pending.exited(&live);
+            assert_eq!(pending.state(p.id, "BE", &live), Some(action));
+            pending.replied(ticket, &live);
+            assert!(pending.is_empty(), "{action:?}");
+        }
+        // The stop reply only means the daemon asked.
+        let mut pending = Pending::default();
+        let ticket = pending
+            .begin(p.id, Some("BE"), RunAction::Stop, &live)
+            .unwrap();
+        pending.replied(ticket, &live);
+        assert_eq!(pending.state(p.id, "BE", &live), Some(RunAction::Stop));
+        live[0].state = SessionState::Exited;
+        pending.exited(&live);
+        assert!(pending.is_empty());
+    }
+
+    /// The command dies during "Stopping…": the row is usable again, before the reply.
+    #[test]
+    fn a_command_that_is_gone_is_not_pending() {
+        let p = project(&["BE", "FE"]);
+        let mut sessions = vec![
+            run(&p, "BE", SessionState::Working, 1),
+            run(&p, "FE", SessionState::Working, 1),
+        ];
+        let mut pending = Pending::default();
+        let ticket = pending
+            .begin(p.id, None, RunAction::Stop, &sessions)
+            .unwrap();
+        sessions[0].state = SessionState::Exited;
+        pending.exited(&sessions);
+        assert_eq!(pending.state(p.id, "BE", &sessions), None);
+        assert_eq!(pending.state(p.id, "FE", &sessions), Some(RunAction::Stop));
+        assert!(
+            pending
+                .begin(p.id, Some("BE"), RunAction::Start, &sessions)
+                .is_some()
+        );
+        sessions[1].state = SessionState::Exited;
+        pending.replied(ticket, &sessions);
+        assert_eq!(pending.state(p.id, "BE", &sessions), Some(RunAction::Start));
+        assert_eq!(pending.state(p.id, "FE", &sessions), None);
+        // Already gone when the reply comes: nothing to wait for.
+        let mut pending = Pending::default();
+        sessions[0].state = SessionState::Working;
+        let ticket = pending
+            .begin(p.id, Some("BE"), RunAction::Stop, &sessions)
+            .unwrap();
+        sessions[0].state = SessionState::Exited;
+        pending.replied(ticket, &sessions);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn an_error_or_a_disconnect_clears_and_an_old_reply_keeps_the_new_one() {
+        let p = project(&["BE"]);
+        let live = [run(&p, "BE", SessionState::Working, 1)];
+        let mut pending = Pending::default();
+        let old = pending
+            .begin(p.id, Some("BE"), RunAction::Stop, &live)
+            .unwrap();
+        pending.failed(old);
+        assert!(pending.is_empty());
+        let old = pending
+            .begin(p.id, Some("BE"), RunAction::Restart, &live)
+            .unwrap();
+        pending.disconnected();
+        assert!(pending.is_empty());
+        assert!(
+            pending
+                .begin(p.id, Some("BE"), RunAction::Start, &live)
+                .is_some()
+        );
+        pending.failed(old);
+        pending.replied(old, &live);
+        assert_eq!(pending.state(p.id, "BE", &live), Some(RunAction::Start));
     }
 }

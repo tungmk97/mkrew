@@ -42,6 +42,10 @@ impl Shell {
             self.show_view(View::Terminals, window, cx);
         }
         self.show_panel_tab(PanelTab::Schedules, window, cx);
+        // Without loaded tabs the Terminals view draws no panel: nothing to focus.
+        if (self.workspace_in(window)).is_some_and(|id| self.tabs.contains_key(&id)) {
+            window.focus(&self.schedules_focus, cx);
+        }
     }
 
     /// `schedule.list` of `project_id`, and the expanded row's runs again.
@@ -164,19 +168,34 @@ impl Shell {
         self.send_edit(edits, request, "Cannot change the schedule", window, cx);
     }
 
+    /// `schedule.run_now`; the row says "Starting…" until the answer, and asks only once.
     fn run_schedule_now(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.schedule_request(
-            Request::ScheduleRunNow(ScheduleRef { id }),
-            "Cannot run the schedule",
-            |shell, run: ScheduleRun, cx| {
-                if run.status == RunStatus::Failed {
-                    let why = run.error.as_deref().unwrap_or("unknown error");
-                    shell.toast_error(format!("Run failed: {why}"), cx);
+        let Some(connection) = self.connected_or_toast(cx) else {
+            return;
+        };
+        if !self.run_now_pending.insert(id) {
+            return;
+        }
+        let call = connection.call::<ScheduleRun>(Request::ScheduleRunNow(ScheduleRef { id }));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = call.await;
+            let _ = Shell::answer(&this, cx, |shell, _, cx| {
+                shell.run_now_pending.remove(&id);
+                match reply {
+                    Ok(run) if run.status == RunStatus::Failed => {
+                        let why = run.error.as_deref().unwrap_or("unknown error");
+                        shell.toast_error(format!("Run failed: {why}"), cx);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        shell.toast_error(format!("Cannot run the schedule: {error:#}"), cx);
+                    }
                 }
-            },
-            window,
-            cx,
-        );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_schedule_runs(
@@ -189,16 +208,77 @@ impl Shell {
         let Some(view) = self.schedules.get_mut(&project_id) else {
             return;
         };
+        view.select(id);
         if view.toggle_expanded(id) {
             self.load_schedule_runs(project_id, id, window, cx);
         }
         cx.notify();
     }
 
-    fn open_schedule_menu(&mut self, id: Ulid, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_schedule_menu(
+        &mut self,
+        id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.begin_menu(window, cx);
         self.schedule_menu = Some(id);
         self.finish_menu(window.last_input_was_keyboard(), window, cx);
+    }
+
+    /// Runs `change`, which the daemon caused (a list read again, the tab of a Run now), without
+    /// taking the keyboard off the Schedules list: keys typed for the list must not reach a
+    /// terminal.
+    pub(crate) fn keep_schedules_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        change: impl FnOnce(&mut Shell, &mut Window, &mut Context<'_, Shell>),
+    ) {
+        let held = self.schedules_focus.is_focused(window);
+        change(self, window, cx);
+        if held && self.schedules_shown(self.space_host(window)) {
+            window.focus(&self.schedules_focus, cx);
+        }
+    }
+
+    /// ↑ ↓ move, Enter edits, Space switches on or off, R runs now (Shift+F10 is the menu).
+    fn schedules_key_down(
+        &mut self,
+        project_id: Ulid,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // A menu or a dialog has a focus of its own; the rows' buttons take none.
+        if !self.schedules_focus.is_focused(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(view) = self.schedules.get_mut(&project_id) else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        if matches!(key, "up" | "down") {
+            if let Some(row) = view.step(key == "down") {
+                self.schedules_scroll.scroll_to_item(row);
+            }
+        } else {
+            let Some(schedule) = view.cursor() else {
+                return;
+            };
+            let (id, enabled) = (schedule.id, schedule.enabled);
+            match key {
+                "enter" => {
+                    let schedule = schedule.clone();
+                    self.open_schedule_dialog(project_id, Some(schedule), window, cx);
+                }
+                "space" => self.set_schedule_enabled(id, !enabled, window, cx),
+                "r" => self.run_schedule_now(id, window, cx),
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// The listed schedule `id`.
@@ -221,6 +301,7 @@ impl Shell {
                 }),
             )
             .lead(Lead::Icon(Icon::Pencil))
+            .keys("Enter")
             .row(),
             MenuItem::new(
                 "Delete",
@@ -308,8 +389,12 @@ impl Shell {
             .into_any_element(),
             Some(Ok(list)) => {
                 let menu_here = self.menu_host == self.space_host(window);
+                let cursor = (self.schedules_focus.is_focused(window))
+                    .then(|| view.and_then(SchedulesView::cursor).map(|s| s.id))
+                    .flatten();
                 div()
                     .id("schedules-list")
+                    .track_scroll(&self.schedules_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -318,7 +403,8 @@ impl Shell {
                     .px(px(space::XS))
                     .children(list.iter().map(|s| {
                         let menu_open = menu_here && self.schedule_menu == Some(s.id);
-                        let row = self.schedule_row(project_id, s, menu_open, now, theme, cx);
+                        let picked = menu_open || cursor == Some(s.id);
+                        let row = self.schedule_row(s, (picked, menu_open), now, theme, cx);
                         let runs = view
                             .filter(|view| view.expanded == Some(s.id))
                             .map(|view| self.schedule_runs_block(project_id, view, theme, cx));
@@ -332,9 +418,14 @@ impl Shell {
             }
         };
         div()
+            .id("schedules-panel")
             .size_full()
             .flex()
             .flex_col()
+            .track_focus(&self.schedules_focus)
+            .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
+                shell.schedules_key_down(project_id, event, window, cx);
+            }))
             .child(
                 div()
                     .flex_none()
@@ -358,29 +449,39 @@ impl Shell {
 
     fn schedule_row(
         &self,
-        project_id: Ulid,
         s: &Schedule,
-        menu_open: bool,
+        (picked, menu_open): (bool, bool),
         now: i64,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let (id, enabled) = (s.id, s.enabled);
+        let (project_id, id, enabled) = (s.project_id, s.id, s.enabled);
         let group = SharedString::from(format!("schedule-{id}"));
-        let last = s.last_run.as_ref().map(|run| {
-            let text = format!(
-                "{} {}",
-                schedules::status_word(run.status),
-                git_history::age(run.at, now)
-            );
-            status_line(run.status, text, theme)
-        });
+        let last = if self.run_now_pending.contains(&id) {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::XS))
+                    .child(meta_line(theme, "Starting…".into()))
+                    .child(loading_dots(status::now_ms(), rgb(theme.text_muted))),
+            )
+        } else {
+            s.last_run.as_ref().map(|run| {
+                let text = format!(
+                    "{} {}",
+                    schedules::status_word(run.status),
+                    git_history::age(run.at, now)
+                );
+                status_line(run.status, text, theme)
+            })
+        };
         let run_now = row_action(
             SharedString::from(format!("schedule-run-{id}")),
             icon_svg(Icon::Play, theme::ICON_SIZE_SMALL, theme.text_muted),
             theme,
         )
-        .tooltip(tooltip(theme, "Run now", ""))
+        .tooltip(tooltip(theme, "Run now", "R"))
         .on_click(cx.listener(move |shell, _, window, cx| {
             // Not the row's expand.
             cx.stop_propagation();
@@ -396,7 +497,7 @@ impl Shell {
             cx.stop_propagation();
             shell.open_schedule_menu(id, window, cx);
         }));
-        list_row(group.clone(), false, theme)
+        list_row(group.clone(), picked, theme)
             .group(group.clone())
             .child(
                 toggle(
@@ -405,6 +506,11 @@ impl Shell {
                     true,
                     theme,
                 )
+                .tooltip(tooltip(
+                    theme,
+                    if enabled { "Turn off" } else { "Turn on" },
+                    "Space",
+                ))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     cx.stop_propagation();
                     shell.set_schedule_enabled(id, !enabled, window, cx);

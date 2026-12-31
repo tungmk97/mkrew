@@ -734,6 +734,10 @@ impl Shell {
                 && self.files_focus.is_focused(window),
             git_focused: self.git_panel_shown(self.space_host(window))
                 && self.git_focus.is_focused(window),
+            schedule: (self.schedules_shown(self.space_host(window))
+                && self.schedules_focus.is_focused(window))
+            .then(|| self.schedules.get(&project_id)?.cursor().map(|s| s.id))
+            .flatten(),
             files_cursor: files.and_then(|view| {
                 let cursor = view.cursor.as_deref()?;
                 view.rows().iter().find_map(|row| match row {
@@ -766,7 +770,8 @@ impl Shell {
             }
             menu_model::Owner::SidebarRow(sidebar::Target::Session(id)) => Anchor::SessionRow(*id),
             menu_model::Owner::Card(task_id) => Anchor::Card(*task_id),
-            menu_model::Owner::Workspace => Anchor::Switcher,
+            // A schedule's menu hangs from its row's button.
+            menu_model::Owner::Schedule(_) | menu_model::Owner::Workspace => Anchor::Switcher,
         };
         let at = self.menu_anchor(&key, window, cx);
         match owner {
@@ -783,6 +788,7 @@ impl Shell {
                 self.open_pane_menu(id, at, window, cx);
             }
             menu_model::Owner::Card(task_id) => self.open_card_menu(task_id, at, window, cx),
+            menu_model::Owner::Schedule(id) => self.open_schedule_menu(id, window, cx),
             menu_model::Owner::Workspace => {
                 self.open_workspace_menu(project_id, at, true, window, cx);
             }

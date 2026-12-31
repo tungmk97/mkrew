@@ -169,6 +169,8 @@ pub struct Tick {
     pub e2e: bool,
     /// A pull request view loads.
     pub prs: bool,
+    /// A run command or a schedule's Run now waits for the daemon: its dots.
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +199,7 @@ pub fn tick_redraw(tick: &Tick, window_visible: bool) -> TickRedraw {
         db,
         e2e,
         prs,
+        pending,
     } = tick;
     let shell = ages
         || minute
@@ -208,7 +211,8 @@ pub fn tick_redraw(tick: &Tick, window_visible: bool) -> TickRedraw {
         || files
         || db
         || e2e
-        || prs;
+        || prs
+        || pending;
     match (window_visible, shell, tab_runs || meeting_clock) {
         (true, true, _) => TickRedraw::Shell,
         (true, false, true) => TickRedraw::Chrome,
@@ -752,7 +756,7 @@ mod tests {
 
     #[test]
     fn every_other_reason_redraws_the_shell_also_beside_the_arc() {
-        let reasons: [fn(&mut Tick); 11] = [
+        let reasons: [fn(&mut Tick); 12] = [
             |t| t.ages = true,
             |t| t.minute = true,
             |t| t.board = true,
@@ -764,6 +768,7 @@ mod tests {
             |t| t.db = true,
             |t| t.e2e = true,
             |t| t.prs = true,
+            |t| t.pending = true,
         ];
         for set in reasons {
             let mut tick = Tick::default();

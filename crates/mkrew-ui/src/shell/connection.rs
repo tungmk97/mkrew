@@ -200,6 +200,7 @@ impl Shell {
                         db: db_busy,
                         e2e: e2e_busy,
                         prs: shell.pr_loading_on_screen(),
+                        pending: !shell.run_pending.is_empty() || !shell.run_now_pending.is_empty(),
                     };
                     match redraw::tick_redraw(&tick, window.is_visible()) {
                         redraw::TickRedraw::Shell => cx.notify(),
@@ -614,6 +615,10 @@ impl Shell {
             no_view: shell::hosts::HostView::default(),
             git_summaries: HashMap::new(),
             schedules: HashMap::new(),
+            run_pending: Default::default(),
+            run_now_pending: Default::default(),
+            schedules_focus: cx.focus_handle(),
+            schedules_scroll: ScrollHandle::new(),
             security: HashMap::new(),
             security_status: None,
             security_focus: cx.focus_handle(),
@@ -870,6 +875,8 @@ impl Shell {
                 }
                 shell.abandon_rewrites();
                 shell.keep_typed_dialogs();
+                shell.run_pending.disconnected();
+                shell.run_now_pending.clear();
                 // Kept with its typed text (it cannot send without a connection); a clone in
                 // flight will never report back, so it stops waiting.
                 if let Some(dialog) = shell.add_workspace.as_mut()
@@ -1298,7 +1305,9 @@ impl Shell {
                                     if fresh {
                                         shell.hosts.entry(host).or_default().workspace = None;
                                     }
-                                    shell.show_in_space(host, shown, window, cx);
+                                    shell.keep_schedules_focus(window, cx, |shell, window, cx| {
+                                        shell.show_in_space(host, shown, window, cx);
+                                    });
                                 };
                             if host == here {
                                 show(shell, window, cx);
@@ -1707,6 +1716,10 @@ impl Shell {
                     // A new session (e.g. spawned by `mk`): re-list.
                     Change::Refresh => self.refresh(cx),
                 }
+                // A command that is gone is no longer "Stopping…".
+                if matches!(event, Event::SessionExited(_) | Event::SessionState(_)) {
+                    self.run_pending.exited(self.sidebar.sessions());
+                }
                 // Mode 2: a removed workspace's window closes (`prune_spaces`, after a re-list).
                 if self.window_mode == WindowMode::PerWorkspace
                     && let Event::ProjectUpdated(project) = event
@@ -1844,7 +1857,9 @@ impl Shell {
             self.reapply_edits();
         }
         if layout_changed {
-            self.sync_panes(window, cx);
+            self.keep_schedules_focus(window, cx, |shell, window, cx| {
+                shell.sync_panes(window, cx);
+            });
             cx.notify();
         }
         if self.peek.is_some() {
