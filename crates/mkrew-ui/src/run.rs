@@ -291,19 +291,31 @@ struct PendingRun {
     name: Option<String>,
     action: RunAction,
     ticket: u64,
+    /// The sessions a stop asked about: one started since is not waited for.
+    targets: Vec<Ulid>,
 }
 
 impl PendingRun {
     /// Still to show. A stop is over once nothing it asked about runs.
     fn holds(&self, sessions: &[Session]) -> bool {
         self.action != RunAction::Stop
-            || sessions.iter().any(|s| {
-                s.project_id == self.project_id
-                    && s.state != SessionState::Exited
-                    && command_name(s)
-                        .is_some_and(|name| self.name.as_deref().is_none_or(|n| n == name))
-            })
+            || sessions
+                .iter()
+                .any(|s| s.state != SessionState::Exited && self.targets.contains(&s.id))
     }
+}
+
+/// The live run sessions of `name` (`None` = every command).
+fn live_runs<'a>(
+    sessions: &'a [Session],
+    project_id: Ulid,
+    name: Option<&'a str>,
+) -> impl Iterator<Item = &'a Session> {
+    sessions.iter().filter(move |s| {
+        s.project_id == project_id
+            && s.state != SessionState::Exited
+            && command_name(s).is_some_and(|command| name.is_none_or(|n| n == command))
+    })
 }
 
 impl Pending {
@@ -316,11 +328,7 @@ impl Pending {
         sessions: &[Session],
     ) -> Option<u64> {
         self.exited(sessions);
-        let covered = match name {
-            Some(name) => self.state(project_id, name, sessions).is_some(),
-            None => (self.requests.iter()).any(|r| r.project_id == project_id && r.name.is_none()),
-        };
-        if covered {
+        if self.covers(project_id, name, sessions) {
             return None;
         }
         if name.is_none() {
@@ -332,8 +340,26 @@ impl Pending {
             name: name.map(str::to_owned),
             action,
             ticket: self.last,
+            targets: match action {
+                RunAction::Stop => (live_runs(sessions, project_id, name).map(|s| s.id)).collect(),
+                RunAction::Start | RunAction::Restart => Vec::new(),
+            },
         });
         Some(self.last)
+    }
+
+    /// A request in flight already does what a press for `name` (`None` = all) would ask.
+    pub fn covers(&self, project_id: Ulid, name: Option<&str>, sessions: &[Session]) -> bool {
+        match name {
+            Some(name) => self.state(project_id, name, sessions).is_some(),
+            // Not a "Stop all" with a command running that was started after it.
+            None => (self.requests.iter()).any(|r| {
+                r.project_id == project_id
+                    && r.name.is_none()
+                    && (r.action != RunAction::Stop
+                        || live_runs(sessions, project_id, None).all(|s| r.targets.contains(&s.id)))
+            }),
+        }
     }
 
     /// What `name` is waiting for: its own request, else the one for all.
@@ -345,11 +371,9 @@ impl Pending {
         let request = of(Some(name)).or_else(|| of(None))?;
         match request.action {
             // A command that is gone has nothing left to stop, also while others of "all" run.
-            RunAction::Stop => sessions.iter().any(|s| {
-                s.project_id == project_id
-                    && s.state != SessionState::Exited
-                    && command_name(s) == Some(name)
-            }),
+            RunAction::Stop => {
+                live_runs(sessions, project_id, Some(name)).any(|s| request.targets.contains(&s.id))
+            }
             RunAction::Start | RunAction::Restart => true,
         }
         .then_some(request.action)
@@ -719,6 +743,38 @@ mod tests {
             .begin(p.id, Some("BE"), RunAction::Stop, &sessions)
             .unwrap();
         sessions[0].state = SessionState::Exited;
+        pending.replied(ticket, &sessions);
+        assert!(pending.is_empty());
+
+        // The same command started again (another client, the palette) before the others exit is
+        // not what the stop asked about.
+        let mut sessions = vec![
+            run(&p, "BE", SessionState::Working, 1),
+            run(&p, "FE", SessionState::Working, 1),
+        ];
+        let mut pending = Pending::default();
+        pending
+            .begin(p.id, None, RunAction::Stop, &sessions)
+            .unwrap();
+        assert!(pending.covers(p.id, None, &sessions));
+        sessions[0].state = SessionState::Exited;
+        sessions.push(run(&p, "BE", SessionState::Working, 2));
+        pending.exited(&sessions);
+        assert_eq!(pending.state(p.id, "BE", &sessions), None);
+        assert!(!pending.covers(p.id, Some("BE"), &sessions));
+        assert!(pending.covers(p.id, Some("FE"), &sessions));
+        // "Stop all" has something new to stop.
+        assert!(!pending.covers(p.id, None, &sessions));
+        sessions[1].state = SessionState::Exited;
+        pending.exited(&sessions);
+        assert!(pending.is_empty());
+        assert_eq!(pending.shown(p.id, &sessions), None);
+        // A named stop, too.
+        let ticket = pending
+            .begin(p.id, Some("BE"), RunAction::Stop, &sessions)
+            .unwrap();
+        sessions[2].state = SessionState::Exited;
+        sessions.push(run(&p, "BE", SessionState::Working, 3));
         pending.replied(ticket, &sessions);
         assert!(pending.is_empty());
     }

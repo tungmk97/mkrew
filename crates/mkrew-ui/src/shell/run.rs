@@ -504,9 +504,10 @@ impl Shell {
             let mut item = MenuItem::new(row.name.clone(), run(main, Some(row.name.clone())))
                 .lead(Lead::Dot(dot))
                 .detail(detail)
-                .tip(if pending.is_some() { "" } else { tip });
-            // Nothing to press while the last press is on its way.
-            for &(icon, tip, action) in controls.iter().filter(|_| pending.is_none()) {
+                .tip(tip)
+                // Nothing to press while the last press is on its way (no trail icons either).
+                .enabled(pending.is_none());
+            for &(icon, tip, action) in controls {
                 item = item.trail(Trail {
                     icon,
                     tone: if action == RunAction::Stop {
@@ -525,25 +526,26 @@ impl Shell {
             rows.push(MenuRow::Separator);
         }
         let commands = rows.len();
+        let all_free = !(self.run_pending).covers(project_id, None, self.sidebar.sessions());
         if live {
             rows.push(
                 MenuItem::new("Restart all", run(RunAction::Restart, None))
                     .lead(Lead::Icon(Icon::RotateCw))
-                    .keys(key(Command::RunRestart))
+                    .keys(key(Command::RunRestart)).enabled(all_free)
                     .row(),
             );
             rows.push(
                 MenuItem::new("Stop all", run(RunAction::Stop, None))
                     .lead(Lead::Icon(Icon::CircleStop))
                     .tone(Tone::Danger)
-                    .keys(key(Command::RunStop))
+                    .keys(key(Command::RunStop)).enabled(all_free)
                     .row(),
             );
         } else if !summary.rows.is_empty() {
             rows.push(
                 MenuItem::new("Start all", run(RunAction::Start, None))
                     .lead(Lead::Icon(Icon::Play))
-                    .keys(key(Command::RunStart))
+                    .keys(key(Command::RunStart)).enabled(all_free)
                     .row(),
             );
         }

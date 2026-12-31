@@ -61,6 +61,8 @@ pub(crate) struct HostView {
     pub(crate) files_scroll: UniformListScrollHandle,
     /// The panel's Git file list.
     pub(crate) git_files_scroll: UniformListScrollHandle,
+    /// The panel's Schedules list.
+    pub(crate) schedules_scroll: ScrollHandle,
     /// The Docs view's preview page and source list.
     pub(crate) doc_page: preview::Page,
     pub(crate) doc_source_scroll: UniformListScrollHandle,
@@ -95,6 +97,7 @@ impl Default for HostView {
         HostView {
             files_scroll: UniformListScrollHandle::new(),
             git_files_scroll: UniformListScrollHandle::new(),
+            schedules_scroll: ScrollHandle::new(),
             doc_page: preview::Page::default(),
             doc_source_scroll: UniformListScrollHandle::new(),
             comments_scroll: ScrollHandle::new(),

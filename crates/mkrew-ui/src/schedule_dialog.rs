@@ -82,6 +82,8 @@ pub struct ScheduleDialog {
     pub error: Option<String>,
     /// The user changed something or tried to save: only then a new form says what is wrong.
     pub touched: bool,
+    /// Opened with the keyboard in the Schedules list, which takes it back on close.
+    pub from_list: bool,
     name: Input,
     prompt: TextBox,
     command: Input,
@@ -108,6 +110,7 @@ impl ScheduleDialog {
             .map(|now| now.naive_local().date() + chrono::Days::new(1))
             .map_or_else(String::new, |date| date.format("%Y-%m-%d").to_string());
         Self {
+            from_list: false,
             editing: None,
             project_id,
             action: ScheduleAction::Agent,

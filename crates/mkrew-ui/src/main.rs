@@ -1124,7 +1124,6 @@ struct Shell {
     run_now_pending: HashSet<Ulid>,
     /// The Schedules list has the keyboard.
     schedules_focus: FocusHandle,
-    schedules_scroll: ScrollHandle,
     /// The Security tab of each workspace on screen: its count shows on the tab button.
     security: HashMap<Ulid, shell::security::SecurityUi>,
     /// The scanners, and the download that runs.

@@ -33,6 +33,7 @@ impl Shell {
             None => ScheduleDialog::new(project_id, now, &Local),
         };
         dialog.refresh(now, &Local);
+        dialog.from_list = self.schedules_focus.is_focused(window);
         self.close_menus();
         self.schedule_dialog = Some(dialog);
         self.dialog_serial += 1;
@@ -92,9 +93,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.schedule_dialog = None;
+        let from_list = (self.schedule_dialog.take()).is_some_and(|dialog| dialog.from_list);
         self.schedule_repeat_menu = false;
         self.focus_pane(window, cx);
+        if from_list && self.schedules_shown(self.space_host(window)) {
+            window.focus(&self.schedules_focus, cx);
+        }
         cx.notify();
     }
 

@@ -90,6 +90,30 @@ impl SchedulesView {
     }
 }
 
+/// What a key does on the focused Schedules list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKey {
+    Up,
+    Down,
+    Edit,
+    Toggle,
+    RunNow,
+    /// A repeat of an action key still held down: taken, and nothing happens.
+    Held,
+}
+
+pub fn list_key(key: &str, held: bool) -> Option<ListKey> {
+    let action = match key {
+        "up" => return Some(ListKey::Up),
+        "down" => return Some(ListKey::Down),
+        "enter" => ListKey::Edit,
+        "space" => ListKey::Toggle,
+        "r" => ListKey::RunNow,
+        _ => return None,
+    };
+    Some(if held { ListKey::Held } else { action })
+}
+
 /// `in 5m`, `in 3h`, `in 2d`; `now` when due.
 pub fn until(at: i64, now: i64) -> String {
     let ms = at - now;
@@ -287,5 +311,20 @@ mod tests {
         assert_eq!(view.cursor().map(|s| s.id), Some(c));
         view.loaded(Ok(Vec::new()));
         assert_eq!(view.cursor(), None);
+    }
+
+    #[test]
+    fn only_the_arrows_repeat_while_a_key_is_held() {
+        for held in [false, true] {
+            assert_eq!(list_key("up", held), Some(ListKey::Up));
+            assert_eq!(list_key("down", held), Some(ListKey::Down));
+            assert_eq!(list_key("x", held), None);
+        }
+        assert_eq!(list_key("enter", false), Some(ListKey::Edit));
+        assert_eq!(list_key("space", false), Some(ListKey::Toggle));
+        assert_eq!(list_key("r", false), Some(ListKey::RunNow));
+        for key in ["enter", "space", "r"] {
+            assert_eq!(list_key(key, true), Some(ListKey::Held), "{key}");
+        }
     }
 }

@@ -5,7 +5,7 @@ use mkrew_protocol::{
     RunStatus, Schedule, ScheduleListParams, ScheduleRef, ScheduleRun, ScheduleRunsParams,
     ScheduleUpdateParams,
 };
-use mkrew_ui::schedules::{self, SchedulesView};
+use mkrew_ui::schedules::{self, ListKey, SchedulesView};
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use crate::*;
@@ -254,27 +254,36 @@ impl Shell {
         if !self.schedules_focus.is_focused(window) || event.keystroke.modifiers.modified() {
             return;
         }
+        let Some(key) = schedules::list_key(&event.keystroke.key, event.is_held) else {
+            return;
+        };
+        let scroll = self
+            .host_view(self.space_host(window))
+            .schedules_scroll
+            .clone();
         let Some(view) = self.schedules.get_mut(&project_id) else {
             return;
         };
-        let key = event.keystroke.key.as_str();
-        if matches!(key, "up" | "down") {
-            if let Some(row) = view.step(key == "down") {
-                self.schedules_scroll.scroll_to_item(row);
-            }
-        } else {
-            let Some(schedule) = view.cursor() else {
-                return;
-            };
-            let (id, enabled) = (schedule.id, schedule.enabled);
-            match key {
-                "enter" => {
-                    let schedule = schedule.clone();
-                    self.open_schedule_dialog(project_id, Some(schedule), window, cx);
+        match key {
+            ListKey::Up | ListKey::Down => {
+                if let Some(row) = view.step(key == ListKey::Down) {
+                    scroll.scroll_to_item(row);
                 }
-                "space" => self.set_schedule_enabled(id, !enabled, window, cx),
-                "r" => self.run_schedule_now(id, window, cx),
-                _ => return,
+            }
+            ListKey::Held => {}
+            ListKey::Edit | ListKey::Toggle | ListKey::RunNow => {
+                let Some(schedule) = view.cursor() else {
+                    return;
+                };
+                let (id, enabled) = (schedule.id, schedule.enabled);
+                match key {
+                    ListKey::Edit => {
+                        let schedule = schedule.clone();
+                        self.open_schedule_dialog(project_id, Some(schedule), window, cx);
+                    }
+                    ListKey::Toggle => self.set_schedule_enabled(id, !enabled, window, cx),
+                    _ => self.run_schedule_now(id, window, cx),
+                }
             }
         }
         cx.stop_propagation();
@@ -394,7 +403,7 @@ impl Shell {
                     .flatten();
                 div()
                     .id("schedules-list")
-                    .track_scroll(&self.schedules_scroll)
+                    .track_scroll(&self.host_view(self.space_host(window)).schedules_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

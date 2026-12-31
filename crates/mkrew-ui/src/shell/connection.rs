@@ -618,7 +618,6 @@ impl Shell {
             run_pending: Default::default(),
             run_now_pending: Default::default(),
             schedules_focus: cx.focus_handle(),
-            schedules_scroll: ScrollHandle::new(),
             security: HashMap::new(),
             security_status: None,
             security_focus: cx.focus_handle(),
