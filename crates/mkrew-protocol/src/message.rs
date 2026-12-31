@@ -1948,7 +1948,7 @@ pub struct HookReportParams {
     pub agent: String,
     /// The agent's own event name (e.g. `Notification`, `agent-turn-complete`).
     pub event: String,
-    /// The JSON the agent handed to the hook; stored as is.
+    /// The JSON the agent handed to the hook; the daemon reads it and does not store it.
     #[serde(default)]
     pub payload: serde_json::Value,
 }

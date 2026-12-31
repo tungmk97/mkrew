@@ -54,7 +54,6 @@ use mkrew_store::Store;
 pub use lock::{InstanceLock, LockError};
 pub use notify::{Alert, Clicked, ENV_NOTIFY, Notice, Notifier, Throttle, decide, from_env};
 pub use spawn::ENV_MK_EXE;
-pub use usage::transcript_path;
 
 /// How long a stop waits for blocking work that is still running.
 const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);

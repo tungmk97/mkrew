@@ -262,8 +262,13 @@ mod tests {
             data.path().join("sessions"),
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let mut pass = 0;
         let backup = loop {
-            store.add_project(data.path(), None).ok();
+            // A write that must succeed while the copy runs: a new workspace each pass.
+            let workspace = data.path().join(format!("w{pass}"));
+            std::fs::create_dir(&workspace).unwrap();
+            store.add_project(&workspace, None).unwrap();
+            pass += 1;
             let found = std::fs::read_dir(&dir)
                 .into_iter()
                 .flatten()

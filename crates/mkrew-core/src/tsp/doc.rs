@@ -31,9 +31,9 @@ pub const TEXT_KINDS: &[&str] = &[
 /// Deepest allowed nesting below the root; a deeper `add` or `move` fails.
 pub const MAX_DEPTH: usize = 64;
 /// Kinds whose `set` is forwarded even when it changes nothing here: the client may hold other
-/// text for a node the user types in (or a picker's query), and an image's blob can arrive
-/// after the node that names it.
-const ALWAYS_SET: &[&str] = &["editor", "input", "picker", "image"];
+/// text for a node the user types in (or a picker's query), an image's blob can arrive after
+/// the node that names it, and the same message again restarts its toast (SPEC §14).
+const ALWAYS_SET: &[&str] = &["editor", "input", "picker", "image", "toast"];
 /// Stands in for a missing op argument.
 static NULL: Value = Value::Null;
 
@@ -855,6 +855,17 @@ mod tests {
         let applied = doc.apply(&[json!(["text", "d", "append", "b"])]);
         assert!(applied.errors.is_empty(), "{:?}", applied.errors);
         assert_eq!(doc.text("d"), Some("# ab"));
+    }
+
+    /// The same message again restarts its toast (SPEC §14).
+    #[test]
+    fn a_toast_set_to_the_same_message_is_forwarded() {
+        let mut doc = seeded();
+        doc.apply(&[
+            json!(["add", "n", "layer", null, {"id": "n", "k": "toast", "p": {"text": "a"}}]),
+        ]);
+        let set = json!(["set", "n", {"text": "a"}]);
+        assert_eq!(doc.apply(std::slice::from_ref(&set)).ops, [set]);
     }
 
     #[test]
