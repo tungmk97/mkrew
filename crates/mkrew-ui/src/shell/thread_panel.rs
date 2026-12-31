@@ -124,11 +124,6 @@ impl Shell {
         {
             watch.scroll.scroll_to_bottom();
         }
-        if let Some(ui) = self.chats.get_mut(&session)
-            && (first || at_bottom(&ui.scroll))
-        {
-            ui.scroll.scroll_to_bottom();
-        }
     }
 
     fn poll_thread(&self, key: (Ulid, String), cx: &mut Context<'_, Self>) -> gpui::Task<()> {

@@ -6,7 +6,6 @@ use mkrew_core::thread::ToolCall;
 use mkrew_ui::chat;
 use mkrew_ui::thread_view::{Page, PageItem, Seek};
 
-use super::review::Wanted;
 use crate::*;
 
 /// A keyboard stop of the chat page (Tab reaches it, Enter / Space press it).
@@ -20,7 +19,8 @@ pub(crate) enum Stop {
     Answer,
 }
 
-/// The stops drawn last frame in page order, and their focus handles (kept while drawn).
+/// The stops of the page in page order, on screen or not (the list draws only some turns), and
+/// their focus handles (kept while their row is there).
 #[derive(Default)]
 pub(crate) struct Stops {
     handles: HashMap<Stop, FocusHandle>,
@@ -28,22 +28,24 @@ pub(crate) struct Stops {
 }
 
 impl Stops {
-    fn begin(&mut self) {
-        self.order.clear();
-    }
-
-    /// The handle of `stop`, which is drawn now (the next in page order).
-    fn stop(&mut self, stop: Stop, cx: &mut App) -> FocusHandle {
-        self.order.push(stop);
+    /// The handle of `stop`.
+    fn handle(&mut self, stop: Stop, cx: &mut App) -> FocusHandle {
         (self.handles.entry(stop))
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone()
     }
 
-    /// Drops the handles of stops that were not drawn.
+    /// Drops the handles of stops that are not on the page any more.
     fn end(&mut self) {
-        let order = &self.order;
+        let order: HashSet<&Stop> = self.order.iter().collect();
         self.handles.retain(|stop, _| order.contains(stop));
+    }
+
+    /// The stop that has the keyboard.
+    fn focused(&self, window: &Window) -> Option<Stop> {
+        (self.handles.iter())
+            .find(|(_, handle)| handle.is_focused(window))
+            .map(|(stop, _)| *stop)
     }
 
     /// Where Tab (`forward`) or Shift+Tab goes from the stop that has the keyboard, if any.
@@ -53,18 +55,18 @@ impl Stops {
         forward: bool,
         list: &FocusHandle,
         composer: &FocusHandle,
-    ) -> FocusHandle {
-        let handle = |stop: &Stop| self.handles.get(stop);
-        let at = self
-            .order
-            .iter()
-            .position(|stop| handle(stop).is_some_and(|h| h.is_focused(window)));
-        let to = match chat::tab_to(self.order.len(), at, forward) {
-            chat::TabTo::Stop(i) => self.order.get(i).and_then(handle),
-            chat::TabTo::List => Some(list),
-            chat::TabTo::Composer => None,
+    ) -> (FocusHandle, Option<Stop>) {
+        let focused = self.focused(window);
+        let at = self.order.iter().position(|stop| Some(*stop) == focused);
+        let (to, stop) = match chat::tab_to(self.order.len(), at, forward) {
+            chat::TabTo::Stop(i) => {
+                let stop = self.order.get(i).copied();
+                (stop.and_then(|stop| self.handles.get(&stop)), stop)
+            }
+            chat::TabTo::List => (Some(list), None),
+            chat::TabTo::Composer => (None, None),
         };
-        to.unwrap_or(composer).clone()
+        (to.unwrap_or(composer).clone(), stop)
     }
 }
 
@@ -72,7 +74,11 @@ impl Stops {
 pub(crate) struct ChatUi {
     /// Expanded tool and thinking rows.
     pub(crate) open: HashSet<chat::RowKey>,
-    pub(crate) scroll: ScrollHandle,
+    /// The virtual list of turns, one item each; it follows the end until scrolled up.
+    pub(crate) rows: gpui::ListState,
+    /// The key of the first item and a handle per item: a turn whose stop has the keyboard is
+    /// drawn even when it is scrolled out of view.
+    turns: RefCell<(u64, Vec<FocusHandle>)>,
     /// The selected text, inside one message.
     pub(crate) selecting: Option<(chat::MsgKey, mkrew_ui::preview_select::Selection)>,
     /// Where each message's text was painted last frame (for hit-testing a press).
@@ -85,7 +91,8 @@ impl ChatUi {
     pub(crate) fn new() -> Self {
         Self {
             open: HashSet::new(),
-            scroll: ScrollHandle::new(),
+            rows: new_turn_list(),
+            turns: RefCell::default(),
             selecting: None,
             hits: RefCell::default(),
             stops: RefCell::default(),
@@ -93,8 +100,50 @@ impl ChatUi {
     }
 
     fn stop(&self, stop: Stop, cx: &mut App) -> FocusHandle {
-        self.stops.borrow_mut().stop(stop, cx)
+        self.stops.borrow_mut().handle(stop, cx)
     }
+
+    /// Makes the list's items the `count` turns from key `first`, keeping those that stay.
+    fn sync_turns(&self, first: u64, count: usize, cx: &mut App) {
+        let (was, handles) = &mut *self.turns.borrow_mut();
+        for (range, added) in chat::turn_splices((*was, handles.len()), (first, count)) {
+            let new: Vec<_> = (0..added).map(|_| cx.focus_handle()).collect();
+            (self.rows).splice_focusable(range.clone(), new.iter().cloned().map(Some));
+            handles.splice(range, new);
+        }
+        *was = first;
+    }
+
+    /// Scrolls to turn `key` when it is not on screen.
+    fn reveal_turn(&self, key: u64) {
+        let (first, handles) = &*self.turns.borrow();
+        let Some(item) = (key.checked_sub(*first))
+            .and_then(|item| usize::try_from(item).ok())
+            .filter(|item| *item < handles.len())
+        else {
+            return;
+        };
+        if self.rows.item_is_above_viewport(item) != Some(false)
+            || self.rows.item_is_below_viewport(item) != Some(false)
+        {
+            self.scroll_to_turn(item);
+        }
+    }
+
+    /// Puts item `item` at the top of the list, which stops following the end.
+    fn scroll_to_turn(&self, item: usize) {
+        self.rows.pause_following_tail();
+        self.rows.scroll_to(gpui::ListOffset {
+            item_ix: item,
+            offset_in_item: px(0.),
+        });
+    }
+}
+
+fn new_turn_list() -> gpui::ListState {
+    let rows = gpui::ListState::new(0, gpui::ListAlignment::Top, px(theme::TSP_LIST_OVERDRAW));
+    rows.set_follow_mode(gpui::FollowMode::Tail);
+    rows
 }
 
 impl Shell {
@@ -207,10 +256,9 @@ impl Shell {
 
     /// Keeps the Chat state of the panes on screen and of the Chat panes off screen (another
     /// tab or a file tab in front: back on screen they show where they were scrolled to), drops
-    /// the rest, and shows each Chat pane's composer (a Chat pane always has it). A pane that
-    /// starts on a session whose shared read has a page already gets no first page: it starts
-    /// at the end. Status tick. Returns whether anything a pane draws changed (a new state or a
-    /// newly shown composer), so the caller redraws at once.
+    /// the rest, and shows each Chat pane's composer (a Chat pane always has it). Status tick.
+    /// Returns whether anything a pane draws changed (a new state or a newly shown composer),
+    /// so the caller redraws at once.
     pub(crate) fn sync_chats(&mut self, panes: &[(Ulid, Option<String>)]) -> bool {
         let before = self.chats.len();
         let kept: Vec<Ulid> = (self.chats.keys().copied())
@@ -220,11 +268,7 @@ impl Shell {
         let mut changed = self.chats.len() != before;
         for (id, _) in panes {
             if !self.chats.contains_key(id) {
-                let ui = ChatUi::new();
-                if self.reads.get(id).is_some_and(|read| read.page.is_some()) {
-                    ui.scroll.scroll_to_bottom();
-                }
-                self.chats.insert(*id, ui);
+                self.chats.insert(*id, ChatUi::new());
                 changed = true;
             }
             changed |= self.composers.shown(*id).is_none();
@@ -378,19 +422,14 @@ impl Shell {
             .reads
             .get(&session)
             .and_then(|read| read.page.as_deref());
-        ui.stops.borrow_mut().begin();
         if let Some(page) = page {
             (ui.hits.borrow_mut()).retain(|key, _| key.0 >= page.first_turn);
         }
-        let working = (self.sidebar.sessions().iter())
-            .any(|s| s.id == session && s.state == SessionState::Working);
-        let recap = self
-            .reads
-            .get(&session)
-            .and_then(|read| read.recap.as_ref());
+        let (working, recap) = self.chat_status(session);
         let view = chat::view(page, &ui.open, recap, working);
         if view.turns.is_empty() {
-            ui.stops.borrow_mut().end();
+            ui.sync_turns(0, 0, cx);
+            *ui.stops.borrow_mut() = Stops::default();
             return message(
                 theme,
                 None,
@@ -400,55 +439,63 @@ impl Shell {
             .size_full()
             .into_any_element();
         }
-        let earlier = view.earlier.then(|| {
-            let stop = ui.stop(Stop::Earlier, cx);
-            keyboard_stop(
-                meta_line(theme, "Earlier turns: Open transcript".into())
-                    .id(SharedString::from(format!("chat-earlier-{session}"))),
-                &stop,
-                theme,
-            )
-            .pressable(Look::Text, true, theme)
-            .on_press(
-                true,
-                cx.listener(move |shell, _, _, cx| shell.open_transcript(session, cx)),
-            )
-        });
+        ui.sync_turns(
+            view.turns.first().map_or(0, |turn| turn.key),
+            view.turns.len(),
+            cx,
+        );
+        {
+            let mut stops = ui.stops.borrow_mut();
+            stops.order.clear();
+            stops.order.extend(view.earlier.then_some(Stop::Earlier));
+            let rows = view.turns.iter().flat_map(chat::stop_rows);
+            stops.order.extend(rows.map(Stop::Row));
+            stops
+                .order
+                .extend(view.question.is_some().then_some(Stop::Answer));
+            for i in 0..stops.order.len() {
+                let stop = stops.order[i];
+                stops.handle(stop, cx);
+            }
+            stops.end();
+        }
         // A turn asked for by Agent Review: shown once the transcript is read to its end.
-        let target = match self.wanted_turn() {
-            Some((id, Seek::Show(key))) if id == session => Some(key),
-            _ => None,
-        };
-        let turns: Vec<_> = view
-            .turns
-            .iter()
-            .enumerate()
-            .map(|(index, turn)| {
-                let key = turn.key;
-                arrive(
-                    SharedString::from(format!("turn-arrive-{session}-{key}")),
-                    self.arrivals.fresh(("turn", session, key), Instant::now()),
-                    div()
-                        .relative()
-                        .when(target == Some(key), |el| {
-                            el.child(scroll_here(&ui.scroll, &self.review.wanted))
-                        })
-                        .child(self.chat_turn(session, page, index, turn, theme, cx)),
-                )
-            })
-            .collect();
+        if let Some((id, Seek::Show(key))) = self.wanted_turn()
+            && id == session
+            && let Some(item) = view.turns.iter().position(|turn| turn.key == key)
+        {
+            self.review.wanted.take();
+            ui.scroll_to_turn(item);
+        }
         let question = view.question.as_ref().map(|question| {
             let stop = ui.stop(Stop::Answer, cx);
             chat_question(session, question, &stop, theme, cx)
         });
-        ui.stops.borrow_mut().end();
-        // A list at its end stays there when its viewport shrinks (the tray or the composer's
-        // key hint appearing): `at_bottom` reads the last frame, the jump uses this frame's size.
         // Scrolled up from the end, a quiet chevron button jumps back down.
-        let at_end = super::thread_panel::at_bottom(&ui.scroll);
-        if at_end && target.is_none() {
-            ui.scroll.scroll_to_bottom();
-        }
+        let following = ui.rows.is_following_tail();
+        let list = {
+            let shell = cx.entity().downgrade();
+            let theme = theme.clone();
+            gpui::list(ui.rows.clone(), move |item, _, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.chat_item(session, item, &theme, cx))
+                    .unwrap_or_else(|_| div().into_any_element())
+            })
+            .size_full()
+        };
+        // The list follows the end again only while it lays out (the user scrolled back to the
+        // bottom); the button was drawn before that: draw again.
+        let rows = ui.rows.clone();
+        let redraw = gpui::canvas(
+            move |_, window, _| {
+                if rows.is_following_tail() != following {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
         div()
             .size_full()
             .flex()
@@ -466,8 +513,6 @@ impl Shell {
                         div()
                             .id(SharedString::from(format!("chat-list-{session}")))
                             .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&ui.scroll)
                             // A press on a message stops here; any other press ends the
                             // selection, so a drag cannot extend an old one.
                             .on_mouse_down(
@@ -486,17 +531,10 @@ impl Shell {
                             .font_family(theme.ui_font_family.clone())
                             .text_size(font_size::BODY)
                             .text_color(rgb(theme.text))
-                            .child(chat_column(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(space::XL))
-                                    .py(px(space::L))
-                                    .children(earlier)
-                                    .children(turns),
-                            )),
+                            .child(list),
                     )
-                    .when(!at_end, |el| {
+                    .child(redraw)
+                    .when(!following, |el| {
                         el.child(
                             div()
                                 .absolute()
@@ -515,7 +553,9 @@ impl Shell {
                                                 true,
                                                 cx.listener(move |shell, _, _, cx| {
                                                     if let Some(ui) = shell.chats.get(&session) {
-                                                        ui.scroll.scroll_to_bottom();
+                                                        ui.rows.set_follow_mode(
+                                                            gpui::FollowMode::Tail,
+                                                        );
                                                     }
                                                     cx.notify();
                                                 }),
@@ -530,6 +570,78 @@ impl Shell {
             })
             .children(question)
             .into_any_element()
+    }
+
+    /// Whether `session`'s agent works, and omp's newest recap: what its turns are drawn with.
+    fn chat_status(&self, session: Ulid) -> (bool, Option<&mkrew_protocol::Recap>) {
+        let working = (self.sidebar.sessions().iter())
+            .any(|s| s.id == session && s.state == SessionState::Working);
+        let recap = self
+            .reads
+            .get(&session)
+            .and_then(|read| read.recap.as_ref());
+        (working, recap)
+    }
+
+    /// Item `index` of `session`'s turn list: that turn in the page's column, the "earlier
+    /// turns" link above the first. Drawn by the list, only for turns on screen.
+    fn chat_item(
+        &self,
+        session: Ulid,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let empty = || div().into_any_element();
+        let (Some(ui), Some(page)) = (
+            self.chats.get(&session),
+            (self.reads.get(&session)).and_then(|read| read.page.as_deref()),
+        ) else {
+            return empty();
+        };
+        let (working, recap) = self.chat_status(session);
+        let Some(turn) = chat::turn(page, index, &ui.open, recap, working) else {
+            return empty();
+        };
+        let Some(handle) = ui.turns.borrow().1.get(index).cloned() else {
+            return empty();
+        };
+        let earlier = (index == 0 && page.truncated).then(|| {
+            let stop = ui.stop(Stop::Earlier, cx);
+            keyboard_stop(
+                meta_line(theme, "Earlier turns: Open transcript".into())
+                    .id(SharedString::from(format!("chat-earlier-{session}"))),
+                &stop,
+                theme,
+            )
+            .pressable(Look::Text, true, theme)
+            .on_press(
+                true,
+                cx.listener(move |shell, _, _, cx| shell.open_transcript(session, cx)),
+            )
+        });
+        let key = turn.key;
+        let body = arrive(
+            SharedString::from(format!("turn-arrive-{session}-{key}")),
+            self.arrivals.fresh(("turn", session, key), Instant::now()),
+            div().child(self.chat_turn(session, Some(page), index, &turn, theme, cx)),
+        );
+        chat_column(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::XL))
+                .when(index == 0, |el| el.pt(px(space::L)))
+                .pb(px(if index + 1 == page.turns.len() {
+                    space::L
+                } else {
+                    space::XL
+                }))
+                .children(earlier)
+                .child(body),
+        )
+        .track_focus(&handle)
+        .into_any_element()
     }
 
     /// Keys of the chat list: arrows, PageUp / PageDown, Home and End scroll; Esc, Enter and Tab
@@ -569,12 +681,18 @@ impl Shell {
         let m = event.keystroke.modifiers;
         if event.keystroke.key == "tab" && !(m.control || m.alt || m.platform) {
             if let Some(ui) = self.chats.get(&session) {
-                let to = (ui.stops.borrow()).go(
+                let (to, stop) = (ui.stops.borrow()).go(
                     window,
                     !m.shift,
                     &self.chat_focus,
                     &self.composer_focus,
                 );
+                // A stop of a turn out of view: its turn is brought back.
+                match stop {
+                    Some(Stop::Row(key)) => ui.reveal_turn(key.0),
+                    Some(Stop::Earlier) => ui.reveal_turn(ui.turns.borrow().0),
+                    Some(Stop::Answer) | None => {}
+                }
                 cx.stop_propagation();
                 window.focus(&to, cx);
                 cx.notify();
@@ -587,17 +705,17 @@ impl Shell {
         let Some(ui) = self.chats.get(&session) else {
             return;
         };
-        let page = f32::from(ui.scroll.bounds().size.height);
-        let step = theme::CHAT_SCROLL_STEP;
-        let delta = match event.keystroke.key.as_str() {
-            "up" => -step,
-            "down" => step,
-            "pageup" => -page,
-            "pagedown" => page,
-            "home" => f32::MIN,
-            "end" => f32::MAX,
+        let page = ui.rows.viewport_bounds().size.height;
+        let step = px(theme::CHAT_SCROLL_STEP);
+        match event.keystroke.key.as_str() {
+            "up" => ui.rows.scroll_by(-step),
+            "down" => ui.rows.scroll_by(step),
+            "pageup" => ui.rows.scroll_by(-page),
+            "pagedown" => ui.rows.scroll_by(page),
+            "home" => ui.scroll_to_turn(0),
+            "end" => ui.rows.set_follow_mode(gpui::FollowMode::Tail),
             // A stop that has the keyboard presses itself on Enter (gpui clicks it on release).
-            "enter" if !self.chat_focus.is_focused(window) => return,
+            "enter" if ui.stops.borrow().focused(window).is_some() => return,
             "escape" | "enter" => {
                 cx.stop_propagation();
                 window.focus(&self.composer_focus, cx);
@@ -605,11 +723,8 @@ impl Shell {
                 return;
             }
             _ => return,
-        };
+        }
         cx.stop_propagation();
-        let (offset, max) = (ui.scroll.offset(), ui.scroll.max_offset());
-        let y = chat::scrolled(f32::from(offset.y), f32::from(max.y), delta);
-        ui.scroll.set_offset(point(offset.x, px(y)));
         cx.notify();
     }
 
@@ -669,9 +784,21 @@ impl Shell {
         let Some((key, selection)) = ui.selecting.as_mut() else {
             return;
         };
-        let at = (ui.hits.borrow())
-            .get(&*key)
-            .and_then(|hits| hits.hit(position));
+        // A turn scrolled out of view is not drawn and its hits are old: the drag takes the
+        // message's end or start, as it does past a drawn message's edge.
+        let item = usize::try_from(key.0.saturating_sub(ui.turns.borrow().0)).unwrap_or(0);
+        let above = ui.rows.item_is_above_viewport(item) == Some(true);
+        let at = if above || ui.rows.item_is_below_viewport(item) == Some(true) {
+            (self.reads.get(&session))
+                .and_then(|read| read.page.as_deref())
+                .and_then(|page| chat::text_of(page, *key))
+                .and_then(mkrew_ui::preview_select::select_all)
+                .map(|all| if above { all.head } else { all.anchor })
+        } else {
+            (ui.hits.borrow())
+                .get(&*key)
+                .and_then(|hits| hits.hit(position))
+        };
         if let Some(at) = at {
             selection.head = at;
             cx.notify();
@@ -1156,24 +1283,6 @@ fn chat_question(
             ),
         );
     chat_column(card).pb(px(space::M)).into_any_element()
-}
-
-/// Scrolls the list so that the turn this is in starts at the top, once.
-fn scroll_here(scroll: &ScrollHandle, wanted: &Rc<Cell<Option<Wanted>>>) -> impl IntoElement {
-    let (scroll, wanted) = (scroll.clone(), wanted.clone());
-    gpui::canvas(
-        move |bounds, window, _| {
-            if wanted.take().is_some() {
-                let mut offset = scroll.offset();
-                offset.y += scroll.bounds().top() - bounds.top();
-                scroll.set_offset(offset);
-                window.refresh();
-            }
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full()
 }
 
 /// `el` as a Tab stop on `handle` with the focus ring: a 1 px border, transparent at rest, so

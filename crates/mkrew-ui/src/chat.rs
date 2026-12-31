@@ -2,6 +2,7 @@
 //! plain data. Pure and tested headlessly; `shell/chat_view.rs` draws it.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use mkrew_core::thread::{PlanStatus, PlanStep, Subagent, ToolCall, short_model};
 use mkrew_protocol::{Recap, SessionKind, SessionUsageEvent, TspState};
@@ -236,35 +237,8 @@ pub fn view<'a>(
     let Some(page) = page else {
         return View::default();
     };
-    let plan_turn = page.turns.iter().rposition(|turn| turn.plan.is_some());
-    let newest = page.turns.len().checked_sub(1);
-    let turns = page
-        .turns
-        .iter()
-        .enumerate()
-        .map(|(index, turn)| {
-            let key = page.first_turn + index as u64;
-            let is_newest = Some(index) == newest;
-            let mut turn_rows = rows(key, turn, open, working && is_newest);
-            if is_newest
-                && let Some(recap) = recap.filter(|r| recap_shown(r, turn.started_at, working))
-            {
-                turn_rows.push(Row::Recap { text: &recap.text });
-            }
-            ChatTurn {
-                key,
-                prompt: &turn.prompt,
-                rows: turn_rows,
-                plan: if plan_turn == Some(index) {
-                    turn.plan
-                        .as_deref()
-                        .filter(|steps| !steps.is_empty())
-                        .map(plan_rows)
-                } else {
-                    None
-                },
-            }
-        })
+    let turns = (0..page.turns.len())
+        .filter_map(|index| turn(page, index, open, recap, working))
         .collect();
     let last = page.turns.last();
     View {
@@ -278,6 +252,79 @@ pub fn view<'a>(
                 options: &question.options,
             }),
     }
+}
+
+/// Turn `index` of `page` as [`view`] draws it; `None` past the end. The list draws only the
+/// turns on screen, one at a time.
+pub fn turn<'a>(
+    page: &'a Page,
+    index: usize,
+    open: &HashSet<RowKey>,
+    recap: Option<&'a Recap>,
+    working: bool,
+) -> Option<ChatTurn<'a>> {
+    let turn = page.turns.get(index)?;
+    let key = page.first_turn + index as u64;
+    let is_newest = index + 1 == page.turns.len();
+    let mut turn_rows = rows(key, turn, open, working && is_newest);
+    if is_newest && let Some(recap) = recap.filter(|r| recap_shown(r, turn.started_at, working)) {
+        turn_rows.push(Row::Recap { text: &recap.text });
+    }
+    // Only the newest turn that has a plan shows it.
+    let plan = (turn.plan.as_deref())
+        .filter(|steps| !steps.is_empty())
+        .filter(|_| !(page.turns.iter().skip(index + 1)).any(|later| later.plan.is_some()))
+        .map(plan_rows);
+    Some(ChatTurn {
+        key,
+        prompt: &turn.prompt,
+        rows: turn_rows,
+        plan,
+    })
+}
+
+/// The rows of `turn` that are Tab stops, in page order: each activity row, then, while it is
+/// open, its tool calls and the thinking blocks that have text.
+pub fn stop_rows<'t>(turn: &'t ChatTurn<'_>) -> impl Iterator<Item = RowKey> + 't {
+    turn.rows.iter().flat_map(|row| {
+        let (head, children) = match row {
+            Row::Activity {
+                key,
+                open,
+                children,
+                ..
+            } => (Some(*key), if *open { &children[..] } else { &[] }),
+            _ => (None, &[][..]),
+        };
+        let inside = children.iter().filter_map(|child| match child {
+            Child::Thinking { key, text, .. } => (!text.is_empty()).then_some(*key),
+            Child::Tool { key, .. } => Some(*key),
+        });
+        head.into_iter().chain(inside)
+    })
+}
+
+/// How a list of turns shown as (first key, count) `was` becomes `now`: the item ranges to
+/// replace, in order, and how many items take the place of each. Turns that stay are not named,
+/// so the list keeps their heights and its place.
+pub fn turn_splices(was: (u64, usize), now: (u64, usize)) -> Vec<(Range<usize>, usize)> {
+    let dropped = (now.0.checked_sub(was.0))
+        .and_then(|by| usize::try_from(by).ok())
+        .filter(|by| *by <= was.1);
+    let Some(dropped) = dropped else {
+        return vec![(0..was.1, now.1)];
+    };
+    let kept = was.1 - dropped;
+    let mut splices = Vec::new();
+    if dropped > 0 {
+        splices.push((0..dropped, 0));
+    }
+    if now.1 > kept {
+        splices.push((kept..kept, now.1 - kept));
+    } else if now.1 < kept {
+        splices.push((now.1..kept, 0));
+    }
+    splices
 }
 
 /// A run of thinking and tool calls: becomes one [`Row::Activity`].
@@ -469,12 +516,6 @@ pub fn read_parked(
     } else {
         (chat_kept && !wanted.iter().any(|(session, _)| *session == key.0)).then_some(true)
     }
-}
-
-/// The scroll offset after moving `delta` px down (negative: up): gpui offsets are 0 at the top
-/// and `-max_y` at the end.
-pub fn scrolled(offset_y: f32, max_y: f32, delta: f32) -> f32 {
-    (offset_y - delta).clamp(-max_y.max(0.0), 0.0)
 }
 
 /// Where Tab goes from the chat page: through its `count` keyboard stops, then back to the
@@ -1847,16 +1888,37 @@ mod tests {
         assert!(!effective(false, None, true));
     }
 
+    /// The virtual list draws only some turns: Tab's order comes from the model.
     #[test]
-    fn scrolling_stays_between_the_top_and_the_end() {
-        // Offsets are 0 at the top and -max at the end (gpui's scroll offsets are negative).
-        assert_eq!(scrolled(0.0, 300.0, 48.0), -48.0);
-        assert_eq!(scrolled(-290.0, 300.0, 48.0), -300.0, "stops at the end");
-        assert_eq!(scrolled(-10.0, 300.0, -48.0), 0.0, "stops at the top");
-        assert_eq!(scrolled(0.0, 0.0, 48.0), 0.0, "nothing to scroll");
-        // Home and End pass the extreme deltas.
-        assert_eq!(scrolled(-100.0, 300.0, f32::MIN), 0.0, "Home");
-        assert_eq!(scrolled(-100.0, 300.0, f32::MAX), -300.0, "End");
+    fn a_turns_tab_stops_are_its_activity_rows_and_their_open_children_in_page_order() {
+        let page = turn_page(vec![
+            think(None),
+            PageItem::Tools(vec![call("Bash")]),
+            words("done"),
+            PageItem::Tools(vec![call("Read")]),
+        ]);
+        let stops = |open: &[RowKey]| {
+            let open = open.iter().copied().collect();
+            let turn = turn(&page, 0, &open, None, false).expect("the turn");
+            stop_rows(&turn).collect::<Vec<_>>()
+        };
+        let (first, second) = ((0, 0, usize::MAX), (0, 3, usize::MAX));
+        assert_eq!(stops(&[]), [first, second]);
+        assert_eq!(stops(&[first]), [first, (0, 0, 0), (0, 1, 0), second]);
+    }
+
+    #[test]
+    fn the_list_of_turns_is_spliced_where_the_page_changed() {
+        assert_eq!(turn_splices((0, 3), (0, 3)), []);
+        assert_eq!(turn_splices((0, 0), (0, 2)), [(0..0, 2)], "the first page");
+        assert_eq!(turn_splices((0, 3), (0, 4)), [(3..3, 1)], "a new turn");
+        assert_eq!(
+            turn_splices((0, 50), (1, 50)),
+            [(0..1, 0), (49..49, 1)],
+            "the oldest dropped"
+        );
+        assert_eq!(turn_splices((0, 4), (0, 2)), [(2..4, 0)], "rewound");
+        assert_eq!(turn_splices((10, 5), (0, 2)), [(0..5, 2)], "another one");
     }
 
     #[test]
