@@ -863,7 +863,7 @@ Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.cl
 Protocol 77 (ADR 0135): requests `agent_review.*`, event `agent_review.changed`.
 `mk web` refuses these requests and does not forward this event.
 
-Protocol 82 (ADR 0139): request `forge.viewing`; `head` in `forge.diff` and `forge.set_viewed`; `target` in `forge.merge`; `port` of a remote in `forge.repos`.
+Protocol 82 (ADR 0139): request `forge.viewing`; `head` in `forge.diff` and `forge.set_viewed`; `target` in `forge.merge`; `port` and `http` of a remote in `forge.repos`.
 
 Protocol 41: `session.move` and `Session.position`.
 
@@ -1591,6 +1591,7 @@ Off unless `[features] docs = true` (§20.0, ADR 0046): no Docs rail tab, comman
   ```` ```svg ```` blocks are drawn on the same card once `</svg>` has arrived: `currentColor` and the variables `--fg`, `--muted`, `--border`, `--surface`, `--accent`, `--success`, `--warning`, `--error` and `--c1` to `--c6` take the theme's colors.
   An SVG that is broken, larger than 4 million square px, or links to a picture outside itself shows its source and the reason (ADR 0021 addendum).
   ```` ```csv ```` and ```` ```tsv ```` blocks are drawn as tables on the code card (label `csv · N rows`, Copy copies the source; ADR 0021 addendum).
+  Quotes and lists nest at most 8 deep wherever this renderer is used; what is deeper is drawn in the last level.
   The first record is the head; quoted fields may hold separators, quotes (`""`) and line breaks; short records are padded; a column whose body cells are all numbers is right-aligned; each column's width follows its longest text (4 to 40 characters).
   At most 200 rows are drawn, then "N more rows"; a block that cannot be read (an unclosed quote, no rows) shows its source and the reason.
   Diagrams and tables are drawn wherever this renderer is used: Docs, the Files preview, Chat messages (§11) and omp's native surface.
@@ -3864,8 +3865,7 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
 
 Reviews GitHub pull requests and GitLab merge requests inside Mkrew; design: `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`.
 "PR" means both.
-The engine is implemented.
-The UI (items 16 to 22) is built on branch `feat/pull-requests-ui` and is not merged.
+The engine (items 1 to 15) and the UI (items 16 to 22) are implemented.
 
 1. **Accounts.** A host, a login and a token; one host can have several.
    `forge.connect` takes a token, or a login of `gh` (github.com only), and asks the host who it is before anything is saved.
@@ -3924,11 +3924,13 @@ The UI (items 16 to 22) is built on branch `feat/pull-requests-ui` and is not me
     On GitLab the host says whether the user may approve, also their own; where it does not say, their own cannot be approved.
 12. **Checkout.** For the repository of the workspace folder only: a task "Review #12: <title>" (`!12` on GitLab) with a worktree on a new `mkrew/…` branch at the PR's head.
     A second checkout returns the same task while it has its worktree, and never moves it.
+    When a checkout ends, the UI opens the worktree only if the pane still has the keyboard of the active window and no field of it is being typed in; else a toast says that the worktree is ready.
 13. **News.** A review is asked, someone answers a thread the user wrote in, the user's PR gets "changes requested", or its checks start to fail.
     The first load of a list or PR and the user's own actions are not news.
     What one refresh of an account finds is one OS notification, under `[notify] pull_requests` (default on) and `sound`.
     It belongs to the first unarchived workspace with that repository.
     A click carries the PR and thread (`mkrew://pr` link or `forge.clicked`, §7), and the UI opens them.
+    An open dialog or confirmation keeps the keyboard when a link or a click opens a pane under it.
     The PR that a client has focused gets no notification: the client tells the daemon with `forge.viewing`, from its active window.
 14. **Cache.** Lists and PRs are kept in SQLite, so loaded data and drafts stay usable offline.
 15. **Limits.** `mk` has no command for PRs and `mk web` refuses every `forge.*` request.
@@ -3936,10 +3938,17 @@ The UI (items 16 to 22) is built on branch `feat/pull-requests-ui` and is not me
     The GitLab client was written from the documentation and has not run against a real server (HUMAN_CHECKS).
 16. **PRs tab.** A tab of the right panel (`Ctrl+Shift+9`): a filter, then "Needs my review", "Mine" and "Others".
     The sidebar shows the number of reviews that wait per workspace, in the header beside its chips and on the avatar in the compact rail, and such a workspace is not parked with the empty ones.
-    While a list or an open PR is on screen, the UI asks again every 60 s.
+    Every 60 s the UI asks again for the lists and open PRs of every window that is not minimized or hidden.
     The daemon keeps the repository links of a workspace for 5 min, so a changed git remote shows at the latest 5 min later, or at once with Refresh.
+    "Connect" fills in the host of the repository's remote, with the port of an http or https remote and with `http://` for a plain http one; an ssh port is never used.
 17. **PR pane.** A leaf of the split tree with Overview, Files and Commits.
-    Opening a PR again focuses its pane inside that workspace.
+    A PR has one pane per workspace, not per window: opening it again focuses that pane.
+    The Overview is a list that draws only what is on screen; Tab and Shift+Tab walk it item by item and bring each one into view.
+    A push that changes the file on screen keeps the reading position, at the nearest line number.
+    Quotes and lists in a comment or description nest at most 8 deep (§12).
+    A pane whose account was removed says so and keeps the typed replies, with Copy and Discard.
+    When the same login of the same host was connected again while the app runs, "Open again" shows the PR in the same tab; it opens or focuses another tab when that pane has typed replies or another pane already shows the PR.
+    Else the pane offers "Connect".
     An unchanged line belongs to the new side, so a range on the old side starts and ends on removed lines.
     A click on a diff line picks it and opens the comment field under it, with the keyboard in it.
     Shift+click extends the pick, and the field moves there with its text.
@@ -3951,6 +3960,8 @@ The UI (items 16 to 22) is built on branch `feat/pull-requests-ui` and is not me
     `forge.diff` and `forge.set_viewed` carry the head on screen, so a viewed mark is never saved for changes that were not on screen.
 18. **Unsent text.** Replies, and the summaries and draft comments that the daemon does not have as typed, are kept in `<data>/replies.json` (a machine window: `replies-<key>.json`), so a restart does not lose them.
     A file that cannot be read is renamed to `….bad` and not written over.
+    A draft that went out with a Submit is not saved or sent again until a loaded review no longer lists it.
+    A "Send now" whose answer was lost, or that the app quit during, stays an unfinished draft, and Mkrew asks before it sends that text again.
     This text is UI state: it stays on this computer and a second client does not see it.
 19. **Submit and Merge.** The Submit dialog stays locked until `forge.review` has answered, and a failed answer offers Retry.
     A comment that is being sent with "Send now" blocks Submit.

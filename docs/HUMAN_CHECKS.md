@@ -15,7 +15,8 @@ _Items that stop the loop until you answer._
      The script is not in git: it is in the main checkout only.
      It passes when the version is 15.9 or later, every request answers 200, and the MR shows `diff_refs` with `base_sha`, `start_sha` and `head_sha`.
   2. Connect the real GitLab over the VPN, and make sure that there is no certificate error.
-  3. Do one full review on a test MR, which includes "Request changes" by a user who is not a reviewer.
+  3. Do one full review on a test MR of the real GitLab: read, comment on lines, submit.
+     Include "Request changes" by a user who is not a reviewer of that MR.
 
 - [ ] **In-app update — your commits (ADR 0071).** Commit the paths the agent may not:
   `.github/workflows/release.yml` (Inno setup, `--app`, tag check, no `--draft`),
@@ -33,28 +34,16 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 Restart the daemon and the UI together after installing (protocol 82).
 The open items of "Pull requests engine" below are still open.
 
-- [ ] **PRs tab:** check visually the groups, the filter, the CI mark and the open threads count, the title tooltip, the empty states, and the notes for offline and signed out, in dark and light.
-- [ ] **Sidebar:** check visually the count of waiting reviews, also on a workspace with no agent.
-- [ ] **Connect dialog:** check visually the token field, the "gh sign-in" choice and a refused token.
-- [ ] **Settings page of the accounts:** check visually each account state and Remove, also in the light theme.
-- [ ] **PR pane, Overview:** check visually the description, reviewers, checks, conversation and the threads outside the diff.
-- [ ] **PR pane, Files:** check visually the tree, the narrow menu, the diff in Unified and Split, "Getting the commits...", a binary file and Retry.
-- [ ] **PR pane, Commits and "Changes since my last review":** check visually one commit and the diff since your review.
-- [ ] **Lines with the keyboard:** in Files with a real keyboard, ↑ ↓ and Shift+↑ ↓ pick lines and C comments on them; while a moved draft is placed, Enter places it and Esc stops.
-- [ ] **Click and type:** click a line of a diff and type, Shift+click another, press Escape; with your own mouse, check that selecting text in a card and using a link there still work.
-- [ ] **Vietnamese typing in a comment:** click a line and type with Unikey.
-- [ ] **Scroll while writing:** leave a comment field open, scroll away, and let someone else comment on the PR: the diff stays where you are.
-- [ ] **Threads and drafts:** check visually the cards, the comment field, Sending and Resolving, and the Tab order inside a card.
-- [ ] **Submit dialog:** check visually the verdicts with their reasons, a partial and an unknown send, and Unlock after 60 s.
-- [ ] **Merge dialog and Checkout:** check visually the warning, "Merging...", "Checking out...", "Open worktree" and a closed PR.
-- [ ] **All pull requests page:** check visually the three sections with two hosts.
+- [ ] **States too short for the fake host:** check visually "Getting the commits...", Retry of a diff that failed, "Checking out..." and "Resolving...".
+- [ ] **A limited account:** after a rate limit, the views and the Settings page show the state.
+- [ ] **Compact sidebar:** check visually the count of waiting reviews on a workspace whose avatar also has a status mark.
+- [ ] **Real keyboard and mouse:** while a moved draft is placed, Enter places it and Esc stops; selecting text in a comment card and using a link there work.
+- [ ] **Vietnamese typing in a comment:** click a line and type with Unikey; the IME window is at the caret.
 - [ ] **A big pull request:** on the real screen, open a pull request with 300 files and scroll the file tree, the diff and the Overview: no stutter, also while a reply is typed.
-- [ ] **A real click on a Windows notification:** click the notification of a PR, and it opens that PR and its thread.
+- [ ] **Floating transcript beside a PR pane:** during a meeting, open the floating transcript window while a PR pane is open: both work and the keyboard goes where you click.
 - [ ] **A machine window:** connect a host there, open a PR, and the connect dialog names the machine.
 - [ ] **gh sign-in:** connect github.com with "Use gh sign-in" and your real `gh`.
 - [ ] **A relative `/uploads` link of a real GitLab:** find an MR with an attached file or image, and see where its link leads.
-- [ ] **A GitLab or test host on a custom port:** "Connect" on the empty PRs tab fills in the address with the port of an http or https remote.
-- [ ] **Daemon restart with the UI open:** type a reply and a summary, restart the daemon, and the text is still there.
 
 ### To verify - 2026-12-30 Floating transcript (ADR 0153)
 
@@ -173,7 +162,7 @@ Written without a build or a test run (drive C): `sh scripts/verify.sh` comes fi
 ### To verify - 2026-12-27 Pull requests engine (ADR 0139, SPEC §20R)
 
 Restart the daemon and the UI together after installing (protocol 75).
-The UI is built on `feat/pull-requests-ui` (see "Pull requests UI" above).
+The checks of the views are in "Pull requests UI" above.
 
 - [ ] **GitLab against the real server:** not run yet. Check the version Mkrew reads, the reviewer states, a comment on several lines, and the pipeline of an MR from a fork.
 - [ ] **Certificate over the VPN:** connect the real GitLab, whose certificate comes from the company CA. It connects, with no certificate error.
@@ -181,7 +170,7 @@ The UI is built on `feat/pull-requests-ui` (see "Pull requests UI" above).
 - [ ] **A full review on a test MR** of the real GitLab over the VPN, on an MR you choose: read, comment on lines, submit with a verdict.
 - [ ] **A full review on a GitHub PR:** the same steps.
 - [ ] **GitHub reply with a pending review on the web:** start a review on the web and leave it pending, then reply from Mkrew. The reply is published at once and does not join that review.
-- [ ] **Click a PR notice:** it opens that PR and its thread. A combined notice opens the page of all pull requests.
+- [ ] **Click a PR notice:** with your own mouse, click the Windows notification of a PR: it opens that PR and its thread. A combined notice opens the page of all pull requests.
 - [ ] **Leftover test daemons:** look for `mkrew-daemon.exe` processes of `target/debug` in Task Manager and end them. They lock the file and block a later link.
 
 ### To verify - 2026-12-31 E2E setup (ADR 0136, SPEC §20P items 6 and 7)

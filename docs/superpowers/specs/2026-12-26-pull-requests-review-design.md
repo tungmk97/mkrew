@@ -1,10 +1,10 @@
 # Pull requests: review GitHub and GitLab changes inside Mkrew (design, phase 1)
 
 - Date: 2026-12-26
-- Status: engine implemented, UI open; engine plan `docs/superpowers/plans/2026-12-26-pull-requests-engine.md`; UI built on `feat/pull-requests-ui`, not merged (UI plan `docs/superpowers/plans/2026-12-27-pull-requests-ui.md`)
+- Status: implemented; engine plan `docs/superpowers/plans/2026-12-26-pull-requests-engine.md`, UI plan `docs/superpowers/plans/2026-12-27-pull-requests-ui.md`
 - Inspired by: the pull request tool windows of IntelliJ IDEA
 - ADR: 0139
-- Protocol: +1 (71 when this was written); migration: next free number (0028 when this was written)
+- Protocol: 75 for the engine, 82 for the UI; migration: 0029
 
 "PR" below means a GitHub pull request or a GitLab merge request.
 "Host" means a GitHub or GitLab server.
@@ -78,6 +78,9 @@ When `gh` is installed and signed in, the form offers "Use gh sign-in".
 That account stores no token: the daemon asks `gh auth token` for that host and login when it needs one, and keeps it in memory only.
 
 Where the keyring is not available (Linux), only "Use gh sign-in" is offered, with one sentence why.
+
+"Connect" from the PRs tab or a pane fills in the host of the repository's remote.
+It keeps the port of an http or https remote and writes `http://` for a plain http one; an ssh port is never used.
 
 ### 3.2 From a remote to a repository
 
@@ -205,13 +208,27 @@ After a force push the old head is not an ancestor of the new one; the button is
 
 Descriptions and comments use the existing Markdown view.
 Raw HTML shows as text, and remote images show as links: loading them could leak the reader's address or need the token.
+Quotes and lists nest at most 8 deep; what is deeper is drawn in the last level.
+
+The Overview is a list that draws only what is on screen.
+Tab and Shift+Tab walk it item by item and bring each one into view.
+A push that changes the file on screen keeps the reading position, at the nearest line number.
+The pane draws a ring at its edge while it holds the keyboard itself.
+
+A pane whose account was removed says so and keeps the typed replies, with Copy and Discard.
+When the same login of the same host was connected again while the app runs, "Open again" shows the PR in the same tab.
+It opens or focuses another tab when that pane has typed replies or another pane already shows the PR.
+Else the pane offers "Connect".
 
 ### 6.3 Threads and drafts in the diff
 
 - Threads and drafts are rows of the diff list right under their last line, in Unified and Split.
 - A sent thread has a solid border; a draft has a dashed accent border and the label "Draft".
-- Clicking a line, then Shift+click, picks a range on one side, old or new. The comment field opens under it.
+- Clicking a line picks it and opens the comment field under it, with the keyboard in it.
+  Shift+click extends the range on one side, old or new, and the field moves with its text.
+  A field with nothing in it leaves no draft, and Escape closes it.
   An unchanged line belongs to the new side. A range on the old side starts and ends on removed lines.
+- After a push or a reconnect the diff goes to the field being typed in only when it was on screen.
 - **Add to review** (default, `Ctrl+Enter`) saves a draft. **Send now** posts that single comment; on lines it is refused when the head moved or the lines are not in the diff.
 - Reply, Resolve and Reopen go to the host at once. A reply to a GitHub conversation comment is posted as a new comment.
 - A resolved thread folds to one line. Threads whose line is no longer in the diff are listed at the top of the file as "Outdated".
@@ -241,7 +258,8 @@ A row opens the workspace and the PR pane; with several workspaces, the one on s
 - **Merge** is enabled only when the host says the PR can be merged; else it shows the host's reason.
   A dialog confirms, with the allowed methods and "Delete source branch" (preset from the host).
   It warns when an unsent or unknown review of this PR exists.
-  The request names the head commit on screen. The daemon loads the PR again and refuses when the head moved or a merge is no longer allowed.
+  The request names the head commit and the target branch on screen.
+  The daemon loads the PR again and refuses when the head moved, the target branch changed or a merge is no longer allowed.
   On GitHub Mkrew deletes the branch itself: only in the same repository, never the target or default branch, only while it is still at the merged commit, and never after a lost answer.
 - **Checkout** creates a task "Review !12: <title>" with a worktree whose new branch starts at the PR's head.
   It works for the repository of the workspace folder only, not for child repositories.
@@ -250,6 +268,7 @@ A row opens the workspace and the PR pane; with several workspaces, the one on s
   A second Checkout of the same PR returns the same task while it has its worktree.
   The worktree is never moved, also when the PR has new commits, so it can be behind the PR.
   When the PR closes, the PR pane offers to remove the worktree; Mkrew never removes it by itself.
+  A finished checkout opens the worktree only if the pane still has the keyboard of the active window and no field of it is being typed in; else a toast says that it is ready.
 
 ### 6.7 Keyboard
 
@@ -261,7 +280,8 @@ The actions of the pane are there as "Pull request: …".
 ## 7. Refresh
 
 - The daemon loads each list every 5 min. It also loads the changed PRs that concern the user: a review is asked, the PR is theirs, or they wrote in a thread.
-- The daemon does not know what is on screen. For a PRs tab, the page or an open PR on screen, the UI asks again every 60 s with `refresh: true`.
+- The daemon does not know what is on screen.
+  Every 60 s the UI asks again, with `refresh: true`, for the PRs tabs, the page and the open PRs of every window that is not minimized or hidden.
 - The daemon answers from its cache when the data is younger than 10 s. Opening a tab or a PR asks at once. Refresh is also a button.
 - Requests of one account run at most 4 at a time.
 - After a failure the background refresh of that account waits 30 s, 1, 2 and then 5 min.
@@ -285,6 +305,7 @@ Rules:
 - The first load of an account or a repository never notifies, and neither do the user's own actions.
 - A PR whose pane is focused does not notify. The daemon shows the notification, so the UI tells it the focused PR with `forge.viewing`.
 - A click opens the PR and its thread, or the all pull requests page for a combined one.
+  An open dialog or confirmation keeps the keyboard.
 - `[notify] pull_requests` (default on) turns them off; `sound` applies as today.
 
 ## 9. Errors and offline
@@ -362,6 +383,9 @@ When the comments are public but the verdict is not, the state is `partial`: "Co
 A `partial` review with verdict Comment, no drafts and no summary is closed by Submit without sending anything.
 Drafts are deleted only after the host confirms them.
 A daemon that starts and finds `sending` treats it as `unknown`.
+
+The UI marks a draft that goes out with a Submit and does not save or send it again until a loaded review no longer lists it.
+A "Send now" whose answer was lost, or that the app quit during, stays an unfinished draft, and the UI asks before it sends that text again.
 
 Accepted exceptions, where a comment can be posted twice or taken for another:
 the user publishes or deletes Mkrew's pending notes on the web during a cut send;

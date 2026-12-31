@@ -1,7 +1,7 @@
 # 0139 - Pull requests: the daemon reviews GitHub and GitLab changes
 
 - Date: 2026-12-27
-- Status: accepted; engine implemented, UI built on `feat/pull-requests-ui` and not merged (design `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`)
+- Status: accepted and implemented (design `docs/superpowers/specs/2026-12-26-pull-requests-review-design.md`)
 
 ## Context
 
@@ -49,6 +49,11 @@ These cases can still post a comment twice or take one comment for another, and 
 - The PRs tab has `Ctrl+Shift+9`, because the Security tab has `Ctrl+Shift+8`.
   The page of all pull requests has no key of its own: the same key toggles it.
 - A PR has one pane per workspace, not per window, because tabs belong to a workspace.
+  "Open again", after the account was connected again, therefore changes the PR of the same tab.
+- The Overview is a virtual list, like the diff.
+  Layout and paint of 100 comment cards took about 100 ms a frame, and caching the elements could not fix that.
+  The cost: only drawn cards have tab stops, so the Overview walks Tab itself.
+- Quotes and lists nest at most 8 deep, in every Markdown view: a host comment can nest without end, and each level costs layout time.
 - The daemon shows the OS notification, so the UI tells it the focused PR with `forge.viewing`.
 - `forge.diff` and `forge.set_viewed` carry the head on screen, and the daemon refuses when it moved.
   A viewed mark or a comment position then never applies to changes that the user did not see.
@@ -58,9 +63,11 @@ These cases can still post a comment twice or take one comment for another, and 
 - The Submit dialog is locked until the daemon answers with the stored review, so it cannot post a summary twice from a stale state.
 - The Merge dialog waits for the same answer to warn about an unsent review.
   A failed answer allows the merge, and no key merges.
+- A merge names the head commit and the target branch on screen, and is refused when either changed.
+- A draft that went out with a Submit is marked before the request and held until a loaded review no longer lists it, so a lost answer or a restart does not post it twice.
 - Only the newest intent of the user counts: a jump that waits for loading is dropped after a newer action.
 - A GitLab relative `/uploads` link is not handled.
-- "Connect" on an empty PRs tab fills in the host with the port of an http or https remote (protocol 82); an ssh port is never used, and accounts are matched by host name.
+- "Connect" fills in the host of the remote with the port of an http or https remote (protocol 82), and `http://` for a plain http one; an ssh port is never used, and accounts are matched by host name.
 
 ## Alternatives
 
