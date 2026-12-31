@@ -794,7 +794,10 @@ the loop, in order. The git writes of one connection (`git.stage`/`unstage`, `gi
 `git.fetch`/`push` start after the writes sent before them (a push sees the commit). Later writes
 wait only while a push reads its branch and upstream, never for the network, so a hung remote blocks
 no stage or commit; a commit made before git reads the branch may go along with the push. Git reads
-wait for none of these writes, but at most 4 of them per connection run at a time, so a client that needs to read what it wrote waits for the write's reply first.
+wait for none of these writes, except `git.viewed`, which answers after the marks set before it;
+at most 4 reads per connection run at a time. So a client that needs to read what it wrote waits for
+the write's reply first. `turn.restore`, `task.undo`, `task.merge` and `task.remove_worktree` change
+the working copy: they are handled in the loop after the writes sent before them.
 What keeps a folder watched (`git.status`, `fs.find`, `doc.list`) is
 done in the loop, so a later `watch.release` wins. A request whose connection closed still runs to
 its end; its reply is dropped.

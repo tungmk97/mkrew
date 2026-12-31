@@ -819,6 +819,124 @@ fn a_checkout_sent_right_after_a_push_does_not_change_what_is_pushed() {
 }
 
 #[test]
+fn marks_set_just_before_they_are_asked_for_are_in_the_answer() {
+    let env = Env::new();
+    let repo = waiting_commit(&env);
+    for name in ["b.txt", "c.txt"] {
+        std::fs::write(repo.join(name), "new\n").unwrap();
+    }
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let mark = |path: &str| {
+        Request::GitSetViewed(GitSetViewedParams {
+            diff: GitDiffParams {
+                project_id: project.id,
+                worktree_task_id: None,
+                repo: None,
+                path: path.into(),
+                mode: GitMode::Working,
+                staged: false,
+                commit: None,
+                since: None,
+            },
+            viewed: true,
+        })
+    };
+
+    // A commit held by its hook: the marks wait behind it, so the question cannot win by luck.
+    client.send(commit_two(&project));
+    client.send(mark("b.txt"));
+    client.send(mark("c.txt"));
+    let asked = client.send(Request::GitViewed(GitStatusParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+        mode: GitMode::Working,
+        since: None,
+    }));
+    let hooked = env.dir.path().join("hooked");
+    wait_until("the hook did not start", || hooked.exists());
+    let go = env.dir.path().join("go");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        std::fs::write(go, "").unwrap();
+    });
+    let viewed = loop {
+        let (id, outcome) = client.response();
+        if id == asked {
+            break outcome.into_result::<Vec<ViewedFile>>().unwrap();
+        }
+    };
+    let mut paths: Vec<&str> = viewed.iter().map(|file| file.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["b.txt", "c.txt"]);
+    release.join().unwrap();
+    client.stop();
+}
+
+#[test]
+fn a_task_merge_waits_for_the_commit_sent_before_it() {
+    let env = Env::new();
+    let repo = waiting_commit(&env);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+
+    client.send(commit_two(&project));
+    // No such task: answered at once, unless it waits for the commit first.
+    let merge = client.send(Request::TaskMerge(TaskConfirmParams {
+        task_id: Ulid::new(),
+        confirm: true,
+    }));
+    let hooked = env.dir.path().join("hooked");
+    wait_until("the hook did not start", || hooked.exists());
+    let go = env.dir.path().join("go");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        std::fs::write(go, "").unwrap();
+    });
+    let (first, _) = client.response();
+    // Either reply may be written first, but none before the commit is made.
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s"]),
+        "two",
+        "reply to {first} came early"
+    );
+    let (second, _) = client.response();
+    assert!(first == merge || second == merge);
+    release.join().unwrap();
+    client.stop();
+}
+
+#[test]
+fn a_released_project_lists_its_files_anew() {
+    let env = Env::new();
+    let repo = env.repo();
+    init_repo(&repo);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let found = |client: &mut Client| -> Vec<FsMatch> {
+        let find = Request::FsFind(FsFindParams {
+            project_id: project.id,
+            worktree_task_id: None,
+            query: "later".into(),
+            limit: 10,
+        });
+        client.call(find).into_result().unwrap()
+    };
+
+    assert_eq!(found(&mut client), []);
+    let release = Request::WatchRelease(WatchReleaseParams {
+        project_id: project.id,
+        worktree_task_id: None,
+    });
+    client.call(release).into_result::<()>().unwrap();
+    // Unwatched now: nothing would tell the daemon about this file.
+    std::fs::write(repo.join("later.rs"), "").unwrap();
+    assert_eq!(found(&mut client).len(), 1);
+    client.stop();
+}
+
+#[test]
 fn a_connection_that_drops_during_a_commit_leaves_the_daemon_serving() {
     let env = Env::new();
     let repo = waiting_commit(&env);

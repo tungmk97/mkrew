@@ -3,7 +3,7 @@
 //!
 //! Git writes of one connection keep their order through its [`GitOrder`]; `git.fetch` and
 //! `git.push` wait for the earlier ones and hold no later one back over the network. Git reads
-//! do not wait for writes, but only [`GIT_READS`] of one connection run at a time. Whatever a later request can end (a watch) is done on the read loop, before the job is
+//! do not wait for writes (except `git.viewed`), but only [`GIT_READS`] of one connection run at a time. Whatever a later request can end (a watch) is done on the read loop, before the job is
 //! returned.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,6 +45,13 @@ impl GitOrder {
         })
     }
 
+    /// Waits until the git writes sent so far are over (a push: until it has read its
+    /// branch). On the read loop, for a request that changes the working copy itself: no
+    /// later write is taken while it runs.
+    pub(super) async fn settle(&self) {
+        drop(self.place().await);
+    }
+
     /// Takes the next place now. The future resolves once every earlier place is given up;
     /// what it returns holds this place until dropped.
     fn place(&self) -> impl Future<Output = oneshot::Sender<()>> + Send + 'static {
@@ -79,7 +86,15 @@ impl Daemon {
             Request::DocList(p) => self.doc_list(p),
             Request::GitRepos(p) => order.read(self.job(|d| async move { d.git_repos(p).await })),
             Request::GitDiff(p) => order.read(self.job(|d| async move { d.git_diff(p).await })),
-            Request::GitViewed(p) => order.read(self.job(|d| async move { d.git_viewed(p).await })),
+            // After the marks set before it: it takes its turn in the write line, then a read
+            // place (never the other way round: a later one could hold every place).
+            Request::GitViewed(p) => {
+                let read = order.read(self.job(|d| async move { d.git_viewed(p).await }));
+                self.git_in_line(order, |_, place| async move {
+                    drop(place);
+                    read.await
+                })
+            }
             Request::GitLog(p) => order.read(self.job(|d| async move { d.git_log(p).await })),
             Request::GitShow(p) => order.read(self.job(|d| async move { d.git_show(p).await })),
             Request::GitBranches(p) => {

@@ -911,6 +911,8 @@ impl Hub {
         }
         if watches.get(&project_id).is_some_and(|w| !w.kept && !w.e2e) {
             watches.remove(&project_id);
+            // Nothing reports changes from here on: `fs.find` walks again.
+            self.file_index.invalidate(project_id);
             tracing::debug!(%project_id, "stopped watching project files");
         }
         lock(&self.conflicts).remove(&project_id);

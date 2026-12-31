@@ -452,6 +452,62 @@ fn a_worktree_folder_deleted_by_hand_is_pruned() {
     assert_eq!(again, Remove::Removed { branch_kept: false });
 }
 
+/// What a failed removal leaves on Windows: an empty folder git no longer calls a worktree.
+#[test]
+fn an_empty_leftover_folder_is_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, wt) = repo_with_worktree(temp.path());
+    std::fs::remove_dir_all(&wt).unwrap();
+    std::fs::create_dir(&wt).unwrap();
+
+    let removed = remove(&GitCli, &root, &wt, Some(BRANCH), || {}).unwrap();
+
+    assert_eq!(removed, Remove::Removed { branch_kept: false });
+    assert!(!wt.exists());
+    assert!(!has_branch(&root));
+}
+
+#[test]
+fn a_folder_with_content_but_no_git_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, wt) = repo_with_worktree(temp.path());
+    std::fs::remove_file(wt.join(".git")).unwrap();
+
+    let error = remove(&GitCli, &root, &wt, Some(BRANCH), || {}).unwrap_err();
+
+    assert!(error.to_string().contains("not empty"), "{error}");
+    assert!(wt.join("a.txt").exists() || wt.join("app").exists());
+    assert!(has_branch(&root));
+}
+
+/// A process that still runs in the worktree (a fetch, a status read): git empties the folder
+/// and forgets the worktree, but Windows keeps the folder.
+#[cfg(windows)]
+#[test]
+fn a_removal_stopped_by_a_process_in_the_folder_succeeds_once_it_is_gone() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, wt) = repo_with_worktree(temp.path());
+    let mut holder = None;
+    let hold = || {
+        let mut command = Command::new("ping");
+        command
+            .args(["-n", "60", "127.0.0.1"])
+            .current_dir(&wt)
+            .stdout(std::process::Stdio::null());
+        holder = Some(command.spawn().unwrap());
+    };
+
+    let stopped = remove(&GitCli, &root, &wt, Some(BRANCH), hold);
+    let mut holder = holder.unwrap();
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert!(stopped.is_err(), "{stopped:?}");
+
+    let removed = remove(&GitCli, &root, &wt, Some(BRANCH), || {}).unwrap();
+    assert_eq!(removed, Remove::Removed { branch_kept: false });
+    assert!(!wt.exists());
+}
+
 #[test]
 fn long_path_lists_are_cut() {
     let paths: Vec<String> = (1..=7).map(|n| format!("f{n}")).collect();

@@ -368,6 +368,16 @@ impl Daemon {
                 } else {
                     request
                 };
+                // These change the working copy: after the client's earlier git writes.
+                if matches!(
+                    request,
+                    Request::TurnRestore(_)
+                        | Request::TaskUndo(_)
+                        | Request::TaskMerge(_)
+                        | Request::TaskRemoveWorktree(_)
+                ) {
+                    git_order.settle().await;
+                }
                 let (outcome, after) = self.handle(&mut conn, request).await;
                 if conn.greeted && forwarder.is_none() {
                     // Subscribed before the hello reply goes out: no event is missed.

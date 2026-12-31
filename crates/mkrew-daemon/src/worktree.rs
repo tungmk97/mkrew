@@ -5,6 +5,7 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use mkrew_core::Paths;
 use ulid::Ulid;
@@ -192,7 +193,8 @@ pub enum Remove {
 }
 
 /// Removes the worktree at `root` of the repo holding `project_dir`, then deletes its branch
-/// unless it is not merged (SPEC §20E.1). A folder already deleted by hand is pruned.
+/// unless it is not merged (SPEC §20E.1). A folder already deleted by hand is pruned, and so
+/// is an empty one without `.git`; one with content and no `.git` is an error and kept.
 /// `release` runs right before git deletes the folder (to close handles into it).
 pub fn remove(
     git: &dyn GitBackend,
@@ -201,14 +203,25 @@ pub fn remove(
     branch: Option<&str>,
     release: impl FnOnce(),
 ) -> io::Result<Remove> {
-    if root.is_dir() {
+    if !root.is_dir() {
+        git.worktree_prune(project_dir)?;
+    } else if root.join(".git").exists() {
         let dirty = git.uncommitted(root, true)?;
         if !dirty.is_empty() {
             return Ok(Remove::Dirty(dirty));
         }
         release();
-        git.worktree_remove(project_dir, root)?;
+        if let Err(error) = git.worktree_remove(project_dir, root) {
+            // Windows: git empties and forgets the worktree, then cannot delete a folder
+            // that a process still runs in.
+            if root.join(".git").exists() || remove_empty(root).is_err() {
+                return Err(error);
+            }
+            git.worktree_prune(project_dir)?;
+        }
     } else {
+        release();
+        remove_empty(root)?;
         git.worktree_prune(project_dir)?;
     }
     let branch_kept = match branch {
@@ -216,6 +229,29 @@ pub fn remove(
         None => false,
     };
     Ok(Remove::Removed { branch_kept })
+}
+
+/// Deletes the folder `root` only if it is empty (`remove_dir` never deletes content), trying
+/// for about a second while a process that is ending still holds it. A missing folder is fine.
+fn remove_empty(root: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::remove_dir(root) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                let message = format!(
+                    "{} is no worktree any more but is not empty; it is kept",
+                    root.display()
+                );
+                return Err(io::Error::other(message));
+            }
+            Err(_) if tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// The first few `paths`, comma-separated, with a count of the rest.

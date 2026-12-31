@@ -83,8 +83,9 @@ impl Shell {
             }
             self.end_inspector_drag(cx);
         }
-        // First: the daemon answers one connection's requests in order, so an attach sent
-        // after the git/files loads below waits for all of them (a git.status can take 1 s).
+        // First: the daemon takes one connection's requests in order and does part of some of
+        // the loads below before it reads the next (git.status resolves and watches its folder),
+        // so the attach goes ahead of them.
         self.sync_panes(window, cx);
         if closed {
             // The window updating now focuses at once; another window's focus waits for this
