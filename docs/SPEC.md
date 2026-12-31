@@ -536,14 +536,14 @@ Patterns above are starting points only. They must be refined by recording real 
 
 Hook events take priority; screen detection applies only when the mode includes `screen` and no
 hook event arrived in the last 10 s.
-For 500 ms after a resize, screen changes are not activity unless the session is `starting` or `working`: patterns still match, so `needs_input` is not missed, and work that starts then shows as `working` up to 500 ms late (ADR 0015).
+For 500 ms after a resize, redraws are not activity unless the session is `starting` or `working`: the screen is read once, when that window ends, so a prompt printed then shows as `needs_input` at most 500 ms after the last resize, and a `needs_input` whose prompt is gone by then ends as after any output (ADR 0015).
 An omp `needs_input` holds until omp's next state hook (`busy` when the user answered, `done`) or the exit, however the screen changes meanwhile; Claude Code and Copilot report no answer, so the screen may end theirs after the 10 s (ADR 0015).
 Patterns match the last lines of the **emulated screen**
 (the daemon's per-session terminal emulator, §8), never the raw byte stream: TUIs redraw with
 cursor movement, so stripping ANSI from the raw stream gives garbage.
 
 The daemon scans a session's screen at most 4 times a second (a scan after the last output closes the gap, so the final screen is always classified) and the state machine reads only the last 4 non-blank rows up to the cursor; a state shown by the screen can therefore appear up to 250 ms after the output (ADR 0088).
-A session with a queued `session.send`, and a run session, is scanned on every output, and while the machine ignores the screen (hook-only profile, or a hook event in the last 10 s) no scan work is done.
+A session with a queued `session.send`, and a run session, is scanned on every output (inside a resize's window only for a run session's ports), and while the machine ignores the screen (hook-only profile, or a hook event in the last 10 s) no scan work is done.
 A session whose `tsp` is `live` (§11, ADR 0107) is hook-only while its surface is open: the screen text stays still, so the machine ignores the screen and the state comes from the hooks (`unknown` without them); when the surface closes or the session falls back, screen detection resumes.
 
 **Hook integrations — `mk integration install|uninstall|status <agent>`**
@@ -919,7 +919,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **State detection:** one state machine per session (lives in `mkrew-core`, pure, unit-tested).
 - **Send queue:** `session.send` while the session is `working` is queued and delivered when the
   session reaches idle/done/needs_input.
-  A delivery ends a resize's settle window (§6), so the agent's reaction counts.
+  A delivery ends a resize's settle window (§6), and a resize opens none while a delivered text still waits for output, so the agent's reaction counts.
 - **Resume:** on startup, for each task in running/needs_input whose last session has a
   `native_session_id` and whose profile has `resume`, spawn the resume command. Otherwise set the
   task to needs_input with the note "session stopped — run again?". Then, for each session marked
@@ -1276,6 +1276,8 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   **Schedules tab** (icon Clock, ADR 0127): the shown workspace's schedules, with the header "Schedules" and **+ New**.
   A row has an enabled toggle, the name, a line with the `describe` text, the agent (or `command`) and the relative next run, and a status dot for the last run (`started` success, `missed` and `skipped_busy` warning, `failed` error).
   Hovering a row shows **Run now** and **⋯** (Edit, Delete with confirmation).
+  While a Run now waits for the daemon the row says **Starting…** with the loading dots, and a second press does nothing.
+  The list takes the keyboard (Ctrl+Shift+6, a click, or Alt+→ from the last pane): ↑ ↓ move, Enter edits, Space switches on or off, R runs now, Shift+F10 opens the **⋯** menu. After a delete the row that took its place is selected, else the last one.
   A click expands the 10 newest runs: time, status, `manual` mark, error text and **Open**, which focuses the run's session pane.
   The empty state explains schedules and has a **New schedule** button.
   The list refreshes on `schedule.changed`; relative times tick once a minute.
@@ -1391,6 +1393,8 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   the workspace root, and a click on a file takes it relative to the workspace (ADR 0049). Esc closes only the picker. Palette: `Run: Start all`
   (Ctrl+F5), `Run: Restart all` (Ctrl+Shift+F5), `Run: Stop all` (Ctrl+Alt+F5), `Run: Setup…`, `Run: Show Run tab`; the Run menu
   shows the three keys. Restart / Stop act only while a run session lives; Start with nothing set up opens Run setup.
+  Until a Start, Stop or Restart is done, its menu row says `Starting…`, `Stopping…` or `Restarting…` without its buttons, the pill shows the same word with the loading dots, and pressing it again does nothing; a request for all commands covers each of them.
+  A Start and a Restart are done when the daemon answers; a Stop when the command has exited (the answer only says the daemon asked). An error or a lost connection also ends the state.
 - **Ports dialog** (spec 2026-11-01, ADR 0091): every listening TCP port of the daemon's machine, opened by `Ports: Show…` in the palette and `All ports…` at the end of the Run menu.
   One group per workspace with ports (sidebar order), then `OUTSIDE MKREW`; a row shows `:port`, `main` or `⎇ <branch>`, the run command (else the pane title, else the process name), `pid N` and a red ■.
   A click on a row with a pane opens that pane and closes the dialog.
@@ -1950,6 +1954,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | View | Show the diff: opens the Diff tab after the active tab, or focuses the Diff pane where it is open (ADR 0108) | Ctrl+Shift+7 |
 | View | Show file tree (right panel, the tree gets the keyboard; ADR 0081) | Ctrl+Shift+3 |
 | Workspace | Schedules (palette "Workspace: Schedules"; right panel, the Schedules tab; ADR 0127) | Ctrl+Shift+6 |
+| Schedules tab | With the keyboard on the list: move / edit / switch on or off / run now / the row's menu | ↑ ↓ / Enter / Space / R / Shift+F10 |
 | Workspace | Security (palette "Workspace: Security"; right panel, the Security tab; ADR 0138); "Security: Scan", "Security: Stop the scan" and "Security: Fix with agent" have no key | Ctrl+Shift+8 |
 | Workspace | Pull requests (palette "Workspace: Pull requests"; right panel, the PRs tab; §20R). The same key while the tab is on screen opens the page of all pull requests, and on that page goes back to Terminals. "Pull requests: Connect a host" has no key | Ctrl+Shift+9 |
 | Pull requests tab and page | Move / open the pull request / type in the filter / clear the filter | ↑↓ or J K / Enter / / / Esc |

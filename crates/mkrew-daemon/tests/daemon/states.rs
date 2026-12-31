@@ -273,6 +273,8 @@ fn an_omp_question_needs_input_until_omp_reports_the_answer() {
         .into_result::<()>()
         .unwrap();
     let asked = client.wait_state(id, SessionState::NeedsInput);
+    // Neither a resize nor the redraws around it end the wait.
+    client.call(resize(id, 100)).into_result::<()>().unwrap();
     std::thread::sleep(Duration::from_secs(12));
     let waiting = client.session(id);
     assert_eq!(waiting.state, SessionState::NeedsInput);
@@ -301,6 +303,12 @@ fn a_redraw_after_a_resize_is_not_work() {
         "action = \"print\"\ntext = \"more work\"",
         "action = \"ask\"\ntext = \">\"",
         "action = \"ask\"",
+        "action = \"print\"\ntext = \"answered 1\"",
+        "action = \"print\"\ntext = \"answered 2\"",
+        "action = \"print\"\ntext = \"answered 3\"",
+        "action = \"print\"\ntext = \"answered 4\"",
+        "action = \"print\"\ntext = \"answered 5\"",
+        "action = \"ask\"\ntext = \">\"",
     ];
     std::fs::write(
         &scenario,
@@ -317,47 +325,16 @@ fn a_redraw_after_a_resize_is_not_work() {
     let id = spawned.session_id;
     let idle = client.wait_state(id, SessionState::Idle);
 
-    // Enter right after a resize, then more resizes (a divider drag) until `wanted` is on the
-    // screen: the output lands inside the settle window however slow the machine is.
-    let redraw_while_resizing = |client: &mut Client, wanted: &str| {
-        let deadline = Instant::now() + TIMEOUT;
-        let mut cols = 100;
-        let mut entered = false;
-        loop {
-            cols = if cols == 100 { 90 } else { 100 };
-            client
-                .call(Request::SessionResize(SessionResizeParams {
-                    session_id: id,
-                    cols,
-                    rows: 24,
-                }))
-                .into_result::<()>()
-                .unwrap();
-            if !entered {
-                client.input(id, b"\r").into_result::<()>().unwrap();
-                entered = true;
-            }
-            let screen: SessionReadResult = client.call(read(id, 24)).into_result().unwrap();
-            if screen.lines.iter().any(|line| line.contains(wanted)) {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "no {wanted:?} in {:?}",
-                screen.lines
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    redraw_while_resizing(&mut client, "redrawn");
+    redraw_while_resizing(&mut client, id, "redrawn");
+    // Past the window (500 ms) the screen has been classified, and it did not count.
+    std::thread::sleep(Duration::from_secs(1));
     let after = client.session(id);
     assert_eq!(
         (after.state, after.state_changed_at),
         (SessionState::Idle, idle.state_changed_at)
     );
 
-    // Past the window (500 ms) the same kind of output is work.
-    std::thread::sleep(Duration::from_secs(1));
+    // The same kind of output is work now.
     client.input(id, b"\r").into_result::<()>().unwrap();
     client.wait_event_where(|e| {
         matches!(e, Event::SessionState(s) if s.session_id == id
@@ -365,9 +342,140 @@ fn a_redraw_after_a_resize_is_not_work() {
     });
     client.wait_state(id, SessionState::Idle);
 
-    redraw_while_resizing(&mut client, "Do you want to proceed?");
-    assert_eq!(client.session(id).state, SessionState::NeedsInput);
+    redraw_while_resizing(&mut client, id, "Do you want to proceed?");
+    client.wait_state(id, SessionState::NeedsInput);
+
+    // Answered inside a window, the prompt scrolled out of the last rows: the wait is over.
+    redraw_while_resizing(&mut client, id, "answered 5");
+    client.wait_state(id, SessionState::Idle);
     client.stop();
+}
+
+/// Enter right after a resize, then more resizes (a divider drag) until `wanted` is on the
+/// screen: the output lands inside the settle window however slow the machine is.
+fn redraw_while_resizing(client: &mut Client, id: Ulid, wanted: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut cols = 100;
+    let mut entered = false;
+    loop {
+        cols = if cols == 100 { 90 } else { 100 };
+        client.call(resize(id, cols)).into_result::<()>().unwrap();
+        if !entered {
+            client.input(id, b"\r").into_result::<()>().unwrap();
+            entered = true;
+        }
+        let screen: SessionReadResult = client.call(read(id, 24)).into_result().unwrap();
+        if screen.lines.iter().any(|line| line.contains(wanted)) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {wanted:?} in {:?}",
+            screen.lines
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn resize(session_id: Ulid, cols: u16) -> Request {
+    Request::SessionResize(SessionResizeParams {
+        session_id,
+        cols,
+        rows: 24,
+    })
+}
+
+/// A redraw can move an old prompt line past the cursor: only the settled screen is read.
+#[test]
+fn an_old_prompt_passing_by_in_a_redraw_is_not_a_question() {
+    let env = Env::new();
+    let mut steps = vec![
+        "action = \"ask\"\ntext = \"ready>\"".to_owned(),
+        "action = \"print\"\ntext = \"Do you want to proceed? (y/n)\"".to_owned(),
+        "action = \"sleep\"\nms = 100".to_owned(),
+    ];
+    steps.extend((1..=5).map(|n| format!("action = \"print\"\ntext = \"history {n}\"")));
+    steps.push("action = \"ask\"\ntext = \">\"".to_owned());
+    let (_daemon, mut client, id) = spawn_scenario(&env, &steps);
+    let idle = client.wait_state(id, SessionState::Idle);
+
+    redraw_while_resizing(&mut client, id, "history 5");
+    std::thread::sleep(Duration::from_secs(1));
+    let after = client.session(id);
+    assert_eq!(
+        (after.state, after.state_changed_at),
+        (SessionState::Idle, idle.state_changed_at)
+    );
+    client.stop();
+}
+
+/// The redraw of a resize is not the agent's reaction to a delivered text: the next queued
+/// one waits.
+#[test]
+fn a_resize_after_a_delivery_does_not_release_the_next_send() {
+    let env = Env::new();
+    let steps = [
+        "action = \"ask\"\ntext = \"ready>\"",
+        "action = \"print\"\ntext = \"got it\"",
+        "action = \"ask\"\ntext = \">\"",
+        "action = \"ask\"\ntext = \">\"",
+    ]
+    .map(str::to_owned);
+    let (_daemon, mut client, id) = spawn_scenario(&env, &steps);
+    let idle = client.wait_state(id, SessionState::Idle);
+
+    // Pipelined, so the resize reaches the session before the echo of "one".
+    client.send(send(id, "one"));
+    client.send(resize(id, 100));
+    let two = client.send(send(id, "two"));
+    loop {
+        let (answered, outcome) = client.response();
+        if answered == two {
+            assert!(outcome.into_result::<SessionSendResult>().unwrap().queued);
+            break;
+        }
+    }
+    // The queue is announced empty after "one" left, then with "two", then empty again.
+    let empty = |e: &Event| matches!(e, Event::SessionQueue(q) if q.items.is_empty());
+    let deadline = Instant::now() + TIMEOUT;
+    let delivered = loop {
+        let held = client.events.iter().position(
+            |e| matches!(e, Event::SessionQueue(q) if q.items.iter().any(|i| i.text == "two")),
+        );
+        if let Some(at) = held
+            && let Some(n) = client.events[at..].iter().position(empty)
+        {
+            break at + n;
+        }
+        assert!(Instant::now() < deadline, "\"two\" never delivered");
+        std::thread::sleep(Duration::from_millis(20));
+        client.call(Request::DaemonStatus);
+    };
+    // It was delivered only after the agent worked and rested.
+    let states: Vec<SessionState> = client.events[..delivered]
+        .iter()
+        .filter_map(|e| match e {
+            Event::SessionState(s) if s.changed_at > idle.state_changed_at => Some(s.state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [SessionState::Working, SessionState::Idle]);
+    client.stop();
+}
+
+/// A session of the fake agent running `steps` (each the body of one `[[step]]`).
+fn spawn_scenario(env: &Env, steps: &[String]) -> (Daemon, Client, Ulid) {
+    let scenario = env.dir.path().join("steps.toml");
+    let text: String = steps.iter().map(|s| format!("[[step]]\n{s}\n")).collect();
+    std::fs::write(&scenario, text).unwrap();
+    env.write_fake_profile_as(
+        "steps",
+        &format!("['--scenario', '{}']", scenario.display()),
+    );
+    let (daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let spawned: SessionSpawnResult = client.spawn(&project, "steps").into_result().unwrap();
+    (daemon, client, spawned.session_id)
 }
 
 #[test]

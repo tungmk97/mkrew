@@ -9,12 +9,12 @@ use mkrew_protocol::SessionState;
 pub const SCAN_GAP: Duration = Duration::from_millis(250);
 
 /// How long after a resize redraws are not activity (ADR 0015).
-const RESIZE_SETTLE: Duration = SCAN_GAP.saturating_mul(2);
+pub const RESIZE_SETTLE: Duration = SCAN_GAP.saturating_mul(2);
 
-/// Whether the screen at `now` only moves the baseline: a TUI redraws in several chunks after
-/// a resize at `resized`, and that is not work. A prompt is still read. A `Starting` session
-/// must be able to leave that state, and a `Working` one must not fall to `idle` early, so
-/// their output counts as always.
+/// Whether output at `now` is the redraw of a resize at `resized`: a TUI redraws in several
+/// chunks, so the screen is read once, when the window ends. A `Starting` session must be able
+/// to leave that state, and a `Working` one must not fall to `idle` early, so their output
+/// counts as always.
 pub fn settling(resized: Option<Instant>, now: Instant, state: SessionState) -> bool {
     resized.is_some_and(|at| now.saturating_duration_since(at) < RESIZE_SETTLE)
         && !matches!(state, SessionState::Starting | SessionState::Working)
@@ -143,8 +143,6 @@ mod tests {
         assert!(scans.len() <= 21, "{} scans", scans.len());
     }
 
-    /// A queued `session.send` is delivered when the state allows it; the state must be
-    /// current then, so a waiting send scans every batch.
     #[test]
     fn a_resize_settles_for_two_gaps_unless_the_session_starts_or_works() {
         use SessionState::*;
@@ -158,6 +156,8 @@ mod tests {
         assert!(!settling(Some(t0), t0, Working));
     }
 
+    /// A queued `session.send` is delivered when the state allows it; the state must be
+    /// current then, so a waiting send scans every batch.
     #[test]
     fn a_waiting_send_is_never_held_back() {
         let t0 = Instant::now();

@@ -261,6 +261,11 @@ impl SendQueue {
         Some(text)
     }
 
+    /// A popped text still waits for the output that shows the agent took it.
+    pub fn in_flight(&self) -> bool {
+        self.in_flight
+    }
+
     pub fn len(&self) -> usize {
         self.pending.len()
     }

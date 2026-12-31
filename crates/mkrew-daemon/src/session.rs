@@ -662,6 +662,7 @@ impl Hub {
             machine,
             screen_print: None,
             resized: None,
+            redrawn: false,
             scan: ScanRate::new(SCAN_GAP),
             queue,
             log,
@@ -1209,6 +1210,8 @@ struct Actor {
     /// When the terminal last changed size; [`scan::settling`] reads it. A delivered
     /// `session.send` ends the window, so the agent's reaction counts.
     resized: Option<Instant>,
+    /// Output landed inside that window: [`Actor::settle`] is owed at its end.
+    redrawn: bool,
     /// At most one screen scan per [`SCAN_GAP`], plus a trailing one (ADR 0088).
     scan: ScanRate,
     /// `session.send` texts waiting for the session to be ready.
@@ -1248,7 +1251,11 @@ impl Actor {
                 .machine
                 .next_deadline()
                 .map(tokio::time::Instant::from_std);
-            let scan_at = self.scan.deadline().map(tokio::time::Instant::from_std);
+            let scan_at = [self.scan.deadline(), self.settle_at()]
+                .into_iter()
+                .flatten()
+                .min()
+                .map(tokio::time::Instant::from_std);
             let tsp_at = self
                 .tsp
                 .as_ref()
@@ -1403,10 +1410,16 @@ impl Actor {
                     None => commands_open = false,
                 },
                 () = sleep_until(scan_at), if scan_at.is_some() => {
-                    // The scan `ScanRate` held back: the final screen is always classified.
+                    // A scan held back by `ScanRate` or by a resize: the final screen is
+                    // always classified.
                     let now = Instant::now();
-                    self.scan.scanned(now);
-                    self.scan_screen(now);
+                    if self.settle_at().is_some_and(|at| at <= now) {
+                        self.settle(now);
+                    }
+                    if self.scan.deadline().is_some_and(|at| at <= now) {
+                        self.scan.scanned(now);
+                        self.scan_screen(now);
+                    }
                     self.deliver();
                 }
                 () = sleep_until(tick_at), if tick_at.is_some() => {
@@ -1502,6 +1515,11 @@ impl Actor {
     /// Output that is not TSP (all of it for a session without TSP): the log, the emulator,
     /// attached clients and the state scan, exactly as before TSP existed.
     fn on_plain(&mut self, bytes: &[u8]) {
+        let now = Instant::now();
+        // A window that ran out before its timer fired: read it before the new output.
+        if self.settle_at().is_some_and(|at| at <= now) {
+            self.settle(now);
+        }
         if let Err(e) = self.log.write(bytes) {
             tracing::warn!(id = %self.session.id, "session log write failed: {e}");
         }
@@ -1522,13 +1540,15 @@ impl Actor {
         }
         // The screen work runs at most every `SCAN_GAP` (ADR 0088). A waiting `session.send`
         // needs the current state when `deliver()` runs below, so it scans every batch.
-        let now = Instant::now();
-        // A run session scans every batch: its port line may scroll off within one gap. So
-        // does a settling one: a redraw held back past the window would count as work.
-        let urgent = !self.queue.is_empty()
-            || self.ports.is_some()
-            || scan::settling(self.resized, now, self.machine.state());
-        if self.scan.on_output(now, urgent) {
+        // A run session scans every batch: its port line may scroll off within one gap.
+        if scan::settling(self.resized, now, self.machine.state()) {
+            // A partly drawn screen says nothing about the state.
+            self.redrawn = true;
+            self.find_ports();
+        } else if self
+            .scan
+            .on_output(now, !self.queue.is_empty() || self.ports.is_some())
+        {
             self.scan_screen(now);
         }
         if !self.send_writing {
@@ -1622,7 +1642,7 @@ impl Actor {
             return false;
         };
         tracing::debug!(id = %self.session.id, pending = self.queue.len(), "delivering a queued send");
-        self.resized = None;
+        (self.resized, self.redrawn) = (None, false);
         let text = pasted(text, self.emulator().bracketed_paste());
         if self.sends.send(text).is_ok() {
             self.send_writing = true;
@@ -1663,6 +1683,7 @@ impl Actor {
         if self.scan.deadline().is_some() {
             self.scan.scanned(now);
             self.scan_screen(now);
+            self.deliver();
         }
         if let Some(master) = &self.master {
             let size = PtySize {
@@ -1683,7 +1704,11 @@ impl Actor {
                 *print = emulator.text_fingerprint();
             }
         }
-        self.resized = Some(now);
+        // While a delivered text waits for its reaction, a redraw must not read as rest: that
+        // would release the next queued one.
+        if !self.queue.in_flight() {
+            self.resized = Some(now);
+        }
         self.session.cols = cols;
         self.session.rows = rows;
         // `e resize` only while a surface is live (the engine answers `None` otherwise).
@@ -1709,9 +1734,49 @@ impl Actor {
             .unwrap_or_default()
     }
 
+    /// A run session's port lines; nothing for any other.
+    fn find_ports(&mut self) {
+        if self.ports.is_some() {
+            let lines = self.screen_lines();
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            self.scan_ports(&lines);
+        }
+    }
+
+    /// When the scan a resize owes is due.
+    fn settle_at(&self) -> Option<Instant> {
+        self.resized
+            .filter(|_| self.redrawn)
+            .map(|at| at + scan::RESIZE_SETTLE)
+    }
+
+    /// The scan a resize owes: the redrawn screen only moves the baseline, and its prompt
+    /// counts.
+    fn settle(&mut self, now: Instant) {
+        self.redrawn = false;
+        if !self.machine.screen_active(now) {
+            self.screen_print = None;
+            return;
+        }
+        self.screen_print = Some(self.emulator().text_fingerprint());
+        let tail = self.screen_tail();
+        let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
+        let next = if self.machine.state() == SessionState::NeedsInput {
+            // Without its prompt on the screen the wait ends, as after any output.
+            self.machine.on_output(now, &tail)
+        } else {
+            self.machine.tick(now, &tail)
+        };
+        if let Some(state) = next {
+            self.set_state(state, StateSource::Screen);
+        }
+    }
+
     /// The screen work of output: the ports a run session printed, then the state machine.
     /// `now` is when the scan runs (the trailing scan fires up to [`SCAN_GAP`] after the output).
     fn scan_screen(&mut self, now: Instant) {
+        // This reads the current screen, so a resize owes nothing more.
+        self.redrawn = false;
         let active = self.machine.screen_active(now);
         if !active && self.ports.is_none() {
             // The machine ignores the screen (hook-only profile, or a hook fired in the last
@@ -1726,17 +1791,11 @@ impl Actor {
         let print = self.emulator().text_fingerprint();
         let starting = self.machine.state() == SessionState::Starting;
         let had_baseline = self.screen_print.is_some();
-        let changed = scan::changed(&mut self.screen_print, print, starting);
-        if changed && self.ports.is_some() {
-            let lines = self.screen_lines();
-            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-            self.scan_ports(&lines);
-        }
-        if !changed || scan::settling(self.resized, now, self.machine.state()) {
-            if active && (changed || !had_baseline) {
-                // A redraw after a resize, or the first look after a skipped stretch: the
-                // machine reads the tail without counting it as activity (`tick` never sets
-                // `working`), so a prompt printed then is not missed.
+        if !scan::changed(&mut self.screen_print, print, starting) {
+            if !had_baseline && active {
+                // First look after a skipped stretch: the machine reads the tail without
+                // counting it as activity (`tick` never sets `working`), so a prompt that is
+                // the first thing printed after a hook window is not missed.
                 let tail = self.screen_tail();
                 let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
                 if let Some(state) = self.machine.tick(now, &tail) {
@@ -1745,6 +1804,7 @@ impl Actor {
             }
             return;
         }
+        self.find_ports();
         let tail = if active {
             self.screen_tail()
         } else {
