@@ -945,7 +945,8 @@ pub fn available(command: Command, context: &Context) -> bool {
         | Command::DbRefresh
         | Command::DbShowBrowse
         | Command::DbShowExecute => context.db_pane,
-        Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
+        Command::E2eOpen => context.workspace,
+        Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
             context.workspace && context.e2e
         }
         Command::MeetingOpen | Command::MeetingToggle | Command::MeetingKeywords => {

@@ -490,6 +490,14 @@ const RULES: &str = "Rules:
 - Do not change the case's expected lines, add retries or add fixed waits.
 ";
 
+/// The draft of "Set up with agent". Plain words, not a slash command: every agent with the
+/// skill understands them. The folder is the one `Harness::find` looks in.
+pub const BOOTSTRAP_PROMPT: &str = "Add end-to-end tests to this project with the e2e-kit skill, in its bootstrap mode.
+
+- Put the harness in e2e/ directly under the workspace folder, so that e2e/e2e.config.ts exists there.
+- Read the code first, then ask me once, in one form, for what you could not find out.
+- If the e2e-kit skill is not installed, tell me and stop. Do not build another harness.";
+
 /// The draft of "Fix with agent". Writing to a `String` cannot fail, so results are dropped.
 pub fn fix_prompt(run: &E2eRun, case: &E2eCase, viewport: &str) -> String {
     let mut out = String::new();

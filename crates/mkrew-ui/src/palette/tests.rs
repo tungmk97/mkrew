@@ -261,21 +261,17 @@ fn every_tool_has_an_entry_in_a_workspace_also_in_a_detached_window() {
 }
 
 #[test]
-fn e2e_commands_need_a_harness() {
+fn e2e_runs_need_a_harness_and_open_does_not() {
     let mut context = context(View::Terminals);
-    let all = [
-        Command::E2eOpen,
-        Command::E2eSmoke,
-        Command::E2eRerunFailed,
-        Command::E2eStop,
-    ];
+    let runs = [Command::E2eSmoke, Command::E2eRerunFailed, Command::E2eStop];
+    assert!(commands(&context).contains(&Command::E2eOpen));
     assert!(
-        all.iter()
+        runs.iter()
             .all(|command| !commands(&context).contains(command))
     );
     context.e2e = true;
     assert!(
-        all.iter()
+        runs.iter()
             .all(|command| commands(&context).contains(command))
     );
     assert_eq!(title(Command::E2eOpen), "E2E: Open");

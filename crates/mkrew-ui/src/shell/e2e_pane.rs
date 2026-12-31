@@ -76,7 +76,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A button with a menu under it.
+    /// A quiet button with a menu under it.
     pub(crate) fn e2e_dropdown(
         &self,
         name: &'static str,
@@ -85,16 +85,23 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
-        let content = chevron_label(label, theme);
+        let opener = quiet_button(name, chevron_label(label, theme), theme).focus_stop(theme);
+        self.e2e_menu_under(opener, menu, theme, cx)
+    }
+
+    /// `opener` opens `menu` under itself.
+    fn e2e_menu_under(
+        &self,
+        opener: gpui::Stateful<gpui::Div>,
+        menu: E2eMenu,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
         div()
             .flex_none()
-            .child(
-                quiet_button(name, content, theme)
-                    .focus_stop(theme)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.open_e2e_menu(menu, window, cx)
-                    })),
-            )
+            .child(opener.on_click(
+                cx.listener(move |shell, _, window, cx| shell.open_e2e_menu(menu, window, cx)),
+            ))
             .when(self.e2e_menu == Some(menu), |el| {
                 el.child(render_menu(
                     self.menu_state(),
@@ -575,8 +582,22 @@ impl Shell {
         if !runs.harness {
             return empty(
                 Some("No E2E tests"),
-                "There is no e2e/ folder in this workspace. \
-                 The agent command /e2e-bootstrap adds one.",
+                "There is no e2e/ folder here yet. An agent can add one with the e2e-kit skill: \
+                 it reads the code, then asks you for the rest.",
+            )
+            .child(
+                self.e2e_menu_under(
+                    button(
+                        "e2e-setup",
+                        icon_text(Icon::Bot, "Set up with agent", button_fg(theme, true)),
+                        theme,
+                        true,
+                    )
+                    .focus_stop_filled(theme),
+                    E2eMenu::Setup(id),
+                    theme,
+                    cx,
+                ),
             )
             .into_any_element();
         }

@@ -41,6 +41,11 @@ The user read those reports as loose files and copied a failure to an agent by h
   Opening a pane must not run a workspace's code, so only a click does.
   A fixed list of fields is printed; commands, accounts and passwords stay in that process.
 
+- **E2E is offered in every workspace (amended 2026-12-31).**
+  It was hidden without a harness, so nobody could find out that it exists.
+  The empty pane has "Set up with agent", which writes a draft for the `e2e-kit` skill's bootstrap mode and, like a fix, never sends it.
+  Mkrew has no setup form: the skill finds the ports, commands and sign-in in the code and asks for the rest, so a second form would ask the same things.
+
 ## Alternatives
 
 - A pane over `fs.*` only: it cannot reach the shared reports folder from a worktree.

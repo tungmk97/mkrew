@@ -61,6 +61,8 @@ pub(crate) enum E2eMenu {
     Target(Ulid),
     /// Fix with agent.
     Agent(Ulid),
+    /// Set up with agent, without a harness.
+    Setup(Ulid),
 }
 
 /// What the draft is about.
@@ -68,6 +70,8 @@ pub(crate) enum E2eMenu {
 pub(crate) enum E2eFix {
     Case,
     All,
+    /// No failure: the workspace has no harness yet.
+    Setup,
 }
 
 impl Shell {
@@ -82,7 +86,8 @@ impl Shell {
         agents
     }
 
-    /// The menu rows that hand `fixes` to an agent: the case's menu and the header's "More".
+    /// The menu rows that hand `fixes` to an agent: the case's menu, the header's "More" and
+    /// the setup of a harness.
     fn e2e_fix_rows(&self, id: Ulid, ui: &E2eUi, fixes: &[(&'static str, E2eFix)]) -> Rows {
         let agents = self.e2e_agents(ui);
         // A new session starts in the project folder, so not for a worktree.
@@ -142,9 +147,13 @@ impl Shell {
         rows
     }
 
-    /// The draft for the shown run, without the control characters a report may carry.
+    /// The draft for the shown run, without the control characters a report may carry, or the
+    /// one that sets up a harness.
     fn e2e_prompt(&self, id: Ulid, fix: E2eFix) -> Option<String> {
         let model = &self.e2es.get(&id)?.model;
+        if fix == E2eFix::Setup {
+            return Some(mkrew_core::e2e::BOOTSTRAP_PROMPT.to_owned());
+        }
         let run = model.report()?;
         Some(composer::plain(match fix {
             E2eFix::Case => mkrew_core::e2e::fix_prompt(
@@ -152,7 +161,8 @@ impl Shell {
                 model.case()?,
                 model.viewport().unwrap_or("default"),
             ),
-            E2eFix::All => mkrew_core::e2e::fix_all_prompt(run),
+            // `Setup` returned above.
+            E2eFix::All | E2eFix::Setup => mkrew_core::e2e::fix_all_prompt(run),
         }))
     }
 
@@ -180,6 +190,7 @@ impl Shell {
             let menu = match fix {
                 E2eFix::Case => E2eMenu::Agent(id),
                 E2eFix::All => E2eMenu::Scope(id),
+                E2eFix::Setup => E2eMenu::Setup(id),
             };
             return self.open_e2e_menu(menu, window, cx);
         }
@@ -473,7 +484,7 @@ impl Shell {
         }
     }
 
-    /// The `+` row and the palette offer E2E.
+    /// The palette offers the commands that run tests.
     pub(crate) fn has_harness(&self, project: Ulid) -> bool {
         self.e2e_harness.get(&project) == Some(&Some(true))
     }
@@ -896,8 +907,11 @@ impl Shell {
     }
 
     pub(crate) fn e2e_menu_rows(&self, menu: E2eMenu) -> Rows {
-        let (E2eMenu::Runs(id) | E2eMenu::Scope(id) | E2eMenu::Target(id) | E2eMenu::Agent(id)) =
-            menu;
+        let (E2eMenu::Runs(id)
+        | E2eMenu::Scope(id)
+        | E2eMenu::Target(id)
+        | E2eMenu::Agent(id)
+        | E2eMenu::Setup(id)) = menu;
         let Some(ui) = self.e2es.get(&id) else {
             return vec![MenuRow::Note("This pane is gone.".into())];
         };
@@ -1047,6 +1061,7 @@ impl Shell {
                 ui,
                 &[("THIS CASE", E2eFix::Case), ("FIX ALL FAILED", E2eFix::All)],
             ),
+            E2eMenu::Setup(_) => self.e2e_fix_rows(id, ui, &[("SET UP WITH", E2eFix::Setup)]),
         }
     }
 
