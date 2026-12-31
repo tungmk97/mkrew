@@ -327,6 +327,49 @@ pub fn turn_splices(was: (u64, usize), now: (u64, usize)) -> Vec<(Range<usize>, 
     splices
 }
 
+/// What a page's list of turns is, as far as the heights of its items go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Turns {
+    /// The key of the first turn, and how many there are.
+    pub first: u64,
+    pub count: usize,
+    /// The "earlier turns" link is over the first turn.
+    pub truncated: bool,
+    /// The key of the turn that shows the plan.
+    pub plan: Option<u64>,
+}
+
+impl Turns {
+    pub fn of(page: &Page) -> Self {
+        let plan = page.turns.iter().rposition(|turn| turn.plan.is_some());
+        Self {
+            first: page.first_turn,
+            count: page.turns.len(),
+            truncated: page.truncated,
+            plan: plan.map(|index| page.first_turn + index as u64),
+        }
+    }
+}
+
+/// The turns of `was` whose height a page of shape `now` may have changed: the one that was the
+/// newest (it grew, lost its "Working…" or its place at the end), the one the plan left, and
+/// the one the "earlier turns" link is over now.
+pub fn stale_turns(was: Turns, now: Turns) -> Vec<u64> {
+    let held = was.first..was.first + was.count as u64;
+    let link_moved = was.first != now.first || was.truncated != now.truncated;
+    let mut stale: Vec<u64> = [
+        held.end.checked_sub(1),
+        was.plan.filter(|_| was.plan != now.plan),
+        link_moved.then_some(now.first),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|key| held.contains(key))
+    .collect();
+    stale.dedup();
+    stale
+}
+
 /// A run of thinking and tool calls: becomes one [`Row::Activity`].
 #[derive(Default)]
 struct Group<'a> {
@@ -1919,6 +1962,31 @@ mod tests {
         );
         assert_eq!(turn_splices((0, 4), (0, 2)), [(2..4, 0)], "rewound");
         assert_eq!(turn_splices((10, 5), (0, 2)), [(0..5, 2)], "another one");
+    }
+
+    /// The list keeps the height of a turn it does not draw until told it is stale.
+    #[test]
+    fn a_new_page_names_the_turns_whose_height_changed() {
+        let turns = |first, count, truncated, plan| Turns {
+            first,
+            count,
+            truncated,
+            plan,
+        };
+        let was = turns(0, 3, false, None);
+        assert_eq!(stale_turns(was, turns(0, 4, false, None)), [2], "it grew");
+        assert_eq!(
+            stale_turns(turns(0, 3, false, Some(0)), turns(0, 4, false, Some(3))),
+            [2, 0],
+            "the plan moved"
+        );
+        assert_eq!(
+            stale_turns(turns(0, 50, false, None), turns(1, 50, true, None)),
+            [49, 1],
+            "the first turn was dropped: the earlier link is over another"
+        );
+        let none = Vec::<u64>::new();
+        assert_eq!(stale_turns(Turns::default(), was), none, "nothing measured");
     }
 
     #[test]

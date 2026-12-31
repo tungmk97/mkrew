@@ -119,6 +119,11 @@ impl Shell {
     /// A new page of `session` was stored: a list that showed its end (or had nothing yet,
     /// `first`) keeps following it.
     fn page_arrived(&mut self, session: Ulid, first: bool) {
+        if let Some(ui) = self.chats.get(&session)
+            && let Some(page) = (self.reads.get(&session)).and_then(|read| read.page.as_deref())
+        {
+            ui.page_changed(page);
+        }
         if let Some(watch) = self.threads.get_mut(&session)
             && (first || at_bottom(&watch.scroll))
         {

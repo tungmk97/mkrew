@@ -79,6 +79,12 @@ pub(crate) struct ChatUi {
     /// The key of the first item and a handle per item: a turn whose stop has the keyboard is
     /// drawn even when it is scrolled out of view.
     turns: RefCell<(u64, Vec<FocusHandle>)>,
+    /// The shape of the page the items were last drawn from.
+    shape: Cell<chat::Turns>,
+    /// The theme and fonts the items were measured with.
+    measured: RefCell<Option<(Theme, theme::Fonts)>>,
+    /// The stop Tab moved to: it asks the list to bring it into view, once.
+    reveal: Rc<Cell<Option<Stop>>>,
     /// The selected text, inside one message.
     pub(crate) selecting: Option<(chat::MsgKey, mkrew_ui::preview_select::Selection)>,
     /// Where each message's text was painted last frame (for hit-testing a press).
@@ -93,6 +99,9 @@ impl ChatUi {
             open: HashSet::new(),
             rows: new_turn_list(),
             turns: RefCell::default(),
+            shape: Cell::default(),
+            measured: RefCell::default(),
+            reveal: Rc::default(),
             selecting: None,
             hits: RefCell::default(),
             stops: RefCell::default(),
@@ -101,6 +110,24 @@ impl ChatUi {
 
     fn stop(&self, stop: Stop, cx: &mut App) -> FocusHandle {
         self.stops.borrow_mut().handle(stop, cx)
+    }
+
+    /// Turn `key` changed: its height is measured again when it comes into view.
+    fn remeasure_turn(&self, key: u64) {
+        let (first, handles) = &*self.turns.borrow();
+        if let Some(item) = (key.checked_sub(*first))
+            .and_then(|item| usize::try_from(item).ok())
+            .filter(|item| *item < handles.len())
+        {
+            self.rows.remeasure_items(item..item + 1);
+        }
+    }
+
+    /// A new page of the transcript: the list keeps the height of a turn it does not draw.
+    pub(crate) fn page_changed(&self, page: &Page) {
+        for key in chat::stale_turns(self.shape.get(), chat::Turns::of(page)) {
+            self.remeasure_turn(key);
+        }
     }
 
     /// Makes the list's items the `count` turns from key `first`, keeping those that stay.
@@ -303,6 +330,7 @@ impl Shell {
             if !ui.open.remove(&key) {
                 ui.open.insert(key);
             }
+            ui.remeasure_turn(key.0);
             cx.notify();
         }
     }
@@ -427,6 +455,15 @@ impl Shell {
         }
         let (working, recap) = self.chat_status(session);
         let view = chat::view(page, &ui.open, recap, working);
+        // The turns were measured with another theme or font: measure them again (the list
+        // itself sees a new width).
+        let fonts = cx.global::<theme::Fonts>();
+        let stale = (ui.measured.borrow().as_ref()).is_none_or(|(t, f)| t != theme || f != fonts);
+        if stale {
+            ui.measured.replace(Some((theme.clone(), fonts.clone())));
+            ui.rows.remeasure();
+        }
+        ui.shape.set(page.map(chat::Turns::of).unwrap_or_default());
         if view.turns.is_empty() {
             ui.sync_turns(0, 0, cx);
             *ui.stops.borrow_mut() = Stops::default();
@@ -619,6 +656,8 @@ impl Shell {
                 true,
                 cx.listener(move |shell, _, _, cx| shell.open_transcript(session, cx)),
             )
+            .relative()
+            .child(reveal_mark(&ui.reveal, Stop::Earlier))
         });
         let key = turn.key;
         let body = arrive(
@@ -687,11 +726,17 @@ impl Shell {
                     &self.chat_focus,
                     &self.composer_focus,
                 );
-                // A stop of a turn out of view: its turn is brought back.
+                // A stop of a turn out of view: its turn is brought back, then the stop
+                // itself (a turn may be taller than the list).
                 match stop {
                     Some(Stop::Row(key)) => ui.reveal_turn(key.0),
                     Some(Stop::Earlier) => ui.reveal_turn(ui.turns.borrow().0),
                     Some(Stop::Answer) | None => {}
+                }
+                ui.reveal.set(stop);
+                if matches!(stop, Some(Stop::Row(_) | Stop::Earlier)) {
+                    // Else a list at its end would snap back there.
+                    ui.rows.pause_following_tail();
                 }
                 cx.stop_propagation();
                 window.focus(&to, cx);
@@ -868,8 +913,6 @@ impl Shell {
                     open,
                     ..
                 } => {
-                    // The head's stop comes first, the children's (drawn only while open) after.
-                    let stop = chat_ui.stop(Stop::Row(*key), cx);
                     let head = div()
                         .flex()
                         .items_center()
@@ -901,7 +944,7 @@ impl Shell {
                         *open,
                         head,
                         move || body.unwrap_or_else(|| div().into_any_element()),
-                        &stop,
+                        chat_ui,
                         theme,
                         cx,
                     )
@@ -963,7 +1006,7 @@ impl Shell {
                             .children(link)
                             .into_any_element()
                     },
-                    &chat_ui.stop(Stop::Row(*key), cx),
+                    chat_ui,
                     theme,
                     cx,
                 )
@@ -1008,7 +1051,7 @@ impl Shell {
                     .then(|| cut_link(session, *key, theme, cx));
                     move || tool_body(call, link, theme).into_any_element()
                 },
-                &chat_ui.stop(Stop::Row(*key), cx),
+                chat_ui,
                 theme,
                 cx,
             ),
@@ -1023,10 +1066,11 @@ fn chat_disclosure(
     open: bool,
     head: gpui::AnyElement,
     body: impl FnOnce() -> gpui::AnyElement,
-    stop: &FocusHandle,
+    chat_ui: &ChatUi,
     theme: &Theme,
     cx: &mut Context<'_, Shell>,
 ) -> gpui::AnyElement {
+    let stop = chat_ui.stop(Stop::Row(key), cx);
     div()
         .flex()
         .flex_col()
@@ -1037,7 +1081,7 @@ fn chat_disclosure(
                     "chat-row-{session}-{}-{}-{}",
                     key.0, key.1, key.2
                 ))),
-                stop,
+                &stop,
                 theme,
             )
             .flex()
@@ -1050,6 +1094,8 @@ fn chat_disclosure(
                 true,
                 cx.listener(move |shell, _, _, cx| shell.toggle_chat_row(session, key, cx)),
             )
+            .relative()
+            .child(reveal_mark(&chat_ui.reveal, Stop::Row(key)))
             .child(icon_svg(
                 if open {
                     Icon::ChevronDown
@@ -1283,6 +1329,24 @@ fn chat_question(
             ),
         );
     chat_column(card).pb(px(space::M)).into_any_element()
+}
+
+/// Inside the stop `stop`: when Tab just moved there (`reveal`), its bounds ask the list to
+/// scroll them into view.
+fn reveal_mark(reveal: &Rc<Cell<Option<Stop>>>, stop: Stop) -> impl IntoElement + use<> {
+    let reveal = reveal.clone();
+    gpui::canvas(
+        move |bounds, window, _| {
+            if reveal.get() == Some(stop) {
+                reveal.set(None);
+                // With room around it: the composer's meter lies over the list's last pixels.
+                window.request_autoscroll(bounds.dilate(px(space::XL)));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// `el` as a Tab stop on `handle` with the focus ring: a 1 px border, transparent at rest, so
