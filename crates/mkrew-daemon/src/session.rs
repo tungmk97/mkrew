@@ -1575,25 +1575,13 @@ impl Actor {
             .map_err(|_| "the agent is not reading its input".to_owned())
     }
 
-    /// Records the report as a `hook` session event, takes the agent's session id and lets
-    /// the state machine decide (it ignores hooks for screen-only profiles).
+    /// Takes the agent's session id and the edited files from the report and lets the state
+    /// machine decide (it ignores hooks for screen-only profiles). The report itself is not
+    /// stored.
     fn on_hook(&mut self, agent: HookAgent, report: HookReportParams) {
-        let at = crate::server::now_ms();
         let native = agent.native_session_id(&report.payload);
         let event = agent.event(&report.event, &report.payload);
         tracing::debug!(id = %self.session.id, agent = %report.agent, event = %report.event, "hook");
-        let record = serde_json::json!({
-            "agent": report.agent,
-            "event": report.event,
-            "payload": report.payload,
-        });
-        if let Err(e) = self
-            .hub
-            .store()
-            .insert_session_event(self.session.id, "hook", &record, at)
-        {
-            tracing::error!(id = %self.session.id, "saving hook event failed: {e}");
-        }
         let edited = mkrew_core::hook::edited_paths(&report.payload);
         if !edited.is_empty() {
             let line = mkrew_core::hook::edited_line(&report.payload);

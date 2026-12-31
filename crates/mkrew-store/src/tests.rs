@@ -53,6 +53,17 @@ fn open_runs_migrations_and_enables_wal() {
 }
 
 #[test]
+fn a_commit_does_not_wait_for_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let level: i64 = store
+        .conn
+        .pragma_query_value(None, "synchronous", |r| r.get(0))
+        .unwrap();
+    assert_eq!(level, 1, "NORMAL");
+}
+
+#[test]
 fn newer_schema_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);

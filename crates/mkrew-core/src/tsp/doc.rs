@@ -30,6 +30,10 @@ pub const TEXT_KINDS: &[&str] = &[
 ];
 /// Deepest allowed nesting below the root; a deeper `add` or `move` fails.
 pub const MAX_DEPTH: usize = 64;
+/// Kinds whose `set` is forwarded even when it changes nothing here: the client may hold other
+/// text for a node the user types in (or a picker's query), and an image's blob can arrive
+/// after the node that names it.
+const ALWAYS_SET: &[&str] = &["editor", "input", "picker", "image"];
 /// Stands in for a missing op argument.
 static NULL: Value = Value::Null;
 
@@ -56,7 +60,8 @@ pub struct Document {
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Applied {
-    /// The ops that applied, in order (what clients must replay).
+    /// The ops that applied, in order (what clients must replay); a `set` that changed
+    /// nothing is left out.
     pub ops: Vec<Value>,
     /// One `op <index>: <message>` per op that failed.
     pub errors: Vec<String>,
@@ -159,12 +164,33 @@ impl Document {
     pub fn apply(&mut self, ops: &[Value]) -> Applied {
         let mut applied = Applied::default();
         for (index, op) in ops.iter().enumerate() {
+            if self.changes_nothing(op) {
+                continue;
+            }
             match self.run(op) {
                 Ok(()) => applied.ops.push(op.clone()),
                 Err(message) => applied.errors.push(format!("op {index}: {message}")),
             }
         }
         applied
+    }
+
+    /// A `set` whose keys all hold their values already (`null`: the key is absent).
+    fn changes_nothing(&self, op: &Value) -> bool {
+        if op[0] != "set" {
+            return false;
+        }
+        let (Some(node), Some(props)) = (
+            op[1].as_str().and_then(|id| self.nodes.get(id)),
+            op[2].as_object(),
+        ) else {
+            return false;
+        };
+        !ALWAYS_SET.contains(&node.kind.as_str())
+            && props.iter().all(|(key, value)| match node.props.get(key) {
+                Some(held) => held == value,
+                None => value.is_null(),
+            })
     }
 
     fn run(&mut self, op: &Value) -> Result<(), String> {

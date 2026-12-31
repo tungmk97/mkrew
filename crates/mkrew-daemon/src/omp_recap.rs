@@ -4,8 +4,10 @@
 //! Anything unexpected (no file, no table, another shape, a lock that does not clear in time)
 //! is no recap, never an error.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use mkrew_core::profile::UsageFormat;
 use mkrew_protocol::Recap;
@@ -14,19 +16,44 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 /// How long a locked database is waited for.
 const BUSY: Duration = Duration::from_millis(200);
 
-/// The newest recap of the omp session `native` in `root`'s `history.db`; `None` for the other
-/// agents' formats and for anything missing or unreadable (logged at `debug`).
-// ponytail: one small query per poll of a shown omp session; cache by the file's mtime if it
-// ever shows up in a profile.
-pub fn latest(format: &UsageFormat, root: &Path, native: &str) -> Option<Recap> {
-    if !matches!(format, UsageFormat::OmpJsonl) {
-        return None;
-    }
-    match query(&root.join("history.db"), native) {
-        Ok(recap) => recap,
-        Err(error) => {
-            tracing::debug!("omp recap not read: {error}");
-            None
+/// Change time and size of `history.db` and of its `-wal`.
+type Stamp = [Option<(SystemTime, u64)>; 2];
+
+fn stamp(root: &Path) -> Stamp {
+    ["history.db", "history.db-wal"].map(|name| {
+        let meta = std::fs::metadata(root.join(name)).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    })
+}
+
+/// The recaps read so far by native session id, each with the files' [`Stamp`] of that read.
+#[derive(Default)]
+pub struct Cache(Mutex<HashMap<String, (Stamp, Option<Recap>)>>);
+
+impl Cache {
+    /// The newest recap of the omp session `native` in `root`'s `history.db`; `None` for the
+    /// other agents' formats and for anything missing or unreadable (logged at `debug`). The
+    /// database is queried only when it or its `-wal` changed.
+    pub fn latest(&self, format: &UsageFormat, root: &Path, native: &str) -> Option<Recap> {
+        if !matches!(format, UsageFormat::OmpJsonl) {
+            return None;
+        }
+        // Taken before the query: a write during it is read at the next poll.
+        let now = stamp(root);
+        let seen = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, recap)) = seen().get(native).filter(|(then, _)| *then == now) {
+            return recap.clone();
+        }
+        match query(&root.join("history.db"), native) {
+            Ok(recap) => {
+                seen().insert(native.to_owned(), (now, recap.clone()));
+                recap
+            }
+            Err(error) => {
+                // Not kept: a lock clears without the files changing.
+                tracing::debug!("omp recap not read: {error}");
+                None
+            }
         }
     }
 }
@@ -57,6 +84,43 @@ mod tests {
 
     fn omp() -> UsageFormat {
         UsageFormat::OmpJsonl
+    }
+
+    fn latest(format: &UsageFormat, root: &Path, native: &str) -> Option<Recap> {
+        Cache::default().latest(format, root, native)
+    }
+
+    #[test]
+    fn the_recap_is_queried_again_only_when_the_database_or_its_wal_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        history(dir.path(), &[("s1", 100, "old")]);
+        let path = dir.path().join("history.db");
+        let cache = Cache::default();
+        let text = || cache.latest(&omp(), dir.path(), "s1").map(|r| r.text);
+        assert_eq!(text().as_deref(), Some("old"));
+
+        // Same size and time: the file is not read again.
+        let at = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let touch = |at| {
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        let db = Connection::open(&path).unwrap();
+        db.execute("UPDATE session_recaps SET recap = 'new'", [])
+            .unwrap();
+        drop(db);
+        touch(at);
+        assert_eq!(text().as_deref(), Some("old"));
+        touch(at + Duration::from_secs(1));
+        assert_eq!(text().as_deref(), Some("new"));
+
+        // omp writes in WAL mode: only `history.db-wal` changes until a checkpoint.
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        assert_eq!(text().as_deref(), Some("new"));
+        db.execute("UPDATE session_recaps SET recap = 'in the wal'", [])
+            .unwrap();
+        assert_eq!(text().as_deref(), Some("in the wal"));
     }
 
     /// A `history.db` in `dir` with omp's table and `rows` (session, created_at, recap).

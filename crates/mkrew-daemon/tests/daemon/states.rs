@@ -209,7 +209,7 @@ fn hook_reports_drive_the_state_of_live_sessions_only() {
         .unwrap();
     let session = client.wait_state(id, SessionState::Working);
     assert_eq!(session.state_source, StateSource::Hook);
-    // A known agent's unknown event is recorded but changes nothing.
+    // A known agent's unknown event changes nothing.
     client
         .hook(id, "fake", "thinking", Value::Null)
         .into_result::<()>()
@@ -224,14 +224,9 @@ fn hook_reports_drive_the_state_of_live_sessions_only() {
     std::thread::sleep(Duration::from_millis(1_500));
     assert_eq!(client.session(id).state, SessionState::Done);
 
+    // The raw reports are not stored.
     let events = live_store(&env).session_events(id, "hook").unwrap();
-    let names: Vec<&str> = events
-        .iter()
-        .map(|e| e.payload["event"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["needs_input", "busy", "thinking", "done"]);
-    assert_eq!(events[0].payload["agent"], "fake");
-    assert_eq!(events[0].payload["payload"]["session_id"], "native-1");
+    assert!(events.is_empty(), "{events:?}");
 
     // Exited sessions are rejected; the exit itself comes from the daemon.
     let kill = Request::SessionKill(SessionKillParams {
@@ -293,7 +288,7 @@ fn an_omp_question_needs_input_until_omp_reports_the_answer() {
 }
 
 #[test]
-fn screen_only_profiles_record_hooks_but_ignore_them() {
+fn screen_only_profiles_ignore_hooks_but_take_the_native_id() {
     let env = Env::new();
     env.write_fake_profile();
     let (_daemon, mut client) = env.start();
@@ -308,8 +303,6 @@ fn screen_only_profiles_record_hooks_but_ignore_them() {
     let session = client.wait_state(id, SessionState::NeedsInput);
     assert_eq!(session.state_source, StateSource::Screen);
     assert_eq!(session.native_session_id.as_deref(), Some("n"));
-    let events = live_store(&env).session_events(id, "hook").unwrap();
-    assert_eq!(events.len(), 1);
     client.stop();
 }
 

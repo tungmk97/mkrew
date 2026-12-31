@@ -2,10 +2,11 @@
 //! [`track`] task: at each turn end it finds the agent's transcript by its native session id,
 //! reads the bytes appended since the last read and records and announces `session.usage`.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mkrew_core::profile::{UsageConfig, UsageFormat};
 use mkrew_core::usage::{Usage, UsageReader};
@@ -84,6 +85,33 @@ fn locate(format: &UsageFormat, root: &Path, id: &str) -> Option<PathBuf> {
 /// The UI's thread view uses the same lookup as usage (ADR 0057).
 pub fn transcript_path(format: &UsageFormat, native: &str) -> Option<PathBuf> {
     locate(format, &root(format)?, native)
+}
+
+/// The transcripts found so far by format and native session id, so a poll of
+/// `session.transcript` does not search the folders again.
+// ponytail: one entry per transcript read since the daemon started, never evicted.
+#[derive(Default)]
+pub(crate) struct PathCache(Mutex<HashMap<(String, String), PathBuf>>);
+
+impl PathCache {
+    /// Opens the transcript of agent session `id` under `root`. A path that no longer opens
+    /// is dropped and searched for once.
+    pub(crate) fn open(&self, format: &UsageFormat, root: &Path, id: &str) -> Option<File> {
+        let key = (format.name().to_owned(), id.to_owned());
+        // Not held over the file system; two reads at once at worst both search.
+        let paths = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let cached = paths().get(&key).cloned();
+        if let Some(path) = cached {
+            if let Ok(file) = File::open(path) {
+                return Some(file);
+            }
+            paths().remove(&key);
+        }
+        let path = locate(format, root, id)?;
+        let file = File::open(&path).ok()?;
+        paths().insert(key, path);
+        Some(file)
+    }
 }
 
 /// The reader of one session's current transcript.
@@ -361,6 +389,34 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn a_found_transcript_is_opened_again_without_a_search_until_it_moves() {
+        let root = tempfile::tempdir().unwrap();
+        let [early, first, second] = ["a", "b", "c"].map(|dir| {
+            let dir = root.path().join("projects").join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.join("s1.jsonl")
+        });
+        let cache = PathCache::default();
+        let format = UsageFormat::ClaudeJsonl;
+        let read = || {
+            let mut text = String::new();
+            let mut file = cache.open(&format, root.path(), "s1")?;
+            file.read_to_string(&mut text).unwrap();
+            Some(text)
+        };
+        assert_eq!(read(), None, "no transcript yet");
+        std::fs::write(&first, "first").unwrap();
+        assert_eq!(read().as_deref(), Some("first"));
+        // A search would take this one now; the found path stays.
+        std::fs::write(&early, "early").unwrap();
+        assert_eq!(read().as_deref(), Some("first"));
+        // Moved: found again.
+        std::fs::remove_file(&early).unwrap();
+        std::fs::rename(&first, &second).unwrap();
+        assert_eq!(read().as_deref(), Some("first"));
     }
 
     #[test]

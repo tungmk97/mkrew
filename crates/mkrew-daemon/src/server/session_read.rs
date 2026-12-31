@@ -1,8 +1,8 @@
 //! `session.log_tail` and `session.transcript` (spec 2026-10-29 §5): the daemon reads the
 //! files so a window on another computer can show them.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 use mkrew_protocol::{
     ErrorCode, Outcome, READ_WINDOW, SessionLogTail, SessionLogTailParams, SessionTranscript,
@@ -11,6 +11,14 @@ use mkrew_protocol::{
 
 use super::{Daemon, ok, store_outcome};
 use crate::{omp_recap, session_log, usage};
+
+/// What `session.transcript` keeps between polls, so it does not search for the transcript
+/// or query omp's database again each time.
+#[derive(Default)]
+pub(super) struct Cache {
+    paths: usage::PathCache,
+    recaps: omp_recap::Cache,
+}
 
 impl Daemon {
     /// `session.log_tail`: the newest log bytes, up to [`READ_WINDOW`]. Answers for exited and
@@ -47,18 +55,16 @@ impl Daemon {
             .and_then(|profile| profile.usage)
             .map(|usage| usage.format);
         let native = session.native_session_id;
+        let cache = Arc::clone(&self.transcripts);
         let read = tokio::task::spawn_blocking(move || {
             let Some(format) = format else {
                 return Ok(not_found(String::new()));
             };
             let name = format.name().to_owned();
-            let Some(path) = native
-                .as_deref()
-                .and_then(|native| usage::transcript_path(&format, native))
-            else {
+            let (Some(native), Some(root)) = (native.as_deref(), usage::root(&format)) else {
                 return Ok(not_found(name));
             };
-            let Ok(mut file) = File::open(&path) else {
+            let Some(mut file) = cache.paths.open(&format, &root, native) else {
                 return Ok(not_found(name));
             };
             let len = file.metadata()?.len();
@@ -67,10 +73,7 @@ impl Daemon {
             let mut data = vec![0; usize::try_from(end - start).unwrap_or(0)];
             file.seek(SeekFrom::Start(start))?;
             file.read_exact(&mut data)?;
-            let recap = native
-                .as_deref()
-                .zip(usage::root(&format))
-                .and_then(|(native, root)| omp_recap::latest(&format, &root, native));
+            let recap = cache.recaps.latest(&format, &root, native);
             Ok::<_, std::io::Error>(SessionTranscript {
                 found: true,
                 format: name,

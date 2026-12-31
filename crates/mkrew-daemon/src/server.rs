@@ -93,6 +93,8 @@ pub struct Daemon {
     meetings: Arc<crate::meeting::hub::Meetings>,
     /// Security scans (ADR 0137).
     security: Arc<crate::security::hub::Security>,
+    /// Transcript paths and omp recaps found by earlier `session.transcript` reads.
+    transcripts: Arc<session_read::Cache>,
     /// Signalled when a schedule changes, so the scheduler re-reads the next due time.
     schedule_wake: tokio::sync::Notify,
     /// Agent Review's scan and assessments (spec 2026-12-26).
@@ -147,6 +149,7 @@ impl Daemon {
             checking_out: Arc::default(),
             db: Arc::new(crate::db::DbHub::new(secrets)),
             e2e: Arc::default(),
+            transcripts: Arc::default(),
             meetings: Arc::new(meetings),
             schedule_wake: tokio::sync::Notify::new(),
             reviews: Arc::new(reviews),
@@ -179,6 +182,7 @@ impl Daemon {
         let web_task = web::start(Arc::clone(&self.web), Arc::clone(&self.settings));
         let backups = backup::start(
             Arc::clone(&self.hub),
+            self.paths.db_file(),
             self.paths.backups_dir(),
             self.paths.attachments_dir(),
             self.paths.sessions_dir(),

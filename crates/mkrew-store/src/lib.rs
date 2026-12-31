@@ -167,9 +167,12 @@ pub struct Store {
 
 impl Store {
     /// Opens (creating if needed) the database at `path`, enables WAL and runs migrations.
+    /// `synchronous=NORMAL`: a commit does not wait for the disk, so a power cut can lose the
+    /// last ones, never the consistency of the file.
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut conn)?;

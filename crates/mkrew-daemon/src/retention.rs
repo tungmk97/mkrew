@@ -18,6 +18,7 @@ use crate::git::GitBackend;
 use crate::{attachment, server::replace_session, session_log, tabs::layout_db_panes};
 
 /// Event kinds pruned by age. `usage` is not: usage totals read every row (`since` = 0).
+/// `hook` rows are no longer written; older versions left some.
 pub const PRUNED_EVENT_KINDS: [&str; 3] = ["files_changed", "hook", "edited"];
 
 /// What one run deleted.

@@ -27,9 +27,11 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Checks for today's backup now and then every [`EVERY`]; each check also deletes old
 /// attachments in `attachments` ([`attachment::cleanup`] for sessions,
 /// [`attachment::cleanup_projects`] for project images, SPEC §20B.5) and runs retention
-/// over the database and `sessions` (ADR 0060). Runs until aborted.
+/// over the database and `sessions` (ADR 0060). Runs until aborted. `db` is the hub's
+/// database file.
 pub fn start(
     hub: Arc<Hub>,
+    db: PathBuf,
     dir: PathBuf,
     attachments: PathBuf,
     sessions: PathBuf,
@@ -39,15 +41,16 @@ pub fn start(
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            let (hub, dir, attachments, sessions) = (
+            let (hub, db, dir, attachments, sessions) = (
                 Arc::clone(&hub),
+                db.clone(),
                 dir.clone(),
                 attachments.clone(),
                 sessions.clone(),
             );
             let done = tokio::task::spawn_blocking(move || {
                 let now = crate::server::now_ms();
-                let backed_up = run(&hub.store(), &dir, now);
+                let backed_up = run(&db, &dir, now);
                 let cleaned = attachment::cleanup(&attachments, now, |id| {
                     hub.store().get_session(id).ok().and_then(|s| s.ended_at)
                 });
@@ -91,9 +94,10 @@ pub fn start(
     })
 }
 
-/// Copies the database to today's file unless it already exists, then prunes to [`KEEP`].
-/// Returns the file it created, if any.
-pub fn run(store: &Store, dir: &Path, now_ms: i64) -> anyhow::Result<Option<PathBuf>> {
+/// Copies the database at `db` to today's file unless it already exists, then prunes to
+/// [`KEEP`]. Returns the file it created, if any. It copies through its own connection, so
+/// requests keep using the daemon's store meanwhile.
+pub fn run(db: &Path, dir: &Path, now_ms: i64) -> anyhow::Result<Option<PathBuf>> {
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let path = dir.join(file_name(now_ms));
     let created = if path.exists() {
@@ -108,7 +112,8 @@ pub fn run(store: &Store, dir: &Path, now_ms: i64) -> anyhow::Result<Option<Path
             }
             _ => {}
         }
-        store
+        Store::open(db)
+            .with_context(|| format!("open {}", db.display()))?
             .backup_to(&partial)
             .with_context(|| format!("write {}", partial.display()))?;
         std::fs::rename(&partial, &path)
@@ -217,18 +222,19 @@ mod tests {
     #[test]
     fn one_backup_per_day_and_the_newest_seven_are_kept() {
         let data = tempfile::tempdir().unwrap();
-        let store = Store::open(&data.path().join("mkrew.db")).unwrap();
+        let db = data.path().join("mkrew.db");
+        Store::open(&db).unwrap();
         let dir = data.path().join("backups");
 
-        let first = run(&store, &dir, NOON).unwrap();
+        let first = run(&db, &dir, NOON).unwrap();
         assert_eq!(first, Some(dir.join("mkrew-2026-10-06.db")));
         Store::open(&dir.join("mkrew-2026-10-06.db")).unwrap();
         // Later the same day (another daemon start): nothing new.
-        assert_eq!(run(&store, &dir, NOON + 60_000).unwrap(), None);
+        assert_eq!(run(&db, &dir, NOON + 60_000).unwrap(), None);
 
         std::fs::write(dir.join("readme.txt"), "keep me").unwrap();
         for day in 1..=9 {
-            assert!(run(&store, &dir, NOON + day * DAY_MS).unwrap().is_some());
+            assert!(run(&db, &dir, NOON + day * DAY_MS).unwrap().is_some());
         }
         // Days 06..=15 were backed up; 09..=15 are the newest seven.
         let mut expected: Vec<String> = (9..=15)
@@ -238,15 +244,52 @@ mod tests {
         assert_eq!(names(&dir), expected);
     }
 
+    /// Requests keep using the hub's store while the daily copy runs: the copy has its own
+    /// connection, so it finishes even while this test holds the store.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_backup_runs_while_the_store_is_in_use() {
+        let data = tempfile::tempdir().unwrap();
+        let db = data.path().join("mkrew.db");
+        let hub = Arc::new(Hub::new(Store::open(&db).unwrap()));
+        let dir = data.path().join("backups");
+
+        let store = hub.store();
+        let task = start(
+            Arc::clone(&hub),
+            db,
+            dir.clone(),
+            data.path().join("attachments"),
+            data.path().join("sessions"),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let backup = loop {
+            store.add_project(data.path(), None).ok();
+            let found = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|e| e == "db"));
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(std::time::Instant::now() < deadline, "no backup");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        task.abort();
+        drop(store);
+        Store::open(&backup).unwrap();
+    }
+
     #[test]
     fn a_leftover_partial_file_is_replaced() {
         let data = tempfile::tempdir().unwrap();
-        let store = Store::open(&data.path().join("mkrew.db")).unwrap();
+        let db = data.path().join("mkrew.db");
+        Store::open(&db).unwrap();
         let dir = data.path().join("backups");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("mkrew-2026-10-06.db.partial"), "half").unwrap();
 
-        assert!(run(&store, &dir, NOON).unwrap().is_some());
+        assert!(run(&db, &dir, NOON).unwrap().is_some());
         assert_eq!(names(&dir), ["mkrew-2026-10-06.db"]);
         Store::open(&dir.join("mkrew-2026-10-06.db")).unwrap();
     }

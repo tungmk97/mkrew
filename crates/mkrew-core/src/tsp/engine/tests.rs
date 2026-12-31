@@ -290,6 +290,34 @@ fn open_then_frame_updates_clients_and_acks_with_the_frame_seq() {
 }
 
 #[test]
+fn a_set_that_changes_nothing_is_dropped_but_its_frame_keeps_the_seq() {
+    let (mut e, t) = live();
+    let add = |id: &str, kind: &str| json!(["add", id, "main", null, {"id": id, "k": kind, "p": {"text": "a"}}]);
+    let ops = json!([main_op(), add("t", "text"), add("i", "input")]);
+    e.on_output(t, &frame_bytes(SF, 1, ops));
+    let forwarded = |steps: &[Step]| match &steps[0] {
+        Step::Update(TspChangeFor {
+            change: TspChange::Frame { seq, ops, .. },
+            ..
+        }) => (*seq, ops.clone()),
+        other => panic!("{other:?}"),
+    };
+
+    let same = |id: &str| json!(["set", id, {"text": "a", "role": null}]);
+    let steps = e.on_output(t, &frame_bytes(SF, 2, json!([same("t")])));
+    assert_eq!(forwarded(&steps), (2, vec![]));
+
+    // A node the user types in: the client may hold other text than the document.
+    let steps = e.on_output(t, &frame_bytes(SF, 3, json!([same("i")])));
+    assert_eq!(forwarded(&steps), (3, vec![same("i")]));
+
+    // One changed key forwards the whole op.
+    let change = json!(["set", "t", {"text": "a", "tone": "info"}]);
+    let steps = e.on_output(t, &frame_bytes(SF, 4, json!([change.clone()])));
+    assert_eq!(forwarded(&steps), (4, vec![change]));
+}
+
+#[test]
 fn a_frame_with_a_bad_op_forwards_the_good_ops_then_reports_and_acks() {
     let (mut e, t) = live();
     let good_add =
