@@ -2,6 +2,8 @@
 //! and the selected one's output log (`session.history`) replayed read-only — tail-bounded,
 //! never attached. Pure and tested headlessly; `main.rs` renders it and owns the replay pane.
 
+use std::time::Duration;
+
 use gpui::Keystroke;
 use mkrew_protocol::{Session, SessionKind, SessionState};
 use ulid::Ulid;
@@ -10,6 +12,9 @@ use crate::status;
 
 /// Most log bytes replayed (the newest ones, ADR 0088); `mk session history <id>` prints all of it.
 pub const TAIL_BYTES: u64 = 1024 * 1024;
+
+/// How long a picked row waits before its log is read, so ↑ / ↓ held down reads only the last.
+pub const LOAD_DELAY: Duration = Duration::from_millis(100);
 
 /// The workspace's sessions, as far as `session.list` answered.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +50,8 @@ pub struct HistoryDialog {
     pub resuming: bool,
     /// Why the last resume failed; cleared when another session is picked.
     pub resume_error: Option<String>,
+    /// Counts the picks: the log of an earlier one is not loaded, or not shown when it is late.
+    pub pick: u64,
 }
 
 impl HistoryDialog {
@@ -57,6 +64,7 @@ impl HistoryDialog {
             log: Log::Loading,
             resuming: false,
             resume_error: None,
+            pick: 0,
         }
     }
 
@@ -90,7 +98,14 @@ impl HistoryDialog {
         self.selected = Some(id);
         self.log = Log::Loading;
         self.resume_error = None;
+        self.pick += 1;
         true
+    }
+
+    /// The replay pane holds the selected session's log. While another one loads it still holds
+    /// the old log, which keys and copy must not reach (spec §4.5).
+    pub fn shows_log(&self) -> bool {
+        matches!(self.log, Log::Shown { .. })
     }
 
     /// The session `offset` rows away from the selected one (clamped to the list), for ↑ / ↓.
@@ -278,6 +293,25 @@ mod tests {
             dialog.resume_error, None,
             "the error was about another session"
         );
+    }
+
+    #[test]
+    fn only_the_last_of_several_quick_moves_loads() {
+        let project = Ulid::new();
+        let a = session(project, SessionState::Exited, Some(3_000));
+        let b = session(project, SessionState::Exited, Some(2_000));
+        let mut dialog = HistoryDialog::new(project, "api".into());
+        dialog.load(vec![a.clone(), b.clone()]);
+        let first = dialog.pick;
+        dialog.log = Log::Shown { cut: false };
+        assert!(dialog.shows_log());
+
+        assert!(dialog.select(b.id));
+        let second = dialog.pick;
+        assert!(!dialog.shows_log(), "the pane still holds a's log");
+        assert!(dialog.select(a.id));
+        // Back on `a` before the wait ended: its first read is not the one to show either.
+        assert!(first != dialog.pick && second != dialog.pick);
     }
 
     #[test]

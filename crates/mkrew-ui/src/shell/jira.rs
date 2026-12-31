@@ -340,7 +340,7 @@ impl Shell {
                 view.saving_keys = false;
                 match saved {
                     Ok(project) => {
-                        view.load = Load::NotLoaded;
+                        view.forget();
                         // The sidebar may not have `project.updated` yet: search the saved keys.
                         if !project.jira_keys.is_empty() {
                             view.keys_field = None;
@@ -482,6 +482,7 @@ impl Shell {
     pub(crate) fn render_board_header(
         &self,
         project_id: Ulid,
+        now: i64,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -590,6 +591,9 @@ impl Shell {
                 cx,
             ))
             .child(div().flex_1())
+            .when(view.is_some_and(|v| v.refreshing), |el| {
+                el.child(loading_dots(now, rgb(theme.text_muted)))
+            })
             .child(
                 search_box(field, None, focused, theme)
                     .flex_none()

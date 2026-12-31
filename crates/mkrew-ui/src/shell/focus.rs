@@ -572,7 +572,7 @@ impl Shell {
         // keys bubble to the dialog.
         let modal_here = self.modal_window() == Some(self.host_of(window));
         if modal_here
-            && self.history.is_some()
+            && self.history.as_ref().is_some_and(HistoryDialog::shows_log)
             && let Some(pane) = &self.history_pane
         {
             pane.update(cx, |pane, cx| pane.focus(window, cx));

@@ -46,6 +46,10 @@ pub struct JiraView {
     pub load: Load,
     /// Bumped per search; an answer with an older serial is dropped.
     serial: u64,
+    /// A search runs while the last issues stay shown (spec §4.5).
+    pub refreshing: bool,
+    /// Why that search failed; shown above the issues it could not replace.
+    pub refresh_error: Option<String>,
     /// `Some` while the keys field shows (no keys yet, or Edit).
     pub keys_field: Option<Input>,
     /// Why the last keys Save failed (shown under the field).
@@ -66,9 +70,14 @@ pub struct JiraView {
 
 impl JiraView {
     /// A search was sent; returns its serial for [`JiraView::finish_load`].
+    /// Issues already listed stay until the answer.
     pub fn start_load(&mut self) -> u64 {
         self.serial += 1;
-        self.load = Load::Loading;
+        self.refresh_error = None;
+        match self.load {
+            Load::Loaded(_) => self.refreshing = true,
+            _ => self.load = Load::Loading,
+        }
         self.serial
     }
 
@@ -77,22 +86,29 @@ impl JiraView {
         if serial != self.serial {
             return false;
         }
-        self.load = match result {
-            Ok(issues) => Load::Loaded(issues),
-            Err(reason) => Load::Failed(reason),
-        };
+        self.refreshing = false;
+        match result {
+            Ok(issues) => self.load = Load::Loaded(issues),
+            Err(reason) if matches!(self.load, Load::Loaded(_)) => {
+                self.refresh_error = Some(reason);
+            }
+            Err(reason) => self.load = Load::Failed(reason),
+        }
         true
     }
 
-    /// Drops the list (and any search in flight), e.g. after the `All | Mine` filter changed.
+    /// Drops the list (and any search in flight), after the `All | Mine` filter or the keys
+    /// changed.
     pub fn forget(&mut self) {
         self.serial += 1;
         self.load = Load::NotLoaded;
+        self.refreshing = false;
+        self.refresh_error = None;
     }
 
     /// Something is in flight (the status tick keeps the dots moving).
     pub fn busy(&self) -> bool {
-        self.load == Load::Loading || self.opening.is_some() || self.saving_keys
+        self.load == Load::Loading || self.refreshing || self.opening.is_some() || self.saving_keys
     }
 
     /// Shows the keys field, filled with the saved keys.
@@ -469,6 +485,42 @@ mod tests {
         assert!(!view.finish_load(fourth, Ok(vec![issue("ALL-1")])));
         assert_eq!(view.load, Load::NotLoaded);
         assert!(!view.busy());
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_issues_until_the_answer() {
+        let mut view = JiraView::default();
+        let first = view.start_load();
+        view.finish_load(first, Ok(vec![issue("A-1")]));
+        let kept = Load::Loaded(vec![issue("A-1")]);
+
+        let failing = view.start_load();
+        assert_eq!(view.load, kept);
+        assert!(view.refreshing && view.busy());
+        assert!(!view.finish_load(first, Ok(vec![])), "an old serial");
+        assert!(view.refreshing, "it does not end the newer search");
+
+        assert!(view.finish_load(failing, Err("offline".into())));
+        assert_eq!(view.load, kept, "a failure keeps them");
+        assert_eq!(view.refresh_error.as_deref(), Some("offline"));
+        assert!(!view.busy());
+
+        let next = view.start_load();
+        assert_eq!(view.refresh_error, None, "a new search drops the reason");
+        assert!(view.finish_load(next, Ok(vec![issue("A-2")])));
+        assert_eq!(view.load, Load::Loaded(vec![issue("A-2")]));
+        assert!(!view.refreshing);
+
+        // The filter or the keys changed: nothing of the old list stays.
+        let old = view.start_load();
+        view.finish_load(old, Err("offline".into()));
+        view.start_load();
+        view.forget();
+        assert_eq!(view.load, Load::NotLoaded);
+        assert_eq!(
+            (view.refreshing, view.refresh_error.as_deref()),
+            (false, None)
+        );
     }
 
     #[test]

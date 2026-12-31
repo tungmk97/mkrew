@@ -710,7 +710,7 @@ impl Shell {
             .flex_1()
             .into_any_element()
         };
-        let header = self.render_board_header(project_id, theme, window, cx);
+        let header = self.render_board_header(project_id, now, theme, window, cx);
         let source = self
             .jira
             .get(&project_id)
@@ -728,6 +728,22 @@ impl Shell {
         };
         if self.jira_on && source == Source::Jira {
             let list = self.render_jira(project_id, now, theme, window, cx);
+            // A failed Refresh: the issues below are the last ones read.
+            let header = match self
+                .jira
+                .get(&project_id)
+                .and_then(|v| v.refresh_error.as_ref())
+            {
+                Some(error) => {
+                    div()
+                        .child(header)
+                        .child(div().px(px(space::L)).pt(px(space::S)).child(error_note(
+                            format!("Cannot reload Jira issues: {error}"),
+                            theme,
+                        )))
+                }
+                None => header,
+            };
             return framed(header, list);
         }
         if !self.board.is_loaded() {

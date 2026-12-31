@@ -328,13 +328,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self
-            .history
-            .as_mut()
-            .is_some_and(|dialog| dialog.select(session))
-        {
-            self.load_history_log(session, window, cx);
+        let Some(dialog) = self.history.as_mut() else {
+            return;
+        };
+        if !dialog.select(session) {
+            return;
         }
+        let pick = dialog.pick;
+        let serial = self.dialog_serial;
+        // The old log stays, dimmed: the keyboard leaves its pane at once.
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(history::LOAD_DELAY).await;
+            let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if shell.open_history(serial).is_some_and(|d| d.pick == pick) {
+                    shell.load_history_log(session, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reads the selected `session`'s log into a new replay pane.
@@ -347,18 +360,13 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        let Some((cols, rows)) = (self.history.as_ref())
-            .and_then(|dialog| dialog.selected_session())
-            .filter(|selected| selected.id == session)
-            .map(|selected| (selected.cols.max(1), selected.rows.max(1)))
-        else {
+        let Some((pick, cols, rows)) = self.history.as_ref().and_then(|dialog| {
+            let selected = dialog.selected_session().filter(|s| s.id == session)?;
+            Some((dialog.pick, selected.cols.max(1), selected.rows.max(1)))
+        }) else {
             return;
         };
         let serial = self.dialog_serial;
-        self.history_pane = None;
-        // The dialog keeps the keyboard while no pane shows.
-        window.focus(&self.dialog_focus, cx);
-        cx.notify();
         let tail =
             connection.call::<SessionLogTail>(Request::SessionLogTail(SessionLogTailParams {
                 session_id: session,
@@ -385,15 +393,16 @@ impl Shell {
                 Err(error) => Err(format!("Cannot read the log: {error:#}")),
             };
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                // Another pick was made meanwhile.
+                if shell.open_history(serial).is_none_or(|d| d.pick != pick) {
+                    return;
+                }
+                // The old log goes now that the new one is known.
+                shell.history_pane = None;
                 let Some(dialog) = shell.open_history(serial) else {
                     return;
                 };
-                let Some(selected) = dialog
-                    .selected_session()
-                    .filter(|selected| selected.id == session)
-                    .cloned()
-                else {
-                    // Another session was picked meanwhile.
+                let Some(selected) = dialog.selected_session().cloned() else {
                     return;
                 };
                 match replayed {
@@ -766,7 +775,19 @@ impl Shell {
         };
         let log: Option<gpui::AnyElement> = match (&dialog.log, dialog.selected_session()) {
             (_, None) => None,
-            (Log::Loading, Some(_)) => Some(muted("Loading the log…".into()).into_any_element()),
+            // The last log stays in sight, dimmed and out of reach, until this one is ready.
+            (Log::Loading, Some(_)) => Some(match &self.history_pane {
+                None => muted("Loading the log…".into()).into_any_element(),
+                Some(old) => replay_frame(
+                    div()
+                        .relative()
+                        .opacity(opacity::DIMMED)
+                        .child(old.clone())
+                        .child(div().absolute().inset_0().occlude()),
+                )
+                .child(muted("Loading the log…".into()))
+                .into_any_element(),
+            }),
             (Log::Empty, Some(_)) => Some(
                 message(theme, None, "No output was logged.".into(), None)
                     .flex_1()
@@ -774,20 +795,7 @@ impl Shell {
             ),
             (Log::Failed(error), Some(_)) => Some(error_row(error.clone()).into_any_element()),
             (Log::Shown { cut }, Some(session)) => Some(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .rounded(px(radius::MEDIUM))
-                            .overflow_hidden()
-                            .children(self.history_pane.clone()),
-                    )
+                replay_frame(div().children(self.history_pane.clone()))
                     .when(*cut, |el| {
                         el.child(
                             div()
@@ -881,4 +889,20 @@ impl Shell {
         );
         Self::modal_shade("history-shade", panel, cx)
     }
+}
+
+/// The replay pane's place in History; lines added after it sit below the log.
+fn replay_frame(pane: gpui::Div) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S))
+        .child(
+            pane.flex_1()
+                .min_h_0()
+                .rounded(px(radius::MEDIUM))
+                .overflow_hidden(),
+        )
 }
