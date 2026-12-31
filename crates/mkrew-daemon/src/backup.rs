@@ -282,6 +282,12 @@ mod tests {
         };
         task.abort();
         drop(store);
+        // The name shows before the job has closed its handle of the rename, and SQLite opens a
+        // file it may not write read-only: wait for the job, which holds the hub.
+        while Arc::strong_count(&hub) > 1 {
+            assert!(std::time::Instant::now() < deadline, "the job does not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         Store::open(&backup).unwrap();
     }
 
