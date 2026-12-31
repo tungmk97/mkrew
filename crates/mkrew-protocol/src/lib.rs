@@ -25,8 +25,8 @@ pub use message::*;
 pub use schedule::*;
 
 /// Bumped on any incompatible change; `hello` with another value gets `version_mismatch`.
-/// 78: `forge.viewing`. 79: `security.fix`.
-pub const PROTOCOL_VERSION: u32 = 79;
+/// 79: `security.fix`. 81: `security.scan` takes categories (80: the pull requests UI).
+pub const PROTOCOL_VERSION: u32 = 81;
 
 /// Errors from encoding or decoding frames.
 #[derive(Debug, thiserror::Error)]

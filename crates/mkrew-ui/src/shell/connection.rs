@@ -493,6 +493,7 @@ impl Shell {
             tools: HashMap::new(),
             e2e_harness: HashMap::new(),
             e2e_menu: None,
+            security_menu: None,
             meeting_setup: None,
             keywords: None,
             keyword_counts: HashMap::new(),

@@ -24,7 +24,11 @@ pub const PATTERN_TAIL_LINES: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
     Busy,
+    /// The agent asks, but no hook says when the user answered: after [`HOOK_PRIORITY`] the
+    /// screen may end `needs_input`.
     NeedsInput,
+    /// The agent asks and its next hook ends the wait: the screen is not read until then.
+    Asking,
     Done,
 }
 
@@ -40,6 +44,8 @@ pub struct StateMachine {
     /// Set while an omp native surface is live: the screen text stays still then, so state
     /// comes from hooks only (spec 2026-11-23 section 6.5).
     hook_only: bool,
+    /// The last hook was [`HookEvent::Asking`].
+    asking: bool,
 }
 
 impl StateMachine {
@@ -59,6 +65,7 @@ impl StateMachine {
             last_output: None,
             last_hook: None,
             hook_only: false,
+            asking: false,
         })
     }
 
@@ -121,9 +128,10 @@ impl StateMachine {
             return None;
         }
         self.last_hook = Some(now);
+        self.asking = event == HookEvent::Asking;
         self.set(match event {
             HookEvent::Busy => SessionState::Working,
-            HookEvent::NeedsInput => SessionState::NeedsInput,
+            HookEvent::NeedsInput | HookEvent::Asking => SessionState::NeedsInput,
             HookEvent::Done => SessionState::Done,
         })
     }
@@ -157,14 +165,15 @@ impl StateMachine {
     }
 
     /// Whether the machine reads the screen at `now`: the mode includes `screen`, no hook
-    /// fired in the last [`HOOK_PRIORITY`] and the process has not exited. When `false`,
+    /// fired in the last [`HOOK_PRIORITY`], no [`HookEvent::Asking`] waits for its answer and
+    /// the process has not exited. When `false`,
     /// building the screen text for [`on_output`](Self::on_output) is wasted work.
     pub fn screen_active(&self, now: Instant) -> bool {
         let hook_recent = self.mode != StateMode::Screen
             && self
                 .last_hook
                 .is_some_and(|t| now.saturating_duration_since(t) < HOOK_PRIORITY);
-        self.uses_screen() && !hook_recent && self.state != SessionState::Exited
+        self.uses_screen() && !hook_recent && !self.asking && self.state != SessionState::Exited
     }
 
     fn needs_input(&self, screen: &[&str]) -> bool {

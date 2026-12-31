@@ -56,3 +56,14 @@ Resting sessions turned `working` at midnight and would have stayed so until 10:
 - `H:MM:SS` is a clock too.
 - `H:MM` is not: it is how a short elapsed time looks (`3:07`), and a working agent would show `idle`.
 - The limit above now also covers an elapsed time written as `H:MM:SS`.
+
+## Amendment 2026-12-31: an open omp question is not ended by the screen
+
+omp redraws while its question waits, for example an elapsed time once a minute.
+After the 10 s hook window each redraw turned `needs_input` into `working` and 3 s later `idle`, so the tab and the sidebar did not show that the agent waits.
+In the user's database 22 of 45 omp questions open for more than 20 s left `needs_input` before the answer.
+
+- omp's extension reports `busy` when the user answered, so its `needs_input` (`HookEvent::Asking`) stops the screen scan until omp's next state hook or the exit.
+- Rejected: the same for every agent.
+  Claude Code and Copilot fire no hook on an approval, so their sessions would show `needs_input` until the turn ends.
+- Limit: when the `busy` hook is lost (the daemon does not answer), the session shows `needs_input` until omp's next hook.

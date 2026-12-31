@@ -3,8 +3,8 @@
 
 use chrono::TimeZone as _;
 use mkrew_protocol::security::{
-    Advisory, Detail, Finding, FindingIgnoreParams, FindingRef, Fix, FixState, Handling, Impact,
-    Place,
+    Advisory, Category, Detail, Finding, FindingIgnoreParams, FindingRef, Fix, FixState, Handling,
+    Impact, Place,
 };
 use mkrew_ui::security_view::{self, CodeLine};
 use mkrew_ui::text_box::Input;
@@ -359,6 +359,7 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
         let (id, place) = (f.id, f.place.clone());
+        let category = Category::of(&f.detail);
         let row = div()
             .flex()
             .flex_wrap()
@@ -392,7 +393,7 @@ impl Shell {
                     ))
                     .focusable_bordered(theme)
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.scan_security(project_id, window, cx);
+                        shell.scan_security_for(project_id, Some(category), window, cx);
                     }))
             });
         match f.handling {

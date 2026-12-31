@@ -892,6 +892,8 @@ struct Shell {
     e2e_harness: HashMap<Ulid, Option<bool>>,
     /// The popover of an E2E pane, open.
     e2e_menu: Option<shell::e2e::E2eMenu>,
+    /// A category menu of the Security tab, open.
+    security_menu: Option<shell::security::SecurityMenu>,
     /// A new Meeting pane that opens on the New meeting form.
     meeting_setup: Option<Ulid>,
     /// The device menu of a Meeting pane (the form's, or of a lost device), open.

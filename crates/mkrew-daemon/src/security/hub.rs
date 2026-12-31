@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use mkrew_core::Paths;
 use mkrew_protocol::security::{
-    Download, InstallProgress, Scan, Scanner, ScannerInfo, ScannerRun, ScannerState,
+    Category, Download, InstallProgress, Scan, Scanner, ScannerInfo, ScannerRun, ScannerState,
     SecurityChangedEvent, SecurityStatus, SecurityTarget,
 };
 use mkrew_protocol::{Event, Project};
@@ -23,7 +23,6 @@ use super::workspace::{self, BaseCache, Job, Outcome};
 use crate::session::Hub;
 use crate::settings::SettingsHolder;
 
-const SCANNERS: [Scanner; 3] = [Scanner::Opengrep, Scanner::OsvScanner, Scanner::Gitleaks];
 /// At most 4 `security.changed` a second while a download runs.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// Another folder with `mkrew` and `third-party` (tests).
@@ -104,14 +103,18 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn runs(state: ScannerState, note: &str) -> Vec<ScannerRun> {
+/// The scanners for `chosen`, all in `state`.
+fn runs(chosen: &[Category], state: ScannerState, note: &str) -> Vec<ScannerRun> {
     let run = |scanner| ScannerRun {
         scanner,
         state,
         note: note.to_owned(),
         unread: Vec::new(),
     };
-    SCANNERS.map(run).into()
+    (Scanner::ALL.into_iter())
+        .filter(|s| s.is_for(chosen))
+        .map(run)
+        .collect()
 }
 
 /// `security-rules` next to the program, else the one of the source tree (`cargo run`).
@@ -182,7 +185,7 @@ impl Security {
     }
 
     pub fn status(&self) -> SecurityStatus {
-        let scanners = SCANNERS.map(|scanner| ScannerInfo {
+        let scanners = Scanner::ALL.map(|scanner| ScannerInfo {
             scanner,
             installed: self.program(scanner).is_some(),
             custom: self.custom(scanner).map(|p| p.display().to_string()),
@@ -203,7 +206,7 @@ impl Security {
 
     /// Downloads what is missing, one after the other. A second call while one runs does nothing.
     pub fn install(self: &Arc<Self>) {
-        let missing: Vec<Package> = (SCANNERS.into_iter())
+        let missing: Vec<Package> = (Scanner::ALL.into_iter())
             .filter(|s| self.custom(*s).is_none() && self.program(*s).is_none())
             .filter_map(own_package)
             .collect();
@@ -259,8 +262,8 @@ impl Security {
     }
 
     /// Reads programs and rules. `Err` is for the user. Blocking.
-    fn prepare(&self) -> Result<(Tools, Rules, String), String> {
-        let programs = SCANNERS.map(|s| self.program(s));
+    fn prepare(&self, categories: Vec<Category>) -> Result<(Tools, Rules, String), String> {
+        let programs = Scanner::ALL.map(|s| self.program(s));
         // One that is missing is Failed in the result; the others still work.
         if programs.iter().all(Option::is_none) {
             return Err("The scanners are not installed.".into());
@@ -275,11 +278,14 @@ impl Security {
         let version =
             |p: &Option<(PathBuf, String)>| p.as_ref().map_or("-".into(), |p| p.1.clone());
         let versions = format!("{}|{}", version(&opengrep), version(&gitleaks));
+        let (folders, rule_files) = rules.pick(&categories);
         let tools = Tools {
             opengrep: opengrep.map(|p| p.0),
             osv_scanner: osv_scanner.map(|p| p.0),
             gitleaks: gitleaks.map(|p| p.0),
-            rules: rules.folders.clone(),
+            rules: folders,
+            rule_files,
+            categories,
             osv_offline: settings.osv_offline,
         };
         Ok((tools, rules, versions))
@@ -298,7 +304,9 @@ impl Security {
         project: Project,
         task_id: Option<Ulid>,
         dir: PathBuf,
+        categories: Vec<Category>,
     ) -> Result<Scan, String> {
+        let categories = Category::normal(categories);
         let target = SecurityTarget {
             project_id: project.id,
             task_id,
@@ -308,7 +316,8 @@ impl Security {
             return Ok(scan);
         }
         let this = Arc::clone(self);
-        let (tools, rules, versions) = tokio::task::spawn_blocking(move || this.prepare())
+        let chosen = categories.clone();
+        let (tools, rules, versions) = tokio::task::spawn_blocking(move || this.prepare(chosen))
             .await
             .map_err(|e| e.to_string())??;
         let job = Arc::new(Job {
@@ -326,7 +335,8 @@ impl Security {
             task_id,
             started_at: now_ms(),
             ended_at: None,
-            scanners: runs(ScannerState::Queued, ""),
+            scanners: runs(&categories, ScannerState::Queued, ""),
+            categories,
             base_note: None,
         };
         {
@@ -364,7 +374,7 @@ impl Security {
         };
         if turn.is_some() {
             scan.started_at = now_ms();
-            scan.scanners = runs(ScannerState::Running, "");
+            scan.scanners = runs(&scan.categories, ScannerState::Running, "");
             for a in &mut lock(&self.state).active {
                 if a.scan.id == scan.id {
                     a.scan = scan.clone();
@@ -408,7 +418,7 @@ impl Security {
             Err(e) => {
                 tracing::warn!("security scan failed: {e}");
                 let note = format!("The scan could not run: {}.", e.kind());
-                scan.scanners = runs(ScannerState::Failed, &note);
+                scan.scanners = runs(&scan.categories, ScannerState::Failed, &note);
                 store().save_security_scan(&scan, &[], &[])
             }
         };

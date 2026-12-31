@@ -535,7 +535,9 @@ Patterns above are starting points only. They must be refined by recording real 
 | unknown | cannot tell | default |
 
 Hook events take priority; screen detection applies only when the mode includes `screen` and no
-hook event arrived in the last 10 s. Patterns match the last lines of the **emulated screen**
+hook event arrived in the last 10 s.
+An omp `needs_input` holds until omp's next state hook (`busy` when the user answered, `done`) or the exit, however the screen changes meanwhile; Claude Code and Copilot report no answer, so the screen may end theirs after the 10 s (ADR 0015).
+Patterns match the last lines of the **emulated screen**
 (the daemon's per-session terminal emulator, §8), never the raw byte stream: TUIs redraw with
 cursor movement, so stripping ANSI from the raw stream gives garbage.
 
@@ -580,7 +582,8 @@ A session whose `tsp` is `live` (§11, ADR 0107) is hook-only while its surface 
   `notification_type` `permission_prompt`/`elicitation_*`/`agent_needs_input` (or none) →
   needs_input, `Stop` → done, `SessionStart` and other types → recorded only; Codex
   `agent-turn-complete` → done, `thread-id` = `native_session_id`; fake `busy`/`needs_input`/`done`;
-  omp `busy`/`needs_input`/`done` like fake; Copilot `userPromptSubmitted` → working,
+  omp `busy`/`needs_input`/`done` like fake, but its `needs_input` holds until the next of them;
+  Copilot `userPromptSubmitted` → working,
   `notification` `permission_prompt`/`elicitation_dialog` → needs_input, `agentStop` → done.
 
 ---
@@ -849,6 +852,8 @@ Protocol 72 (ADR 0136): requests `e2e.*`, event `e2e.changed`, and a layout leaf
 
 Protocol 73 (ADR 0137): requests `security.status`, `security.install`, `security.scan`, `security.cancel`, `security.list`, `security.get`, `security.ignore` and `security.reopen`, event `security.changed { project_id }` (`null` = the install). `mk web` refuses the requests and does not forward the event.
 
+Protocol 81 (ADR 0150): `security.scan` takes `categories?` (empty = everything) and `Scan` has `categories`. 80 is used by the pull requests UI.
+
 Protocol 76 (ADR 0140): request `tab.arrange` and `TerminalTab.group`; `tab.move` is gone.
 
 Protocol 75 (ADR 0139): requests `forge.*`, events `forge.changed` and `forge.clicked`.
@@ -991,7 +996,7 @@ mk schedule run <id>                   # runs it now; prints the session or task
 mk schedule runs <id> [--limit 20] [--json]
 mk security status [--json]            # the scanners, and what would be downloaded
 mk security install                    # downloads the missing ones
-mk security scan [project] [--task ID] [--no-wait]
+mk security scan [project] [--task ID] [--category injection,secrets] [--no-wait]
 mk security cancel [project] [--task ID]
 mk security list [project] [--task ID] [--all] [--json]
 mk security show <id> [--task ID]      # --task: as the list of that task shows it
@@ -3807,7 +3812,7 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    `MKREW_SECURITY_RULES` names another folder, and `MKREW_FAKE_SCANNER` turns `mkrew-fakeagent` into the scanners.
 9. **Security tab.** It covers the workspace folder; a task's worktree is scanned with `mk security scan --task`.
    Before the first scan it lists the scanners with version and size, says that package names go to osv.dev, and **Download and scan** starts a scan when the download ends; **Cancel** stops the download.
-   Then: Scan or Stop, the age of the results, "Code changed" when Git reported a change after the scan while the app ran, a filter, and the open findings, new in this branch first, then the worst.
+   Then: Scan or Stop, the categories of the next scan, the age of the results, "Code changed" when Git reported a change after the scan while the app ran, a filter by words and one by categories, and the open findings, new in this branch first, then the worst.
    A row has the severity (icon, color and word), the impact of the fix and the place; the footer opens the fixed and the ignored ones.
    Old results stay during a scan. A scan that is not complete says what was not read and offers Retry, or the download when a scanner is missing.
    Keys: ↑ ↓ move, Enter opens, `/` filters.
@@ -3823,6 +3828,15 @@ Finds problems in the source, packages and secrets of a workspace; design: `docs
    A secret or a hard-coded credential needs the user's consent first.
    After every turn of that agent Mkrew scans its folder: "Fixed in task" and "Still there after the fix" come from this scan, and the finding becomes Fixed only by a scan of the workspace after the merge.
    Problems that only the task has are listed in the Finding pane.
+12. **Categories** (ADR 0150).
+   Every finding has one: Injection, XSS, Files & paths, SSRF & redirect, XML & deserialization, Crypto & TLS, Auth & session, Web config, Dependencies, Secrets or Other.
+   For source it follows from the CWE; a CWE without a category, or none, is Other.
+   A scan can be limited to some of them; an empty choice is everything, and the next scan keeps the choice of the last one.
+   A limited scan runs only the scanners and shipped rules it needs, names its categories, says when some code has no rule in them, and never changes findings of the others.
+   A task's worktree is always scanned for everything.
+   The rules in `rules_dir` run in every scan of source, and matches of other categories are dropped.
+   Rescan in the Finding pane adds the category of its finding; the scan after "Fix with agent" looks for everything.
+   The list has a filter by category with counts. It works together with the words and does not change the next scan.
 
 ### §20R Pull requests (outside the milestones, ADR 0139)
 
