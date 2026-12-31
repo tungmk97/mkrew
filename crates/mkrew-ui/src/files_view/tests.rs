@@ -269,7 +269,7 @@ fn git_changed_before_the_view_was_shown_does_nothing() {
 }
 
 #[test]
-fn toggling_ignored_relists_the_root_then_open_folders() {
+fn showing_ignored_keeps_the_tree_and_relists_open_folders() {
     let mut view = listed();
     view.click("src");
     view.begin_list("src");
@@ -279,23 +279,28 @@ fn toggling_ignored_relists_the_root_then_open_folders() {
     assert!(view.begin_list("src/a"));
     let requests = view.toggle_ignored();
     assert!(view.show_ignored);
-    assert_eq!(requests.list, [""]);
-    assert!(view.open_folders().any(|dir| dir == "src/a"), "stays open");
-    assert_eq!(view.root(), &Listing::Loading);
+    assert_eq!(requests.list, ["", "src", "src/a"]);
+    assert!(view.revealing());
+    assert_eq!(
+        paths(&view),
+        ["src/", "  src/a/", "    (Loading…)", "README.md"],
+        "the rows stay while the listings run"
+    );
     assert!(view.begin_list(""));
-    // The root answers: its open folder `src` follows.
-    let root = vec![dir("src"), dir("target"), file("README.md", None)];
-    assert_eq!(view.listed("", Ok(root)), ["src"]);
     assert!(view.begin_list("src"));
-    // `src/a` is still in flight, so `src` does not ask for it again…
+    assert!(!view.begin_list("src/a"), "still in flight");
+    let root = vec![dir("src"), dir("target"), file("README.md", None)];
+    assert!(view.listed("", Ok(root)).is_empty());
     assert!(view.listed("src", Ok(vec![dir("src/a")])).is_empty());
-    // …and its stale answer re-lists it with the new setting instead of being shown.
+    // The stale answer of `src/a` re-lists it with the new setting instead of being shown.
     assert_eq!(
         view.listed("src/a", Ok(vec![file("src/a/x", None)])),
         ["src/a"]
     );
+    assert!(view.revealing());
     assert!(view.begin_list("src/a"));
     view.listed("src/a", Ok(vec![file("src/a/y", None)]));
+    assert!(!view.revealing(), "every open folder answered");
     assert_eq!(
         paths(&view),
         ["src/", "  src/a/", "    src/a/y", "target", "README.md"]
