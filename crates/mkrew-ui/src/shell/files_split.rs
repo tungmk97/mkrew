@@ -261,19 +261,17 @@ impl Shell {
             .and_then(|rows| rows.get(top).map(|row| row.line))
             .unwrap_or(top);
         let sync = &view.split_sync;
-        // A move asked for by a press on the page: nothing to follow, now or when it lands.
-        let held = sync.hold.get();
-        let mut followed = sync.followed.get();
-        if !documents::follow(
+        let (mut followed, mut hold) = (sync.followed.get(), sync.hold.get());
+        let scroll = documents::follow(
             &mut followed,
             doc.opening,
             line,
-            !held && !doc.page_current(),
-        ) {
-            return;
-        }
+            !doc.page_current(),
+            &mut hold,
+        );
         sync.followed.set(followed);
-        if sync.hold.replace(false) {
+        sync.hold.set(hold);
+        if !scroll {
             return;
         }
         // Shown first: a new opening resets the list, which would drop the scroll.

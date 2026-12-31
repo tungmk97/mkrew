@@ -530,6 +530,17 @@ impl Shell {
         let selected = self
             .selected_card
             .filter(|&id| self.on_board(self.space_host(window), id));
+        // The "Show all" row has the keyboard: Enter presses it, any card key leaves it.
+        if self.done_more_focus.is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            match key {
+                board::CardKey::Open => return self.board.show_all_done(),
+                // Back to the card above it.
+                board::CardKey::Up => return,
+                _ => {}
+            }
+        }
         match key {
             board::CardKey::Up
             | board::CardKey::Down
@@ -538,7 +549,17 @@ impl Shell {
                 let scope = self.board_scope(project_id);
                 // With no next card the key still brings the selection into view.
                 let next = self.board.select_step(scope, selected, key);
-                if let Some(next) = next.or(selected) {
+                if next.is_none()
+                    && key == board::CardKey::Down
+                    && self.board.above_show_all(scope, selected)
+                {
+                    window.focus(&self.done_more_focus, cx);
+                    // The row follows the drawn cards of the last column.
+                    self.host_view(self.space_host(window))
+                        .board_scroll(project_id, Source::Tasks, Some(board::COLUMNS.len() - 1))
+                        .scroll_to_item(board::DONE_SHOWN);
+                    cx.notify();
+                } else if let Some(next) = next.or(selected) {
                     self.selected_card = Some(next);
                     self.reveal_card(project_id, next, self.space_host(window));
                     cx.notify();
@@ -777,8 +798,11 @@ impl Shell {
                 .into_any_element();
             return framed(header, shown);
         }
+        // A card picked elsewhere (the palette) may be past the Done cut.
+        self.board.reveal(scope, self.selected_card);
         let columns = self.board.columns(scope, self.sidebar.sessions());
         let cards = CardContext {
+            done_more: &self.done_more_focus,
             arrivals: &self.arrivals,
             selected: self.selected_card,
             starting: &self.starting,

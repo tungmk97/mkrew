@@ -473,6 +473,7 @@ impl Shell {
             pane_drop: None,
             composer_focus: cx.focus_handle(),
             chat_focus: cx.focus_handle(),
+            done_more_focus: cx.focus_handle().tab_stop(true),
             ime_marked: Rc::default(),
             typing_target: Rc::default(),
             voice: voice::State::default(),

@@ -6,6 +6,8 @@ use crate::*;
 pub(crate) struct CardContext<'a> {
     pub(crate) arrivals: &'a Arrivals,
     pub(crate) selected: Option<Ulid>,
+    /// The Done column's "Show all" row.
+    pub(crate) done_more: &'a FocusHandle,
     /// Tasks whose run is starting.
     pub(crate) starting: &'a HashSet<Ulid>,
     pub(crate) follow_up: Option<&'a FollowUp>,
@@ -47,8 +49,21 @@ pub(crate) fn board_column(
     theme: &Theme,
     cx: &mut Context<'_, Shell>,
 ) -> gpui::AnyElement {
-    let count = column.cards.len();
+    let count = column.cards.len() + column.hidden;
     let status = column.status;
+    let show_all = (column.hidden > 0).then(|| {
+        quiet_button("board-show-all", format!("Show all ({count})"), theme)
+            .focus_stop(theme)
+            .track_focus(cards.done_more)
+            .on_press(
+                true,
+                cx.listener(|shell, _, window, cx| {
+                    shell.board.show_all_done();
+                    window.focus(&shell.focus_handle, cx);
+                    cx.notify();
+                }),
+            )
+    });
     div()
         .flex_1()
         .min_w(px(theme::BOARD_COLUMN_MIN_WIDTH))
@@ -110,6 +125,7 @@ pub(crate) fn board_column(
                             div().child(task_card(card, cards, now, theme, cx)),
                         ))
                 }))
+                .children(show_all)
                 .child(
                     drop_slot(status, None, theme, cx)
                         .flex_1()

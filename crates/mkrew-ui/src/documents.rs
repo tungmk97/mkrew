@@ -173,19 +173,29 @@ pub struct Follow {
 
 /// Whether the page must scroll to `line` now: once per move of the editor (the page can be
 /// scrolled on its own meanwhile), and once more when the current page lands after a move that
-/// was mapped onto an `outdated` one.
-pub fn follow(last: &mut Option<Follow>, opening: u64, line: usize, outdated: bool) -> bool {
+/// was mapped onto an `outdated` one. `hold`: the editor's next move comes from a press on the
+/// page, which stays where it is, then and when a late page lands.
+pub fn follow(
+    last: &mut Option<Follow>,
+    opening: u64,
+    line: usize,
+    outdated: bool,
+    hold: &mut bool,
+) -> bool {
     let moved = last.is_none_or(|at| (at.opening, at.line) != (opening, line));
     let landed = !outdated && last.is_some_and(|at| at.outdated);
     if !(moved || landed) {
         return false;
     }
+    let held = *hold;
+    // Only the move takes the hold up: a page landing before it leaves it for that move.
+    *hold = held && !moved;
     *last = Some(Follow {
         opening,
         line,
-        outdated,
+        outdated: outdated && !held,
     });
-    true
+    !held
 }
 
 /// A save's answer that has no file view to land in: only a failure or a refused save is news.

@@ -71,6 +71,85 @@ fn titles(column: &Column) -> Vec<&str> {
         .collect()
 }
 
+/// A board of one Todo card and `count` Done cards `d0..`, `d0` the longest done.
+fn done_board(project: Ulid, count: usize) -> (Board, Vec<Task>) {
+    let done: Vec<Task> = (0..count)
+        .map(|i| {
+            let mut task = task(project, &format!("d{i}"), TaskStatus::Done, i as f64);
+            task.updated_at = i as i64;
+            task
+        })
+        .collect();
+    let mut tasks = done.clone();
+    tasks.push(task(project, "t", TaskStatus::Todo, 0.0));
+    let mut board = Board::default();
+    board.load(tasks);
+    (board, done)
+}
+
+fn done_column(board: &Board, project: Ulid) -> Column {
+    board
+        .columns(one(project), &[])
+        .pop()
+        .expect("Done is last")
+}
+
+#[test]
+fn done_draws_its_newest_30_in_board_order_until_show_all() {
+    let project = Ulid::new();
+    let (mut board, done) = done_board(project, 33);
+    // The oldest by position was finished last (dragged to the top, say): it stays.
+    let mut touched = done[0].clone();
+    touched.updated_at = 100;
+    board.apply(&Event::TaskUpdated(touched));
+    let column = done_column(&board, project);
+    assert_eq!((column.cards.len(), column.hidden), (30, 3));
+    assert_eq!(titles(&column)[..2], ["d0", "d4"]);
+    board.show_all_done();
+    let column = done_column(&board, project);
+    assert_eq!((column.cards.len(), column.hidden), (33, 0));
+}
+
+#[test]
+fn keys_and_drops_stay_outside_the_hidden_done_cards() {
+    let project = Ulid::new();
+    let (board, done) = done_board(project, 33);
+    let scope = one(project);
+    // d3 is the first card drawn: nothing above it.
+    assert_eq!(
+        board.select_step(scope, Some(done[3].id), CardKey::Up),
+        None
+    );
+    assert_eq!(board.position(scope, done[3].id), Some((4, 0)));
+    // ↓ goes on to "Show all" from the last drawn card only.
+    assert!(board.above_show_all(scope, Some(done[32].id)));
+    assert!(!board.above_show_all(scope, Some(done[31].id)));
+    // → from Todo (row 0) reaches the first drawn card.
+    let todo = board.tasks().iter().find(|t| t.title == "t").unwrap().id;
+    assert_eq!(
+        board.select_step(scope, Some(todo), CardKey::Right),
+        Some(done[3].id)
+    );
+    // A drop before the first drawn card lands right above it, after the hidden ones.
+    let moves = board.drop_moves(todo, TaskStatus::Done, Some(done[3].id));
+    assert_eq!(moves.len(), 1);
+    assert!(moves[0].position > 2.0 && moves[0].position < 3.0);
+    assert_eq!(done_column(&board, project).hidden, 3, "none of it expands");
+}
+
+#[test]
+fn a_selected_done_card_past_the_cut_expands_the_column() {
+    let project = Ulid::new();
+    let (board, done) = done_board(project, 33);
+    board.reveal(one(project), Some(done[5].id));
+    assert_eq!(done_column(&board, project).hidden, 3, "a drawn card");
+    // A search picked a hidden card: it is drawn, and stays so once the selection moves on.
+    assert_eq!(board.position(one(project), done[1].id), Some((4, 1)));
+    assert_eq!(done_column(&board, project).hidden, 0);
+    board.reveal(one(project), None);
+    assert_eq!(done_column(&board, project).hidden, 0);
+}
+
 /// `project_id`'s board (its workspace is not listed, so cards have no default agent).
 fn one(project_id: Ulid) -> Scope<'static> {
     Scope::workspace(&[], project_id)

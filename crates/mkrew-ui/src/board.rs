@@ -3,6 +3,8 @@
 //! `task.updated` / `task.deleted`. Each card shows its newest session's status (§11) and run
 //! time. Pure and tested headlessly; `main.rs` renders it.
 
+use std::cell::Cell;
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::mem::replace;
 
@@ -139,7 +141,12 @@ impl<'a> Scope<'a> {
 pub struct Column {
     pub status: TaskStatus,
     pub cards: Vec<Card>,
+    /// Done cards of the column that are not in `cards` (see [`DONE_SHOWN`]).
+    pub hidden: usize,
 }
+
+/// How many Done cards the board draws, the newest, until "Show all".
+pub const DONE_SHOWN: usize = 30;
 
 /// The button a card shows for its column (SPEC §10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,9 +349,47 @@ pub struct Board {
     /// Task events applied since [`Board::begin_load`], replayed by [`Board::load`] (events
     /// arrive on another channel than replies, so the list may predate them).
     since_load: Option<Vec<Event>>,
+    /// "Show all" was asked for, by its row or by selecting a card it hides. A `Cell`: drawing
+    /// finds the selection hidden.
+    // ponytail: one flag for every workspace, until the app restarts; per scope if asked.
+    done_all: Cell<bool>,
 }
 
 impl Board {
+    pub fn show_all_done(&self) {
+        self.done_all.set(true);
+    }
+
+    /// Shows all Done cards when `selected` is one that `scope`'s board hides.
+    pub fn reveal(&self, scope: Scope<'_>, selected: Option<Ulid>) {
+        let done = selected
+            .filter(|&id| (self.task(id)).is_some_and(|task| task.status == TaskStatus::Done));
+        if done.is_some_and(|id| self.hidden_done(scope).contains(&id)) {
+            self.show_all_done();
+        }
+    }
+
+    /// The Done cards of `scope` past the cut: all but the [`DONE_SHOWN`] last changed.
+    fn hidden_done(&self, scope: Scope<'_>) -> HashSet<Ulid> {
+        if self.done_all.get() {
+            return HashSet::new();
+        }
+        let mut done: Vec<&Task> = (self.tasks.iter())
+            .filter(|task| task.status == TaskStatus::Done && scope.contains(task.project_id))
+            .collect();
+        if done.len() <= DONE_SHOWN {
+            return HashSet::new();
+        }
+        done.select_nth_unstable_by_key(DONE_SHOWN, |task| Reverse((task.updated_at, task.id)));
+        done[DONE_SHOWN..].iter().map(|task| task.id).collect()
+    }
+
+    /// Whether `selected` is the last drawn Done card and the "Show all" row follows it.
+    pub fn above_show_all(&self, scope: Scope<'_>, selected: Option<Ulid>) -> bool {
+        !self.hidden_done(scope).is_empty()
+            && selected.is_some()
+            && self.grid(scope).last().and_then(|ids| ids.last().copied()) == selected
+    }
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -428,9 +473,11 @@ impl Board {
     }
 
     /// The columns of `scope`'s board: every status in [`COLUMNS`] order, cards by workspace
-    /// (sidebar order, see [`Scope`]) then ascending position.
+    /// (sidebar order, see [`Scope`]) then ascending position. Done is cut to its newest
+    /// ([`DONE_SHOWN`]).
     pub fn columns(&self, scope: Scope<'_>, sessions: &[Session]) -> Vec<Column> {
         let tasks = self.ordered(scope);
+        let hidden = self.hidden_done(scope);
         // Built once per call: `fanout::children` scans every task and formats a prefix, which
         // only fan-out originals need (this runs on every board render).
         let originals: HashSet<Ulid> = self.tasks.iter().filter_map(|t| t.fanout_of).collect();
@@ -438,9 +485,13 @@ impl Board {
             .iter()
             .map(|&status| Column {
                 status,
+                hidden: match status {
+                    TaskStatus::Done => hidden.len(),
+                    _ => 0,
+                },
                 cards: tasks
                     .iter()
-                    .filter(|task| task.status == status)
+                    .filter(|task| task.status == status && !hidden.contains(&task.id))
                     .map(|task| {
                         let children = if originals.contains(&task.id) {
                             fanout::children(task, &self.tasks, sessions)
@@ -630,15 +681,16 @@ impl Board {
         }
     }
 
-    /// `scope`'s cards, one list of ids per column of [`COLUMNS`] (board order).
+    /// `scope`'s drawn cards, one list of ids per column of [`COLUMNS`] (board order).
     fn grid(&self, scope: Scope<'_>) -> Vec<Vec<Ulid>> {
         let tasks = self.ordered(scope);
+        let hidden = self.hidden_done(scope);
         COLUMNS
             .iter()
             .map(|&status| {
                 tasks
                     .iter()
-                    .filter(|task| task.status == status)
+                    .filter(|task| task.status == status && !hidden.contains(&task.id))
                     .map(|task| task.id)
                     .collect()
             })
@@ -647,6 +699,7 @@ impl Board {
 
     /// Where `task_id`'s card is drawn: its column and its place in it.
     pub fn position(&self, scope: Scope<'_>, task_id: Ulid) -> Option<(usize, usize)> {
+        self.reveal(scope, Some(task_id));
         locate(&self.grid(scope), task_id)
     }
 
@@ -664,6 +717,7 @@ impl Board {
             CardKey::Down | CardKey::Right => 1,
             _ => return None,
         };
+        self.reveal(scope, selected);
         let grid = self.grid(scope);
         let Some((col, row)) = selected.and_then(|id| locate(&grid, id)) else {
             return grid.iter().find_map(|ids| ids.first().copied());

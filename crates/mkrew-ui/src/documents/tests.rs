@@ -1045,15 +1045,37 @@ fn only_split_holds_and_an_old_page_takes_no_click() {
 #[test]
 fn the_split_page_follows_again_once_the_current_page_lands() {
     let mut last: Option<Follow> = None;
-    assert!(follow(&mut last, 1, 0, false));
-    assert!(!follow(&mut last, 1, 0, false), "once per move");
-    assert!(follow(&mut last, 1, 40, true), "onto the old page");
-    assert!(!follow(&mut last, 1, 40, true));
-    assert!(follow(&mut last, 1, 40, false), "the new page");
-    assert!(!follow(&mut last, 1, 40, false), "the user may scroll on");
+    let mut follow = |line, outdated| follow(&mut last, 1, line, outdated, &mut false);
+    assert!(follow(0, false));
+    assert!(!follow(0, false), "once per move");
+    assert!(follow(40, true), "onto the old page");
+    assert!(!follow(40, true));
+    assert!(follow(40, false), "the new page");
+    assert!(!follow(40, false), "the user may scroll on");
     // A page built without the editor having moved leaves the user's scroll.
-    assert!(!follow(&mut last, 1, 40, true));
-    assert!(!follow(&mut last, 1, 40, false));
+    assert!(!follow(40, true));
+    assert!(!follow(40, false));
+}
+
+/// A press on the old page moves the editor: the page stays where the pointer is.
+#[test]
+fn a_press_on_an_outdated_page_does_not_make_it_jump() {
+    let mut last: Option<Follow> = None;
+    let mut hold = false;
+    assert!(follow(&mut last, 1, 40, true, &mut hold), "typing");
+    hold = true;
+    assert!(!follow(&mut last, 1, 10, true, &mut hold), "the press");
+    assert!(!hold, "taken up");
+    assert!(!follow(&mut last, 1, 10, false, &mut hold), "the new page");
+    // The page lands between the press and the editor's move: the hold is for the move.
+    assert!(follow(&mut last, 1, 40, true, &mut hold));
+    hold = true;
+    assert!(!follow(&mut last, 1, 40, false, &mut hold));
+    assert!(
+        !follow(&mut last, 1, 10, false, &mut hold),
+        "the press's move"
+    );
+    assert!(!hold);
 }
 
 #[test]
