@@ -182,6 +182,11 @@ pub fn path_pill(code: &str) -> Option<PathPill<'_>> {
     })
 }
 
+/// Quotes and lists nest this deep at most; what is deeper is flattened into the last level.
+/// Everything that walks a tree of blocks recurses, and a comment of a host can nest without
+/// end.
+pub const MAX_NESTING: usize = 32;
+
 /// Parses `source` (GitHub-flavoured tables, task lists, strikethrough and alerts, and YAML
 /// front matter at the top).
 pub fn parse(source: &str) -> Vec<Block> {
@@ -204,6 +209,7 @@ pub fn parse(source: &str) -> Vec<Block> {
             .collect(),
         checks: Vec::new(),
         inline: Inline::default(),
+        depth: 0,
     };
     let front = front.filter(|(text, _, _)| !text.is_empty());
     (front.map(|(text, lines, _)| Block {
@@ -281,12 +287,16 @@ struct Builder<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> {
     /// Task marker of every open list item, innermost last.
     checks: Vec<Option<bool>>,
     inline: Inline,
+    /// The quotes and lists open around what is read.
+    depth: usize,
 }
 
 impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Builder<'a, I> {
     /// Blocks up to (and including) the end of the enclosing container, or the end of input.
     fn blocks(&mut self) -> Vec<Block> {
         let mut blocks = Vec::new();
+        // The containers past the cap that are open: read here, without a level of their own.
+        let mut flat = 0_usize;
         while let Some((event, range)) = self.events.peek() {
             if is_inline(event) {
                 // Tight list items hold their text without a paragraph.
@@ -302,7 +312,18 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Builder<'a, I> {
                 break;
             };
             let kind = match event {
+                Event::End(end) if flat > 0 => {
+                    flat -= 1;
+                    if end == TagEnd::Item {
+                        self.checks.pop();
+                    }
+                    continue;
+                }
                 Event::End(_) => break,
+                Event::Start(Tag::BlockQuote(_) | Tag::List(_)) if self.depth >= MAX_NESTING => {
+                    flat += 1;
+                    continue;
+                }
                 Event::Rule => BlockKind::Rule,
                 Event::Start(Tag::Paragraph) => {
                     let (runs, _) = self.runs(range.clone());
@@ -317,10 +338,12 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Builder<'a, I> {
                         runs,
                     }
                 }
-                Event::Start(Tag::BlockQuote(alert)) => BlockKind::Quote {
-                    alert,
-                    blocks: self.blocks(),
-                },
+                Event::Start(Tag::BlockQuote(alert)) => {
+                    self.depth += 1;
+                    let blocks = self.blocks();
+                    self.depth -= 1;
+                    BlockKind::Quote { alert, blocks }
+                }
                 Event::Start(Tag::CodeBlock(kind)) => BlockKind::Code {
                     lang: match kind {
                         CodeBlockKind::Fenced(info) => {
@@ -331,10 +354,18 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Builder<'a, I> {
                     text: self.text(),
                 },
                 Event::Start(Tag::HtmlBlock) => BlockKind::Html(self.text()),
-                Event::Start(Tag::List(start)) => BlockKind::List {
-                    start,
-                    items: self.items(),
-                },
+                Event::Start(Tag::List(start)) => {
+                    self.depth += 1;
+                    let items = self.items();
+                    self.depth -= 1;
+                    BlockKind::List { start, items }
+                }
+                // An item of a list past the cap: its task marker is its own.
+                Event::Start(Tag::Item) => {
+                    flat += 1;
+                    self.checks.push(None);
+                    continue;
+                }
                 Event::Start(Tag::Table(alignments)) => {
                     let mut rows = self.rows();
                     let head = if rows.is_empty() {
@@ -364,7 +395,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Builder<'a, I> {
                 }
                 // Not enabled by `parse` (footnotes, metadata, …): keep their content.
                 Event::Start(_) => {
-                    blocks.extend(self.blocks());
+                    flat += 1;
                     continue;
                 }
                 // Stray `Html`/`TaskListMarker` outside a block: shown as text / ignored.
@@ -1244,6 +1275,38 @@ fn main() {}
         assert_eq!(table.head.lines, lines);
         assert!(delimited("a,\"open\n", ',', lines).is_err());
         assert!(delimited("\n  \n", ',', lines).is_err());
+    }
+
+    #[test]
+    fn nesting_is_cut_at_the_cap_and_no_text_is_lost() {
+        fn depth(blocks: &[Block]) -> usize {
+            let one = |block: &Block| match &block.kind {
+                BlockKind::Quote { blocks, .. } => 1 + depth(blocks),
+                BlockKind::List { items, .. } => {
+                    1 + (items.iter().map(|item| depth(&item.blocks)))
+                        .max()
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            };
+            blocks.iter().map(one).max().unwrap_or(0)
+        }
+        let quotes = format!("{}deep", ">".repeat(50_000));
+        let lists: String = (0..200)
+            .map(|i| format!("{}- [ ] level {i}\n", "  ".repeat(i)))
+            .collect();
+        let mixed = format!("{}deep", "> - ".repeat(500));
+        for (source, last) in [(quotes, "deep"), (lists, "level 199"), (mixed, "deep")] {
+            let blocks = parse(&source);
+            assert_eq!(depth(&blocks), MAX_NESTING);
+            let mut seen = false;
+            walk(&blocks, &mut |block| {
+                if let BlockKind::Paragraph(runs) = &block.kind {
+                    seen |= runs.iter().any(|run| run.text.contains(last));
+                }
+            });
+            assert!(seen, "{last}");
+        }
     }
 
     #[test]
