@@ -3,8 +3,22 @@
 
 use std::time::{Duration, Instant};
 
+use mkrew_protocol::SessionState;
+
 /// Two scans of one session are at least this far apart: at most 4 a second (ADR 0088).
 pub const SCAN_GAP: Duration = Duration::from_millis(250);
+
+/// How long after a resize redraws are not activity (ADR 0015).
+const RESIZE_SETTLE: Duration = SCAN_GAP.saturating_mul(2);
+
+/// Whether the screen at `now` only moves the baseline: a TUI redraws in several chunks after
+/// a resize at `resized`, and that is not work. A prompt is still read. A `Starting` session
+/// must be able to leave that state, and a `Working` one must not fall to `idle` early, so
+/// their output counts as always.
+pub fn settling(resized: Option<Instant>, now: Instant, state: SessionState) -> bool {
+    resized.is_some_and(|at| now.saturating_duration_since(at) < RESIZE_SETTLE)
+        && !matches!(state, SessionState::Starting | SessionState::Working)
+}
 
 /// When a session's screen is scanned: right away after a quiet gap, else once the gap since
 /// the last scan has passed (the trailing scan, so the final screen is always seen).
@@ -73,7 +87,6 @@ mod tests {
 
     use mkrew_core::state::PATTERN_TAIL_LINES;
     use mkrew_core::{StateConfig, StateMachine, StateMode};
-    use mkrew_protocol::SessionState;
 
     use super::*;
     use crate::emulator::Emulator;
@@ -132,6 +145,19 @@ mod tests {
 
     /// A queued `session.send` is delivered when the state allows it; the state must be
     /// current then, so a waiting send scans every batch.
+    #[test]
+    fn a_resize_settles_for_two_gaps_unless_the_session_starts_or_works() {
+        use SessionState::*;
+        let t0 = Instant::now();
+        for state in [Idle, Done, NeedsInput, Unknown] {
+            assert!(settling(Some(t0), t0 + ms(499), state), "{state:?}");
+            assert!(!settling(Some(t0), t0 + ms(500), state), "{state:?}");
+            assert!(!settling(None, t0, state), "{state:?}");
+        }
+        assert!(!settling(Some(t0), t0, Starting));
+        assert!(!settling(Some(t0), t0, Working));
+    }
+
     #[test]
     fn a_waiting_send_is_never_held_back() {
         let t0 = Instant::now();

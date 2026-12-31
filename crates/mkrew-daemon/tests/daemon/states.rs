@@ -287,6 +287,89 @@ fn an_omp_question_needs_input_until_omp_reports_the_answer() {
     client.stop();
 }
 
+/// ADR 0015: what a TUI redraws after `session.resize` is not work, a prompt drawn then is
+/// still seen, and output after the settle window is work again.
+#[test]
+fn a_redraw_after_a_resize_is_not_work() {
+    let env = Env::new();
+    let scenario = env.dir.path().join("resized.toml");
+    // Each `ask` waits for the test's Enter; what follows it is the "redraw".
+    let steps = [
+        "action = \"ask\"\ntext = \"ready>\"",
+        "action = \"print\"\ntext = \"redrawn\"",
+        "action = \"ask\"\ntext = \">\"",
+        "action = \"print\"\ntext = \"more work\"",
+        "action = \"ask\"\ntext = \">\"",
+        "action = \"ask\"",
+    ];
+    std::fs::write(
+        &scenario,
+        steps.map(|s| format!("[[step]]\n{s}\n")).concat(),
+    )
+    .unwrap();
+    env.write_fake_profile_as(
+        "resized",
+        &format!("['--scenario', '{}']", scenario.display()),
+    );
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let spawned: SessionSpawnResult = client.spawn(&project, "resized").into_result().unwrap();
+    let id = spawned.session_id;
+    let idle = client.wait_state(id, SessionState::Idle);
+
+    // Enter right after a resize, then more resizes (a divider drag) until `wanted` is on the
+    // screen: the output lands inside the settle window however slow the machine is.
+    let redraw_while_resizing = |client: &mut Client, wanted: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut cols = 100;
+        let mut entered = false;
+        loop {
+            cols = if cols == 100 { 90 } else { 100 };
+            client
+                .call(Request::SessionResize(SessionResizeParams {
+                    session_id: id,
+                    cols,
+                    rows: 24,
+                }))
+                .into_result::<()>()
+                .unwrap();
+            if !entered {
+                client.input(id, b"\r").into_result::<()>().unwrap();
+                entered = true;
+            }
+            let screen: SessionReadResult = client.call(read(id, 24)).into_result().unwrap();
+            if screen.lines.iter().any(|line| line.contains(wanted)) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {wanted:?} in {:?}",
+                screen.lines
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    redraw_while_resizing(&mut client, "redrawn");
+    let after = client.session(id);
+    assert_eq!(
+        (after.state, after.state_changed_at),
+        (SessionState::Idle, idle.state_changed_at)
+    );
+
+    // Past the window (500 ms) the same kind of output is work.
+    std::thread::sleep(Duration::from_secs(1));
+    client.input(id, b"\r").into_result::<()>().unwrap();
+    client.wait_event_where(|e| {
+        matches!(e, Event::SessionState(s) if s.session_id == id
+            && s.state == SessionState::Working && s.changed_at > idle.state_changed_at)
+    });
+    client.wait_state(id, SessionState::Idle);
+
+    redraw_while_resizing(&mut client, "Do you want to proceed?");
+    assert_eq!(client.session(id).state, SessionState::NeedsInput);
+    client.stop();
+}
+
 #[test]
 fn screen_only_profiles_ignore_hooks_but_take_the_native_id() {
     let env = Env::new();

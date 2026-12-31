@@ -67,3 +67,15 @@ In the user's database 22 of 45 omp questions open for more than 20 s left `need
 - Rejected: the same for every agent.
   Claude Code and Copilot fire no hook on an approval, so their sessions would show `needs_input` until the turn ends.
 - Limit: when the `busy` hook is lost (the daemon does not answer), the session shows `needs_input` until omp's next hook.
+
+## Amendment 2027-01-01: a redraw after a resize is not activity
+
+A TUI redraws in several chunks after `session.resize`, so a resting session turned `working`, and a `done` one left the "Needs you" count until it was quiet again.
+
+- For 500 ms (two `SCAN_GAP`s) after a resize to a new size, a scan only moves the fingerprint baseline; it still reads the tail for a prompt.
+  The reflow itself moves the baseline too, and a resize to the same size does nothing.
+  Each resize of a drag starts the window again.
+- `starting` and `working` sessions are exempt: the first must leave that state, the second must not fall to `idle` early.
+  A working session that finishes just before a resize stays `working` until `idle_after_ms` after the last redraw.
+- A delivered `session.send` ends the window.
+- Limit: other work that starts inside the window shows as `working` up to 500 ms late, and work whose whole output lands inside it and then rests does not show.

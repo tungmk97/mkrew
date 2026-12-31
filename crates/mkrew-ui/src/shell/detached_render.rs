@@ -43,6 +43,9 @@ impl Shell {
         }
         if viewed_changed {
             self.sync_attention(cx);
+            // The other windows draw the count too. Deferred: a notify during a render is
+            // dropped. The next render finds nothing new, so this does not loop.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         }
         self.sync_pr_viewing(window);
         self.watch_pr_drafts(window, cx);

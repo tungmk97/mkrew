@@ -536,6 +536,7 @@ Patterns above are starting points only. They must be refined by recording real 
 
 Hook events take priority; screen detection applies only when the mode includes `screen` and no
 hook event arrived in the last 10 s.
+For 500 ms after a resize, screen changes are not activity unless the session is `starting` or `working`: patterns still match, so `needs_input` is not missed, and work that starts then shows as `working` up to 500 ms late (ADR 0015).
 An omp `needs_input` holds until omp's next state hook (`busy` when the user answered, `done`) or the exit, however the screen changes meanwhile; Claude Code and Copilot report no answer, so the screen may end theirs after the 10 s (ADR 0015).
 Patterns match the last lines of the **emulated screen**
 (the daemon's per-session terminal emulator, §8), never the raw byte stream: TUIs redraw with
@@ -918,6 +919,7 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
 - **State detection:** one state machine per session (lives in `mkrew-core`, pure, unit-tested).
 - **Send queue:** `session.send` while the session is `working` is queued and delivered when the
   session reaches idle/done/needs_input.
+  A delivery ends a resize's settle window (§6), so the agent's reaction counts.
 - **Resume:** on startup, for each task in running/needs_input whose last session has a
   `native_session_id` and whose profile has `resume`, spawn the resume command. Otherwise set the
   task to needs_input with the note "session stopped — run again?". Then, for each session marked

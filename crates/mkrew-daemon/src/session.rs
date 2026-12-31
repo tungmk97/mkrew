@@ -661,6 +661,7 @@ impl Hub {
             emulator: None,
             machine,
             screen_print: None,
+            resized: None,
             scan: ScanRate::new(SCAN_GAP),
             queue,
             log,
@@ -1205,6 +1206,9 @@ struct Actor {
     /// [`Emulator::text_fingerprint`] after the last scan; output that leaves it unchanged
     /// is not activity (ADR 0015). `None` until the first scan and after skipped scans.
     screen_print: Option<u64>,
+    /// When the terminal last changed size; [`scan::settling`] reads it. A delivered
+    /// `session.send` ends the window, so the agent's reaction counts.
+    resized: Option<Instant>,
     /// At most one screen scan per [`SCAN_GAP`], plus a trailing one (ADR 0088).
     scan: ScanRate,
     /// `session.send` texts waiting for the session to be ready.
@@ -1519,11 +1523,12 @@ impl Actor {
         // The screen work runs at most every `SCAN_GAP` (ADR 0088). A waiting `session.send`
         // needs the current state when `deliver()` runs below, so it scans every batch.
         let now = Instant::now();
-        // A run session scans every batch: its port line may scroll off within one gap.
-        if self
-            .scan
-            .on_output(now, !self.queue.is_empty() || self.ports.is_some())
-        {
+        // A run session scans every batch: its port line may scroll off within one gap. So
+        // does a settling one: a redraw held back past the window would count as work.
+        let urgent = !self.queue.is_empty()
+            || self.ports.is_some()
+            || scan::settling(self.resized, now, self.machine.state());
+        if self.scan.on_output(now, urgent) {
             self.scan_screen(now);
         }
         if !self.send_writing {
@@ -1617,6 +1622,7 @@ impl Actor {
             return false;
         };
         tracing::debug!(id = %self.session.id, pending = self.queue.len(), "delivering a queued send");
+        self.resized = None;
         let text = pasted(text, self.emulator().bracketed_paste());
         if self.sends.send(text).is_ok() {
             self.send_writing = true;
@@ -1652,6 +1658,12 @@ impl Actor {
         if (cols, rows) == (self.session.cols, self.session.rows) {
             return;
         }
+        let now = Instant::now();
+        // What was printed before the resize is classified as printed, not as a redraw.
+        if self.scan.deadline().is_some() {
+            self.scan.scanned(now);
+            self.scan_screen(now);
+        }
         if let Some(master) = &self.master {
             let size = PtySize {
                 rows,
@@ -1666,7 +1678,12 @@ impl Actor {
         }
         if let Some(emulator) = &mut self.emulator {
             emulator.resize(cols, rows);
+            // The reflow itself is not activity either, even if the program prints nothing.
+            if let Some(print) = &mut self.screen_print {
+                *print = emulator.text_fingerprint();
+            }
         }
+        self.resized = Some(now);
         self.session.cols = cols;
         self.session.rows = rows;
         // `e resize` only while a surface is live (the engine answers `None` otherwise).
@@ -1709,11 +1726,17 @@ impl Actor {
         let print = self.emulator().text_fingerprint();
         let starting = self.machine.state() == SessionState::Starting;
         let had_baseline = self.screen_print.is_some();
-        if !scan::changed(&mut self.screen_print, print, starting) {
-            if !had_baseline && active {
-                // First look after a skipped stretch: the machine reads the tail without
-                // counting it as activity (`tick` never sets `working`), so a prompt that is
-                // the first thing printed after a hook window is not missed.
+        let changed = scan::changed(&mut self.screen_print, print, starting);
+        if changed && self.ports.is_some() {
+            let lines = self.screen_lines();
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            self.scan_ports(&lines);
+        }
+        if !changed || scan::settling(self.resized, now, self.machine.state()) {
+            if active && (changed || !had_baseline) {
+                // A redraw after a resize, or the first look after a skipped stretch: the
+                // machine reads the tail without counting it as activity (`tick` never sets
+                // `working`), so a prompt printed then is not missed.
                 let tail = self.screen_tail();
                 let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
                 if let Some(state) = self.machine.tick(now, &tail) {
@@ -1721,11 +1744,6 @@ impl Actor {
                 }
             }
             return;
-        }
-        if self.ports.is_some() {
-            let lines = self.screen_lines();
-            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-            self.scan_ports(&lines);
         }
         let tail = if active {
             self.screen_tail()
