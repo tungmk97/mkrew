@@ -529,8 +529,8 @@ impl Daemon {
 
     /// `git.fetch` (refreshes the base and ahead/behind) and `git.push` (current branch to
     /// its upstream, never forced). Both may take long: they run beside the read loop, after
-    /// the connection's earlier git writes. A push holds its `place` among them until it has
-    /// fixed what it sends; a fetch gives it up at once. Nothing waits for the network.
+    /// the connection's earlier git writes. A push holds its `place` among them while it
+    /// reads its branch; a fetch gives it up at once. Nothing waits for the network.
     pub(super) async fn git_remote(
         &self,
         params: GitRemoteParams,

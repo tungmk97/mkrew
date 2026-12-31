@@ -395,7 +395,7 @@ The daemon reads only the leaves with a `session` key (`cut`, `layout_sessions`)
 | Session exited non-zero | needs_input + `error_flag = 1` |
 | User approves | done |
 
-SQLite runs in WAL mode. Schema changes are always a new migration file; never edit old ones.
+SQLite runs in WAL mode with `synchronous=NORMAL` (a power cut can lose the last commits, never the consistency of the file). Schema changes are always a new migration file; never edit old ones.
 
 ---
 
@@ -636,7 +636,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `session.set_color` | `session_id`, `color?` (a workspace color name; `null` clears) | the Session, also broadcast as `session.updated` — `invalid_request` for a name outside the palette, `invalid_state` for one caught exiting (ADR 0037) |
 | `session.history` | `session_id` | `files[]`: existing session log files, oldest first (`<id>.log.1`, `<id>.log`); works for exited sessions (also from before a restart); empty after retention deleted the log (ADR 0060). Windows read logs with `session.log_tail`; `session.history` serves `mk web` and the CLI on the daemon's computer |
 | `session.log_tail` | `session_id`, `max_bytes` (capped at `READ_WINDOW`, 4 MiB) | `data` (base64 on the wire): the newest bytes of the session log (`<id>.log.1` then `<id>.log`), `cut`: older output was left out. Works for exited and hidden sessions; `not_found` for an unknown id |
-| `session.transcript` | `session_id`, `offset` (0 on the first read) | `found`, `format` (the profile's `[usage] format` as written, `""` without `[usage]`), `start`, `len`, `data` (base64): one window (at most `READ_WINDOW`) of the agent's transcript file. From `offset` while the file still reaches it, else from 0; from 0 the last window. `found: false` with empty `data` when there is no profile `[usage]`, native id or file. omp only: `recap` (`{text, at}`, `at` in Unix seconds), the newest row of `session_recaps` in omp's `history.db` for the session (ADR 0105); absent for the other agents and when omp wrote none |
+| `session.transcript` | `session_id`, `offset` (0 on the first read) | `found`, `format` (the profile's `[usage] format` as written, `""` without `[usage]`), `start`, `len`, `data` (base64): one window (at most `READ_WINDOW`) of the agent's transcript file. From `offset` while the file still reaches it, else from 0; from 0 the last window. `found: false` with empty `data` when there is no profile `[usage]`, native id or file. The found path is kept until it no longer opens, and `recap` is queried again only when `history.db` or its `-wal` changed. omp only: `recap` (`{text, at}`, `at` in Unix seconds), the newest row of `session_recaps` in omp's `history.db` for the session (ADR 0105); absent for the other agents and when omp wrote none |
 | `session.resume` | `session_id`, `tab_id?` | `SessionSpawnResult` — relaunches an exited agent session into its conversation with the profile's `resume` command, as a new session (same title, color, pin, plan, size; a task's session stays the task's, in its worktree); placed where the old pane still is, else into `tab_id` when that tab is empty (the client places it otherwise). `invalid_state` while the session is live, for a shell, without `native_session_id` or `resume`, in an archived workspace, or while a live session has the same `native_session_id` or task (ADR 0055) |
 | `session.relaunch` | `session_id`, `tsp` | `SessionSpawnResult` — stops a live agent session and resumes its conversation like `session.resume`, in the same pane, with TSP on (`tsp: true`) or off (omp's own terminal UI); the pane keeps the choice as `"tsp"` on its layout leaf, which every later resume of that pane follows (ADR 0121). `invalid_state` for a shell, an exited session, while the agent is `working`, or when the session could not resume; `timeout` when it does not stop within 10 s |
 | `session.fork` | `session_id`, `native_session_id?` (default: the last one reported), `place` (`pane`/`tab`) | `SessionSpawnResult` — runs the profile's `fork` command as a new session in the source's folder (a task's worktree too, but never as part of the task); the source keeps running. `pane` splits the source's pane, the copy on the right with the same `chat`/`tsp`; `tab`, or a source no tab shows, makes a tab after the source's. Sends `tab.updated`, then `session.forked` (ADR 0131). `invalid_state` for a shell, without a native id or `fork`, or in an archived workspace |
@@ -647,7 +647,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `tab.pin` | `tab_id`, `pinned` | TerminalTab, also broadcast as `tab.updated`; pinning takes the tab out of its group; `position` is left alone, so unpinning puts the tab back (right after a group that formed around its place) |
 | `tab.arrange` | `project_id`, `tabs` (`[{tab_id, position, group}]`, `group` = `null` or `{id, name, color, collapsed}`) | the changed TerminalTab[], each also broadcast as `tab.updated`; all or nothing (ADR 0140). A group's value goes to every tab of that group. `invalid_request` for a tab of another project, a group on a pinned tab or an unknown color |
 | `tab.set_layout` | `tab_id`, `layout` | ok (the daemon stores the JSON as given and validates nothing; leaves are sessions, files, the diff or web pages, §5; `cut` and `layout_sessions` read only session leaves) |
-| `hook.report` | `mkrew_session_id`, `agent` (`claude`/`codex`/`omp`/`copilot`/`fake`), `event`, `payload` | ok — `not_found`/`invalid_state` unless the session is live; stored as a `hook` session event |
+| `hook.report` | `mkrew_session_id`, `agent` (`claude`/`codex`/`omp`/`copilot`/`fake`), `event`, `payload` | ok — `not_found`/`invalid_state` unless the session is live; the report is not stored |
 | `agent.profiles` | – | AgentProfile[] (each with `installed`: its program, or the OS shell for a shell without `command`, is found on PATH) + parse errors |
 | `slash.list` | `profile_id`, `project_id`, `worktree_task_id?` | `cli?` (absent when the profile's CLI is unknown, then `items` is empty), `items[]` (`name` without `/`, `description`, `argument_hint?`, `source`: `built_in`, `project`, `user`, `managed`, `{"plugin": name}` or `profile`; `group?` on the omp `skill:` row), `errors[]` (files that could not be read); the `/` commands of the profile's agent CLI in the project folder, or the task's worktree, read on the daemon's machine |
 | `doc.list` | `project_id` | `DocFile[]` sorted by path: md files matching review globs + md files in `files_changed` session events of the last 24 h + files with unresolved comments (existing files only); each with `open_comments` (unresolved thread roots), `last_session_id?`/`last_changed_at?` (newest such event). Keeps the project watched for `doc.changed` until released (`watch.release`) or the daemon stops |
@@ -756,7 +756,7 @@ has `id`), `response` (same `id`), `event` (daemon push, no `id`). All types liv
 | `task.updated` / `project.updated` / `tab.updated` | entity changed |
 | `session.updated` | a session's title, color, pin, position or plan link changed (`session.rename`, `session.set_color`, `session.pin`, `session.move`, `session.link_plan`), or its `tsp` state changed (ADR 0107): the whole Session |
 | `session.terminal_title` | an agent session's terminal title (OSC 0/2) changed: `session_id`, `title?` — leading glyphs stripped, paths ignored, ≤ 60 chars, once per change; memory only (ADR 0031) |
-| `tsp.update` | omp's surface changed (ADR 0107): `session_id`, `surface`, `change` = `{kind:"frame", seq, ops, blobs?}` after the daemon applied a frame of omp (`ops` are the ops that applied, plus the daemon's own eviction ops; `blobs` the images the frame needs), `{kind:"open", surface}` when omp opens a surface, or `{kind:"closed", keep}`. Updates arrive in order, one `seq` after the other; a client that sees a gap asks `tsp.snapshot` again. The `mk web` relay does not forward it |
+| `tsp.update` | omp's surface changed (ADR 0107): `session_id`, `surface`, `change` = `{kind:"frame", seq, ops, blobs?}` after the daemon applied a frame of omp (`ops` are the ops that applied, without a `set` that changed nothing (kept for `editor`, `input`, `picker` and `image` nodes), plus the daemon's own eviction ops, so they can be empty; `blobs` the images the frame needs), `{kind:"open", surface}` when omp opens a surface, or `{kind:"closed", keep}`. Updates arrive in order, one `seq` after the other; a client that sees a gap asks `tsp.snapshot` again. The `mk web` relay does not forward it |
 | `session.plan` | the checklist of a linked plan changed (`session_id`, `name` = file name without `.md`, `done`, `total`, `items[]` = first 200 task items `{done, text}` (text cut at 120 chars with `…`), `error?` = why the file cannot be read, counts then 0): sent at once on link and ≤ 1 s after each change of the file (debounced), never twice with the same content; `-`, `*` or `+` items (`[ ]`/`[x]`/`[X]`) outside code fences (ADR 0039) |
 | `task.deleted` | task removed (`task_id`, `project_id`; ADR 0004) |
 | `conflict.detected` | two sessions edited the same file within 60 s (M5): `project_id`, `path`, `session_ids`, `task_ids` |
@@ -790,9 +790,10 @@ so a later request can be answered first and clients match replies by `id`: `git
 `session.input`, `tsp.event`, resize, attach, detach and tab, task and project edits are handled in
 the loop, in order. The git writes of one connection (`git.stage`/`unstage`, `git.discard`,
 `git.commit`, `git.checkout`, `git.set_viewed`) run one at a time in the order they were sent.
-`git.fetch`/`push` start after the writes sent before them (a push sees the commit) but no later
-request waits for them, so a hung remote blocks no stage or commit. Git reads wait for none of
-these, so a client that needs to read what it wrote waits for the write's reply first.
+`git.fetch`/`push` start after the writes sent before them (a push sees the commit). Later writes
+wait only while a push reads its branch and upstream, never for the network, so a hung remote blocks
+no stage or commit; a commit made before git reads the branch may go along with the push. Git reads
+wait for none of these writes, but at most 4 of them per connection run at a time, so a client that needs to read what it wrote waits for the write's reply first.
 What keeps a folder watched (`git.status`, `fs.find`, `doc.list`) is
 done in the loop, so a later `watch.release` wins. A request whose connection closed still runs to
 its end; its reply is dropped.
@@ -956,13 +957,13 @@ Protocol 47 (ADR 0069): `Project.position`, `project.update` `position?`.
   sends a Web Push notification to each phone that opted in, under the same `[notify]` switches and
   the same 30 s limit (ADR 0067; §20.0).
 - **Session logs:** `<data>/mkrew/sessions/<session_id>.log`, rotated at 5 MB; deleted 7 days after the session ended unless a tab still shows it (ADR 0060).
-- **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `hook`, `edited` older than 7 days. Session rows, turns and `usage` events stay.
+- **Retention:** hourly (and at startup): logs as above; `session_event` rows of kind `files_changed`, `edited` (and `hook`, which older versions wrote) older than 7 days. Session rows, turns and `usage` events stay.
   Cached pull requests that are closed or merged, or open but gone from a later complete list of their repository, go 7 days after their last load, unless they have an unsent review or their checkout task still exists (§20R).
 - **Pull requests (§20R):** before clients connect, a review left in `sending` becomes `unknown`.
   A background task then refreshes the lists of the connected accounts.
 - **Project watcher:** skips `.git`, `node_modules`, `target` and `.worktrees/`; honours every `.gitignore` from the project root down and `.git/info/exclude`, with git's precedence (the deepest level with a match decides each path prefix; nothing inside an ignored folder is reported or read, except Markdown, which stays reported when gitignored (not under `.git`, `node_modules`, `target`, `.worktrees`) for doc review). One `files_changed` row per batch, stored on the project's newest live session.
   A batch of files only under an `e2e/reports/` folder, without a git state change, sends no `git.changed`: an e2e-kit run writes ignored `.md` reports there (§20P).
-- **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7.
+- **Backups:** daily copy of `mkrew.db` to `<data>/mkrew/backups/`, keep 7; through a connection of its own, so requests do not wait for the copy.
 - **Live meeting (§20O, ADR 0132):** at most one, owned by the daemon, so it goes on without a UI.
   A live meeting holds the sleep inhibitor, whatever `[awake]` says (§20A.5).
 - **Shutdown:** `daemon.stop` asks every PTY to terminate, waits ≤ 5 s, then kills.

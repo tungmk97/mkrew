@@ -539,12 +539,7 @@ fn push_and_fetch_follow_the_upstream_without_forcing() {
     assert_eq!(git(root, &["rev-parse", "origin/main"]), theirs);
     git(root, &["commit", "-q", "--allow-empty", "-m", "mine"]);
     let error = push(&GitCli, &dir, ());
-    let Err(ViewError::Git(refused)) = error else {
-        panic!("{error:?}");
-    };
-    // The words the UI shows name the branch, not the commit id that was sent.
-    let refused = refused.to_string();
-    assert!(refused.contains("main -> main"), "{refused}");
+    assert!(matches!(error, Err(ViewError::Git(_))), "{error:?}");
     assert_eq!(git(&bare, &["rev-parse", "main"]), theirs);
 }
 
@@ -559,7 +554,7 @@ impl<F: FnMut()> Drop for OnDrop<F> {
 }
 
 #[test]
-fn a_push_sends_what_the_branch_held_when_it_gave_up_its_place() {
+fn a_checkout_once_the_push_gave_up_its_place_does_not_change_what_is_pushed() {
     let (repo, dir) = repo();
     let root = repo.path();
     let remotes = tempfile::tempdir().unwrap();
@@ -573,14 +568,58 @@ fn a_push_sends_what_the_branch_held_when_it_gave_up_its_place() {
     git(root, &["commit", "-q", "--allow-empty", "-m", "sent"]);
     let sent = git(root, &["rev-parse", "HEAD"]);
 
-    let later = OnDrop(|| {
-        git(root, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    let checkout = OnDrop(|| {
         git(root, &["checkout", "-q", "-b", "other"]);
         git(root, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
     });
-    push(&GitCli, &dir, later).unwrap();
+    push(&GitCli, &dir, checkout).unwrap();
     assert_eq!(git(&bare, &["rev-parse", "main"]), sent);
     assert_eq!(git(&bare, &["branch", "--format=%(refname:short)"]), "main");
+}
+
+/// `push.recurseSubmodules = on-demand` hands the refspec on to each submodule, so its source
+/// has to be a name the submodule knows too: the branch, never a commit id.
+#[test]
+fn a_push_takes_its_submodules_along() {
+    let remotes = tempfile::tempdir().unwrap();
+    let at = remotes.path();
+    for bare in ["remote.git", "lib.git"] {
+        git(at, &["init", "-q", "--bare", "-b", "main", bare]);
+    }
+    git(at, &["clone", "-q", "lib.git", "seed"]);
+    let seed = at.join("seed");
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:main"]);
+
+    let (repo, dir) = repo();
+    let root = repo.path();
+    let lib_url = at.join("lib.git");
+    let allow = "protocol.file.allow=always";
+    git(
+        root,
+        &[
+            "-c",
+            allow,
+            "submodule",
+            "add",
+            "-q",
+            lib_url.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    git(root, &["commit", "-q", "-m", "with lib"]);
+    let bare = at.join("remote.git");
+    git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(root, &["push", "-q", "-u", "origin", "main"]);
+    let lib = root.join("lib");
+    git(&lib, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git(root, &["commit", "-q", "-am", "newer lib"]);
+    git(root, &["config", "push.recurseSubmodules", "on-demand"]);
+
+    push(&GitCli, &dir, ()).unwrap();
+    let head = |dir: &Path| git(dir, &["rev-parse", "main"]);
+    assert_eq!(head(&bare), head(root));
+    assert_eq!(head(&at.join("lib.git")), head(&lib));
 }
 
 /// SPEC §15: a status refresh of a 10,000-file repo takes < 150 ms. Asserted in release

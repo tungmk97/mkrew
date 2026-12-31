@@ -474,8 +474,9 @@ pub fn show(
 }
 
 /// `git.push`: the current branch to its upstream, fast-forward only. `place` is the push's
-/// place among the client's git writes: given up once the commit to send is fixed, just before
-/// the network, so that a later checkout or commit cannot change what is pushed.
+/// place among the client's git writes: given up once the branch and its upstream are read,
+/// just before the network, so that a later checkout cannot change what is pushed. A later
+/// commit on that branch may go along, as with git itself.
 pub fn push(git: &dyn GitBackend, dir: &Path, place: impl Sized) -> Result<(), ViewError> {
     let branch = git.current_branch(dir)?.ok_or(ViewError::NoBranch)?;
     let short = branch
@@ -486,18 +487,9 @@ pub fn push(git: &dyn GitBackend, dir: &Path, place: impl Sized) -> Result<(), V
         .upstream
         .as_ref()
         .ok_or_else(|| ViewError::NoUpstream(short.to_owned()))?;
-    // `None` before the first commit: the branch's name then gets git's own words.
-    let commit = git.commit_of(dir, &branch.name)?;
+    // By name, not by commit id: a `pre-push` hook and `push.recurseSubmodules` need it.
     drop(place);
-    let source = commit.as_deref().unwrap_or(&branch.name);
-    git.push(dir, source, upstream).map_err(|error| {
-        // Git names what it was given; the user knows the branch, not the commit id.
-        let error = match &commit {
-            Some(commit) => io::Error::other(error.to_string().replace(commit, short)),
-            None => error,
-        };
-        error.into()
-    })
+    Ok(git.push(dir, &branch.name, upstream)?)
 }
 
 /// The diff of one file from git's output; over [`MAX_DIFF_BYTES`] only its counts, taken
