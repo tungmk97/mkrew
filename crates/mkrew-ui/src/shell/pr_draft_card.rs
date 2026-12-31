@@ -157,14 +157,14 @@ impl Shell {
                 div()
                     .relative()
                     .child(text)
-                    .children((ui.draft_cards.get(&draft_id)).map(|card| mark_seen(&card.ui.seen))),
+                    .children((ui.draft_cards.get(&draft_id)).map(|card| mark_seen(&card.ui))),
             )
             .children(errors)
             .children(locked.then(|| meta_line(theme, pane::LOCKED.into())))
             .child(
                 self.pr_draft_actions(id, ui, found, card.is_some(), theme, cx)
                     .relative()
-                    .children((ui.draft_cards.get(&draft_id)).map(|card| mark_seen(&card.ui.seen))),
+                    .children((ui.draft_cards.get(&draft_id)).map(|card| mark_seen(&card.ui))),
             )
     }
 

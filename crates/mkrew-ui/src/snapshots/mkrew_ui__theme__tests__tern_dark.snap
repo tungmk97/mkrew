@@ -63,6 +63,7 @@ Theme {
         status_failed: 15690603,
         needs_text: 15903054,
         working_text: 9420031,
+        reviews: 10337535,
     },
     hover: 2434344,
     selected: 2565931,

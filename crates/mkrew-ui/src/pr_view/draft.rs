@@ -46,6 +46,19 @@ pub fn field_left(draft: Option<&DraftBox>, focused: bool) -> bool {
     focused && draft.is_none_or(|draft| !draft.open)
 }
 
+/// The fields the diff follows after a push or a reconnect: the one that has the keyboard, in the
+/// window of the answer (`here`) and in every other one, if the last drawing of its diff list
+/// showed its card. A user who scrolled away to read is left there.
+pub fn to_follow<T>(
+    here: Option<T>,
+    elsewhere: impl IntoIterator<Item = T>,
+    was_on_screen: impl Fn(&T) -> bool,
+) -> impl Iterator<Item = T> {
+    (here.into_iter())
+        .chain(elsewhere)
+        .filter(move |field| was_on_screen(field))
+}
+
 /// What is on its way.
 #[derive(Debug, Clone, Copy)]
 struct Flight {
@@ -555,6 +568,22 @@ mod tests {
             Some(Save::Put(draft)) => draft,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_diff_follows_the_typed_field_of_any_window_only_while_it_was_on_screen() {
+        let follow = |here, there: &[u8], on_screen: &[u8]| -> Vec<u8> {
+            to_follow(here, there.iter().copied(), |field| {
+                on_screen.contains(field)
+            })
+            .collect()
+        };
+        // The answer runs for one window; the field is typed in another.
+        assert_eq!(follow(None, &[2], &[2]), [2]);
+        assert_eq!(follow(Some(1), &[2], &[1, 2]), [1, 2]);
+        // Scrolled away from: it stays there.
+        assert_eq!(follow(Some(1), &[2], &[2]), [2]);
+        assert_eq!(follow(Some(1), &[], &[]), Vec::<u8>::new());
     }
 
     #[test]

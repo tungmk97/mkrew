@@ -482,7 +482,7 @@ impl Shell {
                             .map(|menu| self.render_card_menu(menu, &theme, cx)),
                     )
                     .children(
-                        self.render_toasts(&theme, cx)
+                        self.render_toasts(self.pr_footer_shown(host), &theme, cx)
                             .filter(|_| self.toast_host() == host),
                     )
                     // One microphone: its pill shows once, where the toasts do.

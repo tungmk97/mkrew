@@ -1346,6 +1346,8 @@ pub struct SidebarColors {
     /// The text on the needs-you and working chips.
     pub needs_text: u32,
     pub working_text: u32,
+    /// A workspace header's count of pull requests that wait for a review.
+    pub reviews: u32,
 }
 
 impl SidebarColors {
@@ -1381,11 +1383,12 @@ impl SidebarColors {
         status_failed: 0xEF6B6B,
         needs_text: 0xF6C287,
         working_text: 0xA9CBFF,
+        reviews: 0xC2C1FA,
     };
 
     /// The same roles on another theme's sidebar `bg`: fills step from it toward `fg`, texts
     /// and marks move toward `fg` only as far as they need to read.
-    fn on(bg: u32, fg: u32, muted: u32, tab: &TabColors) -> Self {
+    fn on(bg: u32, fg: u32, muted: u32, accent: u32, tab: &TabColors) -> Self {
         let step = |t| mix(bg, fg, t);
         let selected = step(0.08);
         let grounds = [bg, step(0.04), selected];
@@ -1424,6 +1427,7 @@ impl SidebarColors {
             status_failed: mark(tab.failed),
             needs_text: chip(tab.needs_you, side::NEEDS_ALPHA),
             working_text: chip(tab.running, side::WORKING_ALPHA),
+            reviews: text(accent),
         }
     }
 }
@@ -1904,7 +1908,7 @@ impl Theme {
             card: 0xFFFFFF,
             tab_active: 0xD6D6D4,
             tab: TabColors::LIGHT,
-            side: SidebarColors::on(0xEFEFEC, 0x1B1C20, 0x55575F, &TabColors::LIGHT),
+            side: SidebarColors::on(0xEFEFEC, 0x1B1C20, 0x55575F, 0x4A48C4, &TabColors::LIGHT),
             hover: 0xEDEEEE,
             selected: 0xE7E7E7,
             selected_ring: 0xA8A7E5,
@@ -2006,7 +2010,7 @@ impl Theme {
     /// and ANSI colors.
     pub fn tern_dark() -> Self {
         Self {
-            side: SidebarColors::on(0x0B0B0D, 0xEDEDED, 0xA1A1A1, &TabColors::DARK),
+            side: SidebarColors::on(0x0B0B0D, 0xEDEDED, 0xA1A1A1, 0x9DBCFF, &TabColors::DARK),
             accent: 0x5A8CFF,
             accent_text: 0x9DBCFF,
             accent_bg: 0x1F2638,
@@ -2056,6 +2060,8 @@ impl Theme {
         Self {
             accent: 0x2F63F0,
             accent_text: 0x2448C4,
+            // As Mkrew Light's, with Tern's blue for the review count.
+            side: SidebarColors::on(0xEFEFEC, 0x1B1C20, 0x55575F, 0x2448C4, &TabColors::LIGHT),
             accent_bg: 0xDEE6F9,
             on_accent: 0xFFFFFF,
             selected_ring: 0x95ADF5,
@@ -2535,7 +2541,7 @@ impl Theme {
             card: p.surface,
             tab_active,
             tab: base.tab.on(pane_gap, tab_active, letter),
-            side: SidebarColors::on(pane_gap, letter, p.muted, &base.tab),
+            side: SidebarColors::on(pane_gap, letter, p.muted, accent, &base.tab),
             surface_raised,
             selected: surface_raised,
             hover,
@@ -4160,12 +4166,11 @@ mod tests {
                 for fg in [s.key_text, s.muted_text, s.count_text] {
                     assert!(contrast(fg, ground) >= least, "{}: {fg:06X}", theme.name);
                 }
-                // A workspace header's count of waiting reviews.
-                let reviews = theme.accent_text;
                 assert!(
-                    contrast(reviews, ground) >= 4.5,
-                    "{}: {reviews:06X}",
-                    theme.name
+                    contrast(s.reviews, ground) >= 4.5,
+                    "{}: {:06X}",
+                    theme.name,
+                    s.reviews
                 );
                 for mark in [
                     s.status_needs,

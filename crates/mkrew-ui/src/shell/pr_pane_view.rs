@@ -21,7 +21,37 @@ use crate::*;
 const OLDER_CHECKOUT: &str = "The checkout is at an older commit.";
 
 impl Shell {
+    /// The pane, ringed while it holds the keyboard itself: after `v` or a closed dialog no
+    /// button or field shows where the keys go. The ring lies over the edge and moves nothing.
     pub(crate) fn render_pr_pane(
+        &self,
+        id: Ulid,
+        width: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let holds = window.last_input_was_keyboard()
+            && (self.pr_panes.get(&id)).is_some_and(|ui| ui.focus.is_focused(window));
+        div()
+            .size_full()
+            .relative()
+            .child(self.pr_pane_body(id, width, theme, window, cx))
+            .when(holds, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .border(px(theme::BORDER_WIDTH))
+                        .border_color(rgb(theme.accent)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn pr_pane_body(
         &self,
         id: Ulid,
         width: f32,
@@ -36,7 +66,7 @@ impl Shell {
         };
         // The cards of this frame say again that they are on screen.
         for card in (ui.draft_cards.values().map(|c| &c.ui)).chain(ui.cards.values()) {
-            card.seen.set(false);
+            card.seen.set(None);
         }
         let pane = div()
             .id(SharedString::from(format!("pr-pane-{id}")))
@@ -162,7 +192,12 @@ impl Shell {
             Section::Files => self.pr_files(id, ui, detail, width, theme, window, cx),
             Section::Commits => self.pr_commits(id, ui, detail, now, theme, cx),
         };
-        let actions = self.pr_actions(id, ui, width < theme::PR_NARROW_WIDTH, theme, cx);
+        // A dialog opens over the button under the pointer: its tooltip, still due, would show
+        // on top of it. Only in the window of the dialog: the others keep their buttons' names.
+        let covered = (self.pr_merge.is_some() || self.pr_submit.is_some())
+            && self.modal_window() == Some(self.host_of(window));
+        let narrow = width < theme::PR_NARROW_WIDTH;
+        let actions = self.pr_actions(id, ui, narrow, covered, theme, cx);
         let notice = pane::notice_shown(ui.notice.as_deref(), self.pr_checkout_button(ui));
         let notice = notice.map(str::to_owned).map(|text| {
             let dismiss = row_action("pr-pane-notice-close".into(), "Dismiss", theme)
@@ -186,7 +221,7 @@ impl Shell {
             .child(pr_sections(id, ui, detail, theme, cx))
             .children(checkout)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .child(self.pr_footer(id, ui, theme, cx))
+            .child(self.pr_footer(id, ui, covered, theme, cx))
             .into_any_element()
     }
 
@@ -537,6 +572,7 @@ impl Shell {
         id: Ulid,
         ui: &PrPaneUi,
         narrow: bool,
+        covered: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> [gpui::AnyElement; 2] {
@@ -553,9 +589,6 @@ impl Shell {
             };
             button.tooltip(tooltip(theme, &tip, "")).into_any_element()
         };
-        // Both dialogs open over the button under the pointer: its tooltip, still due, would
-        // show on top of them.
-        let covered = self.pr_merge.is_some() || self.pr_submit.is_some();
         // An icon is named by its tooltip; `tip` says more about the press.
         let on = |name: &'static str, label: &'static str, glyph: Icon, tip: Option<&str>| {
             if narrow {
@@ -656,6 +689,7 @@ impl Shell {
         &self,
         id: Ulid,
         ui: &PrPaneUi,
+        covered: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Div {
@@ -688,11 +722,11 @@ impl Shell {
                         .tooltip(tooltip(theme, &why, "")),
                     // Nothing can be sent; what was typed is still there to read and copy.
                     (None, Some(why)) => secondary_button("pr-submit", "Unsent review", theme)
-                        .tooltip(tooltip(theme, &why, ""))
+                        .when(!covered, |button| button.tooltip(tooltip(theme, &why, "")))
                         .focusable_bordered(theme)
                         .on_click(open),
                     (None, None) => primary_button("pr-submit", "Submit review", None, theme)
-                        .when(self.pr_submit.is_none(), |button| {
+                        .when(!covered, |button| {
                             button.tooltip(tooltip(theme, "Submit review", &keys))
                         })
                         .focus_stop_filled(theme)

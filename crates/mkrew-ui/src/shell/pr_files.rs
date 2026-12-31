@@ -905,6 +905,10 @@ impl Shell {
         let state = &ui.files.diff;
         let (mode, wrap) = (self.diff_mode, self.diff_wrap);
         let rows = state.sync(ui, shown, mode, wrap);
+        // This frame draws the list: its cards say again that they were on screen.
+        for card in ui.draft_cards.values() {
+            card.ui.kept.set(false);
+        }
         let unwrapped =
             (!wrap && !shown.rows.is_empty()).then(|| unwrapped_width(shown, mode, theme, window));
         let shown = Rc::clone(shown);
@@ -926,7 +930,8 @@ impl Shell {
                 let picked = |side, line: &DiffLine| {
                     pick.is_some_and(|p| p.holds(side, line.old_line, line.new_line))
                 };
-                // A click picks the line, the "+" over its sign opens a comment at once.
+                // A click picks the line and opens the comment field under it; the "+" over
+                // its sign keeps a pick it is in.
                 // `numbers` columns of line numbers are left of the sign.
                 let pickable = |el: gpui::Div,
                                 line: &DiffLine,

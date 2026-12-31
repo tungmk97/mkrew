@@ -1297,7 +1297,7 @@ fn side_chips(row: &WorkspaceRow, draw: &Draw) -> gpui::Div {
         .gap(px(space::XS))
         .text_size(theme::rems_px(side::CHIP_TEXT))
         .when(row.reviews > 0, |el| {
-            let color = draw.theme.accent_text;
+            let color = colors.reviews;
             el.child(
                 div()
                     .flex()

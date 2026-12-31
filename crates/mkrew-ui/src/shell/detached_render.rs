@@ -146,7 +146,7 @@ impl Shell {
             );
         }
         if self.toast_host() == host {
-            overlays.extend(self.render_toasts(theme, cx));
+            overlays.extend(self.render_toasts(self.pr_footer_shown(host), theme, cx));
         }
         overlays
     }

@@ -57,15 +57,17 @@ pub(super) struct CardUi {
     pub(super) focus: FocusHandle,
     /// A key or a click moved the caret: the next frame scrolls it into view.
     pub(super) reveal: Rc<Cell<bool>>,
-    /// The last frame showed a text or the buttons of the card: set as it is drawn, cleared
-    /// before each frame.
-    pub(super) seen: Rc<Cell<bool>>,
+    /// Where on screen the last frame showed a text or the buttons of the card: set as it is
+    /// drawn, cleared before each frame.
+    pub(super) seen: Rc<Cell<Option<f32>>>,
+    /// The same for the last frame that drew the diff list, so a loading frame keeps it.
+    pub(super) kept: Rc<Cell<bool>>,
 }
 
-/// Sets `seen` when its parent, which is `.relative()`, is drawn where the eye can see it: a
-/// sliver does not count.
-pub(super) fn mark_seen(seen: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
-    let seen = Rc::clone(seen);
+/// Marks `card` seen when its parent, which is `.relative()`, is drawn where the eye can see it:
+/// a sliver does not count.
+pub(super) fn mark_seen(card: &CardUi) -> impl IntoElement + use<> {
+    let (seen, kept) = (Rc::clone(&card.seen), Rc::clone(&card.kept));
     canvas(
         move |bounds, window, _| {
             let view = window.content_mask().bounds;
@@ -73,7 +75,8 @@ pub(super) fn mark_seen(seen: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
             if view.intersects(&bounds)
                 && pane::visible_enough(top, bottom, view.top().into(), view.bottom().into())
             {
-                seen.set(true);
+                seen.set(Some(seen.get().map_or(top, |was: f32| was.min(top))));
+                kept.set(true);
             }
         },
         |_, _, _, _| {},
@@ -102,6 +105,7 @@ impl CardUi {
             focus,
             reveal: Rc::default(),
             seen: Rc::default(),
+            kept: Rc::default(),
         }
     }
 }
@@ -566,13 +570,15 @@ impl Shell {
         let Some(ui) = self.pr_loaded(id) else {
             return;
         };
-        let in_field = (self.focused_pr_reply(window)).filter(|(pane, _)| *pane == id);
+        let in_field = (self.focused_pr_reply(window))
+            .filter(|(pane, _)| *pane == id)
+            .map(|(_, thread)| thread);
         let at_cursor = || {
             (ui.model.section == pane::Section::Files)
                 .then(|| ui.model.at_thread().map(str::to_owned))
                 .flatten()
         };
-        let thread = in_field.map(|(_, thread)| thread).or_else(at_cursor);
+        let thread = in_field.clone().or_else(at_cursor);
         let thread = thread.and_then(|thread| {
             let detail = ui.model.detail()?;
             detail.threads.iter().find(|t| t.id == thread)
@@ -580,8 +586,12 @@ impl Shell {
         if command == Command::PrFoldThread {
             // `]` and `[` stop at open threads only, so a resolved card on screen goes first.
             let threads = ui.model.detail().map_or(&[][..], |d| &d.threads);
-            let seen = |id: &str| (ui.cards.get(id)).is_some_and(|card| card.seen.get());
-            let thread = match pane::fold_target(thread, threads, seen) {
+            let by_id = |id: Option<String>| threads.iter().find(|t| Some(&t.id) == id.as_ref());
+            let field = by_id(in_field);
+            let top = |id: &str| (ui.cards.get(id)).and_then(|card| card.seen.get());
+            let picked = by_id(at_cursor());
+            let last = ui.last_fold.as_deref();
+            let thread = match pane::fold_target(field, picked, threads, top, last) {
                 Ok(thread) => thread,
                 Err(why) => return self.toast_info(why, cx),
             };
@@ -590,6 +600,9 @@ impl Shell {
                 .model
                 .thread_open(thread, reply.is_some_and(ReplyBox::keeps));
             let thread = thread.id.clone();
+            if let Some(ui) = self.pr_panes.get_mut(&id) {
+                ui.last_fold = Some(thread.clone());
+            }
             self.toggle_pr_thread(id, &thread, open, window, cx);
             return self.show_pr_thread(id, thread, window, cx);
         }
@@ -602,7 +615,7 @@ impl Shell {
         let resolve = command == Command::PrResolve;
         // Nothing is sent that the user cannot see.
         let unseen = thread
-            .filter(|t| !(ui.cards.get(&t.id)).is_some_and(|card| card.seen.get()))
+            .filter(|t| !(ui.cards.get(&t.id)).is_some_and(|card| card.seen.get().is_some()))
             .map(|t| t.id.clone());
         let pr = &ui.model.pr;
         let running = thread.is_some_and(|thread| {
@@ -878,7 +891,7 @@ impl Shell {
             }
             // A text is parsed off the UI thread: its source shows until then.
             // Its text on screen counts the card as seen.
-            let seen = ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen));
+            let seen = ui.cards.get(&thread.id).map(mark_seen);
             let body = match ui.model.text(&comment.id) {
                 Some(shown) => preview::blocks(&shown.blocks, shown, Flavor::Doc, theme),
                 None => vec![div().child(comment.body.clone()).into_any_element()],
@@ -966,7 +979,7 @@ impl Shell {
                     }
                 }));
             // Folded, the line is the whole card.
-            let seen = ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen));
+            let seen = ui.cards.get(&thread.id).map(mark_seen);
             return card.children(seen).child(line).into_any_element();
         }
         let resolved = thread.resolved.then(|| {
@@ -1144,7 +1157,7 @@ impl Shell {
             .child(
                 buttons
                     .relative()
-                    .children(ui.cards.get(&thread.id).map(|card| mark_seen(&card.seen))),
+                    .children(ui.cards.get(&thread.id).map(mark_seen)),
             )
     }
 }

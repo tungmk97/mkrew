@@ -2782,3 +2782,15 @@ fn marking_a_pull_request_file_is_offered_only_where_it_works() {
     context.pr_viewed = true;
     assert!(available(Command::PrToggleViewed, &context));
 }
+
+#[test]
+fn a_whole_word_of_the_query_beats_the_same_letters_over_more_word_starts() {
+    let mut context = context(View::Terminals);
+    context.pr_pane = true;
+    let mut palette = Palette::new(entries(&Keymap::defaults(), &context, &[], &[], &[]));
+    palette.insert("reopen");
+    assert_eq!(
+        palette.rows()[0].entry.title,
+        "Pull request: Reopen the thread"
+    );
+}

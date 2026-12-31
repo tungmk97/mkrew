@@ -25,6 +25,8 @@ pub(crate) struct PrPaneUi {
     pub(super) draft_cards: HashMap<Ulid, DraftCard>,
     /// The draft whose field had the keyboard last.
     pub(super) last_draft: Option<Ulid>,
+    /// The thread "Fold or open" acted on last: the next press goes on from it.
+    pub(super) last_fold: Option<String>,
     pub(crate) files: PrFilesUi,
     pub(super) commits: UniformListScrollHandle,
     /// What the tab says: number and title.
@@ -161,6 +163,7 @@ impl Shell {
                 cards: HashMap::new(),
                 draft_cards: HashMap::new(),
                 last_draft: None,
+                last_fold: None,
                 files: PrFilesUi::new(),
                 commits: UniformListScrollHandle::new(),
                 older_checkout: None,

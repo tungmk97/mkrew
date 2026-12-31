@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use mkrew_core::forge::host_of;
 use mkrew_protocol::db::Secret;
 use mkrew_protocol::{ForgeConnectParams, ForgeKind, ForgeSetup, TokenSource};
 
@@ -168,7 +167,7 @@ impl ConnectForm {
 
     /// The host the typed address names.
     fn host(&self) -> Option<String> {
-        let host = host_of(self.address.as_str().trim()).to_ascii_lowercase();
+        let host = authority(self.address.as_str());
         (self.kind == ForgeKind::Gitlab && !host.is_empty()).then_some(host)
     }
 
@@ -309,6 +308,16 @@ impl ConnectForm {
     }
 }
 
+/// The host and port an address names, in lower case and without the scheme's own port: where a
+/// token would go. Unlike `host_of` it keeps another port and a whole IPv6 literal apart.
+fn authority(address: &str) -> String {
+    let address = address.trim().to_ascii_lowercase();
+    let (scheme, rest) = address.split_once("://").unwrap_or(("https", &address));
+    let named = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let port = if scheme == "http" { ":80" } else { ":443" };
+    named.strip_suffix(port).unwrap_or(named).to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use mkrew_protocol::{ForgeKind, ForgeSetup, TokenSource};
@@ -432,6 +441,43 @@ mod tests {
             *input = Input::default();
             input.insert(text);
         });
+    }
+
+    #[test]
+    fn another_port_and_another_ipv6_address_get_no_token() {
+        for (bound, same, other) in [
+            (
+                "git.example.com:8443",
+                "HTTPS://Git.Example.com:8443/gitlab?x#y",
+                "git.example.com:9443",
+            ),
+            (
+                "https://git.example.com",
+                "git.example.com:443/",
+                "git.example.com:80",
+            ),
+            (
+                "http://[::1]:8080",
+                "http://[::1]:8080/api",
+                "http://[::2]:8080",
+            ),
+            (
+                "https://[2001:db8::1]",
+                "[2001:db8::1]:443",
+                "[2001:db8::2]",
+            ),
+        ] {
+            let mut form = ConnectForm::new(&keyring(), None);
+            form.set_kind(ForgeKind::Gitlab);
+            retype(&mut form, Field::Address, bound);
+            retype(&mut form, Field::Token, "secret-value");
+            retype(&mut form, Field::Address, same);
+            assert!(form.build().is_ok(), "{same}");
+            assert_eq!(form.token.as_str(), "secret-value", "{same}");
+            retype(&mut form, Field::Address, other);
+            assert!(form.build().is_err(), "{other}");
+            assert_eq!(form.token.as_str(), "", "{other}");
+        }
     }
 
     #[test]

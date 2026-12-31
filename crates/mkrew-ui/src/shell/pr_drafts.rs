@@ -4,9 +4,10 @@
 
 use mkrew_protocol::{
     ForgeCommentParams, ForgeDraftRemoveParams, ForgeDraftSaveParams, ForgeReviewSetParams,
-    LineRef, PrDraft, PrRef,
+    LineRef, PrAnchor, PrDraft, PrRef,
 };
-use mkrew_ui::pr_view::draft::{DraftBox, SENDING, Save, diff_mark, field_left};
+use mkrew_ui::pr_view::data::Spot;
+use mkrew_ui::pr_view::draft::{DraftBox, SENDING, Save, diff_mark, field_left, to_follow};
 use mkrew_ui::pr_view::pane::{self, DiffState, Section, Target};
 use mkrew_ui::pr_view::rows::{self, Inline};
 use serde::de::IgnoredAny;
@@ -294,7 +295,8 @@ impl Shell {
         }
     }
 
-    /// A click on a line of the diff: it is picked, or the draft being placed goes there.
+    /// A click on a line of the diff: it is picked and the comment field opens under the pick
+    /// with the keyboard, or the draft being placed goes there.
     pub(super) fn pr_click_line(
         &mut self,
         id: Ulid,
@@ -306,9 +308,18 @@ impl Shell {
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
-        window.focus(&ui.focus, cx);
+        let from = (ui.model.pick().filter(|_| extend))
+            .and_then(|pick| ui.model.anchor_of(pick))
+            .map(|(anchor, ..)| anchor);
         ui.model.pick_line(line, extend);
         cx.notify();
+        if ui.model.placing.is_none()
+            && ui.model.comment_blocked().is_none()
+            && ui.model.pick().is_some()
+        {
+            return self.pr_field_on_pick(id, from, window, cx);
+        }
+        window.focus(&ui.focus, cx);
         self.place_picked_pr_draft(id, window, cx);
     }
 
@@ -346,7 +357,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(ui) = self.pr_panes.get(&id) else {
+        let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
         // While a draft is placed the press only places it.
@@ -354,7 +365,7 @@ impl Shell {
             return self.pr_click_line(id, line, false, window, cx);
         }
         if !ui.model.pick().is_some_and(|pick| pick.covers(line)) {
-            self.pr_click_line(id, line, false, window, cx);
+            ui.model.pick_line(line, false);
         }
         self.pr_comment(id, window, cx);
     }
@@ -367,43 +378,50 @@ impl Shell {
         if let Some(why) = ui.model.comment_blocked() {
             return self.toast_info(why, cx);
         }
+        if ui.model.pick().is_none() {
+            return self.toast_info("Pick a line first: click it, or use the arrow keys.", cx);
+        }
+        self.pr_field_on_pick(id, None, window, cx);
+    }
+
+    /// The field of the picked lines, with the keyboard. `grown`: the lines that were picked
+    /// before a Shift+click, whose field moves along.
+    fn pr_field_on_pick(
+        &mut self,
+        id: Ulid,
+        grown: Option<PrAnchor>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get(&id) else {
+            return;
+        };
         let Some((anchor, quote, head)) = ui.model.pick().and_then(|pick| ui.model.anchor_of(pick))
         else {
-            return self.toast_info("Pick a line first: click it, or use the arrow keys.", cx);
+            return;
         };
-        let pr = ui.model.pr.clone();
-        let there = (self.prs.drafts(&pr))
-            .find(|draft| {
-                let draft = draft.draft();
-                !draft.finished
-                    && !draft.outdated
-                    && draft.head == head
-                    && (draft.anchor.as_ref()).is_some_and(|a| {
-                        a.new_path == anchor.new_path
-                            && (a.start, a.end) == (anchor.start, anchor.end)
-                    })
-            })
-            .map(DraftBox::id);
         let mark = match ui.model.diff() {
             DiffState::Shown(shown) => diff_mark(&shown.diff),
             _ => None,
         };
-        let draft = there.unwrap_or_else(|| {
-            let draft = PrDraft {
-                id: Ulid::new(),
-                author: "user".into(),
-                body: String::new(),
-                finished: false,
-                anchor: Some(anchor),
-                quote,
-                head,
-                diff_hash: mark,
-                outdated: false,
-            };
-            let id = draft.id;
-            self.prs.add_draft(&pr, DraftBox::new(draft));
-            id
-        });
+        let pr = ui.model.pr.clone();
+        let spot = Spot {
+            anchor,
+            quote,
+            head,
+            mark,
+        };
+        let had = (self.focused_pr_draft(window))
+            .filter(|(pane, _)| *pane == id)
+            .map(|(_, draft)| draft)
+            .or(ui.last_draft);
+        let held: Vec<Ulid> = (self.pr_drafts_typed_elsewhere(window, cx).into_iter())
+            .map(|(_, draft)| draft)
+            .collect();
+        let draft = self.prs.field_on(&pr, grown.as_ref().zip(had), &held, spot);
+        // A moved field is saved at its new lines, an empty one that closed goes.
+        self.replies_edited(cx);
+        self.send_pr_drafts(window, cx);
         self.open_pr_draft(id, draft, window, cx);
     }
 
@@ -503,7 +521,7 @@ impl Shell {
         }
         // Nothing is sent or dropped that the user cannot see. A closed card has Discard too.
         let discard = command == Command::PrDraftDiscard;
-        let seen = (ui.draft_cards.get(&draft)).is_some_and(|card| card.ui.seen.get());
+        let seen = (ui.draft_cards.get(&draft)).is_some_and(|card| card.ui.seen.get().is_some());
         if !(seen && (found.open || discard)) {
             self.bring_pr_draft(id, draft, window, cx);
             return self.toast_info(SHOWN_FIRST, cx);
@@ -536,7 +554,7 @@ impl Shell {
         let Some(ui) = self.pr_panes.get_mut(&id) else {
             return;
         };
-        if !(ui.draft_cards.get(&draft)).is_some_and(|card| card.ui.seen.get()) {
+        if !(ui.draft_cards.get(&draft)).is_some_and(|card| card.ui.seen.get().is_some()) {
             let found = self.prs.draft(&ui.model.pr, draft);
             let anchor = found.and_then(|d| d.draft().anchor.as_ref());
             ui.model.go_to_draft(anchor);
@@ -916,20 +934,33 @@ impl Shell {
         }
     }
 
-    /// A push or a reconnect may have moved the card the user is typing in: the diff goes to
-    /// it, in every window. The answer that brings a diff runs for one window only.
-    pub(super) fn show_focused_pr_draft(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    /// The pane and draft whose field has the keyboard in each window but `window`.
+    fn pr_drafts_typed_elsewhere(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<(Ulid, Ulid)> {
         let here = window.window_handle();
-        let mut typed: Vec<(Ulid, Ulid)> = self.focused_pr_draft(window).into_iter().collect();
-        for &host in self.hosts.keys() {
-            if let Some(handle) = self.handle_of(host).filter(|handle| *handle != here)
-                && let Ok(Some(there)) =
-                    handle.update(cx, |_, window, _| self.focused_pr_draft(window))
-            {
-                typed.push(there);
-            }
-        }
-        for (id, draft) in typed {
+        (self.hosts.keys())
+            .filter_map(|&host| self.handle_of(host).filter(|handle| *handle != here))
+            .filter_map(|handle| {
+                let there = handle.update(cx, |_, window, _| self.focused_pr_draft(window));
+                there.ok().flatten()
+            })
+            .collect()
+    }
+
+    /// A push or a reconnect may have moved the card the user is typing in: the diff goes to
+    /// it, in every window, unless the user had scrolled away from it. The answer that brings a
+    /// diff runs for one window only.
+    pub(super) fn show_focused_pr_draft(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        let elsewhere = self.pr_drafts_typed_elsewhere(window, cx);
+        let was_on_screen = |&(id, draft): &(Ulid, Ulid)| {
+            (self.pr_panes.get(&id))
+                .and_then(|ui| ui.draft_cards.get(&draft))
+                .is_some_and(|card| card.ui.kept.get())
+        };
+        for (id, draft) in to_follow(self.focused_pr_draft(window), elsewhere, was_on_screen) {
             if let Some(ui) = self.pr_panes.get(&id) {
                 ui.files.diff.show_card(Inline::Draft(draft));
             }

@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use gpui::UniformListScrollHandle;
 use mkrew_protocol::{
-    AccountState, ForgeAccount, ForgeRepo, PrDraft, PrList, PrRef, PrReview, SendState, Verdict,
+    AccountState, ForgeAccount, ForgeRepo, PrAnchor, PrDraft, PrList, PrRef, PrReview, SendState,
+    Verdict,
 };
 use ulid::Ulid;
 
@@ -17,6 +18,20 @@ use super::page::{self, PrPage};
 use super::reply::{ReplyBox, SavedDraft, SavedReply, SavedSummary, Texts};
 use super::submit::{Drafts, ReviewBox, Tally};
 use crate::text_box::Input;
+
+/// The lines a comment field is asked for, as the diff on screen has them.
+pub struct Spot {
+    pub anchor: PrAnchor,
+    pub quote: String,
+    pub head: String,
+    /// The `diff_mark` of the file's diff.
+    pub mark: Option<String>,
+}
+
+/// Whether both name the same lines of one file.
+fn same_lines(a: &PrAnchor, b: &PrAnchor) -> bool {
+    a.new_path == b.new_path && (a.start, a.end) == (b.start, b.end)
+}
 
 /// One workspace's tab; what the user did in it is kept over a reconnect.
 #[derive(Default)]
@@ -426,6 +441,82 @@ impl PrData {
     pub fn drafts_mut(&mut self, pr: &PrRef) -> impl Iterator<Item = &mut DraftBox> {
         self.tallies.get_mut().remove(pr);
         self.drafts.get_mut(pr).into_iter().flatten()
+    }
+
+    /// The draft whose field opens on the lines of `spot`. `grown` is the pick before a
+    /// Shift+click and the field that had the keyboard last: when the new pick keeps one of its
+    /// ends and that field is open on it, the field moves to the new lines with its text. Else it
+    /// is the unfinished draft on these lines, or a new one. Every other field with nothing in it
+    /// closes, so that it goes, unless it is in `held`: the fields that have the keyboard in
+    /// another window.
+    pub fn field_on(
+        &mut self,
+        pr: &PrRef,
+        grown: Option<(&PrAnchor, Ulid)>,
+        held: &[Ulid],
+        spot: Spot,
+    ) -> Ulid {
+        let Spot {
+            anchor,
+            quote,
+            head,
+            mark,
+        } = spot;
+        let typing = |draft: &&DraftBox| {
+            let draft = draft.draft();
+            !draft.finished && !draft.outdated && draft.head == head
+        };
+        let on = |draft: &DraftBox, lines: &PrAnchor| {
+            (draft.draft().anchor.as_ref()).is_some_and(|a| same_lines(a, lines))
+        };
+        let grown = grown.filter(|(from, _)| {
+            from.new_path == anchor.new_path
+                && (from.start == anchor.start || from.end == anchor.end)
+        });
+        // The draft already on these lines; one that says something before an empty one.
+        let there = (self.drafts(pr).filter(typing))
+            .filter(|draft| on(draft, &anchor))
+            .min_by_key(|draft| draft.field().is_blank());
+        let written = there.is_some_and(|draft| !draft.field().is_blank());
+        let moves = grown.and_then(|(from, had)| {
+            (self.drafts(pr).filter(typing))
+                .find(|draft| draft.id() == had)
+                .filter(|draft| draft.open && !draft.sending() && on(draft, from))
+                // An empty field gives way to the text that is there.
+                .filter(|draft| !(written && draft.field().is_blank()))
+                .map(DraftBox::id)
+        });
+        let there = there.map(DraftBox::id);
+        let id = match moves.or(there) {
+            Some(id) => id,
+            None => {
+                let draft = PrDraft {
+                    id: Ulid::new(),
+                    author: "user".into(),
+                    body: String::new(),
+                    finished: false,
+                    anchor: Some(anchor.clone()),
+                    quote: quote.clone(),
+                    head: head.clone(),
+                    diff_hash: mark.clone(),
+                    outdated: false,
+                };
+                let id = draft.id;
+                self.add_draft(pr, DraftBox::new(draft));
+                id
+            }
+        };
+        for draft in self.drafts_mut(pr) {
+            if draft.id() == id {
+                if moves == Some(id) {
+                    draft.place(anchor.clone(), quote.clone(), head.clone(), mark.clone());
+                }
+                draft.open = true;
+            } else if draft.field().is_blank() && !draft.sending() && !held.contains(&draft.id()) {
+                draft.open = false;
+            }
+        }
+        id
     }
 
     pub fn add_draft(&mut self, pr: &PrRef, draft: DraftBox) {
@@ -991,7 +1082,7 @@ impl PrData {
 #[cfg(test)]
 mod tests {
     use mkrew_protocol::{
-        AccountState, CiState, ForgeKind, PrRef, PrState, PrSummary, RepoRef, TokenSource,
+        AccountState, CiState, ForgeKind, LineRef, PrRef, PrState, PrSummary, RepoRef, TokenSource,
     };
 
     use super::*;
@@ -1451,6 +1542,121 @@ mod tests {
         let asked = data.tick();
         data.merge_review(&pr, &[], asked);
         assert!(ids(&data).is_empty());
+    }
+
+    fn spot(start: u32, end: u32) -> Spot {
+        let line = |n| LineRef {
+            old: None,
+            new: Some(n),
+        };
+        Spot {
+            anchor: PrAnchor {
+                old_path: "a.rs".into(),
+                new_path: "a.rs".into(),
+                start: line(start),
+                end: line(end),
+                start_at: None,
+                end_at: None,
+            },
+            quote: format!("{start}-{end}"),
+            head: "h1".into(),
+            mark: None,
+        }
+    }
+
+    /// The open drafts and what they say, after the ones with nothing in them went.
+    fn fields(data: &mut PrData, pr: &PrRef) -> Vec<(u32, u32, String, bool)> {
+        data.drop_done_drafts();
+        (data.drafts(pr))
+            .map(|d| {
+                let anchor = d.draft().anchor.as_ref().unwrap();
+                let lines = (anchor.start.number(), anchor.end.number());
+                (lines.0, lines.1, d.text().to_owned(), d.open)
+            })
+            .collect()
+    }
+
+    fn typed(data: &mut PrData, pr: &PrRef, id: Ulid, text: &str) {
+        data.draft_mut(pr, id).unwrap().set(text);
+    }
+
+    #[test]
+    fn shift_click_moves_the_field_with_its_text_and_an_empty_one_leaves_nothing() {
+        let (mut data, pr) = (PrData::default(), shop(ACCOUNT));
+        let first = data.field_on(&pr, None, &[], spot(3, 3));
+        let from = spot(3, 3).anchor;
+        typed(&mut data, &pr, first, "why?");
+        let grown = data.field_on(&pr, Some((&from, first)), &[], spot(3, 5));
+        assert_eq!(grown, first);
+        assert_eq!(fields(&mut data, &pr), [(3, 5, "why?".into(), true)]);
+
+        // Another line: the text stays where it is, and a second click there adds nothing.
+        let second = data.field_on(&pr, None, &[], spot(9, 9));
+        assert_ne!(second, first);
+        assert_eq!(data.field_on(&pr, None, &[], spot(9, 9)), second);
+        assert_eq!(fields(&mut data, &pr).len(), 2);
+        // Nothing was typed there: it goes when the next one opens.
+        data.field_on(&pr, None, &[], spot(3, 5));
+        assert_eq!(fields(&mut data, &pr), [(3, 5, "why?".into(), true)]);
+    }
+
+    #[test]
+    fn a_shift_click_that_starts_anew_leaves_the_typed_field_where_it_is() {
+        let (mut data, pr) = (PrData::default(), shop(ACCOUNT));
+        let first = data.field_on(&pr, None, &[], spot(3, 3));
+        typed(&mut data, &pr, first, "why?");
+        // Another hunk or side: the pick starts anew and keeps no end of the old one.
+        let from = spot(3, 3).anchor;
+        let second = data.field_on(&pr, Some((&from, first)), &[], spot(40, 40));
+        assert_ne!(second, first);
+        assert_eq!(
+            fields(&mut data, &pr),
+            [(3, 3, "why?".into(), true), (40, 40, String::new(), true)]
+        );
+    }
+
+    #[test]
+    fn shift_click_moves_only_the_field_that_had_the_keyboard() {
+        let (mut data, pr) = (PrData::default(), shop(ACCOUNT));
+        let first = data.field_on(&pr, None, &[], spot(3, 3));
+        typed(&mut data, &pr, first, "why?");
+        let other = data.field_on(&pr, None, &[], spot(9, 9));
+        typed(&mut data, &pr, other, "and this");
+        // The keyboard was on line 9 and the pick on line 3: the text on line 3 stays put.
+        let from = spot(3, 3).anchor;
+        let grown = data.field_on(&pr, Some((&from, other)), &[], spot(3, 5));
+        assert!(grown != first && grown != other);
+        assert_eq!(
+            fields(&mut data, &pr),
+            [
+                (3, 3, "why?".into(), true),
+                (9, 9, "and this".into(), true),
+                (3, 5, String::new(), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_field_is_not_moved_onto_a_written_draft() {
+        let (mut data, pr) = (PrData::default(), shop(ACCOUNT));
+        let written = data.field_on(&pr, None, &[], spot(3, 5));
+        typed(&mut data, &pr, written, "why?");
+        let empty = data.field_on(&pr, None, &[], spot(3, 3));
+        let from = spot(3, 3).anchor;
+        let got = data.field_on(&pr, Some((&from, empty)), &[], spot(3, 5));
+        assert_eq!(got, written);
+        assert_eq!(fields(&mut data, &pr), [(3, 5, "why?".into(), true)]);
+    }
+
+    #[test]
+    fn a_click_leaves_the_empty_field_another_window_types_in() {
+        let (mut data, pr) = (PrData::default(), shop(ACCOUNT));
+        let there = data.field_on(&pr, None, &[], spot(3, 3));
+        data.field_on(&pr, None, &[there], spot(9, 9));
+        assert_eq!(
+            fields(&mut data, &pr),
+            [(3, 3, String::new(), true), (9, 9, String::new(), true)]
+        );
     }
 
     fn only_here() -> DraftBox {

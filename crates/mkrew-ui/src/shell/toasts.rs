@@ -1,6 +1,8 @@
 //! The in-app toast stack (SPEC §14): `toast_error` / `toast_info` push, the status tick
 //! (`connection.rs`) expires, `render_toasts` draws it bottom-right over the content.
 
+use mkrew_ui::detached::DockTab;
+
 use crate::*;
 
 impl Shell {
@@ -66,11 +68,28 @@ impl Shell {
         self.settings_error = Some(error);
     }
 
+    /// A pull request pane is on screen in `host`: the toasts there stand above its footer.
+    pub(crate) fn pr_footer_shown(&self, host: HostId) -> bool {
+        let tab = match host {
+            HostId::Space(_) => (self.workspace_of(host))
+                .filter(|_| self.view(host) == View::Terminals)
+                .and_then(|project| self.tabs.get(&project)?.active()),
+            HostId::Detached(key) => {
+                (self.detached.active(key)).and_then(|DockTab::Terminal { project, tab_id }| {
+                    self.tabs.get(&project)?.tab(tab_id)
+                })
+            }
+        };
+        tab.is_some_and(|tab| (tab.shown().iter()).any(|key| matches!(key, PaneKey::Pr(_))))
+    }
+
     /// The stack, newest at the bottom, in the bottom-right corner of the content area. The
     /// wrapper has no hitbox: only a card (like a menu panel) absorbs clicks, and nothing here
-    /// takes the keyboard.
+    /// takes the keyboard. `lifted`: a pane in this window has a footer with its main button
+    /// there (a pull request's), so the stack stands above it.
     pub(crate) fn render_toasts(
         &self,
+        lifted: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
@@ -188,6 +207,7 @@ impl Shell {
                 .absolute()
                 .bottom(px(space::L))
                 .right(px(space::L))
+                .when(lifted, |el| el.pb(theme::rems_px(theme::CONTROL_HEIGHT)))
                 .flex()
                 .flex_col()
                 .gap(px(space::S))

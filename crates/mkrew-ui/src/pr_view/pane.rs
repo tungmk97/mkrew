@@ -1836,17 +1836,28 @@ impl Viewing {
     }
 }
 
-/// The thread "Fold or open" acts on: `picked` (of the reply field, else of `]` / `[`) when it
-/// is resolved, else the first resolved one whose card is on screen.
+/// The thread "Fold or open" acts on: the resolved one of the reply `field`, else the topmost
+/// resolved card on screen (`top` says where a card is). A further press goes on to the next one
+/// down from `last`, so every one of them is reachable. With none on screen, `picked` (of `]` /
+/// `[`).
 pub fn fold_target<'a>(
+    field: Option<&'a PrThread>,
     picked: Option<&'a PrThread>,
     threads: &'a [PrThread],
-    seen: impl Fn(&str) -> bool,
+    top: impl Fn(&str) -> Option<f32>,
+    last: Option<&str>,
 ) -> Result<&'a PrThread, &'static str> {
-    let on_screen = || threads.iter().find(|t| t.resolved && seen(&t.id));
-    (picked.filter(|t| t.resolved))
-        .or_else(on_screen)
-        .ok_or(if picked.is_some() {
+    let mut shown: Vec<(&PrThread, f32)> = (threads.iter())
+        .filter(|t| t.resolved)
+        .filter_map(|t| Some((t, top(&t.id)?)))
+        .collect();
+    shown.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let next = (shown.iter().position(|(t, _)| Some(t.id.as_str()) == last))
+        .map_or(0, |at| (at + 1) % shown.len());
+    (field.filter(|t| t.resolved))
+        .or_else(|| shown.get(next).map(|(t, _)| *t))
+        .or_else(|| picked.filter(|t| t.resolved))
+        .ok_or(if field.or(picked).is_some() {
             NOT_RESOLVED
         } else {
             NO_THREAD
@@ -3296,24 +3307,36 @@ mod tests {
     }
 
     #[test]
-    fn fold_prefers_the_resolved_card_on_screen_to_an_open_thread() {
+    fn fold_takes_the_topmost_resolved_card_on_screen_and_then_the_next_one() {
         let thread = |id, resolved| on_line(id, "a.rs", resolved);
+        // Listed in another order than they stand on screen.
         let all = [
             thread("open", false),
             thread("away", true),
-            thread("seen", true),
+            thread("low", true),
+            thread("high", true),
         ];
-        let seen = |id: &str| id == "seen" || id == "open";
-        let got = |picked| fold_target(picked, &all, seen).map(|t| t.id.as_str());
-        assert_eq!(got(Some(&all[0])), Ok("seen"));
+        let top = |id: &str| match id {
+            "open" => Some(0.0),
+            "high" => Some(10.0),
+            "low" => Some(200.0),
+            _ => None,
+        };
+        let got = |field, picked, last| {
+            fold_target(field, picked, &all, top, last).map(|t| t.id.as_str())
+        };
+        assert_eq!(got(None, Some(&all[0]), None), Ok("high"));
+        assert_eq!(got(None, None, Some("high")), Ok("low"));
+        assert_eq!(got(None, None, Some("low")), Ok("high"));
+        assert_eq!(got(None, None, Some("away")), Ok("high"));
+        // The reply field being typed in says which one; an off-screen pick does not.
+        assert_eq!(got(Some(&all[1]), None, None), Ok("away"));
+        assert_eq!(got(None, Some(&all[1]), None), Ok("high"));
+        let none = |_: &str| None;
+        let got = |picked| fold_target(None, picked, &all, none, None).map(|t| t.id.as_str());
         assert_eq!(got(Some(&all[1])), Ok("away"));
-        assert_eq!(got(None), Ok("seen"));
-        let none = |_: &str| false;
-        assert_eq!(
-            fold_target(Some(&all[0]), &all, none).err(),
-            Some(NOT_RESOLVED)
-        );
-        assert_eq!(fold_target(None, &all, none).err(), Some(NO_THREAD));
+        assert_eq!(got(Some(&all[0])), Err(NOT_RESOLVED));
+        assert_eq!(got(None), Err(NO_THREAD));
     }
 
     #[test]

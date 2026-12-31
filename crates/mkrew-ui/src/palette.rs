@@ -2256,6 +2256,8 @@ fn ordered(store: Store, rows: &[Entry]) -> Vec<Slot> {
         .collect()
 }
 
+const WHOLE_MATCH: i64 = 8;
+
 /// The `rows` of `section` (all when `None`) that `query` matches, best score first, ties in
 /// their order. A commit is found by its short hash too.
 fn ranked(store: Store, rows: &[Entry], query: &str, section: Option<Scope>) -> Vec<Slot> {
@@ -2273,12 +2275,16 @@ fn ranked(store: Store, rows: &[Entry], query: &str, section: Option<Scope>) -> 
                         .and_then(|detail| fuzzy(query, detail))
                 })
                 .flatten();
-            let (score, indices) = match (title, detail) {
+            let (mut score, indices) = match (title, detail) {
                 (Some(title), Some(detail)) if detail.0 > title.0 => (detail.0, Vec::new()),
                 (Some(title), _) => title,
                 (None, Some(detail)) => (detail.0, Vec::new()),
                 (None, None) => return None,
             };
+            // A title that has the query unbroken beats one that only starts more words with it.
+            if !indices.is_empty() && indices.windows(2).all(|w| w[1] == w[0] + 1) {
+                score += WHOLE_MATCH;
+            }
             Some((score, index, indices))
         })
         .collect();
