@@ -784,7 +784,7 @@ impl Command {
             Command::PageDown => "cmd-down",
             Command::Find => "cmd-f",
             Command::OpenInZed => "cmd-alt-e",
-            Command::NextInbox => "cmd-shift-i",
+            Command::NextInbox => "cmd-j",
             Command::Peek => "cmd-shift-space",
             Command::OpenComposer => "cmd-shift-enter",
             Command::ToggleChat => "cmd-shift-t",
@@ -828,7 +828,7 @@ impl Command {
             Command::VoiceInput => "ctrl-cmd-v",
             Command::AskAi => "cmd-shift-g",
             Command::ContextMenu => "ctrl-cmd-m",
-            Command::FocusSidebar => "cmd-0",
+            Command::FocusSidebar => "cmd-k",
             Command::NextComment => "cmd-]",
             Command::PreviousComment => "cmd-[",
             Command::MoveTabLeft => "ctrl-cmd-left",
@@ -2111,6 +2111,11 @@ mod tests {
         );
         assert_eq!(Command::BrowserAddress.context(), Some(BROWSER_CONTEXT));
         assert_eq!(Command::BrowserAddress.default_keys_for(Os::Mac), "cmd-l");
+        // The sidebar's search and its "Next that needs you" (ADR 0152). Off macOS Ctrl+K and
+        // Ctrl+J stay the terminal's.
+        assert_eq!(Command::FocusSidebar.default_keys_for(Os::Mac), "cmd-k");
+        assert_eq!(Command::NextInbox.default_keys_for(Os::Mac), "cmd-j");
+        assert_eq!(Command::FocusSidebar.default_keys_for(Os::Windows), "alt-0");
         for command in [
             Command::BrowserBack,
             Command::BrowserForward,

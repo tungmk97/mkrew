@@ -54,6 +54,17 @@ pub fn format_duration(ms: i64) -> String {
     }
 }
 
+/// How long ago `at` was in one unit, for a narrow column: `24m`, `3h`, `1d`; `None` when
+/// `at` is unknown (0).
+pub fn age(at: i64, now_ms: i64) -> Option<String> {
+    let minutes = (now_ms - at).max(0) / 60_000;
+    (at > 0).then(|| match minutes {
+        0..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    })
+}
+
 /// Elapsed time while working, idle time while idle; nothing for other states.
 pub fn time(state: SessionState, changed_at: i64, now_ms: i64) -> Option<String> {
     matches!(state, SessionState::Working | SessionState::Idle)
@@ -112,10 +123,13 @@ pub fn most_urgent<'a>(sessions: &'a [Session], ids: &[Ulid]) -> Option<&'a Sess
 
 /// Whether the status display changed between `last_ms` and `now_ms` (checked every
 /// [`theme::STATUS_TICK`]): a working or idle session's time text changes once per second,
-/// then once per minute. Nothing animates (ADR 0086).
+/// then once per minute; the sidebar's [`age`] of any live session at most once per minute.
+/// Nothing animates (ADR 0086).
 pub fn redraw_due(sessions: &[Session], last_ms: i64, now_ms: i64) -> bool {
     sessions.iter().any(|s| {
-        time(s.state, s.state_changed_at, last_ms) != time(s.state, s.state_changed_at, now_ms)
+        let at = s.state_changed_at;
+        time(s.state, at, last_ms) != time(s.state, at, now_ms)
+            || (s.state != SessionState::Exited && age(at, last_ms) != age(at, now_ms))
     })
 }
 
@@ -171,6 +185,19 @@ mod tests {
         assert_eq!(format_duration(3599 * SEC), "59m");
         assert_eq!(format_duration(3600 * SEC), "1h");
         assert_eq!(format_duration(3900 * SEC), "1h 5m");
+    }
+
+    #[test]
+    fn an_age_is_one_short_unit() {
+        let now = 1_000_000 * SEC;
+        let age = |secs: i64| age(now - secs * SEC, now);
+        assert_eq!(age(59).as_deref(), Some("0m"));
+        assert_eq!(age(24 * 60).as_deref(), Some("24m"));
+        assert_eq!(age(3600 - 1).as_deref(), Some("59m"));
+        assert_eq!(age(3 * 3600 + 9 * 60).as_deref(), Some("3h"));
+        assert_eq!(age(24 * 3600 - 1).as_deref(), Some("23h"));
+        assert_eq!(age(29 * 3600 + 30 * 60).as_deref(), Some("1d"));
+        assert_eq!(super::age(0, now), None, "unknown");
     }
 
     #[test]

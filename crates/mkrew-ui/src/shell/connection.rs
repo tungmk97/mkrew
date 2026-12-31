@@ -178,6 +178,8 @@ impl Shell {
                     // The recording meter has its own faster redraw (`toggle_voice`).
                     let transcribing = matches!(shell.voice, voice::State::Transcribing);
                     let jira_busy = shell.jira.values().any(JiraView::busy);
+                    // The Files tree's mark while ignored files load.
+                    let files_busy = shell.files.values().any(FilesView::revealing);
                     let db_busy = (shell.dbs.values()).any(|ui| {
                         ui.page_pending
                             || matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
@@ -207,6 +209,7 @@ impl Shell {
                         || shell.starting_pane.is_some()
                         || transcribing
                         || jira_busy
+                        || files_busy
                         || db_busy
                         || e2e_busy;
                     if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
@@ -401,7 +404,9 @@ impl Shell {
             plus: Reveals::default(),
             plus_focus: cx.focus_handle(),
             empty_workspaces_open: false,
-            collapsed_groups: HashSet::new(),
+            folded_runs: HashSet::new(),
+            side_list: SideList::default(),
+            agent_wanted: None,
             reading_default,
             reading_width: HashMap::new(),
             chat_default,
@@ -946,6 +951,7 @@ impl Shell {
         self.loading_tabs.clear();
         self.early_tab_events.clear();
         self.reveal = None;
+        self.agent_wanted = None;
         self.running_warned.clear();
         self.router.clear();
         self.panes.clear();

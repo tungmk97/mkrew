@@ -262,6 +262,8 @@ The tabs started right after the workspace name, above the sidebar, and lined up
 - While the full sidebar is open, the tabs start at its right edge and follow it when it is dragged.
   A left group wider than the sidebar pushes the tabs on; no text is cut for the alignment.
 - The rule before the tabs is not drawn while the full sidebar is open.
+- On this computer the computer chip shows its icon only, with the words in its tooltip (amends ADR 0147), so the left group fits in the default sidebar.
+  Another computer's chip keeps its name, outline and dot.
 - The contrast rules check the panel's text on the frame color.
 
 ## Rejected
@@ -450,6 +452,24 @@ In the `bar` chain replace the padding, the left child and the rule:
 `sidebar` is `mkrew_ui::sidebar`, which `chrome.rs` already has through `use crate::*;`.
 
 In the doc comment of `render_title_bar`, replace "A 1 px rule sets each group apart (left, tab area, right)" with "A 1 px rule sets each group apart (left, tab area, right), except before the tabs while they line up with the full sidebar (ADR 0149)".
+
+- [ ] **Step 6b: Show only the icon for this computer**
+
+In `computer_chip`, delete `let name = machine.unwrap_or(mkrew_ui::machines::THIS_COMPUTER);` and replace the child that holds the name with:
+
+```rust
+            .children(machine.map(|name| {
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(name.to_owned())
+            }))
+```
+
+In its doc comment replace "This computer is muted without an outline" with "This computer is a muted icon alone, so the tabs can start at the sidebar's edge (ADR 0149)".
+In SPEC §10 replace the line "This computer: Lucide `monitor`, "This computer" in `text-muted`, no outline, no dot." with "This computer: Lucide `monitor` in `text-muted` alone, no name, no outline, no dot; the tooltip says "This window works on this computer" (ADR 0149)."
+This is layout only, so Task 4 checks it on screen: with the default sidebar (280 px) the first tab lines up in this computer's window.
 
 - [ ] **Step 7: Update SPEC §10**
 

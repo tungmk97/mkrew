@@ -315,6 +315,27 @@ impl Shell {
         .into_any_element()
     }
 
+    /// Empty room of the title bar: it moves the window, and a double click acts as on the OS's
+    /// own bar.
+    fn drag_space(cx: &mut Context<'_, Self>) -> gpui::Div {
+        div()
+            .flex_1()
+            .h_full()
+            .window_control_area(WindowControlArea::Drag)
+            .when(cfg!(target_os = "macos"), |el| {
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, event: &MouseDownEvent, window, _| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+                )
+            })
+    }
+
     /// The title bar above everything (SPEC §10, ADR 0106), one `TITLE_BAR_HEIGHT` bar: on the
     /// left the computer chip, then (Space window) the sidebar toggle and the workspace switcher; the
     /// tab area (the terminal, file and Diff tabs, the `+` row); a drag area; on the right the
@@ -325,7 +346,8 @@ impl Shell {
     /// Split (while Terminals shows in a Space window, always in a detached one) and the panel
     /// toggle; on Windows minimize, maximize, close. A detached window (`host` is not a Space
     /// window) has only the chip on the left, no workspace controls and no limits chip. A 1 px rule sets
-    /// each group apart (left, tab area, right); the drag area sits
+    /// each group apart (left, tab area, right), except before the tabs while they line up with
+    /// the full sidebar (ADR 0149); the drag area sits
     /// between the last two. Every icon is gray: color is for status only. Without a workspace
     /// only the computer chip, the sidebar toggle, the limits chip, the drag area and the controls show, so the
     /// window can always be moved and closed.
@@ -382,43 +404,48 @@ impl Shell {
         {
             *ui.strip.borrow_mut() = None;
         }
-        // The only drag region: the tab area is a sibling, so a click on a tab never moves
-        // the window.
-        let drag = div()
-            .flex_1()
-            // A drag region always remains: the tab area shrinks first.
-            .min_w(px(space::XXL))
-            .h_full()
-            .window_control_area(WindowControlArea::Drag)
-            .when(cfg!(target_os = "macos"), |el| {
-                el.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|_, event: &MouseDownEvent, window, _| {
-                        if event.click_count == 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    }),
-                )
-            });
+        // The tab area is a sibling of the drag spaces, so a click on a tab never moves the
+        // window. This one always remains: the tab area shrinks first.
+        let drag = Self::drag_space(cx).min_w(px(space::XXL));
         let has_tabs = tab_area.is_some();
+        let inset = theme::title_bar_inset(Os::CURRENT, window.is_fullscreen());
+        // Under the full sidebar the group is at least as wide as it is, so the tabs start with
+        // the main area; a wider group pushes them on.
+        let align = sidebar::tabs_start(
+            self.sidebar_drawn(),
+            self.sidebar_layout.compact(),
+            self.sidebar_width,
+            inset,
+        )
+        .filter(|_| main && has_tabs);
+        let left = left.when(covered, |el| el.relative().child(cover_layer(cover, cx)));
+        let left = match align {
+            // The room after the group is outside the cover: it moves the window under a dialog too.
+            Some(width) => div()
+                .flex_none()
+                .min_w(px(width))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(left)
+                .child(Self::drag_space(cx)),
+            None => left,
+        };
         let mut bar = div()
             .flex_none()
             .h(theme::rems_px(theme::TITLE_BAR_HEIGHT))
             .flex()
             .items_center()
             .gap(px(space::S))
-            .pl(px(theme::title_bar_inset(
-                Os::CURRENT,
-                window.is_fullscreen(),
-            )))
+            .pl(px(inset))
             .bg(rgb(theme.pane_gap))
             .font_family(theme.ui_font_family.clone())
-            .child(left.when(covered, |el| el.relative().child(cover_layer(cover, cx))))
-            // A rule sets the left group apart from the tabs (never a drag or press target,
-            // the drag area stays its own sibling).
-            .when(has_tabs, |el| el.child(title_rule(theme)))
+            .child(left)
+            // A rule sets the left group apart from the tabs (never a drag or press target). Under
+            // the full sidebar its edge does that.
+            .when(has_tabs && align.is_none(), |el| {
+                el.child(title_rule(theme))
+            })
             .children(tab_area.map(|area| {
                 div()
                     .min_w_0()
@@ -537,7 +564,7 @@ impl Shell {
                             .w(px(theme::BORDER_WIDTH))
                             .h(theme::rems_px(theme::TITLE_RULE_HEIGHT))
                             .mr(px(space::XS))
-                            .bg(rgb(theme.divider)),
+                            .bg(gpui::rgba(theme.frame_line())),
                     )
                     .child(window_control(
                         "win-min",
@@ -615,14 +642,14 @@ impl Shell {
         )
     }
 
-    /// First in the title bar of every window: the computer it works on. This computer is
-    /// muted without an outline; another one has the server icon, an accent outline and a
+    /// First in the title bar of every window: the computer it works on. This computer is a
+    /// muted icon alone, so the tabs can start at the sidebar's edge (ADR 0149); another one has
+    /// the server icon, its name, an accent outline and a
     /// status dot (green connected, amber connecting, red not reachable or another version).
     /// Not clickable; the tooltip says the state in words, so color is never the only cue
     /// (§11). It stays while disconnected.
     fn computer_chip(&self, theme: &Theme) -> gpui::Stateful<gpui::Div> {
         let machine = self.machine_name();
-        let name = machine.unwrap_or(mkrew_ui::machines::THIS_COMPUTER);
         let state = self.machine_state.as_ref();
         let (glyph, fg, outline, tip) = match machine {
             Some(name) => {
@@ -660,13 +687,13 @@ impl Shell {
             .text_color(rgb(fg))
             .tooltip(tooltip(theme, &tip, ""))
             .child(icon_svg(glyph, theme::ICON_SIZE_SMALL, fg))
-            .child(
+            .children(machine.map(|name| {
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .child(name.to_owned()),
-            )
+                    .child(name.to_owned())
+            }))
             .children(
                 machine.map(|_| status_dot(super::machines::state_color(theme, state), false)),
             )

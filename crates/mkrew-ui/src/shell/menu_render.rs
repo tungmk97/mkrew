@@ -704,10 +704,7 @@ impl Shell {
             sidebar_row: self
                 .filter_focus
                 .is_focused(window)
-                .then(|| {
-                    self.sidebar
-                        .highlighted(&self.sidebar.view(&self.viewed).rows)
-                })
+                .then(|| self.sidebar.highlighted(&self.side_rows(window)))
                 .flatten(),
             // GPUI keeps focus on an element that is no longer painted: only a tree painted in
             // the right panel counts.

@@ -18,6 +18,7 @@ pub(crate) mod pane_view;
 pub(crate) mod plus_row;
 pub(crate) mod reorder;
 pub(crate) mod sidebar;
+pub(crate) mod sidebar_list;
 pub(crate) mod sidebar_view;
 pub(crate) mod space_render;
 pub(crate) mod space_view;

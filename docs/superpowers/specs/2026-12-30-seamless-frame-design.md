@@ -1,7 +1,7 @@
 # Seamless frame: design
 
 - Date: 2026-12-30
-- Status: waiting for the user's review
+- Status: approved by the user
 - Protocol: none. Migration: none. Settings: none.
 - ADR: the next free number when the work merges (0149 today)
 
@@ -27,6 +27,9 @@ Success:
 - Direction A: one frame, one page of content.
 - The tabs stay the pills of ADR 0141. The active tab does not join the terminal.
 - The sidebar stays as it is: workspace cards (ADR 0062, ADR 0128) and outlined session pills (ADR 0141).
+- On this computer the title bar's computer chip (ADR 0147) shows its icon only, so the left group fits in the default sidebar.
+  Its tooltip says "This window works on this computer".
+  Another computer's chip keeps its name, outline and dot.
 
 ## 4. Right panel
 

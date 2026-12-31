@@ -865,7 +865,10 @@ impl Shell {
                     .items_center()
                     .gap(px(space::XS))
                     .child(
+                        // On `bg`: a translucent fill over the frame is too dark for the
+                        // placeholder.
                         search_box(field, None, typing, theme)
+                            .bg(rgb(theme.bg))
                             .flex_1()
                             .min_w(px(theme::SECURITY_FILTER_MIN_WIDTH)),
                     )
@@ -989,7 +992,7 @@ impl Shell {
             .px(px(space::S))
             .py(px(space::XS))
             .border_t(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.divider));
+            .border_color(gpui::rgba(theme.frame_line()));
         match view.show {
             Show::Open if fixed + ignored == 0 => None,
             Show::Open => Some(

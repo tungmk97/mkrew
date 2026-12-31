@@ -102,7 +102,7 @@ impl Shell {
                 .items_center()
                 .px(px(space::M))
                 .border_b(px(theme::BORDER_WIDTH))
-                .border_color(rgb(theme.divider))
+                .border_color(gpui::rgba(theme.frame_line()))
                 .child(div().flex_1().min_w_0().h_full().flex().children(tabs))
                 .child(
                     div()
