@@ -735,8 +735,9 @@ impl Shell {
                 }
                 ui.reveal.set(stop);
                 if matches!(stop, Some(Stop::Row(_) | Stop::Earlier)) {
-                    // Else a list at its end would snap back there.
-                    ui.rows.pause_following_tail();
+                    // Off the end, else the list follows it again: a pause alone, within
+                    // 1 px of the end, is undone at the next layout.
+                    ui.rows.scroll_by(px(-theme::CHAT_UNFOLLOW_NUDGE));
                 }
                 cx.stop_propagation();
                 window.focus(&to, cx);

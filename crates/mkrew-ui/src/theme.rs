@@ -762,6 +762,9 @@ pub const CHAT_PROMPT_MAX_WIDTH: f32 = 540.0;
 
 /// How far one arrow key scrolls the chat list, in px.
 pub const CHAT_SCROLL_STEP: f32 = 48.0;
+/// How far Tab moves a Chat list off its end so it stops following: more than the 1 px within
+/// which gpui follows again.
+pub const CHAT_UNFOLLOW_NUDGE: f32 = 2.0;
 
 /// Tallest the composer's list of queued texts grows (it scrolls past that, ~4 rows; §20B.2).
 pub const COMPOSER_QUEUE_MAX_HEIGHT: f32 = 88.0;
