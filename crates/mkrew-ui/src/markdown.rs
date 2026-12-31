@@ -184,8 +184,9 @@ pub fn path_pill(code: &str) -> Option<PathPill<'_>> {
 
 /// Quotes and lists nest this deep at most; what is deeper is flattened into the last level.
 /// Everything that walks a tree of blocks recurses, and a comment of a host can nest without
-/// end.
-pub const MAX_NESTING: usize = 32;
+/// end. Also the bound of one draw: each level is a flex row in a flex column, and with a cap
+/// of 32 a deeply quoted comment hung the UI.
+pub const MAX_NESTING: usize = 8;
 
 /// Parses `source` (GitHub-flavoured tables, task lists, strikethrough and alerts, and YAML
 /// front matter at the top).
