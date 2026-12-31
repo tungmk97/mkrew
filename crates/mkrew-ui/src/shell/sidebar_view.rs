@@ -7,6 +7,7 @@
 use gpui::WeakEntity;
 
 use crate::*;
+use shell::cached_view;
 use shell::chrome_tick::ChromeTick;
 
 pub(crate) struct SidebarView {
@@ -23,6 +24,7 @@ impl SidebarView {
             cx.observe(&entity, |_, _, cx| cx.notify()).detach();
         }
         cx.observe(chrome, |_, _, cx| cx.notify()).detach();
+        cached_view::track(cx);
         Self { shell }
     }
 }

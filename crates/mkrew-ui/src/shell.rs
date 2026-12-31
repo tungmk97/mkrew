@@ -63,6 +63,7 @@ mod ask_dialog;
 mod attention;
 pub(crate) mod board;
 pub(crate) mod browser;
+mod cached_view;
 pub(crate) mod chat_view;
 mod composer;
 mod connection;

@@ -5,6 +5,7 @@
 use gpui::{Subscription, WeakEntity};
 
 use crate::*;
+use shell::cached_view;
 
 /// Where a pane is drawn: its window, workspace, tab and leaf.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +27,7 @@ pub(crate) struct PaneView {
 
 impl PaneView {
     pub(crate) fn new(shell: &Entity<Shell>, slot: PaneSlot, cx: &mut Context<'_, Self>) -> Self {
+        cached_view::track(cx);
         Self {
             shell: shell.downgrade(),
             slot,

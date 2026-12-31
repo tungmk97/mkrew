@@ -5,6 +5,7 @@
 use gpui::WeakEntity;
 
 use crate::*;
+use shell::cached_view;
 
 pub(crate) struct RightPanelView {
     shell: WeakEntity<Shell>,
@@ -15,6 +16,7 @@ impl RightPanelView {
         if let Some(entity) = shell.upgrade() {
             cx.observe(&entity, |_, _, cx| cx.notify()).detach();
         }
+        cached_view::track(cx);
         Self { shell }
     }
 }
