@@ -116,6 +116,35 @@ impl Broadcast {
         }
     }
 
+    /// The connection was lost: a send still on its way will not report back.
+    pub fn disconnected(&mut self) {
+        for row in &mut self.rows {
+            if row.delivery == Some(Delivery::Sending) {
+                row.delivery = Some(Delivery::Failed(
+                    "the connection closed; it may not have arrived".into(),
+                ));
+            }
+        }
+    }
+
+    /// Lists the sessions again after a reconnect: a session still there keeps its tick and
+    /// its result, a new one is ticked as in [`Self::new`].
+    pub fn relist(&mut self, sessions: &[Session]) {
+        let mut rows = Self::new(self.project_id, sessions).rows;
+        for row in &mut rows {
+            if let Some(old) = self
+                .rows
+                .iter()
+                .find(|old| old.session_id == row.session_id)
+            {
+                row.checked = old.checked;
+                row.delivery.clone_from(&old.delivery);
+            }
+        }
+        self.rows = rows;
+        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+    }
+
     /// A send is in flight for some row; the text and checkboxes are locked meanwhile.
     pub fn busy(&self) -> bool {
         self.rows
@@ -292,6 +321,43 @@ mod tests {
             session(web, SessionKind::Agent, None, SessionState::Working),
         ];
         Broadcast::new(web, &sessions)
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_text_and_fails_the_sends_in_flight() {
+        let mut dialog = two();
+        dialog.insert("run the tests");
+        let sends = dialog.begin();
+        dialog.sent(sends[0].session_id, Ok(false));
+        dialog.disconnected();
+        assert!(!dialog.busy());
+        assert_eq!(dialog.text.as_str(), "run the tests");
+        assert_eq!(dialog.rows[0].delivery, Some(Delivery::Sent));
+        let lost = dialog.rows[1].delivery.clone();
+        assert!(matches!(&lost, Some(Delivery::Failed(e)) if e.contains("connection closed")));
+        dialog.sent(sends[1].session_id, Ok(false));
+        assert_eq!(dialog.rows[1].delivery, lost, "the old reply is not taken");
+        assert_eq!(dialog.text.as_str(), "run the tests");
+    }
+
+    #[test]
+    fn listing_the_sessions_again_keeps_the_ticks_and_the_text() {
+        let web = Ulid::new();
+        let session = |title| session(web, SessionKind::Agent, Some(title), SessionState::Idle);
+        let old = [session("a"), session("b")];
+        let mut dialog = Broadcast::new(web, &old);
+        dialog.insert("hi");
+        dialog.toggle(1);
+        let new = [old[1].clone(), session("c")];
+        dialog.relist(&new);
+        let rows: Vec<_> = (dialog.rows.iter())
+            .map(|row| (row.label.as_str(), row.checked))
+            .collect();
+        assert_eq!(rows, [("b", false), ("c", true)]);
+        assert_eq!(dialog.cursor, 1);
+        assert_eq!(dialog.text.as_str(), "hi");
+        dialog.relist(&[]);
+        assert_eq!((dialog.rows.len(), dialog.cursor), (0, 0));
     }
 
     #[test]

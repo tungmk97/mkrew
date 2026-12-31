@@ -245,9 +245,11 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         cx.notify();
-        let (Some(dir), Some(connection), Some(setup)) =
-            (dir, self.connection.clone(), self.run_setup.as_ref())
-        else {
+        let (Some(dir), Some(setup)) = (dir, self.run_setup.as_mut()) else {
+            return;
+        };
+        let Some(connection) = self.connection.clone() else {
+            setup.listed(&dir, Err("Not connected. Reconnecting…".into()));
             return;
         };
         let listed = connection.call::<Vec<FsEntry>>(Request::FsList(FsListParams {

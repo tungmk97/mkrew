@@ -6,9 +6,9 @@ impl Shell {
     /// Opens the dialog and lists the agent profiles; the active workspace's default agent is
     /// picked first.
     pub(crate) fn open_ask(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(connection) = self.connection.clone() else {
+        if self.connection.is_none() {
             return;
-        };
+        }
         let default_agent = self
             .sidebar
             .projects()
@@ -17,9 +17,17 @@ impl Shell {
             .and_then(|project| project.default_agent.clone());
         self.ask = Some(Ask::new(default_agent, self.ask_web));
         self.dialog_serial += 1;
-        let serial = self.dialog_serial;
         window.focus(&self.dialog_focus, cx);
         cx.notify();
+        self.load_ask_agents(window, cx);
+    }
+
+    /// `agent.profiles` for the open dialog's agent chips.
+    pub(crate) fn load_ask_agents(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let serial = self.dialog_serial;
         let listed = connection.call::<AgentProfilesResult>(Request::AgentProfiles);
         cx.spawn_in(window, async move |this, cx| {
             let agents = match listed.await {

@@ -551,6 +551,8 @@ impl Shell {
                     ))
                 })
         };
+        // Text kept over a reconnect stays in sight with no session left to take it.
+        let writes = !dialog.rows.is_empty() || !dialog.text.is_empty();
         let body = dialog_body()
             .child(dialog_text(
                 if dialog.rows.is_empty() {
@@ -580,7 +582,9 @@ impl Shell {
                     )
                     .text_color(rgb(theme.text_subtle)),
                 )
-                .child(caret_field(
+            })
+            .when(writes, |el| {
+                el.child(caret_field(
                     "broadcast-text",
                     &dialog.text,
                     "e.g. run the tests",
@@ -599,7 +603,7 @@ impl Shell {
                 .w(px(theme::DIALOG_WIDTH))
                 .dialog_root(
                     &self.dialog_focus,
-                    !dialog.rows.is_empty(),
+                    writes,
                     cx.listener(Self::dialog_guard),
                     cx.listener(Self::broadcast_key_down),
                 )

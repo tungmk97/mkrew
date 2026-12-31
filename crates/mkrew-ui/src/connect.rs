@@ -284,6 +284,15 @@ pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(STEPS.get(attempt as usize).copied().unwrap_or(30))
 }
 
+/// Closes a dialog kept over a lost connection whose workspace the daemon no longer lists.
+pub fn close_gone<D>(
+    dialog: &mut Option<D>,
+    project: impl FnOnce(&D) -> Ulid,
+    known: impl FnOnce(&Ulid) -> bool,
+) {
+    dialog.take_if(|dialog| !known(&project(dialog)));
+}
+
 /// The workspace to show after a lost connection came back: the one that was shown, if the
 /// daemon still lists it. `None` = no choice made here (use the usual first choice).
 pub fn reconnect_workspace(shown: Option<Ulid>, listed: &[Project]) -> Option<Ulid> {
@@ -323,6 +332,18 @@ mod tests {
         };
         assert!(mk_missing);
         assert!(hint.is_some_and(|hint| hint.contains("mk path")));
+    }
+
+    #[test]
+    fn a_dialog_closes_only_when_its_workspace_is_gone() {
+        let (here, gone) = (Ulid::new(), Ulid::new());
+        let known = |id: &Ulid| *id == here;
+        let mut kept = Some(here);
+        close_gone(&mut kept, |project| *project, known);
+        assert_eq!(kept, Some(here));
+        let mut dropped = Some(gone);
+        close_gone(&mut dropped, |project| *project, known);
+        assert_eq!(dropped, None);
     }
 
     #[test]

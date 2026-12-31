@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use mkrew_ui::connect::MachineError;
+use mkrew_ui::connect::{MachineError, close_gone};
 
 use crate::*;
 use mkrew_ui::pr_view::reply;
@@ -811,6 +811,7 @@ impl Shell {
                 shell.reconnect_attempts = 0;
                 shell.connection = Some(connection);
                 shell.tsp_reconnected();
+                shell.load_dialog_choices(window, cx);
                 shell.report_machine_state(MachineState::Connected);
                 shell.refresh(cx);
                 if !shell.target.is_machine() {
@@ -865,6 +866,7 @@ impl Shell {
                     dialog.busy = false;
                 }
                 shell.abandon_rewrites();
+                shell.keep_typed_dialogs();
                 // Kept with its typed text (it cannot send without a connection); a clone in
                 // flight will never report back, so it stops waiting.
                 if let Some(dialog) = shell.add_workspace.as_mut()
@@ -959,10 +961,54 @@ impl Shell {
             && self.pr_connect.is_none()
             && self.pr_submit.is_none()
             && self.pr_merge.is_none()
+            && self.run_setup.is_none()
+            && self.db_dialog.is_none()
+            && self.schedule_dialog.is_none()
+            && self.broadcast.is_none()
+            && self.ask.is_none()
             && !self.typing_meeting_notes(window)
             && self.focused_pr_field(window).is_none()
         {
             window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    /// The typed dialogs stay over a lost connection (spec 4.1): nothing of theirs is in flight
+    /// any more, and `dialog_serial` moves on so a late reply is not taken for theirs.
+    fn keep_typed_dialogs(&mut self) {
+        let mut kept = false;
+        if let Some(dialog) = self.run_setup.as_mut() {
+            dialog.disconnected();
+            kept = true;
+        }
+        if let Some(dialog) = self.db_dialog.as_mut() {
+            dialog.disconnected();
+            kept = true;
+        }
+        if let Some(dialog) = self.schedule_dialog.as_mut() {
+            dialog.disconnected();
+            kept = true;
+        }
+        if let Some(dialog) = self.broadcast.as_mut() {
+            dialog.disconnected();
+            kept = true;
+        }
+        if let Some(dialog) = self.ask.as_mut() {
+            dialog.disconnected();
+            kept = true;
+        }
+        if kept {
+            self.dialog_serial += 1;
+        }
+    }
+
+    /// The new connection's agents (and repositories) for a dialog kept over the lost one.
+    fn load_dialog_choices(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.ask.is_some() {
+            self.load_ask_agents(window, cx);
+        }
+        if let Some(project_id) = self.schedule_dialog.as_ref().map(|d| d.project_id) {
+            self.load_schedule_choices(project_id, window, cx);
         }
     }
 
@@ -994,7 +1040,6 @@ impl Shell {
         self.panes.clear();
         self.attach_errors.clear();
         self.renaming = None;
-        self.run_setup = None;
         self.restart_db_panes();
         self.restart_e2es();
         self.reset_keywords();
@@ -1003,15 +1048,10 @@ impl Shell {
         self.meeting_reveal = None;
         self.meeting_ending = None;
         self.db_picker = None;
-        self.db_dialog = None;
-        self.db_dialog_then = None;
-        self.schedule_dialog = None;
         self.run_reveal = None;
         self.ports = Ports::default();
         self.plans = Plans::default();
         self.plan_error = None;
-        self.broadcast = None;
-        self.ask = None;
         self.undo_dialog = None;
         self.worktree_dialog = None;
         self.compare = None;
@@ -1184,6 +1224,16 @@ impl Shell {
                             shell.prs.retain_views(known);
                             shell.findings.retain(|id, _| known(id));
                             shell.pr_panes.retain(|_, ui| known(&ui.project));
+                            close_gone(&mut shell.run_setup, |d| d.project_id, known);
+                            close_gone(&mut shell.db_dialog, |d| d.project_id, known);
+                            close_gone(&mut shell.schedule_dialog, |d| d.project_id, known);
+                            close_gone(&mut shell.broadcast, |d| d.project_id, known);
+                            if shell.db_dialog.is_none() {
+                                shell.db_dialog_then = None;
+                            }
+                            if let Some(dialog) = shell.broadcast.as_mut() {
+                                dialog.relist(shell.sidebar.sessions());
+                            }
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);

@@ -120,6 +120,16 @@ impl Ask {
         Some(params)
     }
 
+    /// The connection was lost: the question stays, an answer on its way will never come.
+    pub fn disconnected(&mut self) {
+        if self.waiting() {
+            self.state = State::Failed(
+                "The connection closed before the answer arrived. Ask again once it is back."
+                    .into(),
+            );
+        }
+    }
+
     /// The answer (or failure) of `generation_id`; others are not this dialog's.
     pub fn answered(&mut self, generation_id: Ulid, result: Result<String, String>) {
         if self.state == State::Waiting(generation_id) {
@@ -229,5 +239,32 @@ mod tests {
         let mut ask = Ask::new(None, false);
         ask.question.insert("hi");
         assert_eq!(ask.begin(), None, "agents still loading");
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_question_and_says_the_answer_is_lost() {
+        let mut ask = dialog(None);
+        ask.question.insert("why?");
+        let params = ask.begin().unwrap();
+        ask.disconnected();
+        assert_eq!(ask.question.text(), "why?");
+        assert!(matches!(&ask.state, State::Failed(e) if e.contains("connection closed")));
+        ask.answered(params.generation_id, Ok("late".into()));
+        assert!(
+            matches!(ask.state, State::Failed(_)),
+            "the old answer is not taken"
+        );
+        assert!(ask.begin().is_some(), "it can be asked again");
+    }
+
+    #[test]
+    fn a_lost_connection_leaves_an_answer_on_screen() {
+        let mut ask = dialog(None);
+        ask.question.insert("why?");
+        let params = ask.begin().unwrap();
+        ask.answered(params.generation_id, Ok("because".into()));
+        let before = ask.state.clone();
+        ask.disconnected();
+        assert_eq!(ask.state, before);
     }
 }

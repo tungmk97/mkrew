@@ -381,7 +381,15 @@ impl Shell {
                         let then = if open {
                             let then = shell.db_dialog_then.take();
                             shell.close_db_dialog(window, cx);
-                            then
+                            // A dialog kept over a reconnect may split a pane that is gone
+                            // (other session ids): the new pane gets its own tab then.
+                            then.map(|mut then| {
+                                then.at = then.at.filter(|(project, key, _)| {
+                                    (shell.tabs.get(project))
+                                        .is_none_or(|tabs| tabs.tab_with(key).is_some())
+                                });
+                                then
+                            })
                         } else {
                             None
                         };

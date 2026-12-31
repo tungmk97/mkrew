@@ -316,6 +316,17 @@ impl ConnectDialog {
         true
     }
 
+    /// The connection was lost: the fields (a typed password too, in memory only) stay; a
+    /// request on its way will not report back.
+    pub fn disconnected(&mut self) {
+        if self.busy {
+            self.failed(
+                "The connection closed before an answer; check the connection once it is back."
+                    .into(),
+            );
+        }
+    }
+
     /// `db.test` answered.
     pub fn finish_test(&mut self, result: Result<(), String>) {
         self.busy = false;
@@ -487,6 +498,20 @@ mod tests {
         fill(&mut dialog, Field::Database, "app");
         fill(&mut dialog, Field::User, "ann");
         dialog
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_fields_and_the_password_and_frees_the_buttons() {
+        let mut dialog = postgres(true);
+        fill(&mut dialog, Field::Password, "s3cret");
+        dialog.disconnected();
+        assert_eq!(dialog.error, None, "nothing was lost");
+        assert!(dialog.begin());
+        dialog.disconnected();
+        assert!(!dialog.busy);
+        assert_eq!(dialog.input(Field::Password).as_str(), "s3cret");
+        let error = dialog.error.clone().unwrap_or_default();
+        assert!(error.contains("connection closed") && !error.contains("s3cret"));
     }
 
     #[test]

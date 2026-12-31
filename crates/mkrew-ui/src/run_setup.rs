@@ -494,6 +494,18 @@ impl RunSetup {
         })
     }
 
+    /// The connection was lost: the cards stay; the picker's listing and a save on its way
+    /// will not report back.
+    pub fn disconnected(&mut self) {
+        self.picker = None;
+        if self.busy {
+            self.failed(
+                "The connection closed while saving; check the run commands once it is back."
+                    .into(),
+            );
+        }
+    }
+
     /// The `project.update` failed; the dialog stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
@@ -671,6 +683,28 @@ mod tests {
             ],
             exit_after: true,
         }
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_cards_closes_the_picker_and_frees_save() {
+        let mut setup = RunSetup::new(&project(vec![be()]), false);
+        setup.insert("x");
+        assert!(setup.begin().is_some());
+        setup.open_picker(0, Field::Dir);
+        let cards = setup.cards.clone();
+        setup.disconnected();
+        assert_eq!(setup.cards, cards);
+        assert!(!setup.busy && setup.picker.is_none());
+        assert!(
+            setup
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("connection closed"))
+        );
+
+        let mut idle = RunSetup::new(&project(vec![be()]), false);
+        idle.disconnected();
+        assert_eq!(idle.error, None, "nothing was lost");
     }
 
     #[test]

@@ -466,6 +466,16 @@ impl ScheduleDialog {
         true
     }
 
+    /// The connection was lost: the form stays; a save on its way will not report back.
+    pub fn disconnected(&mut self) {
+        if self.busy {
+            self.failed(
+                "The connection closed while saving; check the schedule list before saving again."
+                    .into(),
+            );
+        }
+    }
+
     /// The save was refused; the dialog stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
@@ -497,6 +507,23 @@ mod tests {
 
     fn set(d: &mut ScheduleDialog, f: Field, text: &str) {
         *d.input_mut(f) = Input::from(text);
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_form_and_frees_save() {
+        let mut d = ScheduleDialog::new(Ulid::new(), at(18, 10, 0), &tz());
+        set(&mut d, Field::Name, "nightly");
+        d.disconnected();
+        assert_eq!(d.error, None, "nothing was lost");
+        assert!(d.begin());
+        d.disconnected();
+        assert!(!d.busy);
+        assert_eq!(d.input(Field::Name).as_str(), "nightly");
+        assert!(
+            d.error
+                .as_deref()
+                .is_some_and(|e| e.contains("connection closed"))
+        );
     }
 
     #[test]

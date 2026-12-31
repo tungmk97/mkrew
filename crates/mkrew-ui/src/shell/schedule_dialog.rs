@@ -23,9 +23,9 @@ impl Shell {
                 shell.open_schedule_dialog(project_id, editing, window, cx);
             });
         }
-        let Some(connection) = self.connected_or_toast(cx) else {
+        if self.connected_or_toast(cx).is_none() {
             return;
-        };
+        }
         let now = status::now_ms();
         let mut dialog = match editing {
             Some(schedule) => ScheduleDialog::edit(&schedule, &Local),
@@ -35,9 +35,22 @@ impl Shell {
         self.close_menus();
         self.schedule_dialog = Some(dialog);
         self.dialog_serial += 1;
-        let serial = self.dialog_serial;
         window.focus(&self.dialog_focus, cx);
         cx.notify();
+        self.load_schedule_choices(project_id, window, cx);
+    }
+
+    /// `git.repos` and `agent.profiles` for the open dialog.
+    pub(crate) fn load_schedule_choices(
+        &mut self,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let serial = self.dialog_serial;
         let repos = connection.call::<Vec<String>>(Request::GitRepos(ProjectRef { project_id }));
         cx.spawn_in(window, async move |this, cx| {
             // No answer: the worktree choice stays open and the daemon decides when it runs.
