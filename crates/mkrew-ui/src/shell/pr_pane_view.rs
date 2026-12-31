@@ -103,8 +103,8 @@ impl Shell {
                     )
                 }
                 None => {
-                    // The account is gone with its host: the form starts from the remote of
-                    // the pane's repository.
+                    // The account is gone: the form opens for its host, or after a restart
+                    // for the one host that all remotes of the repository share.
                     let (at, account_id) = (ui.model.at.clone(), ui.model.pr.account_id);
                     primary_button("pr-pane-connect", "Connect", None, theme).on_click(cx.listener(
                         move |shell, _, window, cx| {
