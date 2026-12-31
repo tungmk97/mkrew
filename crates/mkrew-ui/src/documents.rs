@@ -162,6 +162,32 @@ pub struct Doc {
     pub find: Option<TextFind>,
 }
 
+/// Where the Split view's page last followed the source: the opening, the source line at the
+/// editor's top, and whether the page was then of an older text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Follow {
+    opening: u64,
+    line: usize,
+    outdated: bool,
+}
+
+/// Whether the page must scroll to `line` now: once per move of the editor (the page can be
+/// scrolled on its own meanwhile), and once more when the current page lands after a move that
+/// was mapped onto an `outdated` one.
+pub fn follow(last: &mut Option<Follow>, opening: u64, line: usize, outdated: bool) -> bool {
+    let moved = last.is_none_or(|at| (at.opening, at.line) != (opening, line));
+    let landed = !outdated && last.is_some_and(|at| at.outdated);
+    if !(moved || landed) {
+        return false;
+    }
+    *last = Some(Follow {
+        opening,
+        line,
+        outdated,
+    });
+    true
+}
+
 /// A save's answer that has no file view to land in: only a failure or a refused save is news.
 pub fn unshown_save(written: Result<FsWritten, String>) -> Option<String> {
     match written {
@@ -420,6 +446,12 @@ impl Doc {
             .map(|page| &page.shown)
     }
 
+    /// Whether the page shown is of the editor's text as it is now.
+    pub fn page_current(&self) -> bool {
+        let stamp = self.stamp();
+        stamp.is_some() && self.page.as_ref().map(|page| page.stamp) == stamp
+    }
+
     /// The text to parse for the preview: `None` when no preview is shown, the page is current,
     /// the text is still being typed ([`Doc::hold_preview`]), or one is being built for this
     /// text (one at a time: an edit paused over meanwhile is asked for once that build lands).
@@ -630,8 +662,7 @@ impl Doc {
     /// is of an older text (its lines may have moved); `Ok(false)` when the line holds no task
     /// marker.
     pub fn toggle_task(&mut self, line: u32) -> Result<bool, StaleEdit> {
-        let stamp = self.stamp();
-        if stamp.is_none() || self.page.as_ref().map(|page| page.stamp) != stamp {
+        if !self.page_current() {
             return Err(StaleEdit);
         }
         let Some(editor) = self.editor_mut() else {

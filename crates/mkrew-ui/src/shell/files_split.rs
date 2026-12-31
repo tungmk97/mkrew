@@ -11,12 +11,12 @@ use mkrew_ui::preview::{CopyCode, OpenLink, ToggleTask};
 /// Payload of a drag of the Split view's divider (a resize, nothing is dropped).
 pub(crate) struct MdSplitGrip;
 
-/// The page following the source's scroll: the opening and source line it last followed, and
-/// whether the source's next move came from a press on the page (not followed back, so the
-/// page does not jump under the pointer).
+/// The page following the source's scroll: where it last followed, and whether the source's
+/// next move came from a press on the page (not followed back, so the page does not jump
+/// under the pointer).
 #[derive(Debug, Default)]
 pub(crate) struct Sync {
-    followed: Cell<Option<(u64, usize)>>,
+    followed: Cell<Option<documents::Follow>>,
     hold: Cell<bool>,
 }
 
@@ -250,8 +250,8 @@ impl Shell {
         }
     }
 
-    /// Scrolls the Split view's page to the block the editor shows at its top, once per move
-    /// of the editor (the page can be scrolled on its own meanwhile).
+    /// Scrolls the Split view's page to the block the editor shows at its top, when
+    /// [`documents::follow`] says so.
     fn follow_source_scroll(&self, doc: &documents::Doc, view: &DocView, cx: &App) {
         let Some(page) = doc.preview() else {
             return;
@@ -260,12 +260,19 @@ impl Shell {
         let line = (view.rows(doc))
             .and_then(|rows| rows.get(top).map(|row| row.line))
             .unwrap_or(top);
-        let at = Some((doc.opening, line));
         let sync = &view.split_sync;
-        if sync.followed.get() == at {
+        // A move asked for by a press on the page: nothing to follow, now or when it lands.
+        let held = sync.hold.get();
+        let mut followed = sync.followed.get();
+        if !documents::follow(
+            &mut followed,
+            doc.opening,
+            line,
+            !held && !doc.page_current(),
+        ) {
             return;
         }
-        sync.followed.set(at);
+        sync.followed.set(followed);
         if sync.hold.replace(false) {
             return;
         }

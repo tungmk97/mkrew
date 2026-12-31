@@ -236,6 +236,9 @@ impl Shell {
                 view.page.remeasure();
             }
             self.focus_doc(project_id, path, DocFocus::Block, window, cx);
+        } else if (self.doc(project_id, path)).is_some_and(|doc| !doc.page_current()) {
+            // As a task box does: the page is still of the text before the last keys.
+            self.toast_error("The file changed; click again", cx);
         }
         cx.notify();
     }

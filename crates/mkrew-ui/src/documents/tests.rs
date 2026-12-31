@@ -1041,6 +1041,21 @@ fn only_split_holds_and_an_old_page_takes_no_click() {
     assert!(!doc_mut(&mut docs).open_block_edit(0));
 }
 
+/// A paste moves the editor's top line while the page is still the old one.
+#[test]
+fn the_split_page_follows_again_once_the_current_page_lands() {
+    let mut last: Option<Follow> = None;
+    assert!(follow(&mut last, 1, 0, false));
+    assert!(!follow(&mut last, 1, 0, false), "once per move");
+    assert!(follow(&mut last, 1, 40, true), "onto the old page");
+    assert!(!follow(&mut last, 1, 40, true));
+    assert!(follow(&mut last, 1, 40, false), "the new page");
+    assert!(!follow(&mut last, 1, 40, false), "the user may scroll on");
+    // A page built without the editor having moved leaves the user's scroll.
+    assert!(!follow(&mut last, 1, 40, true));
+    assert!(!follow(&mut last, 1, 40, false));
+}
+
 #[test]
 fn a_task_box_click_ticks_the_source_once_the_page_is_current() {
     let mut docs = previewed("intro\n\n- [ ] one\n- [x] two\n");
