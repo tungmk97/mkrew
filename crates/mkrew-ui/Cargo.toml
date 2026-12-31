@@ -38,9 +38,9 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp", 
 interprocess = { version = "2.4.4", features = ["tokio"] }
 # Mermaid diagrams of the Docs preview (ADR 0021): pure Rust, SVG only (no CLI, no PNG).
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
-mkrew-core = { version = "0.15.0", path = "../mkrew-core" }
-mkrew-daemon = { version = "0.15.0", path = "../mkrew-daemon" }
-mkrew-protocol = { version = "0.15.0", path = "../mkrew-protocol" }
+mkrew-core = { version = "0.16.0", path = "../mkrew-core" }
+mkrew-daemon = { version = "0.16.0", path = "../mkrew-daemon" }
+mkrew-protocol = { version = "0.16.0", path = "../mkrew-protocol" }
 # Docs preview render model (SPEC §12); no html renderer / CLI needed.
 pulldown-cmark = { version = "0.13.4", default-features = false }
 # Checks an agent's ```svg block before gpui draws it (ADR 0021); the same crate gpui parses with.
