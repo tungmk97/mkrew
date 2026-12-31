@@ -8,7 +8,7 @@ use mkrew_protocol::{
 };
 use mkrew_ui::pr_view::data::Spot;
 use mkrew_ui::pr_view::draft::{DraftBox, SENDING, Save, diff_mark, field_left, to_follow};
-use mkrew_ui::pr_view::pane::{self, DiffState, Section, Target};
+use mkrew_ui::pr_view::pane::{self, DiffState, OverviewItem, Section, Target};
 use mkrew_ui::pr_view::rows::{self, Inline};
 use serde::de::IgnoredAny;
 use std::hash::{DefaultHasher, Hasher};
@@ -467,7 +467,13 @@ impl Shell {
         };
         opened.open = true;
         self.sync_pr_drafts(&pr, window, cx);
-        if let Some(card) = (self.pr_panes.get(&id)).and_then(|ui| ui.draft_cards.get(&draft)) {
+        if let Some(ui) = self.pr_panes.get(&id)
+            && let Some(card) = ui.draft_cards.get(&draft)
+        {
+            // Its field can follow the caret only once the card is drawn.
+            if ui.model.section == Section::Overview && card.ui.seen.get().is_none() {
+                ui.overview.show(OverviewItem::Draft(draft));
+            }
             card.ui.reveal.set(true);
             window.focus(&card.ui.focus, cx);
         }

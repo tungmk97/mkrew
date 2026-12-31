@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use gpui::UniformListScrollHandle;
@@ -637,6 +638,20 @@ impl PrData {
         self.drafts.retain(|pr, _| pr.account_id != id);
         self.tallies.get_mut().clear();
         self.reviews_of.retain(|pr, _| pr.account_id != id);
+    }
+
+    /// A hash of what the reply fields of `pr` show: a card drawn off screen may have another
+    /// height once it changed, in this window or in another.
+    pub fn replies_drawn(&self, pr: &PrRef) -> u64 {
+        (self.replies.get(pr).into_iter().flatten())
+            .map(|(thread, reply)| {
+                let mut hasher = DefaultHasher::new();
+                let shown = reply.open.then(|| reply.text.text());
+                (thread, shown, reply.text.is_blank()).hash(&mut hasher);
+                hasher.finish()
+            })
+            // The map has no order.
+            .fold(0, u64::wrapping_add)
     }
 
     /// The threads of `pr` with a typed reply, by id.
@@ -1883,6 +1898,18 @@ mod tests {
         data.forget_account_replies(ACCOUNT);
         assert_eq!(data.unsent_of_account(ACCOUNT), (0, 0));
         assert_eq!(data.replies_of(&other).len(), 1);
+    }
+
+    #[test]
+    fn a_reply_opened_or_edited_changes_what_is_drawn() {
+        let mut data = connected();
+        let pr = shop(ACCOUNT);
+        let none = data.replies_drawn(&pr);
+        data.reply_mut(&pr, "t1").open = true;
+        let open = data.replies_drawn(&pr);
+        assert_ne!(open, none);
+        data.reply_mut(&pr, "t1").text.insert("Done.");
+        assert_ne!(data.replies_drawn(&pr), open);
     }
 
     #[test]

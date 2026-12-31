@@ -104,6 +104,7 @@ impl Shell {
                     return Vec::new();
                 };
                 let files = ui.model.files().unwrap_or_default();
+                let threads = ui.model.open_thread_counts();
                 (ui.model.tree_rows().iter())
                     .enumerate()
                     .skip(range.start)
@@ -123,7 +124,7 @@ impl Shell {
                             }
                             TreeRow::File { index, name, depth } => {
                                 let file = &files[*index];
-                                let threads = ui.model.open_threads(&file.path);
+                                let threads = threads.get(file.path.as_str()).copied().unwrap_or(0);
                                 shell.pr_file_row(
                                     id, at, ui, file, name, *depth, threads, menu, &theme, cx,
                                 )

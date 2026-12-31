@@ -241,6 +241,64 @@ pub fn conversation(detail: &PrDetail) -> Vec<&PrThread> {
     general
 }
 
+/// One item of the Overview's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverviewItem {
+    Description,
+    Reviewers,
+    /// One check, so a long list of them scrolls check by check.
+    Job(usize),
+    /// "Conversation", and whether nothing follows under it.
+    Heading {
+        empty: bool,
+    },
+    Thread(String),
+    /// A typed reply whose thread is gone.
+    Gone(String),
+    DraftsHeading,
+    Draft(Ulid),
+}
+
+/// The items of the Overview from top to bottom; `threads` are those of the conversation and
+/// then the orphans.
+pub fn overview_blocks<'a>(
+    reviewers: bool,
+    jobs: usize,
+    threads: impl IntoIterator<Item = &'a str>,
+    gone: impl IntoIterator<Item = &'a str>,
+    drafts: impl IntoIterator<Item = Ulid>,
+) -> Vec<OverviewItem> {
+    let mut blocks = vec![OverviewItem::Description];
+    blocks.extend(reviewers.then_some(OverviewItem::Reviewers));
+    blocks.extend((0..jobs).map(OverviewItem::Job));
+    let heading = blocks.len();
+    blocks.push(OverviewItem::Heading { empty: false });
+    blocks.extend((threads.into_iter()).map(|thread| OverviewItem::Thread(thread.to_owned())));
+    blocks.extend((gone.into_iter()).map(|thread| OverviewItem::Gone(thread.to_owned())));
+    let empty = blocks.len() == heading + 1;
+    blocks[heading] = OverviewItem::Heading { empty };
+    let mut drafts = drafts.into_iter().peekable();
+    if drafts.peek().is_some() {
+        blocks.push(OverviewItem::DraftsHeading);
+        blocks.extend(drafts.map(OverviewItem::Draft));
+    }
+    blocks
+}
+
+/// The item of an Overview of `len` items that Tab from outside the list enters at.
+pub fn walk_start(back: bool, len: usize) -> Option<usize> {
+    match back {
+        true => len.checked_sub(1),
+        false => (len > 0).then_some(0),
+    }
+}
+
+/// How far into an item taller than the view to scroll, to show a control at its top or, as
+/// the buttons of a card are, at its bottom.
+pub fn tall_offset(item: f32, view: f32, top: bool) -> f32 {
+    if top { 0.0 } else { (item - view).max(0.0) }
+}
+
 /// Where a link of a description or comment goes: web addresses as they are, a relative one
 /// against the web address `page` of the pull request, every other scheme nowhere.
 pub fn link(page: &str, dest: &str) -> Option<String> {
@@ -1519,14 +1577,18 @@ impl PrPane {
         }
     }
 
-    /// The open threads of the listed file `path`.
-    pub fn open_threads(&self, path: &str) -> usize {
+    /// How many open threads each listed file has; a file without one is not in the map. One
+    /// pass over the threads, so a frame asks once and not once per file.
+    pub fn open_thread_counts(&self) -> HashMap<&str, usize> {
         let files = self.files().unwrap_or_default();
-        (self.threads().iter())
+        let mut counts = HashMap::new();
+        for path in (self.threads().iter())
             .filter(|t| !t.resolved)
             .filter_map(|t| rows::file_of(t.anchor.as_ref()?, files))
-            .filter(|listed| *listed == path)
-            .count()
+        {
+            *counts.entry(path).or_insert(0) += 1;
+        }
+        counts
     }
 
     /// `]` / `[`: the next or previous open thread, over the files in the order of the tree,
@@ -1557,9 +1619,10 @@ impl PrPane {
             DiffState::Waiting => return Jump::Stay,
             DiffState::Failed(_) => {}
         }
+        let counts = self.open_thread_counts();
         let open = |at: &usize| {
             self.path_at(*at)
-                .is_some_and(|path| self.open_threads(path) > 0)
+                .is_some_and(|path| counts.contains_key(path))
         };
         let next = if forward {
             (at + 1..self.order.len()).find(open)
@@ -2189,6 +2252,62 @@ mod tests {
         assert_eq!(pane.section, Section::Overview);
         assert_eq!(pane.take_reveal().as_deref(), Some("t2"));
         assert_eq!(pane.take_reveal(), None);
+    }
+
+    #[test]
+    fn open_threads_are_counted_per_listed_file() {
+        let mut with = detail(12);
+        with.threads = vec![
+            on_line("one", "a.rs", false),
+            on_line("two", "a.rs", false),
+            on_line("done", "b.rs", true),
+            on_line("gone", "not-listed.rs", false),
+        ];
+        let mut pane = loaded_pane();
+        pane.detail_loaded(Ok(with));
+        assert_eq!(pane.open_thread_counts(), HashMap::from([("a.rs", 2)]));
+    }
+
+    #[test]
+    fn the_overview_goes_from_the_description_to_the_drafts() {
+        let draft = Ulid::from_parts(1, 7);
+        assert_eq!(
+            overview_blocks(true, 2, ["t", "orphan"], ["gone"], [draft]),
+            [
+                OverviewItem::Description,
+                OverviewItem::Reviewers,
+                OverviewItem::Job(0),
+                OverviewItem::Job(1),
+                OverviewItem::Heading { empty: false },
+                OverviewItem::Thread("t".into()),
+                OverviewItem::Thread("orphan".into()),
+                OverviewItem::Gone("gone".into()),
+                OverviewItem::DraftsHeading,
+                OverviewItem::Draft(draft),
+            ]
+        );
+        assert_eq!(
+            overview_blocks(false, 0, [], [], []),
+            [
+                OverviewItem::Description,
+                OverviewItem::Heading { empty: true }
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_enters_the_overview_at_an_end_and_never_an_empty_one() {
+        assert_eq!(walk_start(false, 0), None);
+        assert_eq!(walk_start(true, 0), None);
+        assert_eq!(walk_start(false, 3), Some(0));
+        assert_eq!(walk_start(true, 3), Some(2));
+    }
+
+    #[test]
+    fn a_tall_item_shows_the_end_that_has_the_control() {
+        assert_eq!(tall_offset(900.0, 400.0, false), 500.0);
+        assert_eq!(tall_offset(900.0, 400.0, true), 0.0);
+        assert_eq!(tall_offset(300.0, 400.0, false), 0.0);
     }
 
     /// A thread on new line 1 of `path`.

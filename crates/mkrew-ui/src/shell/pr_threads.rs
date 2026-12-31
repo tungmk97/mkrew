@@ -4,13 +4,15 @@
 
 use std::cell::RefCell;
 
+use gpui::WindowId;
+
 use mkrew_core::settings::DiffMode;
 use mkrew_protocol::{
     DiffSide, ForgeReplyParams, ForgeResolveParams, PrAnchor, PrDetail, PrRef, PrThread,
 };
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list;
-use mkrew_ui::pr_view::pane;
+use mkrew_ui::pr_view::pane::{self, OverviewItem};
 use mkrew_ui::pr_view::reply::ReplyBox;
 use mkrew_ui::pr_view::rows::{self, Inline, Row};
 use mkrew_ui::preview::{self, Flavor};
@@ -110,9 +112,288 @@ impl CardUi {
     }
 }
 
-/// What the card of a reply field scrolls in: the diff list or the Overview.
+/// The Overview as a list, so a frame lays out only what is on screen of a long conversation.
+pub(super) struct Overview {
+    pub(super) list: ListState,
+    laid: RefCell<OverviewLaid>,
+    /// An item to put on top once the list has it.
+    show: RefCell<Option<OverviewItem>>,
+    /// Just before and just after the list: where Tab enters and leaves it.
+    pub(super) ends: (FocusHandle, FocusHandle),
+    /// A Tab of this window waits for the frame that draws where it goes. Of one window, so
+    /// that a window closed meanwhile does not end Tab in the pane.
+    walking: Rc<Cell<Option<WindowId>>>,
+}
+
+/// What `Overview::list` has.
+#[derive(Default)]
+struct OverviewLaid {
+    blocks: Rc<Vec<OverviewItem>>,
+    /// Per block: the handle that holds everything in it, and one after its last control.
+    focus: Rc<Vec<(FocusHandle, FocusHandle)>>,
+    revision: (u64, u64),
+}
+
+impl Overview {
+    pub(super) fn new(cx: &App) -> Overview {
+        Overview {
+            list: ListState::new(0, ListAlignment::Top, px(theme::GIT_DIFF_OVERDRAW)),
+            laid: RefCell::default(),
+            show: RefCell::default(),
+            ends: (cx.focus_handle(), cx.focus_handle()),
+            walking: Rc::default(),
+        }
+    }
+
+    pub(super) fn show(&self, block: OverviewItem) {
+        *self.show.borrow_mut() = Some(block);
+    }
+
+    /// Brings `list` up to date with `blocks`; the item on top stays on top. A new `revision`
+    /// of the model and the replies measures every item again: one off screen may have another height.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn sync(
+        &self,
+        blocks: Vec<OverviewItem>,
+        revision: (u64, u64),
+        cx: &App,
+    ) -> (Rc<Vec<OverviewItem>>, Rc<Vec<(FocusHandle, FocusHandle)>>) {
+        let mut laid = self.laid.borrow_mut();
+        if *laid.blocks != blocks {
+            let focus: Vec<_> = (blocks.iter())
+                .map(
+                    |block| match laid.blocks.iter().position(|was| was == block) {
+                        Some(was) => laid.focus[was].clone(),
+                        None => (cx.focus_handle(), cx.focus_handle()),
+                    },
+                )
+                .collect();
+            let top = self.list.logical_scroll_top();
+            let change = rows::splice(&laid.blocks, &blocks, top.item_ix);
+            // An item with the keyboard in it is drawn also when it is scrolled away.
+            let handles = focus[change.new].iter().map(|(all, _)| Some(all.clone()));
+            self.list.splice_focusable(change.old, handles);
+            if let Some(item_ix) = change.top {
+                self.list.scroll_to(ListOffset { item_ix, ..top });
+            }
+            laid.blocks = Rc::new(blocks);
+            laid.focus = Rc::new(focus);
+        }
+        if laid.revision != revision {
+            self.list.remeasure_items(0..laid.blocks.len());
+            laid.revision = revision;
+        }
+        let mut show = self.show.borrow_mut();
+        // Kept until the list has it: a pane that loads again has no blocks yet.
+        if let Some(item_ix) =
+            (show.as_ref()).and_then(|show| laid.blocks.iter().position(|block| block == show))
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+            *show = None;
+        }
+        (Rc::clone(&laid.blocks), Rc::clone(&laid.focus))
+    }
+
+    /// The item that holds `handle`, as the last frame drew it.
+    fn index_of(&self, handle: &FocusHandle, window: &Window) -> Option<usize> {
+        (self.laid.borrow().focus.iter()).position(|(all, _)| all.contains(handle, window))
+    }
+
+    /// Tab and Shift+Tab. Only what is drawn has tab stops, so the walk goes item by item and
+    /// draws the one it goes to first. `home` is the pane; `at_top` says whether the first
+    /// control of an item is at its top, the others being at its bottom.
+    pub(super) fn tab(
+        &self,
+        back: bool,
+        home: FocusHandle,
+        at_top: impl Fn(&OverviewItem) -> bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.walking.get() == Some(window.window_handle().window_id()) {
+            return;
+        }
+        let laid = self.laid.borrow();
+        let walk = Walk {
+            back,
+            home,
+            list: self.list.clone(),
+            top: laid.blocks.iter().map(at_top).collect(),
+            focus: Rc::clone(&laid.focus),
+            ends: self.ends.clone(),
+            walking: Rc::clone(&self.walking),
+        };
+        let from = window.focused(cx);
+        if let Some(at) = from.as_ref().and_then(|from| self.index_of(from, window)) {
+            return walk.start_in(at, window, cx);
+        }
+        // From outside the list: it enters the list when it would go where a Tab from the
+        // list's own end goes.
+        let end = if back { &self.ends.1 } else { &self.ends.0 };
+        window.focus(end, cx);
+        walk.advance(window, cx);
+        let first = window.focused(cx);
+        window.focus(from.as_ref().unwrap_or(&walk.home), cx);
+        walk.advance(window, cx);
+        if window.focused(cx) == first {
+            let start = pane::walk_start(back, walk.focus.len());
+            return walk.search(start, false, window, cx);
+        }
+        walk.stay(window, cx);
+    }
+}
+
+/// One Tab through the Overview.
+struct Walk {
+    back: bool,
+    home: FocusHandle,
+    list: ListState,
+    top: Vec<bool>,
+    focus: Rc<Vec<(FocusHandle, FocusHandle)>>,
+    ends: (FocusHandle, FocusHandle),
+    walking: Rc<Cell<Option<WindowId>>>,
+}
+
+impl Walk {
+    fn advance(&self, window: &mut Window, cx: &mut App) {
+        if self.back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+    }
+
+    /// The keyboard does not leave the pane.
+    fn stay(&self, window: &mut Window, cx: &mut App) {
+        if !self.home.contains_focused(window, cx) {
+            window.focus(&self.home, cx);
+        }
+    }
+
+    fn step(&self, at: usize) -> Option<usize> {
+        match self.back {
+            true => at.checked_sub(1),
+            false => Some(at + 1).filter(|at| *at < self.focus.len()),
+        }
+    }
+
+    fn drawn(&self, at: usize) -> bool {
+        let view = self.list.viewport_bounds();
+        (self.list.bounds_for_item(at))
+            .is_some_and(|item| item.bottom() > view.top() && item.top() < view.bottom())
+    }
+
+    /// Puts item `at` on top and goes on once it is drawn, unless the keyboard was taken
+    /// elsewhere meanwhile.
+    fn draw(
+        self,
+        at: usize,
+        window: &mut Window,
+        cx: &mut App,
+        then: impl FnOnce(Walk, &mut Window, &mut App) + 'static,
+    ) {
+        self.list.scroll_to(ListOffset {
+            item_ix: at,
+            offset_in_item: px(0.),
+        });
+        self.walking.set(Some(window.window_handle().window_id()));
+        let held = window.focused(cx);
+        window.refresh();
+        // The first callback runs before the scrolled frame is drawn, the second after it.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                self.walking.set(None);
+                if window.focused(cx) == held {
+                    then(self, window, cx);
+                }
+            });
+        });
+    }
+
+    /// The keyboard is in item `at`: on to its next control, else into the items after it.
+    fn start_in(self, at: usize, window: &mut Window, cx: &mut App) {
+        if !self.drawn(at) {
+            return self.draw(at, window, cx, move |walk, window, cx| {
+                walk.within(at, window, cx)
+            });
+        }
+        self.within(at, window, cx);
+    }
+
+    fn within(self, at: usize, window: &mut Window, cx: &mut App) {
+        self.advance(window, cx);
+        if self.focus[at].0.contains_focused(window, cx) {
+            return self.settle(at, window, cx);
+        }
+        let next = self.step(at);
+        self.search(next, false, window, cx);
+    }
+
+    /// The first control of item `at` or of one after it; past the last item, what follows the
+    /// list. `drew` is set when `at` was already waited for.
+    fn search(self, mut at: Option<usize>, mut drew: bool, window: &mut Window, cx: &mut App) {
+        while let Some(item) = at {
+            if !drew && !self.drawn(item) {
+                window.focus(&self.home, cx);
+                return self.draw(item, window, cx, move |walk, window, cx| {
+                    walk.search(Some(item), true, window, cx)
+                });
+            }
+            let (all, end) = &self.focus[item];
+            window.focus(if self.back { end } else { all }, cx);
+            self.advance(window, cx);
+            if all.contains_focused(window, cx) {
+                return self.settle(item, window, cx);
+            }
+            at = self.step(item);
+            drew = false;
+        }
+        let end = if self.back {
+            &self.ends.0
+        } else {
+            &self.ends.1
+        };
+        window.focus(end, cx);
+        self.advance(window, cx);
+        self.stay(window, cx);
+    }
+
+    /// Scrolls what has the keyboard, in item `at`, into view.
+    fn settle(&self, at: usize, window: &mut Window, cx: &mut App) {
+        let view = self.list.viewport_bounds().size.height;
+        let Some(item) = self.list.bounds_for_item(at) else {
+            return;
+        };
+        if item.size.height <= view {
+            self.list.scroll_to_reveal_item(at);
+        } else {
+            let top = self.top[at] && {
+                let held = window.focused(cx);
+                window.focus(&self.focus[at].0, cx);
+                window.focus_next(cx);
+                let first = window.focused(cx) == held;
+                if let Some(held) = held {
+                    window.focus(&held, cx);
+                }
+                first
+            };
+            let offset = pane::tall_offset(item.size.height.into(), view.into(), top);
+            self.list.scroll_to(ListOffset {
+                item_ix: at,
+                offset_in_item: px(offset),
+            });
+        }
+        window.refresh();
+    }
+}
+
+/// What the card of a reply field scrolls in: the diff list or the Overview, with the item
+/// that holds the card.
 pub(super) enum Around {
-    List(ListState),
+    List(ListState, Option<usize>),
     Column(ScrollHandle),
 }
 
@@ -139,6 +420,21 @@ pub(super) fn follow_caret(
             let line = layout.line_height() + px(theme::CONTROL_HEIGHT + 2. * space::XL);
             // On the next frame: the diff list cannot be asked while it paints its own rows.
             window.on_next_frame(move |window, _| {
+                // A card kept for its focus but scrolled away is drawn out of place: its item
+                // comes back first, and the next frame follows the caret.
+                if let Around::List(list, Some(item_ix)) = &around
+                    && list.viewport_bounds().size.height > px(0.)
+                    && (list.item_is_above_viewport(*item_ix) == Some(true)
+                        || list.item_is_below_viewport(*item_ix) != Some(false))
+                {
+                    list.scroll_to(ListOffset {
+                        item_ix: *item_ix,
+                        offset_in_item: px(0.),
+                    });
+                    reveal.set(true);
+                    window.refresh();
+                    return;
+                }
                 // How far down the content has to move for the caret to be in `view`.
                 let into = |view: gpui::Bounds<Pixels>| {
                     let past = at.y + line - view.bottom();
@@ -149,7 +445,7 @@ pub(super) fn follow_caret(
                     }
                 };
                 match &around {
-                    Around::List(list) => list.scroll_by(-into(list.viewport_bounds())),
+                    Around::List(list, _) => list.scroll_by(-into(list.viewport_bounds())),
                     Around::Column(column) => {
                         let offset = column.offset();
                         let by = into(column.bounds());
@@ -301,6 +597,18 @@ impl DiffList {
         rows
     }
 
+    /// The row of the card whose field is `handle`.
+    fn index_of(&self, ui: &PrPaneUi, handle: &FocusHandle) -> Option<usize> {
+        let laid = self.laid.borrow();
+        (laid.as_ref()?.rows.iter()).position(|row| {
+            let card = card_of(row).and_then(|card| match card {
+                Inline::Thread(id) => ui.cards.get(id),
+                Inline::Draft(id) => ui.draft_cards.get(id).map(|c| &c.ui),
+            });
+            card.is_some_and(|card| card.focus == *handle)
+        })
+    }
+
     /// `card` changed its height.
     pub(super) fn remeasure_card(&self, card: &Inline) {
         let at = self
@@ -368,8 +676,14 @@ impl Shell {
             theme,
         );
         let around = match ui.model.section {
-            pane::Section::Files => Around::List(ui.files.diff.list.clone()),
-            _ => Around::Column(ui.overview.clone()),
+            pane::Section::Files => {
+                let diff = &ui.files.diff;
+                Around::List(diff.list.clone(), diff.index_of(ui, handle))
+            }
+            _ => Around::List(
+                ui.overview.list.clone(),
+                ui.overview.index_of(handle, window),
+            ),
         };
         let follow = follow_caret(
             Rc::clone(&field.card.reveal),

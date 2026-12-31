@@ -4,7 +4,7 @@ use mkrew_protocol::{AccountState, ForgeKind, PrDetail, PrRef, PrState, ReviewSt
 use mkrew_ui::git_history;
 use mkrew_ui::pr_view::list::{self, NoteAction};
 use mkrew_ui::pr_view::number;
-use mkrew_ui::pr_view::pane::{self, CheckoutButton, Section, Target};
+use mkrew_ui::pr_view::pane::{self, CheckoutButton, OverviewItem, Section, Target};
 use mkrew_ui::pr_view::rows;
 use mkrew_ui::pr_view::submit;
 use mkrew_ui::preview::{self, Flavor};
@@ -208,7 +208,7 @@ impl Shell {
                 .map(|error| note_line(error.to_owned(), Some(retry(cx)), theme)),
         };
         let body = match ui.model.section {
-            Section::Overview => self.pr_overview(id, ui, detail, now, theme, window, cx),
+            Section::Overview => self.pr_overview(id, ui, detail, now, cx),
             Section::Files => self.pr_files(id, ui, detail, width, theme, window, cx),
             Section::Commits => self.pr_commits(id, ui, detail, now, theme, cx),
         };
@@ -245,19 +245,105 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Description, reviewers, checks and the conversation, as one column.
-    #[allow(clippy::too_many_arguments)]
+    /// Description, reviewers, checks and the conversation, as one column: a list, so a long
+    /// conversation costs a frame only what is on screen.
     fn pr_overview(
         &self,
         id: Ulid,
         ui: &PrPaneUi,
         detail: &PrDetail,
         now: i64,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let threads = pane::conversation(detail);
+        // Threads on files that are not in the diff, then replies whose thread is gone.
+        let orphans = ui.model.orphans();
+        let pr = &ui.model.pr;
+        let gone = (self.prs.replies_of(pr).into_iter())
+            .map(|(thread, _)| thread)
+            .filter(|thread| !detail.threads.iter().any(|t| t.id == *thread));
+        // The drafts no line of the diff shows: general ones, those of a file it lost, and all of
+        // them while the files are not listed.
+        let listed = ui.model.whole_files();
+        let drafts = (self.prs.drafts(pr))
+            .filter(|draft| match (&draft.draft().anchor, listed) {
+                (None, _) => true,
+                (Some(anchor), Some(files)) => rows::file_of(anchor, files).is_none(),
+                (Some(_), None) => true,
+            })
+            .map(|draft| draft.id());
+        let blocks = pane::overview_blocks(
+            !detail.reviewers.is_empty(),
+            detail.jobs.len(),
+            (threads.into_iter().chain(orphans)).map(|thread| thread.id.as_str()),
+            gone,
+            drafts,
+        );
+        let revision = (ui.model.revision(), self.prs.replies_drawn(pr));
+        let (blocks, focus) = ui.overview.sync(blocks, revision, cx);
+        let home = ui.focus.clone();
+        let (before, after) = &ui.overview.ends;
+        let items = list(
+            ui.overview.list.clone(),
+            cx.processor(move |shell, index: usize, window, cx| {
+                let theme = cx.theme().clone();
+                let (Some(block), Some((all, end))) = (blocks.get(index), focus.get(index)) else {
+                    return div().into_any_element();
+                };
+                let home = home.clone();
+                // The checks are one group.
+                let gap = match block {
+                    OverviewItem::Job(1..) => space::S,
+                    _ => space::L,
+                };
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .px(px(space::L))
+                    .pt(px(gap))
+                    .when(index + 1 == blocks.len(), |el| el.pb(px(space::L)))
+                    .track_focus(all)
+                    // A click beside the controls gives the keyboard to the pane, not to
+                    // the item, which may go away.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if !window.default_prevented() {
+                            window.focus(&home, cx);
+                            window.prevent_default();
+                        }
+                    })
+                    .children(shell.pr_overview_block(id, block, now, &theme, window, cx))
+                    .child(div().track_focus(end))
+                    .into_any_element()
+            }),
+        )
+        .w_full()
+        .flex_1()
+        .min_h_0();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().track_focus(before))
+            .child(items)
+            .child(div().track_focus(after))
+            .into_any_element()
+    }
+
+    /// One item of the Overview; `None` for what went since the list was built.
+    fn pr_overview_block(
+        &self,
+        id: Ulid,
+        block: &OverviewItem,
+        now: i64,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
-    ) -> gpui::AnyElement {
-        let block = || {
+    ) -> Option<gpui::Div> {
+        let ui = self.pr_panes.get(&id)?;
+        let detail = ui.model.detail()?;
+        let pr = &ui.model.pr;
+        let column = || {
             div()
                 .flex_none()
                 .w_full()
@@ -266,52 +352,52 @@ impl Shell {
                 .flex_col()
                 .gap(px(space::S))
         };
-        // A text is parsed off the UI thread: its source shows until then.
-        let text = |id: &str, source: &str| -> Vec<gpui::AnyElement> {
-            match ui.model.text(id) {
-                Some(shown) => preview::blocks(&shown.blocks, shown, Flavor::Doc, theme),
-                None => vec![div().child(source.to_owned()).into_any_element()],
+        Some(match block {
+            OverviewItem::Description => {
+                // A text is parsed off the UI thread: its source shows until then.
+                if detail.description.trim().is_empty() {
+                    column().child(meta_line(theme, "No description.".into()))
+                } else {
+                    column().children(match ui.model.text(pane::DESCRIPTION) {
+                        Some(shown) => preview::blocks(&shown.blocks, shown, Flavor::Doc, theme),
+                        None => vec![div().child(detail.description.clone()).into_any_element()],
+                    })
+                }
             }
-        };
-        // `pr_show` counts these to scroll to a thread.
-        let description = if detail.description.trim().is_empty() {
-            block().child(meta_line(theme, "No description.".into()))
-        } else {
-            block().children(text(pane::DESCRIPTION, &detail.description))
-        };
-        let mut column = vec![description];
-        if !detail.reviewers.is_empty() {
-            let reviewers = detail.reviewers.iter().map(|reviewer| {
-                let (glyph, color, word) = match reviewer.state {
-                    ReviewState::Waiting => (Icon::Clock, theme.text_muted, "Waiting"),
-                    ReviewState::Commented => (Icon::MessageSquare, theme.text_muted, "Commented"),
-                    ReviewState::Approved => (Icon::CircleCheck, theme.success_text, "Approved"),
-                    ReviewState::ChangesRequested => {
-                        (Icon::CircleAlert, theme.danger_text, "Changes requested")
-                    }
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S))
-                    .child(div().child(reviewer.login.clone()))
-                    .child(icon_text(glyph, word, color).text_color(rgb(color)))
-            });
-            column.push(
-                block().child(overline("Reviewers", theme)).child(
+            OverviewItem::Reviewers => {
+                let reviewers = detail.reviewers.iter().map(|reviewer| {
+                    let (glyph, color, word) = match reviewer.state {
+                        ReviewState::Waiting => (Icon::Clock, theme.text_muted, "Waiting"),
+                        ReviewState::Commented => {
+                            (Icon::MessageSquare, theme.text_muted, "Commented")
+                        }
+                        ReviewState::Approved => {
+                            (Icon::CircleCheck, theme.success_text, "Approved")
+                        }
+                        ReviewState::ChangesRequested => {
+                            (Icon::CircleAlert, theme.danger_text, "Changes requested")
+                        }
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S))
+                        .child(div().child(reviewer.login.clone()))
+                        .child(icon_text(glyph, word, color).text_color(rgb(color)))
+                });
+                column().child(overline("Reviewers", theme)).child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_x(px(space::XL))
                         .gap_y(px(space::XS))
                         .children(reviewers),
-                ),
-            );
-        }
-        if !detail.jobs.is_empty() {
-            let jobs = detail.jobs.iter().enumerate().map(|(at, job)| {
+                )
+            }
+            OverviewItem::Job(at) => {
+                let job = detail.jobs.get(*at)?;
                 let url = job.url.clone().filter(|url| web(url));
-                div()
+                let row = div()
                     .flex()
                     .items_center()
                     .gap(px(space::S))
@@ -326,65 +412,38 @@ impl Shell {
                             .text_color(rgb(theme.accent_text))
                             .focus_stop(theme)
                             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
-                    }))
-            });
-            column.push(block().child(overline("Checks", theme)).children(jobs));
-        }
-        let threads = pane::conversation(detail);
-        let heading = block().child(overline("Conversation", theme));
-        // Threads on files that are not in the diff, then replies whose thread is gone.
-        let orphans = ui.model.orphans();
-        let pr = &ui.model.pr;
-        let gone: Vec<_> = (self.prs.replies_of(pr).into_iter())
-            .filter(|(thread, _)| !detail.threads.iter().any(|t| t.id == *thread))
-            .collect();
-        column.push(
-            if threads.is_empty() && orphans.is_empty() && gone.is_empty() {
-                heading.child(meta_line(theme, "No comments yet.".into()))
-            } else {
-                heading
-            },
-        );
-        let card = |thread, at: Option<String>, cx: &mut Context<'_, Self>| {
-            block().child(self.pr_card(id, ui, detail, thread, at, now, theme, window, cx))
-        };
-        column.extend((threads.into_iter()).map(|thread| card(thread, None, cx)));
-        column.extend((orphans.into_iter()).map(|thread| {
-            let at = thread.anchor.as_ref().map(|anchor| was_at(anchor, true));
-            card(thread, at, cx)
-        }));
-        column.extend((gone.into_iter()).map(|(thread, reply)| {
-            let why = "Unsent reply. Its thread was deleted.";
-            block().child(self.pr_gone_reply(pr, thread, reply.text.text(), why, theme, cx))
-        }));
-        // The drafts no line of the diff shows: general ones, those of a file it lost, and all of
-        // them while the files are not listed.
-        let listed = ui.model.whole_files();
-        let drafts: Vec<_> = (self.prs.drafts(pr))
-            .filter(|draft| match (&draft.draft().anchor, listed) {
-                (None, _) => true,
-                (Some(anchor), Some(files)) => rows::file_of(anchor, files).is_none(),
-                (Some(_), None) => true,
-            })
-            .collect();
-        if !drafts.is_empty() {
-            column.push(block().child(overline("Your draft comments", theme)));
-            column.extend(drafts.into_iter().map(|draft| {
+                    }));
+                column()
+                    .children((*at == 0).then(|| overline("Checks", theme)))
+                    .child(row)
+            }
+            OverviewItem::Heading { empty } => {
+                let heading = column().child(overline("Conversation", theme));
+                if *empty {
+                    heading.child(meta_line(theme, "No comments yet.".into()))
+                } else {
+                    heading
+                }
+            }
+            OverviewItem::Thread(thread) => {
+                let thread = detail.threads.iter().find(|t| t.id == *thread)?;
+                // Only a thread on a line that the diff lost says where it was.
+                let at = thread.anchor.as_ref().map(|anchor| was_at(anchor, true));
+                column().child(self.pr_card(id, ui, detail, thread, at, now, theme, window, cx))
+            }
+            OverviewItem::Gone(thread) => {
+                let (_, reply) =
+                    (self.prs.replies_of(pr).into_iter()).find(|(of, _)| of == thread)?;
+                let why = "Unsent reply. Its thread was deleted.";
+                column().child(self.pr_gone_reply(pr, thread, reply.text.text(), why, theme, cx))
+            }
+            OverviewItem::DraftsHeading => column().child(overline("Your draft comments", theme)),
+            OverviewItem::Draft(draft) => {
+                let draft = self.prs.draft(pr, *draft)?;
                 let lost = draft.draft().anchor.is_some();
-                block().child(self.pr_draft_card(id, ui, draft, lost, theme, window, cx))
-            }));
-        }
-        div()
-            .id("pr-overview")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&ui.overview)
-            .flex()
-            .flex_col()
-            .gap(px(space::L))
-            .p(px(space::L))
-            .children(column)
-            .into_any_element()
+                column().child(self.pr_draft_card(id, ui, draft, lost, theme, window, cx))
+            }
+        })
     }
 
     fn pr_commits(

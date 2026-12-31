@@ -5,12 +5,12 @@ use mkrew_protocol::{
     ForgeKind, ForgePrParams, ForgeViewingParams, PrDetail, PrRef, PrReview, RepoRef,
 };
 use mkrew_ui::db_view;
-use mkrew_ui::pr_view::pane::{self, PrPane, Section, Target};
+use mkrew_ui::pr_view::pane::{self, OverviewItem, PrPane, Section, Target};
 use mkrew_ui::pr_view::{noun, number};
 
 use super::pr_drafts::DraftCard;
 use super::pr_files::{ACCOUNT_GONE, PrFilesUi};
-use super::pr_threads::CardUi;
+use super::pr_threads::{CardUi, Overview};
 use crate::*;
 use mkrew_ui::pr_view::reply::PrField;
 
@@ -18,7 +18,7 @@ pub(crate) struct PrPaneUi {
     pub(crate) project: Ulid,
     pub(crate) model: PrPane,
     pub(crate) focus: FocusHandle,
-    pub(super) overview: ScrollHandle,
+    pub(super) overview: Overview,
     /// The keyboard of each thread's reply field.
     pub(super) cards: HashMap<String, CardUi>,
     /// The keyboard of each draft's field.
@@ -159,7 +159,7 @@ impl Shell {
                 title: pane_title(kind, &pr, None),
                 model: PrPane::new(pr, at),
                 focus: cx.focus_handle(),
-                overview: ScrollHandle::new(),
+                overview: Overview::new(cx),
                 cards: HashMap::new(),
                 draft_cards: HashMap::new(),
                 last_draft: None,
@@ -345,16 +345,8 @@ impl Shell {
         };
         if let Some(thread) = ui.model.take_reveal()
             && ui.model.section == Section::Overview
-            && let Some(detail) = ui.model.detail()
-            && let Some(at) = (pane::conversation(detail).into_iter())
-                .chain(ui.model.orphans())
-                .position(|t| t.id == thread)
         {
-            // The description, the reviewers and checks when there are any, the heading.
-            let before = 2
-                + usize::from(!detail.reviewers.is_empty())
-                + usize::from(!detail.jobs.is_empty());
-            ui.overview.scroll_to_item(before + at);
+            ui.overview.show(OverviewItem::Thread(thread));
             cx.notify();
         }
         if ui.model.files_due() {
@@ -588,13 +580,28 @@ impl Shell {
         let Some(ui) = self.pr_panes.get(&id) else {
             return;
         };
-        if modifiers.shift {
-            window.focus_prev(cx);
+        // Loading, a failed load and a removed account draw no list.
+        let drawn = ui.model.section == Section::Overview
+            && ui.model.detail().is_some()
+            && !self.prs.account_gone(ui.model.pr.account_id);
+        if drawn {
+            // A resolved card has its "Hide" at the top.
+            let threads = ui.model.detail().map_or(&[][..], |d| &d.threads);
+            let at_top = |block: &OverviewItem| {
+                matches!(block, OverviewItem::Thread(id)
+                    if threads.iter().any(|t| t.id == *id && t.resolved))
+            };
+            let home = ui.focus.clone();
+            ui.overview.tab(modifiers.shift, home, at_top, window, cx);
         } else {
-            window.focus_next(cx);
-        }
-        if !ui.focus.contains_focused(window, cx) {
-            window.focus(&ui.focus, cx);
+            if modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if !ui.focus.contains_focused(window, cx) {
+                window.focus(&ui.focus, cx);
+            }
         }
         cx.stop_propagation();
     }

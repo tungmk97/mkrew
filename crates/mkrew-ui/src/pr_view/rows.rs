@@ -136,8 +136,8 @@ pub fn card_top(rows: &[Row], at: usize) -> usize {
 }
 
 /// The one stretch in which `new` differs from `old`, whose row `top` is on top of the list.
-pub fn splice(old: &[Row], new: &[Row], top: usize) -> Splice {
-    let same = |(a, b): &(&Row, &Row)| a == b;
+pub fn splice<T: PartialEq>(old: &[T], new: &[T], top: usize) -> Splice {
+    let same = |(a, b): &(&T, &T)| a == b;
     let head = old.iter().zip(new).take_while(same).count();
     let tail = (old[head..].iter().rev())
         .zip(new[head..].iter().rev())

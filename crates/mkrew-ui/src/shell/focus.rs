@@ -2,6 +2,7 @@
 
 use crate::shell::media_pane::{MediaPane, MediaSlot};
 use crate::*;
+use mkrew_ui::pr_view::pane::{OverviewItem, Section};
 use mkrew_ui::pr_view::reply::{PrField, PrFocus};
 use mkrew_ui::window_mode::{self, Cover};
 
@@ -643,16 +644,27 @@ impl Shell {
             let inside = ui.focus.contains_focused(window, cx);
             let host = self.host_of(window);
             let decided = self.held_pr.borrow_mut().focus(host, id, typing, inside);
-            let card = match decided {
+            let (card, block) = match decided {
                 PrFocus::Keep => return,
-                PrFocus::Field(PrField::Reply(thread)) => ui.cards.get(&thread),
-                PrFocus::Field(PrField::Draft(draft)) => {
-                    ui.draft_cards.get(&draft).map(|card| &card.ui)
+                PrFocus::Field(PrField::Reply(thread)) => {
+                    (ui.cards.get(&thread), Some(OverviewItem::Thread(thread)))
                 }
-                PrFocus::Pane => None,
+                PrFocus::Field(PrField::Draft(draft)) => (
+                    ui.draft_cards.get(&draft).map(|card| &card.ui),
+                    Some(OverviewItem::Draft(draft)),
+                ),
+                PrFocus::Pane => (None, None),
             };
             match card {
                 Some(card) => {
+                    // The Overview draws only what is near the view.
+                    if ui.model.section == Section::Overview
+                        && card.seen.get().is_none()
+                        && let Some(block) = block
+                    {
+                        ui.overview.show(block);
+                        cx.notify();
+                    }
                     card.reveal.set(true);
                     window.focus(&card.focus, cx);
                 }
