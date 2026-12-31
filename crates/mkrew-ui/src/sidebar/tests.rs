@@ -335,7 +335,10 @@ fn a_workspace_with_reviews_is_not_parked() {
     sidebar.load(vec![a.clone(), b.clone()], Vec::new());
     sidebar.set_reviews([(b.id, 2)].into());
     let rows = sidebar.rows();
-    assert_eq!(sidebar.shown_workspaces(&rows, None, true), [b.id, a.id]);
+    assert_eq!(
+        sidebar.shown_workspaces(rows.clone(), None, true),
+        [b.id, a.id]
+    );
     assert_eq!(
         rows.iter()
             .filter_map(|row| match row {
