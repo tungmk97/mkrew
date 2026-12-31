@@ -22,8 +22,9 @@ use futures_lite::future::block_on;
 use mkrew_core::Paths;
 use mkrew_core::paths::{ENV_CONFIG_DIR, ENV_DATA_DIR, ENV_SOCKET};
 use mkrew_protocol::{
-    DaemonStatusResult, Project, ProjectAddParams, Request, SessionKind, SessionSpawnResult,
-    TabCreateParams, TabSetLayoutParams, TerminalTab,
+    DaemonStatusResult, Project, ProjectAddParams, Request, Session, SessionKind,
+    SessionListParams, SessionSpawnResult, SessionState, TabCreateParams, TabSetLayoutParams,
+    TerminalTab,
 };
 use mkrew_ui::client::Connection;
 use mkrew_ui::connect::{DaemonLauncher, POLL, TIMEOUT, connect_or_spawn};
@@ -183,16 +184,20 @@ fn mib(bytes: u64) -> u64 {
     bytes / (1024 * 1024)
 }
 
+/// Three panes side by side.
+fn three_pane_row(ids: &[Ulid]) -> serde_json::Value {
+    let pane = |id: Ulid| json!({ "session": id.to_string() });
+    json!({"split": "vertical", "ratio": 0.333, "children": [
+        pane(ids[0]),
+        {"split": "vertical", "ratio": 0.5, "children": [pane(ids[1]), pane(ids[2])]},
+    ]})
+}
+
 /// Six panes in one tab: two rows of three.
 fn six_pane_layout(sessions: &[Ulid]) -> serde_json::Value {
-    let pane = |id: Ulid| json!({ "session": id.to_string() });
-    let row = |ids: &[Ulid]| {
-        json!({"split": "vertical", "ratio": 0.333, "children": [
-            pane(ids[0]),
-            {"split": "vertical", "ratio": 0.5, "children": [pane(ids[1]), pane(ids[2])]},
-        ]})
-    };
-    json!({"split": "horizontal", "ratio": 0.5, "children": [row(&sessions[..3]), row(&sessions[3..])]})
+    json!({"split": "horizontal", "ratio": 0.5, "children": [
+        three_pane_row(&sessions[..3]), three_pane_row(&sessions[3..]),
+    ]})
 }
 
 /// Waits for a line containing `text` on the window's log.
@@ -433,6 +438,116 @@ fn ui_cpu_with_a_long_omp_transcript_beside_a_printing_pane() {
     eprintln!(
         "measure: long omp transcript ({TSP_ROWS} rows) beside a printing pane: ui \
          {ui_cpu:.1}% of a core over {IDLE_WINDOW:?} ({verdict}, budget 15%, ADR 0114)"
+    );
+}
+
+/// Six panes in two windows, one working agent (its spinner prints and its tab's arc turns),
+/// the right panel open on a tree of 200 files (spec 2027-01-01 §6).
+#[test]
+#[ignore = "opens real windows; run by scripts/measure.*"]
+fn ui_cpu_with_two_windows_a_working_agent_and_the_right_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let scenario = dir.path().join("spin.toml");
+    std::fs::write(
+        &scenario,
+        "[[step]]\naction = \"spinner\"\ntext = \"Working\"\nms = 600000\n",
+    )
+    .unwrap();
+    write_fake_profile_as(&paths, "fake", "[]", "");
+    write_fake_profile_as(
+        &paths,
+        "working",
+        &format!("['--scenario', '{}']", scenario.display()),
+        "",
+    );
+    std::fs::write(
+        paths.config_dir.join("settings.toml"),
+        "[ui]\nright_panel = \"files\"\n",
+    )
+    .unwrap();
+    let mut stop = StopOnDrop(paths.clone(), None);
+    let project_dir = dir.path().join("proj");
+    std::fs::create_dir(&project_dir).unwrap();
+    for i in 0..200 {
+        std::fs::write(
+            project_dir.join(format!("file-{i:03}.rs")),
+            "fn main() {}\n",
+        )
+        .unwrap();
+    }
+
+    let mut launcher =
+        DaemonLauncher::new(paths.clone(), sibling_exe("mkrew-daemon")).without_notifications();
+    let connection = connect_or_spawn(&mut launcher, TIMEOUT, POLL).unwrap();
+    let project: Project = block_on(connection.call(Request::ProjectAdd(ProjectAddParams {
+        path: project_dir.to_string_lossy().into_owned(),
+        name: None,
+    })))
+    .unwrap();
+    let mut tabs = Vec::new();
+    for (title, profiles) in [
+        ("Main", ["working", "fake", "fake"]),
+        ("Side", ["fake", "fake", "fake"]),
+    ] {
+        let tab: TerminalTab = block_on(connection.call(Request::TabCreate(TabCreateParams {
+            project_id: project.id,
+            title: title.into(),
+            position: None,
+        })))
+        .unwrap();
+        let mut sessions = Vec::new();
+        for profile in profiles {
+            let mut params =
+                lifecycle::spawn_params(project.id, Some(tab.id), SessionKind::Agent, None);
+            params.agent_profile = Some(profile.into());
+            let spawned: SessionSpawnResult =
+                block_on(connection.call(Request::SessionSpawn(params))).unwrap();
+            sessions.push(spawned.session_id);
+        }
+        block_on(
+            connection.call::<serde_json::Value>(Request::TabSetLayout(TabSetLayoutParams {
+                tab_id: tab.id,
+                layout: three_pane_row(&sessions),
+            })),
+        )
+        .unwrap();
+        tabs.push(tab.id);
+    }
+    // The second tab is in a detached window, as the UI saves it (ADR 0096).
+    let windows = json!({"version": 2, "windows": [{
+        "bounds": {"x": 60.0, "y": 60.0, "width": 1000.0, "height": 700.0},
+        "tabs": [{"terminal": {"project": project.id, "tab_id": tabs[1]}}],
+        "active": 0,
+    }]});
+    std::fs::write(paths.data_dir.join("windows.json"), windows.to_string()).unwrap();
+
+    let launched = Instant::now();
+    let (window, lines) = launch(
+        Command::new(env!("CARGO_BIN_EXE_mkrew"))
+            .env(ENV_DATA_DIR, &paths.data_dir)
+            .env(ENV_CONFIG_DIR, &paths.config_dir)
+            .env(ENV_SOCKET, &paths.socket)
+            .env("MKREW_LOG", "info")
+            .env("NO_COLOR", "1"),
+    );
+    let window_pid = window.id();
+    stop.1 = Some(window);
+    wait_for(&lines, "first connected frame", launched);
+    std::thread::sleep(SETTLE * 2);
+    let sessions: Vec<Session> =
+        block_on(connection.call(Request::SessionList(SessionListParams::default()))).unwrap();
+    let working = sessions
+        .iter()
+        .filter(|s| s.state == SessionState::Working)
+        .count();
+    assert_eq!(working, 1, "the arc of one tab must turn");
+    let mut ui = Probe::new(window_pid);
+    std::thread::sleep(IDLE_WINDOW);
+    let (_, ui_cpu) = ui.sample();
+    eprintln!(
+        "measure: six panes in two windows, one working agent, right panel open: ui \
+         {ui_cpu:.1}% of a core over {IDLE_WINDOW:?}"
     );
 }
 
