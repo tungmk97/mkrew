@@ -271,6 +271,21 @@ pub fn split_rows(rows: &[DiffRow]) -> Vec<SplitRow> {
     out
 }
 
+/// The row a diff list laid out again for `new` in `mode` starts at: a `pending` jump, else the
+/// row that was on top, as far as it still exists, when `was` (the diff it showed in `mode`)
+/// is of the same file, else the first row.
+pub fn top_row(
+    was: Option<(&Shown, usize)>,
+    new: &Shown,
+    mode: DiffMode,
+    pending: Option<usize>,
+) -> usize {
+    pending.unwrap_or_else(|| {
+        was.filter(|(old, _)| old.diff.path == new.diff.path)
+            .map_or(0, |(_, top)| top.min(new.list_len(mode).saturating_sub(1)))
+    })
+}
+
 /// A loaded diff and its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
@@ -287,6 +302,8 @@ pub struct Shown {
     pub highlighted: bool,
     /// Digits of the largest line number (both gutter columns are this wide).
     pub number_width: usize,
+    /// Characters of the longest line, tabs expanded (the rows' width with Wrap off).
+    pub longest: usize,
 }
 
 impl Shown {
@@ -314,6 +331,17 @@ impl Shown {
             .max()
             .unwrap_or(1);
         let split = split_rows(&rows);
+        let longest = rows
+            .iter()
+            .filter_map(|row| match row {
+                DiffRow::Line(line) => Some(
+                    line.text.chars().count()
+                        + line.text.matches('\t').count() * (highlight::TAB.len() - 1),
+                ),
+                DiffRow::Gap(_) | DiffRow::Hunk(_) => None,
+            })
+            .max()
+            .unwrap_or(0);
         // Rows of a removed + added pair: the changed token of each gets an inline highlight.
         let mut words = vec![None; rows.len()];
         for row in &split {
@@ -335,6 +363,7 @@ impl Shown {
             split,
             words,
             number_width: largest.to_string().len(),
+            longest,
             diff,
             rows,
             spans,
@@ -1184,58 +1213,77 @@ impl GitView {
     /// Unstaged, Untracked; in the History, the selected commit's), kept by "Changed by" and
     /// by the "Filter files" text.
     pub fn files(&self) -> Vec<(Target, ChangedFile)> {
-        if let Some(history) = &self.history {
-            return history
-                .files()
-                .iter()
-                .filter(|file| self.matches(&file.path))
-                .map(|file| {
-                    let target = Target {
-                        group: Group::Commit,
-                        path: file.path.clone(),
-                        commit: history.selected.clone(),
-                    };
-                    (target, file.clone())
-                })
-                .collect();
+        self.file_refs()
+            .map(|(group, file)| self.owned(group, file))
+            .collect()
+    }
+
+    /// [`Self::files`] without the copies.
+    fn file_refs(&self) -> impl Iterator<Item = (Group, &ChangedFile)> {
+        let history = (self.history.iter())
+            .flat_map(|history| history.files())
+            .filter(|file| self.matches(&file.path))
+            .map(|file| (Group::Commit, file));
+        let status = (self.history.is_none())
+            .then(|| self.status_refs(true))
+            .into_iter()
+            .flatten();
+        history.chain(status)
+    }
+
+    /// The commit of the targets of `group` (see [`Target::commit`]).
+    fn commit_of(&self, group: Group) -> Option<&String> {
+        match group {
+            Group::Commit => self.history.as_ref()?.selected.as_ref(),
+            Group::Since => self.since.as_ref().map(|since| &since.checkpoint),
+            Group::Staged | Group::Unstaged | Group::Untracked | Group::Base => None,
         }
-        self.status_files(true)
+    }
+
+    fn owned(&self, group: Group, file: &ChangedFile) -> (Target, ChangedFile) {
+        let target = Target {
+            group,
+            path: file.path.clone(),
+            commit: self.commit_of(group).cloned(),
+        };
+        (target, file.clone())
     }
 
     /// The changed files of the loaded status in list order. `narrowed`: only those that pass
     /// "Changed by" and the "Filter files" text (what the list shows); else every file of the
     /// section (what `Viewed N/M` counts).
     fn status_files(&self, narrowed: bool) -> Vec<(Target, ChangedFile)> {
-        let Status::Loaded(status) = &self.status else {
-            return vec![];
+        self.status_refs(narrowed)
+            .map(|(group, file)| self.owned(group, file))
+            .collect()
+    }
+
+    /// [`Self::status_files`] without the copies.
+    fn status_refs(&self, narrowed: bool) -> impl Iterator<Item = (Group, &ChangedFile)> {
+        let none: (Group, &[ChangedFile]) = (Group::Base, &[]);
+        let sections = match (&self.status, self.mode, &self.since) {
+            (Status::Loaded(status), GitMode::Working, _) => [
+                (Group::Staged, status.staged.as_slice()),
+                (Group::Unstaged, status.unstaged.as_slice()),
+                (Group::Untracked, status.untracked.as_slice()),
+            ],
+            (Status::Loaded(status), GitMode::Base, since) => {
+                let group = if since.is_some() {
+                    Group::Since
+                } else {
+                    Group::Base
+                };
+                [(group, status.against_base.as_slice()), none, none]
+            }
+            _ => [none; 3],
         };
-        let checkpoint = self.since.as_ref().map(|since| since.checkpoint.clone());
         let kept = self.kept();
-        let group = |group: Group, files: &[ChangedFile]| {
-            files
-                .iter()
-                .filter(|file| !narrowed || kept.is_none_or(|kept| kept.contains(&file.path)))
-                .filter(|file| !narrowed || self.matches(&file.path))
-                .map(|file| {
-                    let target = Target {
-                        group,
-                        path: file.path.clone(),
-                        commit: checkpoint.clone().filter(|_| group == Group::Since),
-                    };
-                    (target, file.clone())
-                })
-                .collect::<Vec<_>>()
-        };
-        match (self.mode, &self.since) {
-            (GitMode::Working, _) => [
-                group(Group::Staged, &status.staged),
-                group(Group::Unstaged, &status.unstaged),
-                group(Group::Untracked, &status.untracked),
-            ]
-            .concat(),
-            (GitMode::Base, None) => group(Group::Base, &status.against_base),
-            (GitMode::Base, Some(_)) => group(Group::Since, &status.against_base),
-        }
+        (sections.into_iter())
+            .flat_map(|(group, files)| files.iter().map(move |file| (group, file)))
+            .filter(move |(_, file)| {
+                !narrowed
+                    || kept.is_none_or(|kept| kept.contains(&file.path)) && self.matches(&file.path)
+            })
     }
 
     /// "Changed by": only the filtered session's files (`None` = All).
@@ -1464,8 +1512,9 @@ impl GitView {
     }
 
     /// The `git.diff` answer for `target` (laid out by [`Shown::new`]); shown if `target` is
-    /// still selected (the current hunk stays if it still exists). Returns the file to read
-    /// again (asked for meanwhile).
+    /// still selected (the current hunk stays if it still exists, and an answer equal to the
+    /// shown diff keeps its `Rc`: the diff list is not laid out again). Returns the file to
+    /// read again (asked for meanwhile).
     pub fn diff_loaded(
         &mut self,
         target: &Target,
@@ -1491,8 +1540,16 @@ impl GitView {
                         self.reveal_hunk = Some(hunk);
                         self.pending_hunk = None;
                     }
+                    let shown = match &self.diff {
+                        Diff::Shown(old)
+                            if self.diff_of.as_ref() == Some(target) && old.diff == shown.diff =>
+                        {
+                            Rc::clone(old)
+                        }
+                        _ => Rc::new(shown),
+                    };
                     self.diff_of = Some(target.clone());
-                    Diff::Shown(Rc::new(shown))
+                    Diff::Shown(shown)
                 }
                 Err(error) => Diff::Failed(error),
             };
@@ -1547,9 +1604,18 @@ impl GitView {
     /// the file's change: the diff toolbar's status badge and "1 / 6".
     pub fn file_position(&self) -> Option<(usize, usize, ChangeKind)> {
         let selected = self.selected.as_ref()?;
-        let files = self.steppable();
-        let at = files.iter().position(|(target, _)| target == selected)?;
-        Some((at + 1, files.len(), files[at].1.kind))
+        let (mut found, mut count) = (None, 0);
+        let listed = self.file_refs();
+        for (group, file) in listed.filter(|(group, _)| !self.collapsed.contains(group)) {
+            count += 1;
+            if group == selected.group
+                && file.path == selected.path
+                && self.commit_of(group) == selected.commit.as_ref()
+            {
+                found = Some((count, file.kind));
+            }
+        }
+        found.map(|(at, kind)| (at, count, kind))
     }
 
     /// Folds or unfolds a Working group of the list.

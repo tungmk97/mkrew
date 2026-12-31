@@ -8,8 +8,9 @@ use crate::*;
 pub(crate) struct DiffViewState {
     /// The diff rows (a variable-height list: wrapped lines are taller).
     pub(crate) list: ListState,
-    /// What `list` was last laid out for (the diff, mode, row count; another resets it).
-    pub(crate) layout: Cell<Option<(usize, DiffMode, usize)>>,
+    /// What `list` was last laid out for (another resets it). The diff is held, so another one
+    /// never has its address.
+    pub(crate) layout: RefCell<Option<(Rc<git_view::Shown>, DiffMode)>>,
     /// What changes row heights in place (wrap, picked lines: remeasured).
     pub(crate) looks: Cell<Option<(bool, Option<Selection>)>>,
     /// A row to scroll to once the list is laid out for the shown diff.
@@ -22,15 +23,16 @@ impl DiffViewState {
     pub(crate) fn new() -> DiffViewState {
         DiffViewState {
             list: ListState::new(0, ListAlignment::Top, px(theme::GIT_DIFF_OVERDRAW)),
-            layout: Cell::new(None),
+            layout: RefCell::new(None),
             looks: Cell::new(None),
             scroll_to: Cell::new(None),
             reveal: Cell::new(None),
         }
     }
 
-    /// Brings `list` up to date with `shown` as it is drawn now: reset for another diff or mode,
-    /// remeasured when Wrap or the picked lines change, then the row that was asked for.
+    /// Brings `list` up to date with `shown` as it is drawn now: reset for another diff or mode
+    /// (a changed diff of the same file keeps its top row), remeasured when Wrap or the picked
+    /// lines change, then the row that was asked for.
     pub(crate) fn sync(
         &self,
         shown: &Rc<git_view::Shown>,
@@ -38,19 +40,23 @@ impl DiffViewState {
         wrap: bool,
         picked: Option<Selection>,
     ) {
-        let rows = shown.list_len(mode);
-        let layout = (Rc::as_ptr(shown) as usize, mode, rows);
-        if self.layout.get() != Some(layout) {
-            self.layout.set(Some(layout));
+        let mut layout = self.layout.borrow_mut();
+        let mut row = self.scroll_to.take();
+        if !matches!(&*layout, Some((laid, at)) if Rc::ptr_eq(laid, shown) && *at == mode) {
+            let was = (layout.as_ref())
+                .filter(|(_, at)| *at == mode)
+                .map(|(laid, _)| (&**laid, self.list.logical_scroll_top().item_ix));
+            row = Some(git_view::top_row(was, shown, mode, row));
+            *layout = Some((Rc::clone(shown), mode));
             self.looks.set(Some((wrap, picked)));
-            self.list.reset(rows);
+            self.list.reset(shown.list_len(mode));
         } else if self.looks.get() != Some((wrap, picked)) {
             self.looks.set(Some((wrap, picked)));
             self.list.remeasure();
         }
-        if let Some(row) = self.scroll_to.take() {
+        if let Some(item_ix) = row {
             self.list.scroll_to(ListOffset {
-                item_ix: row,
+                item_ix,
                 offset_in_item: px(0.),
             });
         }

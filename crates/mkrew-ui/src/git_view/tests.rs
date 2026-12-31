@@ -2376,3 +2376,99 @@ fn status_chips_are_tinted_by_kind_and_only_an_untracked_file_has_a_ring() {
         assert_eq!(change_chip(kind, &theme).fill, Some(theme.accent));
     }
 }
+
+/// The diff on screen, as the shell holds it.
+fn shown_rc(view: &GitView) -> Rc<Shown> {
+    match &view.diff {
+        Diff::Shown(shown) => Rc::clone(shown),
+        other => panic!("no diff shown: {other:?}"),
+    }
+}
+
+/// `lines` added lines in the diff of `path`.
+fn added(path: &str, lines: u32) -> Shown {
+    let lines = (1..=lines).map(add).collect();
+    Shown::new(FileDiff {
+        path: path.into(),
+        ..diff(vec![hunk_of(lines, hunk(1, 0, 1, 1))])
+    })
+}
+
+#[test]
+fn an_equal_answer_keeps_the_shown_diff() {
+    let mut view = changes(&["a.rs"]);
+    let a = unstaged("a.rs");
+    view.begin_diff();
+    view.diff_loaded(&a, Ok(two_hunks()));
+    let first = shown_rc(&view);
+    view.begin_diff();
+    view.diff_loaded(&a, Ok(two_hunks()));
+    assert!(Rc::ptr_eq(&first, &shown_rc(&view)));
+    view.begin_diff();
+    view.diff_loaded(&a, Ok(laid_out(vec![hunk(1, 1, 1, 1)])));
+    assert!(!Rc::ptr_eq(&first, &shown_rc(&view)), "the file changed");
+}
+
+#[test]
+fn a_changed_diff_of_the_same_file_keeps_the_top_row() {
+    let (old, new) = (added("a.rs", 40), added("a.rs", 50));
+    let was = Some((&old, 12));
+    assert_eq!(top_row(was, &new, DiffMode::Unified, None), 12);
+}
+
+#[test]
+fn a_shorter_diff_stops_at_its_last_row() {
+    let (old, new) = (added("a.rs", 40), added("a.rs", 3));
+    let last = new.list_len(DiffMode::Unified) - 1;
+    let was = Some((&old, 30));
+    assert_eq!(top_row(was, &new, DiffMode::Unified, None), last);
+    let empty = laid_out(vec![]);
+    assert_eq!(top_row(was, &empty, DiffMode::Unified, None), 0);
+}
+
+#[test]
+fn another_file_or_a_first_diff_starts_at_the_top() {
+    let (old, new) = (added("a.rs", 40), added("b.rs", 40));
+    assert_eq!(top_row(Some((&old, 12)), &new, DiffMode::Unified, None), 0);
+    assert_eq!(top_row(None, &new, DiffMode::Unified, None), 0);
+}
+
+#[test]
+fn a_pending_hunk_wins_over_the_kept_row() {
+    let (old, new) = (added("a.rs", 40), added("a.rs", 50));
+    let was = Some((&old, 12));
+    assert_eq!(top_row(was, &new, DiffMode::Unified, Some(3)), 3);
+}
+
+#[test]
+fn the_longest_line_counts_expanded_tabs() {
+    let mut tabbed = add(1);
+    tabbed.text = "\t\tab".into();
+    let mut plain = add(2);
+    plain.text = "abcdef".into();
+    let shown = laid_out(vec![hunk_of(vec![tabbed, plain], hunk(1, 0, 1, 2))]);
+    assert_eq!(shown.longest, 2 * highlight::TAB.len() + 2);
+    assert_eq!(laid_out(vec![]).longest, 0);
+}
+
+#[test]
+fn the_file_position_counts_the_files_the_arrows_move_between() {
+    let mut view = loaded();
+    view.key(Key::Down);
+    assert_eq!(view.file_position(), Some((2, 4, ChangeKind::Modified)));
+    view.toggle_collapsed(Group::Staged);
+    assert_eq!(view.file_position(), Some((1, 3, ChangeKind::Modified)));
+    view.toggle_collapsed(Group::Unstaged);
+    assert_eq!(
+        view.file_position(),
+        None,
+        "the selected file is folded away"
+    );
+    let mut view = history();
+    view.select(commit_target("b", "x"));
+    let files = view.files();
+    assert_eq!(
+        view.file_position(),
+        Some((1, files.len(), files[0].1.kind))
+    );
+}

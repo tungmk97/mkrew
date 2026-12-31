@@ -791,23 +791,9 @@ pub(crate) fn unwrapped_width(
     let char_width = text_system
         .advance(font_id, font_size, 'm')
         .map_or(font_size, |size| size.width);
-    // ponytail: rescans every line each frame while Wrap is off; cache it per diff if a
-    // large diff lags.
-    let longest = shown
-        .rows
-        .iter()
-        .filter_map(|row| match row {
-            git_view::DiffRow::Line(line) => Some(
-                line.text.chars().count()
-                    + line.text.matches('\t').count() * (highlight::TAB.len() - 1),
-            ),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
     let gutters = gutter_width(shown.number_width);
     let chrome = px(theme::DIFF_SIGN_WIDTH + theme::DIFF_PICK_BAR_WIDTH + space::S * 2.0);
-    let half = |numbers: f32| gutters * numbers + chrome + char_width * longest as f32;
+    let half = |numbers: f32| gutters * numbers + chrome + char_width * shown.longest as f32;
     let width = match mode {
         DiffMode::Unified => half(2.0),
         DiffMode::Split => half(1.0) * 2.0 + px(theme::BORDER_WIDTH),
