@@ -87,7 +87,11 @@ export default function (pi) {
   });
   on("session_start", (_event, ctx) => report("session_start", ctx));
   on("session_switch", (_event, ctx) => report("session_start", ctx));
-  on("agent_start", (_event, ctx) => report("busy", ctx));
+  on("agent_start", (_event, ctx) => {
+    // No question outlives its turn: one that never reported its end must not hold back `busy`.
+    waiting = 0;
+    report("busy", ctx);
+  });
   on("agent_end", (event, ctx) => {
     if (event?.willContinue !== true) report("done", ctx);
   });

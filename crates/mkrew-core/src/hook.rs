@@ -48,7 +48,9 @@ impl HookAgent {
             (Self::Copilot, "notification") => copilot_notification(payload),
             (Self::Copilot, "agentStop") => Some(HookEvent::Done),
             (Self::Omp | Self::Fake, "busy") => Some(HookEvent::Busy),
-            (Self::Omp | Self::Fake, "needs_input") => Some(HookEvent::NeedsInput),
+            // The extension reports `busy` once the user answered.
+            (Self::Omp, "needs_input") => Some(HookEvent::Asking),
+            (Self::Fake, "needs_input") => Some(HookEvent::NeedsInput),
             (Self::Omp | Self::Fake, "done") => Some(HookEvent::Done),
             _ => None,
         }
@@ -242,12 +244,12 @@ mod tests {
     }
 
     #[test]
-    fn omp_events_map_like_the_fake_agent() {
+    fn omp_events_map_to_states() {
         let omp = HookAgent::parse("omp").unwrap();
         assert_eq!(omp.event("busy", &Value::Null), Some(HookEvent::Busy));
         assert_eq!(
             omp.event("needs_input", &Value::Null),
-            Some(HookEvent::NeedsInput)
+            Some(HookEvent::Asking)
         );
         assert_eq!(omp.event("done", &Value::Null), Some(HookEvent::Done));
         assert_eq!(omp.event("session_start", &Value::Null), None);
