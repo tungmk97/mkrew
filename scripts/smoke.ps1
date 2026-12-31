@@ -457,8 +457,8 @@ switch ($Command) {
         }
     }
     "ui" {
-        # Without the marker the UI would open on the user's screen.
-        if (-not (Test-Path $marker)) { throw "no sandbox at $Root; run: smoke.ps1 start" }
+        # Without the marker of a hidden start the UI would open on the user's screen.
+        if (-not $hidden) { throw "no hidden sandbox at $Root; run: smoke.ps1 start" }
         if (Get-SandboxProcess | Where-Object { $_.ProcessName -eq "mkrew" }) { throw "the sandbox UI is running" }
         Start-Ui ""
         Start-Sleep -Seconds 3
