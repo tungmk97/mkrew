@@ -7,15 +7,24 @@ use std::sync::Arc;
 use mkrew_core::review::ReviewGlobs;
 use mkrew_protocol::{DocContent, DocListParams, DocReadParams, ErrorCode, Outcome, Project};
 
+use super::db::Job;
+use super::e2e::done;
 use super::{Daemon, now_ms, ok, store_outcome};
 use crate::docs::{self, ReadError};
 
 impl Daemon {
-    pub(super) async fn doc_list(&self, params: DocListParams) -> Outcome {
+    /// `doc.list`: the project is watched now, on the read loop (a later `watch.release`
+    /// wins); the job lists its files.
+    pub(super) fn doc_list(self: &Arc<Self>, params: DocListParams) -> Job {
         let project = match self.watched_project(params.project_id) {
             Ok(project) => project,
-            Err(outcome) => return outcome,
+            Err(outcome) => return done(outcome),
         };
+        let daemon = Arc::clone(self);
+        Box::pin(async move { daemon.doc_files(project).await })
+    }
+
+    async fn doc_files(&self, project: Project) -> Outcome {
         let globs = match ReviewGlobs::for_project(project.review_globs.as_deref()) {
             Ok(globs) => globs,
             Err(e) => {

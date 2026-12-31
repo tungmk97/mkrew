@@ -28,7 +28,7 @@ const LAST_LINES: usize = 20;
 /// The longest line typed for a run; shells cut or refuse much longer ones.
 const TYPED_MAX: usize = 4_000;
 
-fn done(outcome: Outcome) -> Job {
+pub(super) fn done(outcome: Outcome) -> Job {
     Box::pin(std::future::ready(outcome))
 }
 

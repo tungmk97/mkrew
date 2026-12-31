@@ -15,6 +15,8 @@ use serde::Serialize;
 use tokio::task::JoinError;
 use ulid::Ulid;
 
+use super::db::Job;
+use super::e2e::done;
 use super::target::{Target, repo_name};
 use super::{Daemon, ok, store_outcome};
 use crate::git::{GitBackend, Repo};
@@ -22,11 +24,13 @@ use crate::git_view::{self, ViewError};
 use crate::{docs, files};
 
 impl Daemon {
-    pub(super) async fn git_status(&self, params: GitStatusParams) -> Outcome {
+    /// `git.status`: the target is resolved and watched now, on the read loop (a later
+    /// `watch.release` wins); the job reads the status.
+    pub(super) async fn git_status(&self, params: GitStatusParams) -> Job {
         if let Some(since) = &params.since
             && let Err(reason) = check_ref("base ref", since)
         {
-            return Outcome::error(ErrorCode::InvalidRequest, reason);
+            return done(Outcome::error(ErrorCode::InvalidRequest, reason));
         }
         // The Git view is open: follow its changes with `git.changed`.
         let target = match self
@@ -38,10 +42,10 @@ impl Daemon {
             .await
         {
             Ok(target) => target,
-            Err(outcome) => return outcome,
+            Err(outcome) => return done(outcome),
         };
         let (hub, cache) = (Arc::clone(&self.hub), Arc::clone(&self.git_cache));
-        let status = tokio::task::spawn_blocking(move || {
+        let status = move || {
             let Target {
                 project: Project { id, base_ref, .. },
                 dir,
@@ -68,9 +72,10 @@ impl Daemon {
                 }
                 status
             })
-        })
-        .await;
-        view_outcome("git.status", status)
+        };
+        Box::pin(
+            async move { view_outcome("git.status", tokio::task::spawn_blocking(status).await) },
+        )
     }
 
     pub(super) async fn git_diff(&self, params: GitDiffParams) -> Outcome {
@@ -523,7 +528,8 @@ impl Daemon {
     }
 
     /// `git.fetch` (refreshes the base and ahead/behind) and `git.push` (current branch to
-    /// its upstream, never forced). Both may take long; other requests are not held up.
+    /// its upstream, never forced). Both may take long: like every git write they run beside
+    /// the read loop, and only the connection's later git writes wait for them.
     pub(super) async fn git_remote(&self, params: GitRemoteParams, push: bool) -> Outcome {
         let method = if push { "git.push" } else { "git.fetch" };
         let target = (params.project_id, params.worktree_task_id, params.repo);

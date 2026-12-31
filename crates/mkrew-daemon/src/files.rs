@@ -44,19 +44,30 @@ impl FileIndex {
         indexed.files = None;
     }
 
-    /// The sorted project-relative files under `root` (see [`walk_files`]), cached.
-    pub fn files(&self, git: &dyn GitBackend, project: Ulid, root: &Path) -> Arc<Vec<String>> {
-        let generation = match lock(&self.projects).get(&project) {
-            Some(Indexed {
-                files: Some(files), ..
-            }) => return Arc::clone(files),
-            Some(indexed) => indexed.generation,
-            None => 0,
-        };
+    /// How often `project`'s list was invalidated: see [`FileIndex::files`].
+    pub fn generation(&self, project: Ulid) -> u64 {
+        (lock(&self.projects).get(&project)).map_or(0, |indexed| indexed.generation)
+    }
+
+    /// The sorted project-relative files under `root` (see [`walk_files`]), cached. A walk is
+    /// cached only if nothing was invalidated since the caller read `asked`.
+    pub fn files(
+        &self,
+        git: &dyn GitBackend,
+        project: Ulid,
+        root: &Path,
+        asked: u64,
+    ) -> Arc<Vec<String>> {
+        if let Some(Indexed {
+            files: Some(files), ..
+        }) = lock(&self.projects).get(&project)
+        {
+            return Arc::clone(files);
+        }
         let files = Arc::new(walk_files(git, root));
         let mut projects = lock(&self.projects);
         let indexed = projects.entry(project).or_default();
-        if indexed.generation == generation {
+        if indexed.generation == asked {
             indexed.files = Some(Arc::clone(&files));
         }
         files
@@ -883,14 +894,15 @@ mod tests {
         write(root, "target/debug/c.rs", b"c");
         let index = FileIndex::default();
         let project = Ulid::new();
-        assert_eq!(
-            *index.files(&GitCli, project, root),
-            [".hidden/b.rs", "a.rs"]
-        );
+        let files = |asked| index.files(&GitCli, project, root, asked);
+        assert_eq!(*files(0), [".hidden/b.rs", "a.rs"]);
         write(root, "d.rs", b"d");
-        assert_eq!(index.files(&GitCli, project, root).len(), 2, "cached");
+        assert_eq!(files(0).len(), 2, "cached");
         index.invalidate(project);
-        assert_eq!(index.files(&GitCli, project, root).len(), 3);
+        // Asked before the invalidation: walked, not kept.
+        assert_eq!(files(0).len(), 3);
+        write(root, "e.rs", b"e");
+        assert_eq!(files(index.generation(project)).len(), 4);
     }
 
     #[test]
@@ -931,11 +943,15 @@ mod tests {
         let index = FileIndex::default();
         let project = Ulid::new();
         let started = std::time::Instant::now();
-        assert_eq!(index.files(&GitCli, project, root).len(), 10_000);
+        assert_eq!(index.files(&GitCli, project, root, 0).len(), 10_000);
         let walk = started.elapsed();
         let search = || {
             let started = std::time::Instant::now();
-            let found = find(&index.files(&GitCli, project, root), "pkg3 mod5 file_9", 50);
+            let found = find(
+                &index.files(&GitCli, project, root, 0),
+                "pkg3 mod5 file_9",
+                50,
+            );
             (started.elapsed(), found)
         };
         let (_, found) = search();

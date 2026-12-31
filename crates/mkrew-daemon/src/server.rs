@@ -59,6 +59,7 @@ mod security;
 mod security_fix;
 mod session_read;
 mod slash;
+mod slow;
 mod target;
 mod task_worktree;
 mod tsp;
@@ -255,14 +256,17 @@ impl Daemon {
         }
     }
 
-    /// The first request must be `hello`. Replies normally follow request order; `fs.search`,
-    /// the long `db.*` requests and the `meeting.*` requests that wait answer from their own task,
-    /// so match replies by id. Once greeted, the client also receives every event
-    /// (`session.state`, `session.exited`, …).
+    /// The first request must be `hello`. Replies normally follow request order, but these run
+    /// beside the read loop and answer from their own task, so match replies by id: `fs.search`;
+    /// the long `db.*` requests; the `meeting.*` requests that wait; the `e2e.*` reads;
+    /// `forge.*` and `agent_review.*` work; and `git.*` (not `git.set_base`),
+    /// `session.transcript`, `session.log_tail`, `session.files`, `doc.list`, `fs.find`,
+    /// `slash.list` and `port.list` (see [`Daemon::slow_job`]). Once greeted, the client also
+    /// receives every event (`session.state`, `session.exited`, …).
     ///
     /// The read loop is never cancelled (racing a pipe read against events in `select!`
     /// loses requests on Windows); replies and events reach the socket through one writer task.
-    async fn connection(&self, stream: Stream) -> anyhow::Result<()> {
+    async fn connection(self: Arc<Self>, stream: Stream) -> anyhow::Result<()> {
         let (mut rx, mut tx) = stream.split();
         let (out, mut outbox) = mpsc::channel::<Outgoing>(OUTBOX_FRAMES);
         let writer = tokio::spawn(async move {
@@ -275,6 +279,7 @@ impl Daemon {
         let mut decoder = FrameDecoder::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut conn = Conn::default();
+        let git_order = slow::GitOrder::default();
         let mut forwarder: Option<AbortOnDrop> = None;
         loop {
             while let Some(frame) = decoder.next_frame()? {
@@ -310,11 +315,11 @@ impl Daemon {
                     });
                     continue;
                 }
-                // The long `db.*` requests, the `e2e.*` reads and the `meeting.*` requests that
-                // wait for a device, the network or the keyring also run beside the read loop:
-                // a slow one must not block the client's other requests, and `db.cancel` has to
-                // be read while a query runs. The inner spawn turns a panic into an `internal`
-                // reply instead of a request that never answers.
+                // Other slow requests also run beside the read loop (the long `db.*` ones, git,
+                // the `meeting.*` ones that wait for a device or the network, …): one must not
+                // block the client's typing, and `db.cancel` has to be read while a query runs.
+                // The inner spawn turns a panic into an `internal` reply instead of a request
+                // that never answers.
                 let request = if conn.greeted {
                     // Not `or_else`: clippy objects to a closure whose `Err` is a whole request.
                     let job = match self.db_job(request) {
@@ -330,6 +335,10 @@ impl Daemon {
                     };
                     let job = match job {
                         Err(request) => self.agent_review_job(request),
+                        job => job,
+                    };
+                    let job = match job {
+                        Err(request) => self.slow_job(request, &git_order).await,
                         job => job,
                     };
                     match job {
@@ -536,12 +545,6 @@ impl Daemon {
                 });
                 (store_outcome(history), After::Continue)
             }
-            Request::SessionLogTail(params) => {
-                (self.session_log_tail(params).await, After::Continue)
-            }
-            Request::SessionTranscript(params) => {
-                (self.session_transcript(params).await, After::Continue)
-            }
             Request::SessionResume(params) => (self.session_resume(params).await, After::Continue),
             Request::SessionRelaunch(params) => {
                 (self.session_relaunch(params).await, After::Continue)
@@ -584,7 +587,6 @@ impl Daemon {
             Request::SessionWait(params) => (self.session_wait(params).await, After::Continue),
             Request::HookReport(params) => (self.hook_report(params).await, After::Continue),
             Request::AgentProfiles => (ok(&self.agent_profiles()), After::Continue),
-            Request::DocList(params) => (self.doc_list(params).await, After::Continue),
             Request::DocRead(params) => (self.doc_read(params).await, After::Continue),
             Request::CommentList(params) => (self.comment_list(params), After::Continue),
             Request::CommentCreate(params) => (self.comment_create(params), After::Continue),
@@ -600,23 +602,10 @@ impl Daemon {
             Request::CommentSendToAgent(params) => {
                 (self.comment_send_to_agent(params).await, After::Continue)
             }
+            // The git reads and writes, the transcript and log reads and the other slow requests
+            // are jobs served from `connection` (`slow_job`); they never reach this match.
             Request::GitSetBase(params) => (self.git_set_base(params), After::Continue),
-            Request::GitRepos(params) => (self.git_repos(params).await, After::Continue),
-            Request::GitStatus(params) => (self.git_status(params).await, After::Continue),
-            Request::GitDiff(params) => (self.git_diff(params).await, After::Continue),
-            Request::GitViewed(params) => (self.git_viewed(params).await, After::Continue),
-            Request::GitSetViewed(params) => (self.git_set_viewed(params).await, After::Continue),
-            Request::GitStage(params) => (self.git_stage(params, false).await, After::Continue),
-            Request::GitUnstage(params) => (self.git_stage(params, true).await, After::Continue),
-            Request::GitDiscard(params) => (self.git_discard(params).await, After::Continue),
-            Request::GitCommit(params) => (self.git_commit(params).await, After::Continue),
             Request::AiGenerate(params) => (self.ai_generate(params).await, After::Continue),
-            Request::GitLog(params) => (self.git_log(params).await, After::Continue),
-            Request::GitShow(params) => (self.git_show(params).await, After::Continue),
-            Request::GitBranches(params) => (self.git_branches(params).await, After::Continue),
-            Request::GitCheckout(params) => (self.git_checkout(params).await, After::Continue),
-            Request::GitFetch(params) => (self.git_remote(params, false).await, After::Continue),
-            Request::GitPush(params) => (self.git_remote(params, true).await, After::Continue),
             Request::FsList(params) => (self.fs_list(params).await, After::Continue),
             Request::FsRead(params) => (self.fs_read(params).await, After::Continue),
             Request::FsReadBytes(params) => (self.fs_read_bytes(params).await, After::Continue),
@@ -642,8 +631,6 @@ impl Daemon {
             Request::FsCreate(params) => (self.fs_create(params).await, After::Continue),
             Request::FsNewNote(params) => (self.fs_new_note(params).await, After::Continue),
             Request::FsIgnore(params) => (self.fs_ignore(params).await, After::Continue),
-            Request::FsFind(params) => (self.fs_find(params).await, After::Continue),
-            Request::SlashList(params) => (self.slash_list(params).await, After::Continue),
             Request::AttachmentSave(params) => {
                 (self.attachment_save(params).await, After::Continue)
             }
@@ -652,14 +639,12 @@ impl Daemon {
                 (self.turn_restore_preview(params).await, After::Continue)
             }
             Request::TurnRestore(params) => (self.turn_restore(params).await, After::Continue),
-            Request::SessionFiles(params) => (self.session_files(params), After::Continue),
             Request::SessionUsage(params) => {
                 (self.session_usage(params.project_id), After::Continue)
             }
             Request::SessionPorts(params) => {
                 (self.session_ports(params.project_id), After::Continue)
             }
-            Request::PortList => (self.port_list().await, After::Continue),
             Request::PortStop(params) => (self.port_stop(params).await, After::Continue),
             Request::WatchRelease(params) => (self.watch_release(params), After::Continue),
             Request::SessionLinkPlan(params) => {

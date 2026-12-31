@@ -3,7 +3,7 @@
 use super::*;
 use mkrew_protocol::{
     E2eEnvironment, E2eFileParams, E2eRun, E2eRunParams, E2eRuns, E2eRunsParams, E2eStartParams,
-    E2eStarted, E2eTarget, WatchReleaseParams,
+    E2eStarted, E2eTarget,
 };
 
 const CLI: &str = r#"

@@ -16,7 +16,9 @@ use mkrew_protocol::{
 };
 use ulid::Ulid;
 
+use super::db::Job;
 use super::doc::read_error;
+use super::e2e::done;
 use super::target::Target;
 use super::{Daemon, ok};
 use crate::docs::ReadError;
@@ -293,24 +295,29 @@ impl Daemon {
         }
     }
 
-    pub(super) async fn fs_find(&self, params: FsFindParams) -> Outcome {
+    /// `fs.find`: the target is resolved and watched now, on the read loop (a later
+    /// `watch.release` wins); the job walks the folder.
+    pub(super) async fn fs_find(&self, params: FsFindParams) -> Job {
         let target = match self
             .watched_target(params.project_id, params.worktree_task_id, None)
             .await
         {
             Ok(target) => target,
-            Err(outcome) => return outcome,
+            Err(outcome) => return done(outcome),
         };
         let (hub, git) = (Arc::clone(&self.hub), Arc::clone(&self.git));
-        let found = tokio::task::spawn_blocking(move || {
-            let all = hub.file_index.files(&*git, target.key(), &target.dir);
+        // Taken on the read loop: a list walked for a watch released since is not kept.
+        let asked = hub.file_index.generation(target.key());
+        let found = move || {
+            let all = (hub.file_index).files(&*git, target.key(), &target.dir, asked);
             files::find(&all, &params.query, params.limit as usize)
+        };
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(found).await {
+                Ok(matches) => ok(&matches),
+                Err(e) => Outcome::error(ErrorCode::Internal, format!("fs.find failed: {e}")),
+            }
         })
-        .await;
-        match found {
-            Ok(matches) => ok(&matches),
-            Err(e) => Outcome::error(ErrorCode::Internal, format!("fs.find failed: {e}")),
-        }
     }
 
     /// `fs.search`, started by the connection's read loop (see `Daemon::connection`): the

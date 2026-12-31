@@ -42,7 +42,7 @@ use mkrew_protocol::{
     TabRenameParams, TabSetLayoutParams, Task, TaskConfirmParams, TaskCreateParams,
     TaskDeletedEvent, TaskFanoutParams, TaskListParams, TaskMergeResult, TaskMoveParams, TaskRef,
     TaskRunParams, TaskStatus, TaskUndoParams, TaskUpdateParams, TerminalTab, Turn, TurnRef,
-    TurnRestoreParams, UndoPreview, ViewedFile, WORKSPACE_COLORS, When, encode,
+    TurnRestoreParams, UndoPreview, ViewedFile, WORKSPACE_COLORS, WatchReleaseParams, When, encode,
 };
 use mkrew_store::Store;
 use serde_json::{Value, json};

@@ -782,6 +782,19 @@ followed by raw PTY bytes — no JSON, no base64, because agents and builds can 
 The length counts the kind byte plus the payload; frames longer than 16 MiB are rejected as a
 protocol error (the connection is dropped). Small inputs (`session.input`) may stay base64-in-JSON.
 
+**Order of replies.** The daemon reads one connection's requests in order and most replies follow
+that order. Requests that can take long run beside the read loop and answer when they are done,
+so a later request can be answered first and clients match replies by `id`: `git.*` (not
+`git.set_base`), `session.transcript`, `session.log_tail`, `session.files`, `doc.list`, `fs.find`,
+`fs.search`, `slash.list`, `port.list`, and the requests marked "runs beside the read loop" above.
+`session.input`, `tsp.event`, resize, attach, detach and tab, task and project edits are handled in
+the loop, in order. The git writes of one connection (`git.stage`/`unstage`, `git.discard`,
+`git.commit`, `git.checkout`, `git.fetch`/`push`, `git.set_viewed`) run one at a time in the order
+they were sent; git reads do not wait for them, so a client that needs to read what it wrote waits
+for the write's reply first. What keeps a folder watched (`git.status`, `fs.find`, `doc.list`) is
+done in the loop, so a later `watch.release` wins. A request whose connection closed still runs to
+its end; its reply is dropped.
+
 **Backpressure.** Each attached client has a bounded output queue (e.g. 4 MB). If it overflows
 (slow or frozen UI), the daemon drops the queued bytes and sends a fresh screen snapshot instead.
 The daemon never buffers unboundedly and never blocks a PTY reader on a slow client.

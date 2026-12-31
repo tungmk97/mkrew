@@ -456,3 +456,178 @@ fn session_read_shows_the_prompt_line_and_the_answer_goes_through() {
     );
     client.stop();
 }
+
+/// A repository with a staged change to `a.txt` whose `pre-commit` hook creates `hooked` beside
+/// the repository, then waits there for `go` (about a minute at most, so a failed test leaves no
+/// shell behind).
+fn waiting_commit(env: &Env) -> PathBuf {
+    let repo = env.repo();
+    init_repo(&repo);
+    for (key, value) in [
+        ("user.name", "t"),
+        ("user.email", "t@t"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    let hook = repo.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n: > ../hooked\ni=0\nwhile [ ! -f ../go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\ntest -f ../go\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    repo
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn commit_two(project: &Project) -> Request {
+    Request::GitCommit(GitCommitParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+        message: "two".into(),
+    })
+}
+
+fn working_status(project: &Project) -> Request {
+    Request::GitStatus(GitStatusParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+        mode: GitMode::Working,
+        since: None,
+    })
+}
+
+#[test]
+fn typing_and_reading_go_on_while_a_commit_waits_for_its_hook() {
+    let env = Env::new();
+    env.write_fake_profile();
+    let repo = waiting_commit(&env);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let spawned: SessionSpawnResult = client.spawn(&project, "fake").into_result().unwrap();
+    let id = spawned.session_id;
+    client.wait_state(id, SessionState::NeedsInput);
+
+    let commit = client.send(commit_two(&project));
+    let hooked = env.dir.path().join("hooked");
+    wait_until("the hook did not start", || hooked.exists());
+    // `call` asserts that the next reply is its own: the commit's has not come.
+    client.input(id, b"zq7").into_result::<()>().unwrap();
+    wait_until("no echo", || {
+        let shown: SessionReadResult = client.call(read(id, 5)).into_result().unwrap();
+        shown.lines.iter().any(|line| line.contains("zq7"))
+    });
+
+    std::fs::write(env.dir.path().join("go"), "").unwrap();
+    let (got, outcome) = client.response();
+    assert_eq!(got, commit);
+    outcome.into_result::<GitCommitResult>().unwrap();
+    client.stop();
+}
+
+#[test]
+fn git_writes_of_one_connection_keep_their_order() {
+    let env = Env::new();
+    let repo = waiting_commit(&env);
+    std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+
+    let commit = client.send(commit_two(&project));
+    let stage = client.send(Request::GitStage(GitStageParams {
+        project_id: project.id,
+        worktree_task_id: None,
+        repo: None,
+        paths: vec!["b.txt".into()],
+        hunk: None,
+    }));
+    let hooked = env.dir.path().join("hooked");
+    wait_until("the hook did not start", || hooked.exists());
+    // Not a synchronization: it gives a stage that jumps the queue the time to show itself.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "a.txt");
+
+    std::fs::write(env.dir.path().join("go"), "").unwrap();
+    let (first, committed) = client.response();
+    let (second, staged) = client.response();
+    assert_eq!((first, second), (commit, stage));
+    committed.into_result::<GitCommitResult>().unwrap();
+    staged.into_result::<()>().unwrap();
+    // The commit holds what was staged before it; the later stage is still in the index.
+    let committed = git(&repo, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(committed, "a.txt");
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "b.txt");
+    client.stop();
+}
+
+#[test]
+fn a_release_sent_right_after_a_git_read_leaves_no_watch() {
+    let env = Env::new();
+    let repo = env.repo();
+    init_repo(&repo);
+    let other = env.dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    init_repo(&other);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&repo);
+    let sentinel = client.add_project(&other);
+
+    client.send(working_status(&project));
+    client.send(Request::WatchRelease(WatchReleaseParams {
+        project_id: project.id,
+        worktree_task_id: None,
+    }));
+    for _ in 0..2 {
+        client.response().1.into_result::<Value>().unwrap();
+    }
+    let watched = client.call(working_status(&sentinel));
+    watched.into_result::<GitStatus>().unwrap();
+    client.events.clear();
+    // Written first: were its folder still watched, its event would come before the sentinel's.
+    std::fs::write(repo.join("unseen.rs"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::write(other.join("seen.rs"), "").unwrap();
+    let of = |id: Ulid| move |e: &Event| matches!(e, Event::GitChanged(c) if c.project_id == id);
+    client.wait_event_where(of(sentinel.id));
+    let stale = client.events.iter().any(of(project.id));
+    assert!(!stale, "{:?}", client.events);
+    client.stop();
+}
+
+#[test]
+fn a_connection_that_drops_during_a_commit_leaves_the_daemon_serving() {
+    let env = Env::new();
+    let repo = waiting_commit(&env);
+    let (_daemon, mut first) = env.start();
+    let project = first.add_project(&repo);
+    first.send(commit_two(&project));
+    let hooked = env.dir.path().join("hooked");
+    wait_until("the hook did not start", || hooked.exists());
+    drop(first);
+
+    let mut second = Client::connect(&env.socket).unwrap();
+    second.hello().unwrap();
+    let status = second.call(working_status(&project));
+    status.into_result::<GitStatus>().unwrap();
+    // The job outlives its connection: the commit still lands.
+    std::fs::write(env.dir.path().join("go"), "").unwrap();
+    wait_until("no commit", || {
+        git(&repo, &["log", "-1", "--format=%s"]) == "two"
+    });
+    second.stop();
+}
