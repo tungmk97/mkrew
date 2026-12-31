@@ -520,6 +520,7 @@ fn merge(accounts: &Accounts, params: ForgeMergeParams) -> Result<Outcome, Outco
     let ForgeMergeParams {
         pr,
         head,
+        target,
         method,
         delete_branch,
     } = params;
@@ -527,6 +528,11 @@ fn merge(accounts: &Accounts, params: ForgeMergeParams) -> Result<Outcome, Outco
     // What allows a merge is what the host says now.
     let detail = sync::loaded(accounts, &pr).map_err(forge_failed)?;
     same_head(&detail, &head)?;
+    if detail.summary.target_branch != target {
+        return Err(refused(
+            "The target branch changed. Check it before you merge.",
+        ));
+    }
     if let Some(reason) = &detail.limits.merge {
         return Err(refused(reason.as_str()));
     }

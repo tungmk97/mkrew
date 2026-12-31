@@ -317,6 +317,7 @@ mod tests {
                     name: remote.into(),
                     host: "git.example.com".into(),
                     path: if remote == "origin" { path } else { "lan/shop" }.into(),
+                    port: None,
                 })
                 .collect(),
             remote: Some("origin".into()),

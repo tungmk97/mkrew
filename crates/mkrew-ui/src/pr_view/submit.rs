@@ -44,7 +44,21 @@ pub const NOT_CHECKED: &str = "Mkrew could not check whether you have an unsent 
 
 /// Why the open Merge dialog cannot merge any more.
 pub const NEW_HEAD: &str = "New commits arrived.";
+pub const NEW_TARGET: &str = "The target branch changed.";
 
+/// What the Merge dialog calls `method`. A fast-forward project of GitLab makes no merge
+/// commit, so it is only "Merge" there.
+pub fn method_name(method: MergeMethod, kind: ForgeKind) -> &'static str {
+    match (method, kind) {
+        (MergeMethod::Merge, ForgeKind::Github) => "Merge commit",
+        (MergeMethod::Merge, ForgeKind::Gitlab) => "Merge",
+        (MergeMethod::Squash, _) => "Squash and merge",
+        (MergeMethod::Rebase, _) => "Rebase and merge",
+    }
+}
+
+/// Why nothing went out when the file of unsent texts cannot be written.
+pub const UNSAVED: &str = "Nothing was sent: Mkrew could not save your unsent texts first";
 pub const SENT: &str = "Review sent";
 pub const NOT_SURE: &str = "Mkrew does not know whether everything arrived.";
 
@@ -121,6 +135,8 @@ pub fn merge_refused(limits: &PrLimits) -> Option<&str> {
 pub struct MergeDialog {
     /// What the user saw when the dialog opened; the only commit it asks to merge.
     pub head: String,
+    /// The same for the branch it goes into.
+    pub target: String,
     /// What the host allows, never empty.
     pub methods: Vec<MergeMethod>,
     pub method: MergeMethod,
@@ -134,12 +150,13 @@ pub struct MergeDialog {
 
 impl MergeDialog {
     /// `None` while the host does not allow a merge.
-    pub fn new(head: String, limits: &PrLimits) -> Option<MergeDialog> {
+    pub fn new(head: String, target: String, limits: &PrLimits) -> Option<MergeDialog> {
         if merge_refused(limits).is_some() {
             return None;
         }
         Some(MergeDialog {
             head,
+            target,
             methods: limits.merge_methods.clone(),
             method: *limits.merge_methods.first()?,
             delete_branch: limits.delete_branch,
@@ -176,6 +193,7 @@ impl MergeDialog {
         Some(ForgeMergeParams {
             pr: pr.clone(),
             head: self.head.clone(),
+            target: self.target.clone(),
             method: self.method,
             delete_branch: self.delete_branch,
         })
@@ -186,10 +204,17 @@ impl MergeDialog {
         self.error = Some(error);
     }
 
-    /// Why Merge cannot be pressed: `down` stops every write, `head` and `limits` are what
-    /// the pane knows now.
-    pub fn blocked(&self, head: &str, limits: &PrLimits, down: Option<&str>) -> Option<String> {
+    /// Why Merge cannot be pressed: `down` stops every write, `head`, `target` and `limits`
+    /// are what the pane knows now.
+    pub fn blocked(
+        &self,
+        head: &str,
+        target: &str,
+        limits: &PrLimits,
+        down: Option<&str>,
+    ) -> Option<String> {
         down.or_else(|| (head != self.head).then_some(NEW_HEAD))
+            .or_else(|| (target != self.target).then_some(NEW_TARGET))
             .or_else(|| merge_refused(limits))
             .or_else(|| self.checked.is_none().then_some(CHECKING))
             .map(str::to_owned)
@@ -197,18 +222,6 @@ impl MergeDialog {
 }
 
 /// Why `verdict` with `summary` cannot be sent now; `down` says why nothing can.
-pub fn blocked(
-    review: &PrReview,
-    limits: &PrLimits,
-    verdict: Verdict,
-    summary: &str,
-    down: Option<&str>,
-) -> Option<String> {
-    let tally = Tally::of(review.drafts.iter());
-    blocked_by(review.state, &tally, limits, verdict, summary, down)
-}
-
-/// [`blocked`] for comments that are counted already.
 pub fn blocked_by(
     state: SendState,
     tally: &Tally,
@@ -280,12 +293,7 @@ pub fn web_drafts(count: Option<u32>) -> Option<String> {
     }
 }
 
-/// The line beside the Submit button of a pane.
-pub fn footer(review: &PrReview) -> String {
-    footer_of(review.state, review.drafts.len())
-}
-
-/// [`footer`] for `comments` that are counted already.
+/// The line beside the Submit button of a pane, for `comments` that are not sent.
 pub fn footer_of(state: SendState, comments: usize) -> String {
     match state {
         SendState::Sending => "Sending...".into(),
@@ -575,6 +583,13 @@ impl ReviewBox {
         });
     }
 
+    /// `forge.submit` did not go out.
+    pub fn not_sent(&mut self, error: String) {
+        self.phase = Phase::Idle;
+        self.sent_text = None;
+        self.error = Some(error);
+    }
+
     /// Everything arrived. Text the daemon never had stays, as the start of the next review.
     pub fn sent(&mut self) {
         let had = self.version == self.saved || self.holds_sent();
@@ -780,6 +795,17 @@ mod tests {
         }
     }
 
+    fn blocked(
+        review: &PrReview,
+        limits: &PrLimits,
+        verdict: Verdict,
+        summary: &str,
+        down: Option<&str>,
+    ) -> Option<String> {
+        let tally = Tally::of(review.drafts.iter());
+        blocked_by(review.state, &tally, limits, verdict, summary, down)
+    }
+
     #[test]
     fn what_blocks_a_submit() {
         let limits = PrLimits {
@@ -900,7 +926,7 @@ mod tests {
         let in_state = |drafts, state| {
             let mut review = review_with(drafts);
             review.state = state;
-            footer(&review)
+            footer_of(review.state, review.drafts.len())
         };
         assert_eq!(in_state(0, SendState::Draft), "No draft comments");
         assert_eq!(in_state(1, SendState::Draft), "1 comment, not sent");
@@ -1228,7 +1254,7 @@ mod tests {
         let pr = pr(12);
         let with = |daemon: &PrReview| {
             let mut prs = PrData::default();
-            prs.merge_review(&daemon.pr, &daemon.drafts, 1);
+            prs.merge_review(&daemon.pr, &daemon.drafts, daemon.state, 1);
             prs.review_box_mut(&daemon.pr).adopt(daemon, 1);
             merge_warning(&prs, &daemon.pr, Some(daemon))
         };
@@ -1260,14 +1286,14 @@ mod tests {
             ..PrLimits::default()
         };
         let prs = PrData::default();
-        let mut dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        let mut dialog = MergeDialog::new("h1".into(), "main".into(), &limits).unwrap();
         assert_eq!(
-            dialog.blocked("h1", &limits, None).as_deref(),
+            dialog.blocked("h1", "main", &limits, None).as_deref(),
             Some("Checking your review…")
         );
         assert_eq!(dialog.warning(&prs, &pr(12), None), None);
         dialog.review_heard(false);
-        assert_eq!(dialog.blocked("h1", &limits, None), None);
+        assert_eq!(dialog.blocked("h1", "main", &limits, None), None);
         assert_eq!(
             dialog.warning(&prs, &pr(12), None).unwrap(),
             "Mkrew could not check whether you have an unsent review."
@@ -1304,13 +1330,13 @@ mod tests {
             delete_branch: true,
             ..PrLimits::default()
         };
-        let mut dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        let mut dialog = MergeDialog::new("h1".into(), "main".into(), &limits).unwrap();
         assert_eq!(
             (dialog.method, dialog.delete_branch),
             (MergeMethod::Squash, true)
         );
         let sent = dialog.begin(&pr(12)).unwrap();
-        assert_eq!(sent.head, "h1");
+        assert_eq!((sent.head.as_str(), sent.target.as_str()), ("h1", "main"));
         assert!(dialog.begin(&pr(12)).is_none());
         dialog.failed("It needs more approvals.".into());
         assert!(dialog.begin(&pr(12)).is_some());
@@ -1322,26 +1348,37 @@ mod tests {
             merge_methods: vec![MergeMethod::Merge],
             ..PrLimits::default()
         };
-        let mut dialog = MergeDialog::new("h1".into(), &limits).unwrap();
+        let mut dialog = MergeDialog::new("h1".into(), "main".into(), &limits).unwrap();
         dialog.review_heard(true);
-        assert_eq!(dialog.blocked("h1", &limits, None), None);
+        assert_eq!(dialog.blocked("h1", "main", &limits, None), None);
         assert_eq!(
-            dialog.blocked("h2", &limits, None).as_deref(),
+            dialog.blocked("h2", "main", &limits, None).as_deref(),
             Some("New commits arrived.")
+        );
+        assert_eq!(
+            dialog.blocked("h1", "release", &limits, None).as_deref(),
+            Some("The target branch changed.")
         );
         limits.merge = Some("It needs more approvals.".into());
         assert_eq!(
-            dialog.blocked("h1", &limits, None).as_deref(),
+            dialog.blocked("h1", "main", &limits, None).as_deref(),
             Some("It needs more approvals.")
         );
         // What stops every write is said first.
         assert_eq!(
             dialog
-                .blocked("h2", &limits, Some("This pull request is merged."))
+                .blocked("h2", "main", &limits, Some("This pull request is merged."))
                 .as_deref(),
             Some("This pull request is merged.")
         );
-        assert!(MergeDialog::new("h1".into(), &limits).is_none());
+        assert!(MergeDialog::new("h1".into(), "main".into(), &limits).is_none());
+    }
+
+    #[test]
+    fn a_gitlab_merge_promises_no_merge_commit() {
+        let named = |kind| method_name(MergeMethod::Merge, kind);
+        assert_eq!(named(ForgeKind::Github), "Merge commit");
+        assert_eq!(named(ForgeKind::Gitlab), "Merge");
     }
 
     #[test]

@@ -99,6 +99,19 @@ pub struct ForgeRemote {
     /// The real host, lower case, after `ssh -G`.
     pub host: String,
     pub path: String,
+    /// The port of an http or https remote, when it is not the scheme's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+impl ForgeRemote {
+    /// The address a connect form starts with: the host, with its web port.
+    pub fn address(&self) -> String {
+        match self.port {
+            Some(port) => format!("{}:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -500,6 +513,8 @@ pub struct ForgeResolveParams {
 pub struct ForgeMergeParams {
     pub pr: PrRef,
     pub head: String,
+    /// The target branch the user saw.
+    pub target: String,
     pub method: MergeMethod,
     pub delete_branch: bool,
 }

@@ -17,28 +17,39 @@ pub struct RemoteUrl {
     pub host: String,
     pub path: String,
     pub ssh: bool,
+    /// The port of an http or https remote, when it is not the scheme's own. An ssh port says
+    /// nothing about the web address.
+    pub port: Option<u16>,
 }
 
 /// `None` for local paths and anything that names no repository on a host.
 pub fn parse_remote(url: &str) -> Option<RemoteUrl> {
     let url = url.trim();
-    let (authority, path, ssh) = if let Some((scheme, rest)) = url.split_once("://") {
-        let ssh = match scheme.to_ascii_lowercase().as_str() {
-            "https" | "http" => false,
-            "ssh" | "git+ssh" => true,
+    let (authority, path, web_port) = if let Some((scheme, rest)) = url.split_once("://") {
+        // The scheme's own port; `None` for ssh.
+        let web_port = match scheme.to_ascii_lowercase().as_str() {
+            "https" => Some(443),
+            "http" => Some(80),
+            "ssh" | "git+ssh" => None,
             _ => return None,
         };
         let (authority, path) = rest.split_once('/')?;
-        (authority, path, ssh)
+        (authority, path, web_port)
     } else {
         // `user@host:path`; one letter before `:` is a Windows drive.
         let (authority, path) = url.split_once(':')?;
         if authority.len() < 2 || authority.contains(['/', '\\']) {
             return None;
         }
-        (authority, path, true)
+        (authority, path, None)
     };
-    let host = authority.rsplit('@').next()?.split(':').next()?;
+    let ssh = web_port.is_none();
+    let mut named = authority.rsplit('@').next()?.split(':');
+    let host = named.next()?;
+    let port = web_port.and_then(|own: u16| {
+        let port = named.next()?.parse().ok()?;
+        (port != own).then_some(port)
+    });
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     // The host goes to `ssh -G`: a leading `-` would be an option, and other characters can
@@ -55,6 +66,7 @@ pub fn parse_remote(url: &str) -> Option<RemoteUrl> {
         },
         path: path.to_owned(),
         ssh,
+        port,
     })
 }
 

@@ -992,6 +992,7 @@ struct Mr {
     head: String,
     title: String,
     squash: &'static str,
+    target: &'static str,
     /// GitLab's `detailed_merge_status`.
     status: &'static str,
     /// Every write is cut off after the host read it.
@@ -1005,6 +1006,7 @@ fn writable_gitlab() -> (fake::Host, Arc<Mutex<Mr>>) {
         head: "h1".into(),
         title: "Add retry".into(),
         squash: "default_off",
+        target: "main",
         status: "mergeable",
         cut: false,
     }));
@@ -1026,6 +1028,7 @@ fn writable_gitlab() -> (fake::Host, Arc<Mutex<Mr>>) {
                 let mut body = mr(12);
                 body["title"] = json!(now.title);
                 body["sha"] = json!(now.head);
+                body["target_branch"] = json!(now.target);
                 body["detailed_merge_status"] = json!(now.status);
                 body["diff_refs"] =
                     json!({"base_sha": now.base, "start_sha": now.base, "head_sha": now.head});
@@ -1071,6 +1074,7 @@ fn merge(pr: &PrRef, head: &str, method: MergeMethod) -> Request {
     Request::ForgeMerge(ForgeMergeParams {
         pr: pr.clone(),
         head: head.into(),
+        target: "main".into(),
         method,
         delete_branch: false,
     })
@@ -1329,6 +1333,20 @@ fn a_merge_follows_what_the_host_says_now() {
         writes(&w.host)[0].body,
         json!({"sha": head, "should_remove_source_branch": false})
     );
+}
+
+#[test]
+fn a_merge_into_a_branch_the_user_did_not_see_is_refused() {
+    let mut w = writable();
+    let (pr, head) = (w.pr.clone(), w.heads.0.clone());
+    // Retargeted on the host with the same head; the cache does not know yet.
+    w.state.lock().unwrap().target = "release";
+    let said = refusal(w.client.call(merge(&pr, &head, MergeMethod::Merge)));
+    assert_eq!(
+        said,
+        "The target branch changed. Check it before you merge."
+    );
+    assert_eq!(writes(&w.host), []);
 }
 
 #[test]

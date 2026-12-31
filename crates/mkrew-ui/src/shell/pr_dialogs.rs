@@ -362,17 +362,23 @@ impl Shell {
                 .child(meta_line(theme, branches.into()))
                 .into_any_element(),
         );
-        if dialog.methods.len() > 1 {
-            let rows = dialog.methods.iter().map(|&method| {
-                let (name, label) = match method {
-                    MergeMethod::Merge => ("pr-merge-commit", "Merge commit"),
-                    MergeMethod::Squash => ("pr-merge-squash", "Squash and merge"),
-                    MergeMethod::Rebase => ("pr-merge-rebase", "Rebase and merge"),
+        let method = div()
+            .flex()
+            .flex_col()
+            .gap(px(space::XS))
+            .child(overline("Method", theme));
+        // One way only: said, so that a squash is no surprise.
+        let method = if dialog.methods.len() > 1 {
+            method.children(dialog.methods.iter().map(|&method| {
+                let name = match method {
+                    MergeMethod::Merge => "pr-merge-commit",
+                    MergeMethod::Squash => "pr-merge-squash",
+                    MergeMethod::Rebase => "pr-merge-rebase",
                 };
                 let picked = dialog.method == method;
                 pr_choice_row(
                     name,
-                    label,
+                    submit::method_name(method, kind),
                     picked,
                     None,
                     sending,
@@ -384,17 +390,11 @@ impl Shell {
                         }
                     },
                 )
-            });
-            content.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::XS))
-                    .child(overline("Method", theme))
-                    .children(rows)
-                    .into_any_element(),
-            );
-        }
+            }))
+        } else {
+            method.child(submit::method_name(dialog.method, kind))
+        };
+        content.push(method.into_any_element());
         let branch = list_row("pr-merge-delete", false, theme)
             .child(check_box(
                 "pr-merge-delete-box",

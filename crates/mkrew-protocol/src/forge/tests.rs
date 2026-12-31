@@ -59,6 +59,7 @@ fn requests_have_their_wire_names_and_are_forge_requests() {
             Request::ForgeMerge(ForgeMergeParams {
                 pr: pr(),
                 head: "abc".into(),
+                target: "main".into(),
                 method: MergeMethod::Squash,
                 delete_branch: true,
             }),

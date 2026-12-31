@@ -65,6 +65,7 @@ fn upstream_wins_unless_the_user_chose() {
         name: name.into(),
         host: "github.com".into(),
         path: format!("{name}/shop"),
+        port: None,
     };
     let remotes = [remote("fork"), remote("origin"), remote("upstream")];
     assert_eq!(pick_remote(&remotes, None).unwrap().name, "upstream");
@@ -282,6 +283,22 @@ fn summary(number: u64) -> PrSummary {
         open_threads: None,
         needs_me: false,
         mine: false,
+    }
+}
+
+#[test]
+fn the_web_port_of_a_remote_is_kept_and_an_ssh_port_never() {
+    for (url, port) in [
+        ("https://gitlab.example.com:8443/acme/shop.git", Some(8443)),
+        ("http://lan@gitlab.example.com:8080/acme/shop", Some(8080)),
+        ("https://gitlab.example.com:443/acme/shop", None),
+        ("http://gitlab.example.com:80/acme/shop", None),
+        ("https://gitlab.example.com/acme/shop", None),
+        ("ssh://git@gitlab.example.com:2222/acme/shop.git", None),
+        ("git@gitlab.example.com:acme/shop.git", None),
+    ] {
+        let got = parse_remote(url).unwrap_or_else(|| panic!("{url}"));
+        assert_eq!(got.port, port, "{url}");
     }
 }
 

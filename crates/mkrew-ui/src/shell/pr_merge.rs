@@ -183,7 +183,9 @@ impl Shell {
         let Some(detail) = ui.model.detail() else {
             return;
         };
-        let Some(dialog) = MergeDialog::new(detail.summary.head.clone(), &detail.limits) else {
+        let summary = &detail.summary;
+        let (head, target) = (summary.head.clone(), summary.target_branch.clone());
+        let Some(dialog) = MergeDialog::new(head, target, &detail.limits) else {
             return;
         };
         ui.notice = None;
@@ -216,7 +218,13 @@ impl Shell {
         let ui = self.pr_panes.get(&id)?;
         let detail = ui.model.detail()?;
         let down = self.pr_write_blocked(&ui.model.pr);
-        dialog.blocked(&detail.summary.head, &detail.limits, down.as_deref())
+        let summary = &detail.summary;
+        dialog.blocked(
+            &summary.head,
+            &summary.target_branch,
+            &detail.limits,
+            down.as_deref(),
+        )
     }
 
     /// One press, one `forge.merge`; nothing of it is sent again by itself.
@@ -374,7 +382,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let shown = self.prs_on_screen().contains(&id);
+        // A checkout can take long: the worktree opens only over the pane that still has the
+        // keyboard of the active window.
+        let waited_for = window.is_window_active()
+            && self.prs_on_screen().contains(&id)
+            && (self.pr_panes.get(&id)).is_some_and(|ui| ui.focus.contains_focused(window, cx));
         self.pr_checking_out.end(pr);
         cx.notify();
         match got {
@@ -392,8 +404,7 @@ impl Shell {
                         self.ask_pr_detail(pane, false, |_, _, _| {}, window, cx);
                     }
                 }
-                // A checkout can take long: nobody is pulled back from somewhere else.
-                if shown {
+                if waited_for {
                     self.open_worktree_git(project_id, task_id, window, cx);
                 } else {
                     self.toast_info("The worktree is ready", cx);

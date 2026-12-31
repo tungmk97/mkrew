@@ -822,7 +822,7 @@ impl Shell {
             repo.remotes
                 .iter()
                 .find(|r| &r.name == name)
-                .map(|r| r.host.clone())
+                .map(|r| (r.host.clone(), r.address()))
         };
         if shown().all(|r| r.remote.is_none()) {
             return state("This workspace has no remote on GitHub or GitLab.".into())
@@ -831,8 +831,8 @@ impl Shell {
         if shown().all(|r| r.account_id.is_none()) {
             let unknown = shown().filter(|r| r.accounts.is_empty()).find_map(picked);
             return match unknown {
-                Some(host) => {
-                    let sentence = format!("Connect {host} to see its pull requests.");
+                Some((host, address)) => {
+                    let sentence = format!("Connect {address} to see its pull requests.");
                     let kind = if host == "github.com" {
                         ForgeKind::Github
                     } else {
@@ -844,14 +844,14 @@ impl Shell {
                                 .mt(px(space::XS))
                                 .focus_stop_filled(theme)
                                 .on_click(cx.listener(move |shell, _, window, cx| {
-                                    let host = ConnectTo::Host(host.clone(), kind);
-                                    shell.open_connect_forge(host, window, cx);
+                                    let to = ConnectTo::Host(address.clone(), kind);
+                                    shell.open_connect_forge(to, window, cx);
                                 })),
                         )
                         .into_any_element()
                 }
                 None => {
-                    let host = shown().find_map(picked).unwrap_or_default();
+                    let (host, _) = shown().find_map(picked).unwrap_or_default();
                     state(format!("Cannot read this repository on {host}.").into())
                         .child(retry(cx))
                         .into_any_element()
