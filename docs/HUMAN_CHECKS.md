@@ -149,6 +149,11 @@ The UI for pull requests is not built yet, so most of these need it first.
 - [ ] **Click a PR notice** (after the UI part): it opens that PR and its thread. A combined notice opens the page of all pull requests.
 - [ ] **Leftover test daemons:** look for `mkrew-daemon.exe` processes of `target/debug` in Task Manager and end them. They lock the file and block a later link.
 
+### To verify - 2026-12-31 E2E setup (ADR 0136, SPEC §20P items 6 and 7)
+
+- [ ] **Web project without `e2e/`, with a real agent:** `+` row > E2E > "Set up with agent" > "New agent session": the draft shows and is not sent. Send it: the agent loads the e2e-kit skill and asks its form.
+- [ ] **When the agent has written `e2e/`:** the pane leaves "No E2E tests" without a click.
+
 ### To verify - 2026-12-27 E2E pane (ADR 0136, SPEC §20P)
 
 - [ ] **Real web project (Windows):** Run smoke, watch the results appear, open a screenshot, zoom, ← / →, Esc. Then Run this case and Rerun failed: the new run is selected when it ends.

@@ -66,7 +66,6 @@ impl Shell {
             main,
             mkrew_ui::browser::available().is_ok(),
             self.meetings_available(),
-            project.is_some_and(|id| self.has_harness(id)),
         );
         // `+` is tab stop 0, the items follow: ← / → stop at the ends of the row.
         let stops = items.len() + 1;

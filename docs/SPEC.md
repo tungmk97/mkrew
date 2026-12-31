@@ -1113,7 +1113,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
     A tab shows its status icon (see Terminals below), a pin icon when pinned, its keyword, its title and ×; the active tab has a solid `tab_active` fill (never equal to `pane_gap`, a `theme::problems()` rule) and a stronger outline, the others are transparent with a hover fill (§14); a click activates the tab and shows Terminals, a middle click closes it.
   - **Meeting chip** (§20O): while a meeting is live, every window and workspace shows a chip in the right group with a red dot and the running time; a click shows the meeting.
   - **`+` row** (ADR 0108): the button is a `+`.
-    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [tools] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O; the E2E item only in a workspace with `e2e/e2e.config.ts`, §20P).
+    On hover or keyboard focus it grows to the right, on the same line, in 150 ms ease-out (at once with reduce motion), into `[+] [default agent] [default terminal] [new note] [browser] [database] [tools] [E2E] [meeting] [▾]` (the meeting item on Windows only, not in a machine window, §20O).
     It collapses 150 ms after the pointer leaves both the `+` and the row, so the pointer can travel to the items.
     The items are the default agent profile's logo (tooltip "New <agent> tab" with Ctrl+Shift+A; hidden when no profile is installed), `square-terminal` (tooltip "New <shell> tab" with Ctrl+Shift+T; the workspace's default shell), `notebook-pen` (tooltip "New note" with Ctrl+Alt+N), a globe (a browser pane, §20M), a database icon (tooltip "New database pane", §20N), a wrench (tooltip "New tools pane", §20T), a list-checks icon (tooltip "New E2E pane", §20P; the `▾` menu has no row for it), a meeting icon (tooltip "New meeting pane", §20O) and `▾`.
     A click on an agent, shell or note item opens a new tab right after the active one; a drag starts the same thing as a leaf at the drop edge of a pane (see Drops below) or a new tab on the tab area.
@@ -1964,7 +1964,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Meeting pane | Insert the meeting time in the notes | Ctrl+; |
 | Meeting pane, list | Move / open (Enter with no search and no row picked: new meeting) / search / delete | ↑ ↓ / Enter / `/` or Ctrl+F / Delete |
 | Meeting pane, transcript | Scroll / to the top / follow again / copy the selection / back to the list | ↑ ↓ PgUp PgDn / Home / End / Ctrl+C / Esc |
-| E2E | Open / Run smoke / Rerun failed / Stop (§20P; only in a workspace with `e2e/`) | command palette only ("E2E: …"), no default shortcut |
+| E2E | Open / Run smoke / Rerun failed / Stop (§20P; all but Open only in a workspace with `e2e/`) | command palette only ("E2E: …"), no default shortcut |
 | E2E pane | Move in the case list / show the case / filter / back or leave the filter | ↑ ↓ / Enter / `/` / Esc |
 | Tools | Open the list, or one tool (§20T) | command palette only ("Tools: …"), no default shortcut |
 | Tools pane | Copy the result / new values in Generate | Ctrl+Shift+C / Ctrl+Enter |
@@ -3747,7 +3747,8 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
    Stop sends one Ctrl+C, so the kit can write its report; a second Stop does nothing.
    A session that has not exited 2 s after the report is there, or 10 s after Stop, is killed (its pseudoconsole is closed, then its shell terminated; the process tree is not walked).
 6. **Pane.**
-   The `+` row item, and the palette's "E2E: Open", "Run smoke", "Rerun failed" and "Stop" (no default shortcuts).
+   The `+` row item and the palette's "E2E: Open" are in every workspace; "Run smoke", "Rerun failed" and "Stop" need a harness (no default shortcuts).
+   Without a harness the pane says so and has one button, "Set up with agent" (item 7).
    "Open" shows the pane that already has this target.
    The header has the target (only with task worktrees), the run, "Rerun failed (n)", "Run smoke" (the view's one primary button) and "More": "Fix all failed" when two or more cases failed, "Run all", "Keep data", "All viewports", "Show environment" and one row per feature.
    A run button that cannot start is disabled with the reason.
@@ -3774,6 +3775,9 @@ Spec: `docs/superpowers/specs/2026-12-26-e2e-pane-design.md` (its section 15 lis
    The text goes into omp's own field while Mkrew edits it (§11), at the caret after a blank line; else it is added after the composer's draft.
    An omp session that was not shown since the app started has no field copy yet, so its draft goes to the composer.
    It is never typed into a terminal and never sent; the user sends it.
+   "Set up with agent" offers the same agents and hands over a draft the same way: it asks for the `e2e-kit` skill's bootstrap mode, and to stop when the skill is not installed.
+   Mkrew has no form of its own, because the skill reads the code and then asks for the rest.
+   The pane shows the harness when the agent has written it (`git.changed`).
 8. **Phone access.**
    `mk web` refuses every `e2e.*` request and drops `e2e.changed`.
 9. **Not done.**
