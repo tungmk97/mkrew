@@ -32,6 +32,7 @@ A window's strip holds the tabs of one workspace, so a real workspace key would 
 
 ## Consequences
 
-- While an agent works in a tab or a sidebar row on screen, the window redraws on every status tick. The cached panes reuse their paint (ADR 0114).
+- While an agent works in a tab or a sidebar row on screen, the window redraws on every status tick.
+  Corrected by ADR 0155: that tick notified the whole shell, so the cached panes did not reuse their paint; since then the arc redraws only the window's chrome and the sidebar.
 - A tab that needs the user has no tinted fill any more; the icon alone says it.
 - gpui 0.3.7 has no letter spacing, so the keyword has none.

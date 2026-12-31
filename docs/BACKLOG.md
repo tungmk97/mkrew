@@ -28,9 +28,7 @@ Later work may cover some of them in part, so check the code before starting one
 |---|---|
 | 2 | Sidebar, waiting count and tab lookup recompute on every render (the sidebar view is cached since `0606f041`) |
 | 3 | Docs is read again while hidden |
-| 5 | Limit the git summary refresh to once per 2 s |
-| 6 | Remove the `settings.toml` poll |
-| 7 | SQLite: raw `hook` events are still stored, `synchronous=NORMAL` is not set |
+| 6 | Remove the `settings.toml` poll (since ADR 0155 it reads off the UI thread) |
 | 9 | Write `files_changed` only for Markdown |
 | 10 | The start hook does not wait when turn snapshots are off |
 | 12 | Conflict detection as an option (no setting exists) |

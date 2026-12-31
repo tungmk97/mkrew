@@ -1187,6 +1187,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   other usage fields (tokens, cache, model) on the Session tab's card.
   There is no bottom bar of any kind: the folder is in the palette ("Reveal in Explorer"), the Git branch in the Git panel, the version in Settings, the agents' limits in the title bar chip.
 - **Board:** columns by task status, drag & drop. Card: title, agent, run time, session status.
+  Done draws the 30 cards that changed last, in board order, then **Show all (N)**; its header counts all of them (ADR 0155).
   Todo cards have Run. Running cards have a **follow-up** input (sends via `session.send`; Esc gives
   the keyboard back and keeps a typed draft on the card, like the composer).
   New task: the empty board's button, or `New task` in the Todo column header.

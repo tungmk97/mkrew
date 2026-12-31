@@ -30,6 +30,25 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2027-01-01 Smooth UI (ADR 0155)
+
+Tests cover the logic, and the sandbox showed the main paths; these need real agents, your keyboard or a real account.
+
+- [ ] **Typing during git work:** commit in a repository with a slow hook, or push over a slow network, and type in another pane: every key shows at once.
+- [ ] **Push:** push from the Git tab, then pick another branch at once: the branch you were on is the one on the remote.
+- [ ] **Diff:** scroll into a long diff while an agent edits that file: the place stays. Another section or commit starts at the top.
+- [ ] **Busy screen:** with your usual agents working in several windows, typing, scrolling and the right panel stay smooth; Task Manager shows less CPU for `mkrew.exe` than 0.16.0.
+- [ ] **Clocks and marks:** elapsed times, spinners, the running arc and the meeting clock keep moving in every pane and window.
+- [ ] **Unikey (Telex):** type Vietnamese in the composer, in Chat and in Peek; move between agents in Peek in the middle of a word: no letters are lost or doubled.
+- [ ] **Voice:** dictate into the composer with the right panel open: the text goes to the field with the ring.
+- [ ] **Reconnect:** type in Broadcast, Ask AI, Run setup, a schedule and a database connection, then restart the daemon: the text is still there and can be sent.
+- [ ] **Needs you:** split panes and drag dividers beside finished Claude and Codex sessions: the count does not jump, and a waiting approval stays.
+- [ ] **Run and schedules:** Stop, Restart and Run now say what happens until it is done; arrows, Enter, Space, `r` and Shift+F10 work in the Schedules tab.
+- [ ] **Jira:** Refresh keeps the list and its place; in the Kanban the arrow keys keep the card in view.
+- [ ] **Chat:** in a long conversation the view follows while the agent writes and stays put after you scroll up; scrolling through long turns, Tab, and a font change while scrolled up do not jump.
+- [ ] **Chat selection:** drag a selection over several long turns with the wheel and copy it; look at a long Chat in the light theme.
+- [ ] **Board:** with more than 30 Done cards, "Show all" shows the rest; dragging a card to the top of the cut column puts it first.
+
 ### To verify - 2026-12-30 Pull requests UI (ADR 0139, SPEC §20R)
 
 Restart the daemon and the UI together after installing (protocol 82).
