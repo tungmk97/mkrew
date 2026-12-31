@@ -377,6 +377,7 @@ impl Shell {
             meeting_live: self.live.live().is_some(),
             review: self.review_focused(window).then(|| self.review.state.can()),
             e2e: workspace.is_some_and(|id| self.has_harness(id)),
+            tools_pane: self.focused_tools(window).is_some(),
             terminal: terminal.is_some(),
             discard,
             git: self.git_shown(self.space_host(window)),
@@ -461,6 +462,7 @@ impl Shell {
         entries.extend(palette::machine_entries(&context, &self.machine_names()));
         if workspace.is_some() {
             entries.extend(palette::run_entries(&run_state));
+            entries.extend(palette::tool_entries(&context));
             entries.extend(palette::db_entries(
                 &context,
                 workspace,
@@ -892,6 +894,7 @@ impl Shell {
                 self.sidebar.toggle_all();
                 cx.notify();
             }
+            palette::Action::OpenTool(tool) => self.open_tools(Some(tool), window, cx),
             palette::Action::DbOpen(index) => {
                 // The entry is resolved now: a connection removed meanwhile is simply not found.
                 let Some(connection) = (self.db_connections.as_deref())

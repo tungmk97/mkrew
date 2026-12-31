@@ -2481,3 +2481,33 @@ fn a_second_loss_before_the_tabs_load_keeps_the_active_tabs() {
     assert_eq!(kept.get(&first), a.as_ref());
     assert_eq!(kept.get(&second), b.as_ref());
 }
+
+#[test]
+fn a_tools_pane_names_its_tab_and_is_the_one_a_tool_opens_in() {
+    let project = Ulid::new();
+    let (a, first, second) = (Ulid::new(), Ulid::new(), Ulid::new());
+    let tree = json!({"split": "vertical", "ratio": 0.5, "children": [
+        {"session": a.to_string()},
+        {"split": "vertical", "ratio": 0.5, "children": [
+            {"tools": "", "id": first.to_string()},
+            {"tools": "jwt", "id": second.to_string()},
+        ]},
+    ]});
+    let mut tabs = Tabs::new(project);
+    tabs.load(vec![
+        wire(project, "Terminal", 1.0, tree),
+        wire(project, "Terminal 2", 2.0, pane(Ulid::new())),
+    ]);
+    let tab = tabs.active().unwrap();
+    assert_eq!(tools_label(tab), None);
+    assert_eq!(tools_pane_of(tab), Some(first), "the first one");
+    assert!(tabs.focus(&PaneKey::Tools(second)));
+    let tab = tabs.active().unwrap();
+    assert_eq!(tools_label(tab), Some(second));
+    assert_eq!(tools_pane_of(tab), Some(second), "the focused one");
+    assert_eq!(
+        tab_icons(tab, &[], &Viewed::default()).pane,
+        Some(PaneIcon::Tools)
+    );
+    assert_eq!(tools_pane_of(&tabs.tabs()[1]), None);
+}

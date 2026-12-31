@@ -1,5 +1,5 @@
 //! Workspace sidebar view-model (SPEC §10, §11): workspaces, and per expanded workspace its
-//! sessions with status. Run sessions are not session rows: the sidebar's RUN group shows
+//! sessions with status. Run sessions are not session rows: the sidebar's Runs rows show
 //! them (from [`crate::run::summary`]). Pure and tested headlessly; `main.rs` renders the rows.
 
 use std::collections::{HashMap, HashSet};
@@ -14,9 +14,11 @@ use crate::icons::AgentLogo;
 use crate::inbox::{self, Viewed};
 use crate::optimistic::Edit;
 use crate::status;
-use crate::tabs::TabStatus;
 use crate::text_box::Input;
 use crate::theme::{self, Theme};
+
+mod items;
+pub use items::{Placed, RowStatus, SidebarItem};
 
 /// `[ui] sidebar_width` as drawn: kept between the limits.
 pub fn saved_width(px: u16) -> f32 {
@@ -30,6 +32,13 @@ pub fn width_from_pointer(window_width: f32, pointer_x: f32) -> f32 {
         .min(window_width / 2.0)
         .max(theme::SIDEBAR_MIN_WIDTH);
     pointer_x.clamp(theme::SIDEBAR_MIN_WIDTH, max)
+}
+
+/// Least width of the title bar's left group, so that the tabs after it start at the right edge
+/// of the full sidebar (ADR 0149): `inset` is the bar's left padding, and the bar's gap follows
+/// the group. `None` beside the compact rail or no sidebar: the tabs follow the group.
+pub fn tabs_start(drawn: bool, compact: bool, sidebar_width: f32, inset: f32) -> Option<f32> {
+    (drawn && !compact).then_some(sidebar_width - inset - theme::space::S)
 }
 
 /// How a session state is shown: always icon + text, never color alone (SPEC §11).
@@ -236,6 +245,11 @@ impl Layout {
         self.hidden
     }
 
+    /// The full sidebar is on screen.
+    pub fn full(self) -> bool {
+        !self.hidden && !self.compact
+    }
+
     /// The compact rail is on screen (false while hidden).
     pub fn compact(self) -> bool {
         !self.hidden && self.compact
@@ -279,6 +293,8 @@ pub struct WorkspaceRow {
     pub working: usize,
     pub asking: usize,
     pub idle: usize,
+    /// Sessions that need the user ([`inbox::needs_you`]).
+    pub needs_you: usize,
     /// Any session needs input (shown as `?`).
     pub needs_input: bool,
     /// `1 working` / `2 idle` …, `None` without sessions in those states.
@@ -321,6 +337,8 @@ pub struct SessionRow {
     /// Finished (done, or idle right after working) and not viewed since: a semibold title in the
     /// full sidebar, a tint in the compact rail, until its pane is focused ([`inbox::needs_you`]).
     pub unseen: bool,
+    /// Finished, viewed or not ([`inbox::finished`]).
+    pub finished: bool,
 }
 
 impl SessionRow {
@@ -336,26 +354,24 @@ impl SessionRow {
         }
     }
 
-    /// The status icon of an agent's row, as on a tab with this one pane
-    /// ([`crate::tabs::tab_icons`]; an exited session has no row).
-    pub fn tab_status(&self) -> Option<TabStatus> {
+    /// The status icon of the full sidebar's row (an exited session has no row). A shell's
+    /// working is just typing.
+    pub fn status(&self) -> RowStatus {
         match self.state {
-            SessionState::NeedsInput => Some(TabStatus::NeedsInput),
-            _ if self.unseen => Some(TabStatus::Finished(self.session_id)),
-            SessionState::Working => Some(TabStatus::Working),
-            SessionState::Done => Some(TabStatus::Done),
-            SessionState::Idle => Some(TabStatus::Idle),
-            _ => None,
+            SessionState::NeedsInput => RowStatus::NeedsYou,
+            _ if self.unseen => RowStatus::NeedsYou,
+            SessionState::Working if !self.shell => RowStatus::Working,
+            _ if self.finished => RowStatus::Done,
+            _ => RowStatus::Idle,
         }
     }
 
-    /// The only text on the row's right: the elapsed time of a working agent or the idle
-    /// time of an idle one (`17m`); none for a shell. The hover says the state in words.
-    pub fn time_text(&self, now_ms: i64) -> Option<String> {
-        if self.shell {
-            return None;
-        }
-        status::time(self.state, self.state_changed_at, now_ms)
+    /// How long the session is in its state (`3h`); none for a shell, whose state flips with
+    /// every keystroke.
+    pub fn age(&self, now_ms: i64) -> Option<String> {
+        (!self.shell)
+            .then(|| status::age(self.state_changed_at, now_ms))
+            .flatten()
     }
 }
 
@@ -408,20 +424,21 @@ impl Sidebar {
     }
 
     /// Workspace ids top to bottom as the sidebar draws `rows` with `active` shown: what
-    /// Alt+1…9 and Next/Previous workspace step through. With `park` (the full sidebar) the
-    /// parked ones come last, as their "N empty workspaces" line does; the rail keeps them in
-    /// place.
-    pub fn shown_workspaces(&self, rows: &[Row], active: Option<Ulid>, park: bool) -> Vec<Ulid> {
-        let filtering = self.filtering();
-        let (mut placed, mut parked) = (Vec::new(), Vec::new());
-        for row in rows {
-            if let Row::Workspace(row) = row {
-                let parks = park && row.parked(active == Some(row.project_id), filtering);
-                if parks { &mut parked } else { &mut placed }.push(row.project_id);
-            }
-        }
-        placed.extend(parked);
-        placed
+    /// Alt+1…9 and Next/Previous workspace step through. The `full` sidebar draws the open
+    /// ones first, then the collapsed and the empty ones ([`Sidebar::place`]); the rail keeps
+    /// them in place.
+    pub fn shown_workspaces(&self, rows: Vec<Row>, active: Option<Ulid>, full: bool) -> Vec<Ulid> {
+        let rows = if full {
+            self.place(rows, active).rows(true)
+        } else {
+            rows
+        };
+        rows.into_iter()
+            .filter_map(|row| match row {
+                Row::Workspace(row) => Some(row.project_id),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Every known session, as last listed and updated by events.
@@ -430,7 +447,7 @@ impl Sidebar {
     }
 
     /// What the sidebar header's ⌫ removes: idle agents and every terminal row (live shells,
-    /// not run sessions: the RUN group owns those).
+    /// not run sessions: the Runs rows own those).
     pub fn idle_agents_and_terminals(&self) -> Vec<Ulid> {
         (self.sessions.iter())
             .filter(|s| match s.kind {
@@ -501,6 +518,11 @@ impl Sidebar {
     /// matching sessions are, whether or not browse mode is on.
     fn every_row(&self) -> bool {
         self.filter.trim().is_empty()
+    }
+
+    /// Whether the highlight walks every row (Alt+0, or ↑/↓ in an empty box).
+    pub fn browsing(&self) -> bool {
+        self.browse
     }
 
     /// What Enter in the filter box opens: the highlighted row (the first match until ↑/↓
@@ -664,7 +686,7 @@ impl Sidebar {
             .collect()
     }
 
-    /// The live session ids of `project_id`'s AGENTS (`shell` false) or TERMINAL group, in
+    /// The live session ids of `project_id`'s agents (`shell` false) or terminals, in
     /// sidebar order (unfiltered: dragging is off while filtering).
     pub fn group_order(&self, project_id: Ulid, shell: bool) -> Vec<Ulid> {
         self.rows()
@@ -799,6 +821,9 @@ impl Sidebar {
                 working,
                 asking,
                 idle,
+                needs_you: (sessions.iter())
+                    .filter(|s| inbox::needs_you(s, viewed))
+                    .count(),
                 needs_input: asking > 0,
                 summary: workspace_summary(working, asking, idle),
                 color: project.color.clone(),
@@ -827,20 +852,16 @@ impl Sidebar {
                     pinned: session.pinned,
                     unseen: session.state != SessionState::NeedsInput
                         && inbox::needs_you(session, viewed),
+                    finished: inbox::finished(session, viewed),
                 })
             }));
         }
         View { counts, rows }
     }
 
-    /// Whether an open workspace has a working agent, whose row turns its running arc.
+    /// Whether an agent works: its row or its workspace's header turns a running arc.
     pub fn shows_running(&self) -> bool {
-        let filtering = self.filtering();
-        (self.sessions.iter()).any(|s| {
-            s.kind == SessionKind::Agent
-                && s.state == SessionState::Working
-                && (filtering || self.expanded.contains(&s.project_id))
-        })
+        (self.sessions.iter()).any(|s| agent_in(s, SessionState::Working))
     }
 
     /// [`Sidebar::view`]'s rows with no `done` session counted as viewed: what the tests and the
@@ -850,10 +871,10 @@ impl Sidebar {
     }
 
     /// Per workspace (in list order): its live sessions matching the filter text, agents before
-    /// terminals (the sidebar's AGENTS and TERMINAL groups), each pinned first, then by dragged
+    /// terminals, each pinned first, then by dragged
     /// `position`, then newest first (a new session has position 0: on top).
     /// An exited session cannot be opened: no row (History and the Inbox read it from
-    /// `sessions()`; ADR 0033). Run sessions are left out (the RUN group shows them).
+    /// `sessions()`; ADR 0033). Run sessions are left out (the Runs rows show them).
     fn grouped(&self) -> Vec<(&Project, Vec<&Session>)> {
         let query = self.filter.trim().to_lowercase();
         let mut by_project: HashMap<Ulid, Vec<&Session>> = HashMap::new();
@@ -997,6 +1018,27 @@ pub fn reordered<T: Copy>(order: &[T], from: usize, to: usize) -> Vec<(T, f64)> 
         .collect()
 }
 
+/// [`reordered`] for a drag among `section`, a part of `order` drawn on its own: the others
+/// keep their places.
+pub fn reordered_within<T: Copy + PartialEq>(
+    order: &[T],
+    section: &[T],
+    from: usize,
+    to: usize,
+) -> Vec<(T, f64)> {
+    let mut moved = reordered(section, from, to).into_iter();
+    (order.iter().enumerate())
+        .map(|(i, item)| {
+            let item = if section.contains(item) {
+                moved.next().map_or(*item, |(item, _)| item)
+            } else {
+                *item
+            };
+            (item, (i + 1) as f64)
+        })
+        .collect()
+}
+
 /// The item at `from` dropped into the gap before `slot` (`0..=len`): its new index, `None` if
 /// that gap is right beside it (nothing moves).
 pub fn drop_index(from: usize, slot: usize) -> Option<usize> {
@@ -1007,5 +1049,7 @@ pub fn drop_index(from: usize, slot: usize) -> Option<usize> {
     }
 }
 
+#[cfg(test)]
+mod items_tests;
 #[cfg(test)]
 mod tests;

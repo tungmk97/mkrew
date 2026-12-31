@@ -203,6 +203,7 @@ impl Shell {
                         .or_else(|| meeting_label(tab).map(|id| self.meeting_title(id)))
                         .or_else(|| e2e_label(tab).map(|_| "E2E"))
                         .or_else(|| pr_label(tab).map(|id| self.pr_title(id)))
+                        .or_else(|| tools_label(tab).map(|id| self.tools_title(id)))
                         .or_else(|| session_label(tab, sessions))
                         .unwrap_or(&tab.title)
                         .to_owned()

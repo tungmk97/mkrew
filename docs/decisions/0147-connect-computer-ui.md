@@ -1,7 +1,7 @@
 # 0147 - Connect to another computer from the workspace switcher
 
 - Date: 2026-12-30
-- Status: accepted
+- Status: accepted (amended by ADR 0149: this computer's chip is an icon only)
 - Milestone: none (outside the milestone loop)
 
 ## Context

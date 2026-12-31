@@ -36,6 +36,7 @@ impl Sink for Log {
     fn event(&self, event: Event) {
         self.0.lock().unwrap().1.push(event);
     }
+    fn alert(&self, _: Alert, _: &str) {}
 }
 
 impl Log {
@@ -64,7 +65,7 @@ impl Log {
 
 /// What the provider does with the n-th client connection once audio arrives.
 #[derive(Clone)]
-enum Act {
+pub(in crate::meeting) enum Act {
     Say(&'static str),
     /// Says it, then closes the connection without a way to resume.
     SayAndDrop(&'static str),
@@ -140,7 +141,7 @@ async fn provider_with(acts: Vec<Act>) -> (String, Keys) {
     (url, keys)
 }
 
-async fn provider(acts: Vec<Act>) -> String {
+pub(in crate::meeting) async fn provider(acts: Vec<Act>) -> String {
     provider_with(acts).await.0
 }
 
@@ -165,6 +166,7 @@ fn setup(url: &str, devices: &FakeDevices) -> Setup {
         url: url.into(),
         key: Secret("k".into()),
         recorder: None,
+        limits: LIMITS,
     }
 }
 
@@ -192,7 +194,7 @@ async fn stop(running: &Running) {
     assert!(saved.unwrap().unwrap(), "not everything was saved");
 }
 
-const HELLO: &str = r#"{"tokens":[
+pub(in crate::meeting) const HELLO: &str = r#"{"tokens":[
     {"text":"Hello","is_final":true,"start_ms":0,"end_ms":80,"speaker":"1","translation_status":"original"},
     {"text":"Xin chào","is_final":true,"translation_status":"translation"}],
     "final_audio_proc_ms":80,"total_audio_proc_ms":100}"#;

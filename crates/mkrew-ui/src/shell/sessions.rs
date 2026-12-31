@@ -312,11 +312,14 @@ impl Shell {
             return;
         }
         // Same for the sidebar filter while it has the keyboard, except the shortcuts that
-        // leave it (Peek, Toggle sidebar, Toggle compact sidebar).
+        // leave it (Peek, Next Inbox entry, Toggle sidebar, Toggle compact sidebar).
         if self.filter_focus.is_focused(window) {
             if matches!(
                 command,
-                Command::Peek | Command::ToggleSidebar | Command::ToggleCompactSidebar
+                Command::Peek
+                    | Command::NextInbox
+                    | Command::ToggleSidebar
+                    | Command::ToggleCompactSidebar
             ) {
                 self.focus_pane(window, cx);
             } else {
@@ -469,6 +472,9 @@ impl Shell {
             | Command::MeetingKeywords => self.meeting_command(*command, window, cx),
             Command::E2eOpen | Command::E2eSmoke | Command::E2eRerunFailed | Command::E2eStop => {
                 self.e2e_command(*command, window, cx);
+            }
+            Command::ToolsOpen | Command::ToolsCopy => {
+                self.tools_command(*command, window, cx);
             }
             Command::Layout(preset) => self.apply_layout(preset, window, cx),
             Command::Focus(direction) => self.move_focus(direction, window, cx),

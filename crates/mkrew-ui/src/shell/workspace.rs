@@ -301,6 +301,11 @@ impl Shell {
         {
             self.open_pr(at, pr, thread, window, cx);
         }
+        if self.agent_wanted.take_if(|id| *id == project_id).is_some()
+            && self.workspace_in(window) == Some(project_id)
+        {
+            self.start_agent_tab(project_id, window, cx);
+        }
         if self.meeting_reveal == Some(project_id) {
             self.meeting_reveal = None;
             self.open_live_meeting(window, cx);
@@ -316,6 +321,8 @@ impl Shell {
         self.loading_tabs.remove(&project_id);
         self.pr_reveal
             .take_if(|(_, at, ..)| at.project_id == project_id);
+        // `+` on a sidebar header does not wait for a later load.
+        self.agent_wanted.take_if(|id| *id == project_id);
         // A click on the meeting chip does not wait for a later load.
         if self.meeting_reveal == Some(project_id) {
             self.meeting_reveal = None;
@@ -520,6 +527,53 @@ impl Shell {
             .and_then(|tabs| newest_unplaced(tabs, self.sidebar.sessions()));
         if let Some(session) = newest {
             self.place_session(project_id, session, None, Axis::Vertical, window, cx);
+        }
+    }
+
+    /// `+` on a workspace's sidebar header: shows it and starts its default agent in a new tab,
+    /// after its tabs are loaded.
+    pub(crate) fn new_agent_in(
+        &mut self,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.sidebar.set_expanded(project_id, true);
+        self.route_workspace(project_id, Then::Agent, false, None, window, cx);
+    }
+
+    /// `window` shows `project_id` and starts its default agent, once its tabs are loaded.
+    pub(crate) fn start_agent_here(
+        &mut self,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.views.insert(project_id, View::Terminals);
+        let loaded = self.tabs.contains_key(&project_id);
+        if !loaded {
+            self.agent_wanted = Some(project_id);
+        }
+        self.activate_workspace(self.space_host(window), project_id, window, cx);
+        if loaded {
+            self.start_agent_tab(project_id, window, cx);
+        }
+    }
+
+    /// The default agent of the shown workspace in a new tab, or in its only tab while that is
+    /// empty (a workspace opened for the first time has one).
+    fn start_agent_tab(
+        &mut self,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let blank = (self.tabs.get(&project_id))
+            .is_some_and(|tabs| matches!(tabs.tabs(), [tab] if tab.layout().is_none()));
+        if blank {
+            self.new_pane(SessionKind::Agent, Axis::Vertical, window, cx);
+        } else {
+            self.create_tab(project_id, Some((SessionKind::Agent, None)), window, cx);
         }
     }
 

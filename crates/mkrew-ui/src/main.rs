@@ -86,7 +86,7 @@ use mkrew_ui::jira_board::{JiraView, Load, Source};
 use mkrew_ui::keymap::{
     self as keymap, BOARD_CONTEXT, BROWSER_CONTEXT, COMMENTS_CONTEXT, Command, DB_CONTEXT,
     DOCS_CONTEXT, EDITOR_CONTEXT, FILE_TREE_CONTEXT, GIT_CONTEXT, Keymap, KeymapError,
-    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, PR_PANE_CONTEXT, Run,
+    MEDIA_CONTEXT, MEETING_CONTEXT, MENU_CONTEXT, Os, PR_PANE_CONTEXT, Run, TOOLS_CONTEXT,
 };
 use mkrew_ui::launch::Launch;
 use mkrew_ui::launcher::Launcher;
@@ -122,7 +122,7 @@ use mkrew_ui::tabs::{
     FIRST_TAB_TITLE, FileLabel, PaneIcon, StripItem, Tab, TabStatus, Tabs, WebPlace, db_ids,
     db_label, double_click_renames, e2e_label, file_label, finding_label, fixed_label,
     meeting_label, most_urgent, newest_unplaced, on_screen, pr_label, rename_params, session_label,
-    several_agents, tab_icons, web_label, web_place,
+    several_agents, tab_icons, tools_label, web_label, web_place,
 };
 use mkrew_ui::task_dialog::{self, DialogKey, Field, TaskDialog};
 use mkrew_ui::terminal::find::{FindKey, find_key};
@@ -170,6 +170,7 @@ use shell::pane_render::*;
 use shell::plus_row::*;
 use shell::reorder::*;
 use shell::sidebar::*;
+use shell::sidebar_list::SideList;
 use shell::tear_off::*;
 use shell::thread_panel::*;
 use shell::tsp_view::*;
@@ -547,6 +548,8 @@ struct Shell {
     early_tab_events: Vec<Event>,
     /// Session to show once its workspace's tabs are loaded (clicked in the sidebar).
     reveal: Option<Ulid>,
+    /// Workspace to start an agent in once its tabs are loaded (`+` on its sidebar header).
+    agent_wanted: Option<Ulid>,
     /// What a `mkrew://` link asked for before the daemon was there (ADR 0079); shown after
     /// the next listing.
     pending_jump: Option<(u64, mkrew_ui::launch::Jump)>,
@@ -705,8 +708,10 @@ struct Shell {
     plus_focus: FocusHandle,
     /// The sidebar's "N empty workspaces" line is expanded (in memory only).
     empty_workspaces_open: bool,
-    /// Sidebar groups (a workspace's TERMINAL / RUN) folded to their label (in memory only).
-    collapsed_groups: HashSet<(Ulid, RowGroup)>,
+    /// Workspaces whose Runs row in the sidebar is folded (in memory only).
+    folded_runs: HashSet<Ulid>,
+    /// The full sidebar's list: rows and scroll position.
+    side_list: SideList,
     /// Agent panes start at reading width (`[ui] reading_width`); a pane toggled since holds
     /// its own choice here (in memory only). Shell and run panes default to full width.
     reading_default: bool,
@@ -886,6 +891,8 @@ struct Shell {
     held_pr: std::cell::RefCell<mkrew_ui::pr_view::reply::HeldField<HostId>>,
     /// Meeting panes' state, by leaf id (ADR 0132); follows the layouts (`sync_meetings`).
     meetings: HashMap<Ulid, shell::meeting::MeetingUi>,
+    /// Tools panes' state, by leaf id; follows the layouts (`sync_tools`).
+    tools: HashMap<Ulid, shell::tools::ToolsUi>,
     /// E2E panes' state, by leaf id; follows the layouts (`sync_e2es`).
     e2es: HashMap<Ulid, shell::e2e::E2eUi>,
     /// Whether a workspace has an E2E harness, once asked; `None` while the answer is out.

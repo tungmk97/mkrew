@@ -72,6 +72,8 @@ pub enum PaneKey {
     Finding,
     /// A pull request pane, by its leaf's own id.
     Pr(Ulid),
+    /// A Tools pane, by its leaf's own id.
+    Tools(Ulid),
 }
 
 impl PaneKey {
@@ -87,7 +89,8 @@ impl PaneKey {
             | PaneKey::Review
             | PaneKey::E2e(_)
             | PaneKey::Finding
-            | PaneKey::Pr(_) => None,
+            | PaneKey::Pr(_)
+            | PaneKey::Tools(_) => None,
         }
     }
 }
@@ -151,6 +154,9 @@ pub enum Leaf {
     },
     /// The Agent Review pane (ADR 0135). `review` is always `true` on the wire.
     Review { review: bool },
+    /// A Tools pane (SPEC §20T): the id of the tool it shows, empty for the list. What was typed
+    /// there is never saved.
+    Tools { tools: String, id: Ulid },
 }
 
 /// `""` for none.
@@ -233,6 +239,14 @@ impl Leaf {
         }
     }
 
+    /// A new Tools pane on `tool` (`None`: the list).
+    pub fn tools(tool: Option<crate::tools_view::Tool>) -> Leaf {
+        Leaf::Tools {
+            tools: tool.map_or("", |tool| tool.id()).to_owned(),
+            id: Ulid::new(),
+        }
+    }
+
     pub fn review() -> Leaf {
         Leaf::Review { review: true }
     }
@@ -249,6 +263,7 @@ impl Leaf {
             Leaf::Pr { id, .. } => PaneKey::Pr(*id),
             Leaf::Meeting { id, .. } => PaneKey::Meeting(*id),
             Leaf::Review { .. } => PaneKey::Review,
+            Leaf::Tools { id, .. } => PaneKey::Tools(*id),
         }
     }
 
@@ -264,6 +279,7 @@ impl Leaf {
             (Leaf::Db { id, .. }, PaneKey::Db(key)) => id == key,
             (Leaf::Meeting { id, .. }, PaneKey::Meeting(key)) => id == key,
             (Leaf::E2e { id, .. }, PaneKey::E2e(key)) => id == key,
+            (Leaf::Tools { id, .. }, PaneKey::Tools(key)) => id == key,
             (Leaf::Finding { .. }, PaneKey::Finding) => true,
             (Leaf::Pr { id, .. }, PaneKey::Pr(key)) => id == key,
             _ => false,
@@ -627,7 +643,8 @@ impl Node {
             | Leaf::Review { .. }
             | Leaf::E2e { .. }
             | Leaf::Finding { .. }
-            | Leaf::Pr { .. } => None,
+            | Leaf::Pr { .. }
+            | Leaf::Tools { .. } => None,
         }
     }
 
@@ -643,7 +660,8 @@ impl Node {
             | Leaf::Review { .. }
             | Leaf::E2e { .. }
             | Leaf::Finding { .. }
-            | Leaf::Pr { .. } => None,
+            | Leaf::Pr { .. }
+            | Leaf::Tools { .. } => None,
         }
     }
 
@@ -1716,6 +1734,29 @@ mod tests {
             let back: Leaf = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(&back, leaf, "{json}");
             assert_eq!(matches!(back, Leaf::Pr { .. }), leaf == &pr, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_tools_leaf_keeps_its_tool_and_is_no_other_leaf() {
+        use crate::tools_view::Tool;
+        for tool in [None, Some(Tool::Jwt)] {
+            let leaf = Leaf::tools(tool);
+            let json = serde_json::to_value(&leaf).unwrap();
+            assert_eq!(json["tools"], tool.map_or("", Tool::id));
+            let back: Leaf = serde_json::from_value(json).unwrap();
+            assert_eq!(back, leaf);
+            assert!(matches!(back.key(), PaneKey::Tools(_)));
+            assert!(back.has_key(&leaf.key()));
+        }
+        // A tool of a newer version still loads; the pane shows the list.
+        let id = Ulid::new();
+        let newer = json!({"tools": "yaml", "id": id.to_string()});
+        let leaf: Leaf = serde_json::from_value(newer).unwrap();
+        assert_eq!(leaf.key(), PaneKey::Tools(id));
+        for other in [Leaf::e2e(None), Leaf::meeting(None), Leaf::web("")] {
+            let json = serde_json::to_value(&other).unwrap();
+            assert_eq!(serde_json::from_value::<Leaf>(json).unwrap(), other);
         }
     }
 

@@ -353,9 +353,9 @@ impl Shell {
         let changed = self.git_summary(project_id).map_or(0, GitSummary::changed);
         let problems = (self.security.get(&project_id)).map_or(0, |ui| ui.view.badge());
         let reviews = self.prs.reviews(project_id);
-        // The tab row has the height of the title bar's tab chips and the sidebar's filter
-        // row on its left: same height, same bottom divider. Icon tabs on the left, Tern style
-        // (ADR 0110); the title is in the tooltip.
+        // The tab row is as high as the title bar and has its ground, with no line under it: the
+        // panel runs up into the bar (ADR 0149). Icon tabs on the left, Tern style (ADR 0110);
+        // the title is in the tooltip.
         let tabs = div()
             .flex_none()
             .h(theme::rems_px(theme::TAB_STRIP_HEIGHT))
@@ -363,8 +363,6 @@ impl Shell {
             .items_center()
             .gap(px(space::XS))
             .px(px(space::S))
-            .border_b(px(theme::BORDER_WIDTH))
-            .border_color(rgb(theme.divider))
             .children(
                 [
                     PanelTab::Files,
@@ -488,14 +486,13 @@ impl Shell {
             .w(px(self.inspector_width))
             .h_full()
             .relative()
-            .when(side == PanelSide::Right, |el| {
+            // The step from the frame to the page sets the panel apart from the panes, as it does
+            // for the sidebar. Beside the sidebar both are the frame, so a line parts them.
+            .when(side == PanelSide::Left && self.sidebar_drawn(), |el| {
                 el.border_l(px(theme::BORDER_WIDTH))
+                    .border_color(gpui::rgba(theme.frame_line()))
             })
-            .when(side == PanelSide::Left, |el| {
-                el.border_r(px(theme::BORDER_WIDTH))
-            })
-            .border_color(rgb(theme.divider))
-            .bg(rgb(theme.bg))
+            .bg(rgb(theme.sidebar))
             .font_family(theme.ui_font_family.clone())
             .text_size(font_size::BODY)
             .text_color(rgb(theme.text))

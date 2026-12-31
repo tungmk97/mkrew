@@ -195,11 +195,15 @@ pub fn needs_you(session: &Session, viewed: &Viewed) -> bool {
     }
     match session.state {
         SessionState::NeedsInput => true,
-        SessionState::Done => !viewed.seen(session),
-        SessionState::Idle => {
-            viewed.quiet.get(&session.id) == Some(&session.state_changed_at)
-                && !viewed.seen(session)
-        }
+        _ => finished(session, viewed) && !viewed.seen(session),
+    }
+}
+
+/// Whether `session` finished: done, or idle right after working. Viewed or not.
+pub fn finished(session: &Session, viewed: &Viewed) -> bool {
+    match session.state {
+        SessionState::Done => true,
+        SessionState::Idle => viewed.quiet.get(&session.id) == Some(&session.state_changed_at),
         _ => false,
     }
 }

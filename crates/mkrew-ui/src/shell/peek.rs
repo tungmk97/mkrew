@@ -70,14 +70,20 @@ impl Shell {
         if self.sidebar_layout.compact() {
             self.toggle_compact_sidebar(window, cx);
         }
-        let rows = self.sidebar.view(&self.viewed).rows;
+        self.browse_sidebar(window);
+        window.focus(&self.filter_focus, cx);
+        cx.notify();
+    }
+
+    /// The highlight goes to the shown session's row, else to its workspace's.
+    pub(crate) fn browse_sidebar(&mut self, window: &Window) {
+        let rows = self.side_rows(window);
         self.sidebar.browse_from(
             &rows,
             self.focused_session(window),
             self.workspace_in(window),
         );
-        window.focus(&self.filter_focus, cx);
-        cx.notify();
+        self.side_list.reveal(self.sidebar.highlighted(&rows));
     }
 
     /// Opens the Inbox entry after the focused pane's session (wrapping); nothing while the
@@ -91,6 +97,20 @@ impl Shell {
                 .find(|session| session.id == id)
         });
         if let Some(session) = inbox::next(&entries, focused) {
+            // Its row shows and scrolls into view.
+            if self.sidebar_layout.full()
+                && let Some(project_id) = self.project_of(session)
+            {
+                self.sidebar.set_expanded(project_id, true);
+                // A filter stays unless it hides the row.
+                let target = sidebar::Target::Session(session);
+                let listed = (self.side_rows(window).iter())
+                    .any(|row| matches!(row, Row::Session(row) if row.session_id == session));
+                if !listed {
+                    self.sidebar.clear_filter();
+                }
+                self.side_list.reveal(Some(target));
+            }
             self.open_session(session, window, cx);
         }
     }
@@ -130,9 +150,12 @@ impl Shell {
         if self.modal_open() || !self.peekable(session_id) {
             return;
         }
-        // A keyboard peek hangs on the session's row: open its workspace, drop what hides it.
+        // A keyboard peek hangs on the session's row: open its workspace, drop what hides it
+        // and scroll to it (the list draws only the rows on screen).
         if focused && let Some(project_id) = self.project_of(session_id) {
             self.sidebar.reveal(project_id);
+            self.side_list
+                .reveal(Some(sidebar::Target::Session(session_id)));
         }
         let had_keyboard = self.peek.as_ref().is_some_and(|peek| peek.focused);
         self.sidebar_layout.show();

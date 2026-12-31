@@ -162,6 +162,10 @@ impl Daemon {
             .inspect_err(|e| tracing::warn!("settings.toml is not watched: {e}"))
             .ok();
         let schedule_notifier = notifier.clone();
+        if let Some(notifier) = &notifier {
+            self.meetings
+                .notify_with(Arc::clone(notifier), Arc::clone(&self.settings));
+        }
         let notifications = notifier.map(|n| {
             let news = self.forge.listen();
             notify::start(Arc::clone(&self.hub), Arc::clone(&self.settings), news, n)

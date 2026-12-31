@@ -189,6 +189,9 @@ impl Shell {
             RowItem::E2e => {
                 icon_svg(Icon::ListChecks, theme::ICON_SIZE, theme.text_muted).into_any_element()
             }
+            RowItem::Tools => {
+                icon_svg(Icon::Wrench, theme::ICON_SIZE, theme.text_muted).into_any_element()
+            }
             RowItem::Meeting => {
                 icon_svg(Icon::Captions, theme::ICON_SIZE, theme.text_muted).into_any_element()
             }
@@ -329,6 +332,7 @@ impl Shell {
             (NewKind::Database, at) => self.start_db_picker(at, window, cx),
             (NewKind::Meeting, at) => self.new_meeting_pane(None, at, window, cx),
             (NewKind::E2e, at) => self.open_e2e(None, at, window, cx),
+            (NewKind::Tools, at) => self.place_new_leaf(Leaf::tools(None), at, None, window, cx),
         }
     }
 

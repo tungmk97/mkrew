@@ -133,6 +133,10 @@ pub enum Command {
     /// Run the failed cases of the shown run again.
     E2eRerunFailed,
     E2eStop,
+    /// Show the list of small developer tools (SPEC §20T).
+    ToolsOpen,
+    /// Tools pane only: copy the result.
+    ToolsCopy,
     /// Look for security problems in the shown workspace.
     SecurityScan,
     SecurityStop,
@@ -413,6 +417,8 @@ pub const BROWSER_CONTEXT: &str = "Browser";
 pub const DB_CONTEXT: &str = "Database";
 /// Key context of a focused Meeting pane.
 pub const MEETING_CONTEXT: &str = "Meeting";
+/// Key context of a focused Tools pane.
+pub const TOOLS_CONTEXT: &str = "Tools";
 
 /// Key context of the file tree in the right panel while it has the keyboard.
 pub const FILE_TREE_CONTEXT: &str = "FileTree";
@@ -638,6 +644,8 @@ impl Command {
             Command::E2eSmoke,
             Command::E2eRerunFailed,
             Command::E2eStop,
+            Command::ToolsOpen,
+            Command::ToolsCopy,
             Command::SecurityScan,
             Command::SecurityStop,
             Command::SecurityFix,
@@ -699,6 +707,8 @@ impl Command {
             Command::E2eSmoke => "e2e_smoke".into(),
             Command::E2eRerunFailed => "e2e_rerun_failed".into(),
             Command::E2eStop => "e2e_stop".into(),
+            Command::ToolsOpen => "tools_open".into(),
+            Command::ToolsCopy => "tools_copy".into(),
             Command::SecurityScan => "security_scan".into(),
             Command::SecurityStop => "security_stop".into(),
             Command::SecurityFix => "security_fix".into(),
@@ -880,6 +890,7 @@ impl Command {
             Command::DbExecuteLine => "cmd-alt-enter",
             Command::DbFilter => "cmd-f",
             Command::MeetingStamp => "cmd-;",
+            Command::ToolsCopy => "cmd-shift-c",
             Command::Layout(preset) => match preset {
                 Preset::Columns2 => "cmd-alt-1",
                 Preset::Rows2 => "cmd-alt-2",
@@ -905,7 +916,7 @@ impl Command {
             Command::PageDown => "cmd-down",
             Command::Find => "cmd-f",
             Command::OpenInZed => "cmd-alt-e",
-            Command::NextInbox => "cmd-shift-i",
+            Command::NextInbox => "cmd-j",
             Command::Peek => "cmd-shift-space",
             Command::OpenComposer => "cmd-shift-enter",
             Command::ToggleChat => "cmd-shift-t",
@@ -950,7 +961,7 @@ impl Command {
             Command::VoiceInput => "ctrl-cmd-v",
             Command::AskAi => "cmd-shift-g",
             Command::ContextMenu => "ctrl-cmd-m",
-            Command::FocusSidebar => "cmd-0",
+            Command::FocusSidebar => "cmd-k",
             Command::NextComment => "cmd-]",
             Command::PreviousComment => "cmd-[",
             Command::MoveTabLeft => "ctrl-cmd-left",
@@ -987,6 +998,7 @@ impl Command {
             Command::DbExecuteLine => "ctrl-alt-enter".into(),
             Command::DbFilter => "ctrl-f".into(),
             Command::MeetingStamp => "ctrl-;".into(),
+            Command::ToolsCopy => "ctrl-shift-c".into(),
             // Palette only: an empty default binds nothing.
             Command::BrowserBack
             | Command::BrowserForward
@@ -1015,6 +1027,7 @@ impl Command {
             | Command::E2eSmoke
             | Command::E2eRerunFailed
             | Command::E2eStop
+            | Command::ToolsOpen
             | Command::SecurityScan
             | Command::SecurityStop
             | Command::ConnectForge
@@ -1218,6 +1231,7 @@ impl Command {
             | Command::DbShowBrowse
             | Command::DbShowExecute => Some(DB_CONTEXT),
             Command::MeetingStamp => Some(MEETING_CONTEXT),
+            Command::ToolsCopy => Some(TOOLS_CONTEXT),
             Command::GitToggleMode
             | Command::GitToggleHistory
             | Command::GitNextHunk
@@ -1276,7 +1290,8 @@ impl Command {
         if let (Some(a), Some(b)) = (self.context(), other.context())
             && ((a == DB_CONTEXT) != (b == DB_CONTEXT)
                 || (a == MEETING_CONTEXT) != (b == MEETING_CONTEXT)
-                || (a == PR_CONTEXT) != (b == PR_CONTEXT))
+                || (a == PR_CONTEXT) != (b == PR_CONTEXT)
+                || (a == TOOLS_CONTEXT) != (b == TOOLS_CONTEXT))
         {
             return false;
         }
@@ -2330,6 +2345,11 @@ mod tests {
         );
         assert_eq!(Command::BrowserAddress.context(), Some(BROWSER_CONTEXT));
         assert_eq!(Command::BrowserAddress.default_keys_for(Os::Mac), "cmd-l");
+        // The sidebar's search and its "Next that needs you" (ADR 0152). Off macOS Ctrl+K and
+        // Ctrl+J stay the terminal's.
+        assert_eq!(Command::FocusSidebar.default_keys_for(Os::Mac), "cmd-k");
+        assert_eq!(Command::NextInbox.default_keys_for(Os::Mac), "cmd-j");
+        assert_eq!(Command::FocusSidebar.default_keys_for(Os::Windows), "alt-0");
         for command in [
             Command::BrowserBack,
             Command::BrowserForward,

@@ -52,6 +52,34 @@ The open items of "Pull requests engine" below are still open.
 - [ ] **A GitLab or test host on a custom port:** "Connect" on the empty PRs tab does not fill in the port. Type it by hand.
 - [ ] **Daemon restart with the UI open:** type a reply and a summary, restart the daemon, and the text is still there.
 
+### To verify - 2026-12-31 Flat sidebar (ADR 0152)
+
+- [ ] **Your own list:** the tabs' numbers match the rows; each session that needs you has an amber dot and a bold title, and turns into a green check after you open it.
+- [ ] **Hover:** a header shows New session, Pin and More instead of its chips; a row shows ✕ over the end of its title; the tooltips show the full title and the exact time.
+- [ ] **Drag:** move a workspace header, a session and a run command to another place.
+- [ ] **macOS:** ⌘K focuses the search and ⌘J opens the next session that needs you.
+
+### To verify - 2026-12-30 Seamless frame (ADR 0149)
+
+Checked on the sandbox in Mkrew Dark and Mkrew Light (screenshots `docs/screenshots/seamless-frame-*`).
+
+- [ ] **Your screen:** the right panel's edge against the terminal is easy enough to see without a line, in your theme.
+- [ ] **Drag:** the empty room between the workspace name and the first tab moves the window, and a double click there maximizes it, also while a dialog is open.
+- [ ] **Resize:** drag the sidebar's edge: the first tab follows it without a jump.
+- [ ] **Another computer:** its window keeps the name in the computer chip; the tabs start right after the workspace name when the two do not fit in the sidebar's width.
+- [ ] **macOS:** the first tab lines up with the main area, in a window and in full screen; the empty room drags the window.
+
+### To verify - 2026-12-30 Tools pane (ADR 0151)
+
+Checked in the smoke sandbox (screenshots `docs/screenshots/tools-*`): palette, list, search, JSON good and broken, Hash with compare, Generate, JWT, Timestamp, Tab, a pane under 640 px, dark and light.
+The sandbox shares your clipboard, so copy and paste were not tried.
+
+- [ ] **Paste and copy:** paste JSON with Ctrl+V: the result is there at once; Ctrl+Shift+C and the Copy button copy it, and the button says "Copied".
+- [ ] **Big text:** paste a JSON file of about 4 MB, also a minified one (one line), and scroll it sideways: the window stays usable and the text follows; one over 5 MiB is refused with a message.
+- [ ] **Move:** drag the pane to another tab and to its own window: the text is still there.
+- [ ] **Database pane:** its SQL editor now shares its code with Tools: type, select with the mouse, paste, undo, switch SQL tabs, Ctrl+Enter.
+- [ ] **Vietnamese typing:** type with Unikey in the input and in the search.
+
 ### To verify - 2026-12-30 Connect to a computer (ADR 0147)
 
 Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.
@@ -216,6 +244,14 @@ Restart the daemon and the UI together after installing (protocol 73).
 - [ ] **Installed app:** the scan works from the installed Mkrew, not only from the source tree (it needs `security-rules` beside `bin`).
 - [ ] **After an update** of Mkrew, an ignored finding is still ignored.
 - [ ] **macOS and Linux:** install and one scan. Only Windows was tried.
+
+### To verify - 2026-12-30 Forgotten meeting (ADR 0132, SPEC §20O item 4)
+
+The automated tests use short times, a fake audio device and a fake provider.
+
+- [ ] **Forgotten:** start a real meeting, say a sentence, close the window and stay silent: a Windows notification comes after 10 minutes, and after 15 the meeting is ended with its text saved.
+- [ ] **Room noise:** the same with a fan or typing near the microphone; Soniox gives no text for it.
+- [ ] **Speech after the warning:** the meeting goes on.
 
 ### To verify - 2026-12-26 Meeting summary, audio file and copy (ADR 0133)
 
@@ -533,7 +569,7 @@ Screenshots: `docs/screenshots/tern-panes-<view>-<dark|light>.png`.
   The focused pane has a 2 px stripe along its top edge only while the tab has two or more panes; a lone pane has none.
   A pane that needs input has an amber stripe even when it is not focused; a colored pane keeps its color; amber wins over color, color wins over focus.
   Unfocused panes are dimmed a little.
-  The sidebar and the right panel keep their colors.
+  The sidebar and the right panel have the color of the frame (ADR 0149).
 - [ ] **Four panes:** one tab with an agent, a shell, a `.rs` file and a Markdown file in split mode, one pane focused and one (the fake agent) needing input.
   All four use the same frame, stripe and dim; the file panes keep header, gutter, find (Ctrl+F), save (Ctrl+S) and Markdown buttons; Ctrl+S saves the focused file pane only.
 - [ ] **No Editor or Diff view:** the title bar has no Editor or Diff chip, no view switch; a click on a file in the tree opens a tab with its icon and name; `Ctrl+Shift+6` does nothing; `Ctrl+W` in a file pane closes that pane (asking about unsaved text); `Ctrl+Shift+W` closes the tab.

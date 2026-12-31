@@ -593,6 +593,21 @@ pub fn display_col(line: &str, byte: usize) -> usize {
         .sum()
 }
 
+/// A line of more bytes than this is drawn only where it is on screen: laying out megabytes of
+/// text on one line would stop the window. Such a line has no syntax colors anyway
+/// (`highlight::HIGHLIGHT_MAX_LINE`).
+pub const LONG_LINE: usize = crate::highlight::HIGHLIGHT_MAX_LINE;
+
+/// The part of a long `line` to draw while `shown` cells from cell `from` on are on screen, with
+/// as much again on both sides: the cell it starts at, and its text ([`display_line`]).
+pub fn part_on_screen(line: &str, from: usize, shown: usize) -> (usize, String) {
+    let end = from.saturating_add(shown.saturating_mul(2));
+    let start = byte_for_display_col(line, from.saturating_sub(shown));
+    let end = byte_for_display_col(line, end).max(start);
+    let part = line.get(start..end).unwrap_or_default();
+    (display_col(line, start), display_line(part).into_owned())
+}
+
 /// Index of the widest of `lines` in screen cells ([`display_col`] of its end); ties go to the
 /// last one, an empty slice to 0.
 fn widest_line(lines: &[String]) -> usize {
@@ -777,6 +792,18 @@ mod tests {
         for c in text.chars() {
             editor.key(EditKey::Insert(c.to_string()), 10);
         }
+    }
+
+    #[test]
+    fn a_long_line_is_drawn_only_around_the_screen() {
+        let line = format!("{}\té{}", "a".repeat(100), "b".repeat(100));
+        let (skip, part) = part_on_screen(&line, 100, 10);
+        assert_eq!(skip, 90);
+        assert_eq!(part, format!("{}    é{}", "a".repeat(10), "b".repeat(15)));
+        assert_eq!(part_on_screen(&line, 0, 5), (0, "a".repeat(10)));
+        // Scrolled past the end, or not measured yet.
+        assert_eq!(part_on_screen("abc", 50, 10), (3, String::new()));
+        assert_eq!(part_on_screen("abc", 0, 0), (0, String::new()));
     }
 
     #[test]

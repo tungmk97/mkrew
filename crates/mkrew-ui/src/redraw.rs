@@ -81,7 +81,7 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
             in_session_tab(e.session_id)
                 || (shown.sidebar == SidebarMode::Full && shown.focused == Some(e.session_id))
         }
-        // Pane titles and the Run pill (the shown workspace, every view), the RUN group of
+        // Pane titles and the Run pill (the shown workspace, every view), the Runs rows of
         // every open workspace in the full sidebar.
         Event::SessionPorts(e) => {
             in_shown_workspace(e.session_id) || shown.sidebar == SidebarMode::Full
