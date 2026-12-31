@@ -383,8 +383,9 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         // A checkout can take long: the worktree opens only over the pane that still has the
-        // keyboard of the active window.
+        // keyboard of the active window, and not while a field there is being typed in.
         let waited_for = window.is_window_active()
+            && self.focused_pr_field(window).is_none()
             && self.prs_on_screen().contains(&id)
             && (self.pr_panes.get(&id)).is_some_and(|ui| ui.focus.contains_focused(window, cx));
         self.pr_checking_out.end(pr);

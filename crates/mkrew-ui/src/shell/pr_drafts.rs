@@ -70,6 +70,8 @@ impl Shell {
         }
         let drawn = drawn.finish();
         let submitting = self.prs.submitting(pr);
+        // Cards of drafts that are gone, published or removed, each with its pane's focus.
+        let mut gone = Vec::new();
         for ui in self.pr_panes.values_mut().filter(|ui| ui.model.pr == *pr) {
             ui.model.submitting = submitting;
             for id in &ids {
@@ -79,11 +81,29 @@ impl Shell {
                 });
             }
             ui.model.set_drafts(places.clone(), drawn);
-            // The draft whose field had the keyboard is gone: published or removed.
-            let orphaned = (ui.draft_cards.iter())
-                .any(|(id, card)| !ids.contains(id) && card.ui.focus.is_focused(window));
-            if orphaned {
-                window.focus(&ui.focus, cx);
+            ui.draft_cards.retain(|id, card| {
+                let kept = ids.contains(id);
+                if !kept {
+                    gone.push((card.ui.focus.clone(), ui.focus.clone()));
+                }
+                kept
+            });
+        }
+        // A field that had the keyboard of any window gives it to its pane.
+        if !gone.is_empty() {
+            let refocus = |window: &mut Window, cx: &mut App| {
+                if let Some((_, pane)) = gone.iter().find(|(field, _)| field.is_focused(window)) {
+                    window.focus(pane, cx);
+                }
+            };
+            refocus(window, cx);
+            for &host in self.hosts.keys() {
+                if let Some(handle) = self.handle_of(host)
+                    && handle != window.window_handle()
+                    && let Err(error) = handle.update(cx, |_, window, cx| refocus(window, cx))
+                {
+                    tracing::warn!("cannot reach a window: {error}");
+                }
             }
         }
         self.watch_pr_drafts(window, cx);

@@ -173,7 +173,7 @@ impl Shell {
                 ui.model.open_thread(thread);
             }
             if self.focused_key(window) == Some(PaneKey::Pr(id)) {
-                window.focus(&ui.focus, cx);
+                self.focus_unless_dialog(&ui.focus, window, cx);
             }
             let pr = ui.model.pr.clone();
             self.pr_panes.insert(id, ui);
