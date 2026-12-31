@@ -157,9 +157,13 @@ impl Shell {
             self.side_list
                 .reveal(Some(sidebar::Target::Session(session_id)));
         }
-        let had_keyboard = self.peek.as_ref().is_some_and(|peek| peek.focused);
+        let had_keyboard = self
+            .put_peek_away()
+            .is_some_and(|peek_focused| peek_focused);
         self.sidebar_layout.show();
-        self.peek = Some(Peek::new(session_id, focused || had_keyboard));
+        let mut peek = Peek::new(session_id, focused || had_keyboard);
+        self.peek_drafts.restore(&mut peek);
+        self.peek = Some(peek);
         if focused && !had_keyboard {
             self.take_peek_focus(window, cx);
         }
@@ -179,19 +183,36 @@ impl Shell {
             self.peek_return = focused.map(|focus| (focus, terminal));
         }
         if let Some(peek) = self.peek.as_mut() {
-            peek.focused = true;
+            peek.focus();
         }
         window.focus(&self.peek_focus, cx);
         cx.notify();
     }
 
+    /// Drops the open peek, keeping its half-typed reply; whether it had the keyboard.
+    pub(crate) fn put_peek_away(&mut self) -> Option<bool> {
+        let peek = self.peek.take()?;
+        let focused = peek.focused;
+        self.peek_drafts.keep(peek);
+        Some(focused)
+    }
+
+    /// The replies kept for sessions that ended or left the list go.
+    pub(crate) fn drop_gone_peek_drafts(&mut self) {
+        let sessions = self.sidebar.sessions();
+        self.peek_drafts.retain(|id| {
+            (sessions.iter())
+                .any(|session| session.id == id && session.state != SessionState::Exited)
+        });
+    }
+
     /// Closes the peek; if it had the keyboard, the keyboard goes back to where it was
     /// (unless that pane went away meanwhile).
     pub(crate) fn close_peek(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(peek) = self.peek.take() else {
+        let Some(focused) = self.put_peek_away() else {
             return;
         };
-        if peek.focused {
+        if focused {
             match self.peek_return.take() {
                 Some((focus, session))
                     if session.is_none_or(|session| self.panes.contains_key(&session)) =>

@@ -580,6 +580,7 @@ impl Shell {
             slash_picker_scroll: ScrollHandle::new(),
             slash_cache: HashMap::new(),
             peek: None,
+            peek_drafts: peek::Drafts::default(),
             peek_hover: peek::Hover::default(),
             peek_focus: cx.focus_handle(),
             filter_focus: cx.focus_handle(),
@@ -947,7 +948,7 @@ impl Shell {
         self.prompt_picker = None;
         self.slash_picker = None;
         self.palette_return = None;
-        self.peek = None;
+        self.put_peek_away();
         self.peek_return = None;
         self.open_ask = None;
         self.split_picker = None;
@@ -1312,6 +1313,7 @@ impl Shell {
                 if shell.peek.is_some() {
                     shell.update_peek(false, window, cx);
                 }
+                shell.drop_gone_peek_drafts();
                 cx.notify();
                 if std::mem::take(&mut shell.refresh_again) {
                     shell.refresh(cx);
@@ -1826,6 +1828,8 @@ impl Shell {
         if self.peek.is_some() {
             self.update_peek(peek_changed, window, cx);
         }
+        // After `update_peek`, which puts away the reply of a peek whose session just ended.
+        self.drop_gone_peek_drafts();
         for pane in &fed {
             pane.update(cx, |_, cx| cx.notify());
         }

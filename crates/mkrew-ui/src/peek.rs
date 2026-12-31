@@ -4,6 +4,8 @@
 //! session that needs you with the keyboard in it (↑ / ↓ cycle those sessions, Alt+Y / Alt+N
 //! answer, Ctrl+O opens the pane, Esc closes). Pure and tested headlessly; `main.rs` renders it.
 
+use std::collections::HashMap;
+
 use gpui::Keystroke;
 use mkrew_protocol::{SessionReadParams, SessionSendParams, SessionState};
 use ulid::Ulid;
@@ -61,6 +63,8 @@ pub struct Peek {
     pub focused: bool,
     /// The mouse is over the popover.
     pub hovered: bool,
+    /// The reply came from [`Drafts`] and the keyboard has not been here since.
+    restored: bool,
     /// Number of the last `session.read`; older answers are dropped.
     reading: u64,
 }
@@ -77,6 +81,7 @@ impl Peek {
             error: None,
             focused,
             hovered: false,
+            restored: false,
             reading: 0,
         }
     }
@@ -191,16 +196,49 @@ impl Peek {
         }
     }
 
+    /// The keyboard moves into the popover.
+    pub fn focus(&mut self) {
+        self.focused = true;
+        self.restored = false;
+    }
+
     /// Whether a hover over another row may replace it: not while it has the keyboard or holds
-    /// a reply.
+    /// a reply that closing would put out of sight. One only brought back does not count.
     pub fn yields_to_hover(&self) -> bool {
-        !self.focused && !self.busy && self.text.is_empty()
+        !self.focused && !self.busy && (self.restored || self.text.is_empty())
     }
 
     /// Whether it stays open now that the mouse is elsewhere (`row_hovered`: still over its
     /// row).
     pub fn stays(&self, row_hovered: bool) -> bool {
         row_hovered || self.hovered || !self.yields_to_hover()
+    }
+}
+
+/// Half-typed replies of popovers that are not open, per session, in memory only. One being
+/// sent is not here: its field is empty, and a failure goes to the pane's composer.
+#[derive(Debug, Default)]
+pub struct Drafts(HashMap<Ulid, Input>);
+
+impl Drafts {
+    /// Takes the reply of a popover that closes or moves on.
+    pub fn keep(&mut self, peek: Peek) {
+        if !peek.text.trim().is_empty() {
+            self.0.insert(peek.session_id, peek.text);
+        }
+    }
+
+    /// Puts the reply of `peek`'s session back into its field.
+    pub fn restore(&mut self, peek: &mut Peek) {
+        if let Some(text) = self.0.remove(&peek.session_id) {
+            peek.text = text;
+            peek.restored = !peek.focused;
+        }
+    }
+
+    /// Drops the replies of sessions that are gone.
+    pub fn retain(&mut self, live: impl Fn(Ulid) -> bool) {
+        self.0.retain(|id, _| live(*id));
     }
 }
 
@@ -420,6 +458,82 @@ mod tests {
         );
         peek.focused = false;
         assert!(peek.yields_to_hover());
+    }
+
+    /// The peek of `session` as the shell opens it: with what `drafts` kept for it.
+    fn opened(drafts: &mut Drafts, session: Ulid) -> Peek {
+        let mut peek = Peek::new(session, false);
+        drafts.restore(&mut peek);
+        peek
+    }
+
+    #[test]
+    fn a_half_typed_reply_comes_back_after_moving_away_or_closing() {
+        let (a, b) = (Ulid::new(), Ulid::new());
+        let mut drafts = Drafts::default();
+        let mut peek = opened(&mut drafts, a);
+        peek.insert("go on");
+        drafts.keep(peek);
+        let other = opened(&mut drafts, b);
+        assert_eq!(other.text, "", "another session has its own");
+        drafts.keep(other);
+        let back = opened(&mut drafts, a);
+        assert_eq!(back.text, "go on");
+        drafts.keep(back);
+        assert_eq!(
+            opened(&mut drafts, a).text,
+            "go on",
+            "closed and opened again"
+        );
+    }
+
+    #[test]
+    fn a_reply_that_was_sent_or_emptied_is_not_kept() {
+        let session = Ulid::new();
+        let mut drafts = Drafts::default();
+        let mut peek = opened(&mut drafts, session);
+        peek.insert("go on");
+        drafts.keep(peek);
+        let mut peek = opened(&mut drafts, session);
+        peek.begin_send(true);
+        drafts.keep(peek);
+        assert_eq!(opened(&mut drafts, session).text, "", "it is on its way");
+
+        let mut peek = opened(&mut drafts, session);
+        peek.insert("  ");
+        drafts.keep(peek);
+        assert_eq!(opened(&mut drafts, session).text, "");
+    }
+
+    #[test]
+    fn the_draft_of_a_session_that_is_gone_is_dropped() {
+        let (gone, live) = (Ulid::new(), Ulid::new());
+        let mut drafts = Drafts::default();
+        for session in [gone, live] {
+            let mut peek = opened(&mut drafts, session);
+            peek.insert("hi");
+            drafts.keep(peek);
+        }
+        drafts.retain(|id| id == live);
+        assert_eq!(opened(&mut drafts, gone).text, "");
+        assert_eq!(opened(&mut drafts, live).text, "hi");
+    }
+
+    #[test]
+    fn a_restored_draft_holds_the_popover_only_once_it_takes_the_keyboard() {
+        let session = Ulid::new();
+        let mut drafts = Drafts::default();
+        let mut peek = opened(&mut drafts, session);
+        peek.insert("go on");
+        drafts.keep(peek);
+        let mut hovered = opened(&mut drafts, session);
+        assert!(
+            hovered.yields_to_hover() && !hovered.stays(false),
+            "closing it loses nothing"
+        );
+        hovered.focus();
+        hovered.focused = false;
+        assert!(!hovered.yields_to_hover(), "in use now");
     }
 
     #[test]

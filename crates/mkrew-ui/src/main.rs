@@ -1065,6 +1065,8 @@ struct Shell {
     slash_cache: HashMap<SlashKey, SlashListResult>,
     /// The open peek popover (§20A.1).
     peek: Option<Peek>,
+    /// Half-typed replies of peeks that are closed.
+    peek_drafts: peek::Drafts,
     /// The session row under the mouse, for the peek's hover delay.
     peek_hover: peek::Hover,
     /// Focused while the peek popover has the keyboard.
