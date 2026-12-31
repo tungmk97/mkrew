@@ -36,6 +36,7 @@ impl Shell {
         let search_keys = self.keymap.label(Command::QuickOpen);
         // A button that opens the palette on its Files scope, framed like the panel's flat
         // fields (ADR 0110). The shortcut is in the tooltip: the narrow panel has no room for it.
+        // Its fill is `bg`: a translucent one over the frame is too dark for the label (ADR 0149).
         let search = search_box(
             div()
                 .id("files-search-label")
@@ -51,7 +52,7 @@ impl Shell {
         .flex_1()
         .min_w_0()
         .h(theme::rems_px(theme::CONTROL_HEIGHT))
-        .border_color(rgb(theme.divider))
+        .bg(rgb(theme.bg))
         // Over the field's end, beside the eye: nothing moves when it comes and goes.
         .relative()
         .when(view.revealing(), |el| {
@@ -66,7 +67,7 @@ impl Shell {
                     .child(orbit_mark(status::now_ms(), theme.status_working)),
             )
         })
-        .pressable(Look::Chip, true, theme)
+        .pressable_on(Look::Chip, theme.bg, theme)
         .tooltip(tooltip(theme, "Find a file of this workspace", search_keys))
         .on_press(
             true,

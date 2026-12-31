@@ -1,7 +1,7 @@
 # 0109 - Seamless panes: no gap, a 1 px divider, a full-width top stripe, a stronger dim
 
 - Date: 2026-11-24
-- Status: accepted (amends the "Pane look" of ADR 0108 and SPEC section 14)
+- Status: accepted (amends the "Pane look" of ADR 0108 and SPEC section 14; amended by ADR 0149: the right panel has no line to the panes)
 - Milestone: none (human request 2026-11-24, with a Tern screenshot as the reference)
 
 ## Context

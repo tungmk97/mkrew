@@ -36,6 +36,21 @@ fn the_sidebar_width_follows_the_pointer_within_the_limits() {
     assert_eq!(width_from_pointer(300.0, 600.0), theme::SIDEBAR_MIN_WIDTH);
 }
 
+#[test]
+fn the_tabs_start_at_the_edge_of_the_full_sidebar_only() {
+    let gap = theme::space::S;
+    // Inset, box and the bar's gap add up to the sidebar's width.
+    assert_eq!(tabs_start(true, false, 280.0, 12.0), Some(268.0 - gap));
+    // Room for the macOS traffic lights comes out of the box, also at the narrowest.
+    let mac = theme::MAC_TRAFFIC_LIGHTS_WIDTH;
+    let narrow = tabs_start(true, false, theme::SIDEBAR_MIN_WIDTH, mac);
+    assert_eq!(narrow, Some(theme::SIDEBAR_MIN_WIDTH - mac - gap));
+    // The compact rail: the tabs stay after the left group.
+    assert_eq!(tabs_start(true, true, 280.0, 12.0), None);
+    // Hidden, or one window per workspace (no sidebar is drawn).
+    assert_eq!(tabs_start(false, false, 280.0, 12.0), None);
+}
+
 pub(super) fn session(project: &Project, started_at: i64, state: SessionState) -> Session {
     Session {
         id: Ulid::new(),

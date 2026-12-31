@@ -1,7 +1,7 @@
 # 0152 - A flat sidebar
 
 - Date: 2026-12-31
-- Status: accepted (SPEC §10, §11, §13, §14; replaces the cards and stripes of ADR 0062 and the sidebar rows of ADR 0141, amends ADR 0020, ADR 0064 and ADR 0106 for the sidebar)
+- Status: accepted (SPEC §10, §11, §13, §14; replaces the cards and stripes of ADR 0062 and the sidebar rows of ADR 0141, amends ADR 0020, ADR 0064, ADR 0106 and ADR 0149 for the sidebar)
 - Protocol: none. Migration: none.
 
 ## Context
@@ -37,7 +37,8 @@ The user gave a flat design with its measurements and colors.
 - An agent's logo no longer shows in the full sidebar; the peek names the agent.
 - Terminals have no group label; their rows read `powershell · title`.
 - A session that exits leaves the list (ADR 0033), so only run commands show the failed look.
-- In Mkrew Dark the sidebar (#141414) is lighter than the title bar (#0B0B0D).
+- In Mkrew Dark the sidebar (#141414) is lighter than the frame of ADR 0149, the title bar and the right panel (#0B0B0D), and almost the same as the page (#151518).
+  In every other theme it is on the frame.
 - The design's greys for keys, times and counts read between 3:1 and 4.5:1 in Mkrew Dark. Derived themes reach 4.5:1.
 - The compact rail is unchanged.
 - gpui 0.3.7 has no letter spacing, so the keys have none.

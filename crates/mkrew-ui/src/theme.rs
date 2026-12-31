@@ -1480,7 +1480,7 @@ pub struct Theme {
     pub surface: u32,
     /// A raised control on a surface (selected segment, selected code line).
     pub surface_raised: u32,
-    /// The workspace sidebar: the page frame (`pane_gap`) in every theme.
+    /// The workspace sidebar and the right panel: the page frame (`pane_gap`) in every theme.
     pub sidebar: u32,
     /// Inputs and segmented controls on the title bar. The sidebar is `pane_gap`.
     pub chrome: u32,
@@ -1717,6 +1717,12 @@ impl Theme {
     /// `text_muted` (≥ 3:1), not the graphics-only `subtle`.
     pub fn chevron_color(&self) -> u32 {
         self.text_muted
+    }
+
+    /// A 1 px line on the frame (the title bar, the sidebar, the right panel), RGBA: `divider` is
+    /// tuned for `bg` and all but vanishes on the frame of a light theme (ADR 0149).
+    pub fn frame_line(&self) -> u32 {
+        self.layer[1]
     }
 
     /// This theme with the fonts of `settings.toml`.
@@ -2464,7 +2470,7 @@ impl Theme {
         ];
         // Meta text (t3) reads on the grounds of the "meta text" rule only; the diff tints
         // would pull it up onto `text_muted`.
-        let meta_grounds = [p.bg, p.surface, surface_raised, composer_fill];
+        let meta_grounds = [p.bg, p.surface, surface_raised, composer_fill, pane_gap];
         // The shown tab chip sits on the title bar, which is `pane_gap`.
         let tab_active = mix(pane_gap, p.fg, 0.12);
         // A brand logo sits on the bar and, in the shown tab, on `tab_active`.
@@ -3366,7 +3372,8 @@ pub fn problems(theme: &Theme) -> Vec<Problem> {
             check("body text", fg, bg, 4.5);
         }
     }
-    // Meta text (timestamps, placeholders, counts, tree rows) reads on every ground it sits on.
+    // Meta text (timestamps, placeholders, counts, tree rows) reads on every ground it sits on;
+    // the right panel is on the frame (`sidebar`).
     for bg in [
         t.bg,
         t.surface,
@@ -3374,6 +3381,7 @@ pub fn problems(theme: &Theme) -> Vec<Problem> {
         t.terminal_bg,
         t.surface_raised,
         t.composer_fill,
+        t.sidebar,
     ] {
         check("meta text", t.text_subtle, bg, 4.5);
     }
@@ -3448,6 +3456,11 @@ pub fn problems(theme: &Theme) -> Vec<Problem> {
         (t.git_untracked, t.bg),
         (t.git_modified, t.selected),
         (t.git_untracked, t.selected),
+        // The same letters and tinted names on the right panel, which is the frame.
+        (t.git_modified, t.sidebar),
+        (t.git_untracked, t.sidebar),
+        (t.diff_add_text, t.sidebar),
+        (t.danger_text, t.sidebar),
         // The Files tree's git-tinted names on the opened row's `accent_bg`.
         (t.git_modified, t.accent_bg),
         (t.diff_add_text, t.accent_bg),
@@ -3490,7 +3503,7 @@ pub fn problems(theme: &Theme) -> Vec<Problem> {
     check("badge ink", t.badge_ink(), t.status_needs_input, 3.0);
     // A row of the Security tab, also under the pointer and picked.
     for fg in t.severity {
-        for bg in [t.bg, t.surface, t.hover, t.selected] {
+        for bg in [t.bg, t.surface, t.hover, t.selected, t.sidebar] {
             check("severity", fg, bg, 4.5);
         }
     }
@@ -3732,7 +3745,13 @@ mod tests {
                 darker(a, b) && darker(b, c)
             };
             assert!(steps, "{name}: tiers {a:06X} {b:06X} {c:06X}");
-            for ground in [t.bg, t.surface, t.surface_raised, t.composer_fill] {
+            for ground in [
+                t.bg,
+                t.surface,
+                t.surface_raised,
+                t.composer_fill,
+                t.sidebar,
+            ] {
                 assert!(
                     contrast(t.text_subtle, ground) >= 4.5,
                     "{name} on {ground:06X}"
@@ -3761,9 +3780,15 @@ mod tests {
         (p.bg, p.surface, p.chrome) = (0x101010, 0x111111, 0x121212);
         (p.fg, p.muted) = (0x1A1A1A, 0x161616);
         let t = Theme::from_palette("Edge", &p);
-        let reads = [t.bg, t.surface, t.surface_raised, t.composer_fill]
-            .into_iter()
-            .all(|ground| contrast(t.text_subtle, ground) >= 4.5);
+        let reads = [
+            t.bg,
+            t.surface,
+            t.surface_raised,
+            t.composer_fill,
+            t.sidebar,
+        ]
+        .into_iter()
+        .all(|ground| contrast(t.text_subtle, ground) >= 4.5);
         assert!(reads || !problems(&t).is_empty());
     }
 
@@ -4364,6 +4389,59 @@ mod tests {
         };
         let rules: Vec<&str> = problems(&broken).iter().map(|p| p.rule).collect();
         assert!(rules.contains(&"body text"), "{rules:?}");
+    }
+
+    #[test]
+    fn a_line_on_the_frame_shows_in_every_theme() {
+        for t in all_themes() {
+            let line = t.frame_line();
+            let drawn = glass_over(line >> 8, (line & 0xFF) as f32 / 255.0, t.sidebar);
+            let ratio = contrast(drawn, t.sidebar);
+            assert!(ratio >= 1.15, "{}: {ratio:.3}:1", t.name);
+        }
+    }
+
+    /// The right panel sits on the frame: its meta text, git letters and findings are checked
+    /// there, not only on `bg`.
+    #[test]
+    fn panel_text_is_checked_on_the_frame() {
+        let t = Theme::dark();
+        let on_frame = |theme: &Theme, rule: &str| {
+            let ground = format!(" on {:06X} ", theme.sidebar);
+            problems(theme)
+                .iter()
+                .any(|p| p.rule == rule && p.detail.contains(&ground))
+        };
+        let meta = Theme {
+            text_subtle: t.sidebar,
+            ..t.clone()
+        };
+        assert!(on_frame(&meta, "meta text"));
+        for broken in [
+            Theme {
+                git_modified: t.sidebar,
+                ..t.clone()
+            },
+            Theme {
+                git_untracked: t.sidebar,
+                ..t.clone()
+            },
+            Theme {
+                diff_add_text: t.sidebar,
+                ..t.clone()
+            },
+            Theme {
+                danger_text: t.sidebar,
+                ..t.clone()
+            },
+        ] {
+            assert!(on_frame(&broken, "diff lines"));
+        }
+        let severity = Theme {
+            severity: [t.sidebar; 4],
+            ..t.clone()
+        };
+        assert!(on_frame(&severity, "severity"));
     }
 
     /// Debug dump of every token, minus fields that are not colors and may differ by platform or

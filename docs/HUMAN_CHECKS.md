@@ -28,6 +28,16 @@ The loop keeps going; report problems by adding a task line to PROGRESS.md or wr
 - [ ] **Drag:** move a workspace header, a session and a run command to another place.
 - [ ] **macOS:** ⌘K focuses the search and ⌘J opens the next session that needs you.
 
+### To verify - 2026-12-30 Seamless frame (ADR 0149)
+
+Checked on the sandbox in Mkrew Dark and Mkrew Light (screenshots `docs/screenshots/seamless-frame-*`).
+
+- [ ] **Your screen:** the right panel's edge against the terminal is easy enough to see without a line, in your theme.
+- [ ] **Drag:** the empty room between the workspace name and the first tab moves the window, and a double click there maximizes it, also while a dialog is open.
+- [ ] **Resize:** drag the sidebar's edge: the first tab follows it without a jump.
+- [ ] **Another computer:** its window keeps the name in the computer chip; the tabs start right after the workspace name when the two do not fit in the sidebar's width.
+- [ ] **macOS:** the first tab lines up with the main area, in a window and in full screen; the empty room drags the window.
+
 ### To verify - 2026-12-30 Tools pane (ADR 0151)
 
 Checked in the smoke sandbox (screenshots `docs/screenshots/tools-*`): palette, list, search, JSON good and broken, Hash with compare, Generate, JWT, Timestamp, Tab, a pane under 640 px, dark and light.
@@ -528,7 +538,7 @@ Screenshots: `docs/screenshots/tern-panes-<view>-<dark|light>.png`.
   The focused pane has a 2 px stripe along its top edge only while the tab has two or more panes; a lone pane has none.
   A pane that needs input has an amber stripe even when it is not focused; a colored pane keeps its color; amber wins over color, color wins over focus.
   Unfocused panes are dimmed a little.
-  The sidebar and the right panel keep their colors.
+  The sidebar and the right panel have the color of the frame (ADR 0149).
 - [ ] **Four panes:** one tab with an agent, a shell, a `.rs` file and a Markdown file in split mode, one pane focused and one (the fake agent) needing input.
   All four use the same frame, stripe and dim; the file panes keep header, gutter, find (Ctrl+F), save (Ctrl+S) and Markdown buttons; Ctrl+S saves the focused file pane only.
 - [ ] **No Editor or Diff view:** the title bar has no Editor or Diff chip, no view switch; a click on a file in the tree opens a tab with its icon and name; `Ctrl+Shift+6` does nothing; `Ctrl+W` in a file pane closes that pane (asking about unsaved text); `Ctrl+Shift+W` closes the tab.
