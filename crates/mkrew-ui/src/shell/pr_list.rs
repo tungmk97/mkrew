@@ -816,28 +816,16 @@ impl Shell {
         };
         let chip = self.prs.chip(project_id);
         let shown = || (repos.iter()).filter(|r| chip.is_none_or(|repo| r.at.repo == repo));
-        // The remote in use of a repository.
-        let picked = |repo: &ForgeRepo| {
-            let name = repo.remote.as_ref()?;
-            repo.remotes
-                .iter()
-                .find(|r| &r.name == name)
-                .map(|r| (r.host.clone(), r.address()))
-        };
         if shown().all(|r| r.remote.is_none()) {
             return state("This workspace has no remote on GitHub or GitLab.".into())
                 .into_any_element();
         }
         if shown().all(|r| r.account_id.is_none()) {
-            let unknown = shown().filter(|r| r.accounts.is_empty()).find_map(picked);
+            let unknown =
+                (shown().filter(|r| r.accounts.is_empty())).find_map(ConnectTo::remote_of);
             return match unknown {
-                Some((host, address)) => {
+                Some(ConnectTo::Host(address, kind)) => {
                     let sentence = format!("Connect {address} to see its pull requests.");
-                    let kind = if host == "github.com" {
-                        ForgeKind::Github
-                    } else {
-                        ForgeKind::Gitlab
-                    };
                     state(sentence.into())
                         .child(
                             primary_button("pr-connect", "Connect", None, theme)
@@ -850,8 +838,14 @@ impl Shell {
                         )
                         .into_any_element()
                 }
-                None => {
-                    let (host, _) = shown().find_map(picked).unwrap_or_default();
+                _ => {
+                    // The host of the remote in use of the first repository that has one.
+                    let host = shown().find_map(|repo| {
+                        let name = repo.remote.as_ref()?;
+                        let remote = repo.remotes.iter().find(|r| &r.name == name)?;
+                        Some(remote.host.as_str())
+                    });
+                    let host = host.unwrap_or_default();
                     state(format!("Cannot read this repository on {host}.").into())
                         .child(retry(cx))
                         .into_any_element()

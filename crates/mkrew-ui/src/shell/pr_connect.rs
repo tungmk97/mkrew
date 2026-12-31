@@ -2,7 +2,8 @@
 
 use mkrew_core::forge::host_of;
 use mkrew_protocol::{
-    AccountState, ErrorCode, ForgeAccount, ForgeKind, ForgeRemoveParams, ForgeSetup, Outcome,
+    AccountState, ErrorCode, ForgeAccount, ForgeKind, ForgeRemoveParams, ForgeRepo, ForgeSetup,
+    Outcome,
 };
 use mkrew_ui::db_connect::mask;
 use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn};
@@ -25,6 +26,20 @@ pub(crate) enum ConnectTo {
     Host(String, ForgeKind),
     /// "Sign in again" of an account.
     Account(Ulid),
+}
+
+impl ConnectTo {
+    /// The host of the remote `repo` uses.
+    pub(crate) fn remote_of(repo: &ForgeRepo) -> Option<ConnectTo> {
+        let name = repo.remote.as_ref()?;
+        let remote = repo.remotes.iter().find(|r| &r.name == name)?;
+        let kind = if remote.host == "github.com" {
+            ForgeKind::Github
+        } else {
+            ForgeKind::Gitlab
+        };
+        Some(ConnectTo::Host(remote.address(), kind))
+    }
 }
 
 /// The open connect dialog.

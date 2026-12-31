@@ -97,11 +97,19 @@ impl Shell {
                         }),
                     )
                 }
-                None => primary_button("pr-pane-connect", "Connect", None, theme).on_click(
-                    cx.listener(|shell, _, window, cx| {
-                        shell.open_connect_forge(ConnectTo::Any, window, cx);
-                    }),
-                ),
+                None => {
+                    // The account is gone with its host: the form starts from the remote of
+                    // the pane's repository.
+                    let at = ui.model.at.clone();
+                    primary_button("pr-pane-connect", "Connect", None, theme).on_click(cx.listener(
+                        move |shell, _, window, cx| {
+                            let repo = (shell.prs.repos(at.project_id).into_iter().flatten())
+                                .find(|repo| repo.at == at);
+                            let to = repo.and_then(ConnectTo::remote_of);
+                            shell.open_connect_forge(to.unwrap_or(ConnectTo::Any), window, cx);
+                        },
+                    ))
+                }
             };
             let gone = empty_state(
                 theme,
