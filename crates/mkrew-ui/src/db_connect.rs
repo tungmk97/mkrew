@@ -331,12 +331,11 @@ impl ConnectDialog {
         self.tested = Some(result);
     }
 
-    /// `db.save` or `db.remove` was refused or its answer lost; the dialog stays open.
+    /// The request was refused or its answer lost; the dialog stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
         self.error = Some(if answer_lost(&error) {
-            "Mkrew lost its daemon before an answer. The connection may already be saved; check \
-             the list before saving again."
+            "Mkrew lost its daemon before an answer. Check the connection list before trying again."
                 .into()
         } else {
             error
@@ -527,8 +526,8 @@ mod tests {
         assert_eq!(
             dialog.error.as_deref(),
             Some(
-                "Mkrew lost its daemon before an answer. The connection may already be saved; \
-                 check the list before saving again."
+                "Mkrew lost its daemon before an answer. Check the connection list before \
+                 trying again."
             )
         );
     }

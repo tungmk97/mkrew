@@ -417,6 +417,7 @@ impl Shell {
             agent_icons: HashMap::new(),
             agent_profiles: Vec::new(),
             broadcast: None,
+            broadcast_drafts: HashMap::new(),
             ask: None,
             ask_web: false,
             viewed,

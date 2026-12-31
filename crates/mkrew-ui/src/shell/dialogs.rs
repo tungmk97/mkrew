@@ -11,7 +11,11 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.workspace_menu = None;
-        self.broadcast = Some(Broadcast::new(project_id, self.sidebar.sessions()));
+        let mut dialog = Broadcast::new(project_id, self.sidebar.sessions());
+        if let Some(text) = self.broadcast_drafts.remove(&project_id) {
+            dialog.text = text;
+        }
+        self.broadcast = Some(dialog);
         self.dialog_to_top();
         self.dialog_serial += 1;
         window.focus(&self.dialog_focus, cx);
@@ -530,6 +534,12 @@ impl Shell {
                         .focus_stop_filled(theme)
                         .tooltip(tooltip(theme, "Start an agent there, then broadcast", ""))
                         .on_click(cx.listener(|shell, _, window, cx| {
+                            // The text waits for the agent the user goes to start.
+                            if let Some(dialog) = shell.broadcast.take()
+                                && !dialog.text.is_empty()
+                            {
+                                (shell.broadcast_drafts).insert(dialog.project_id, dialog.text);
+                            }
                             shell.close_broadcast(window, cx);
                             shell.show_view(View::Terminals, window, cx);
                         })),
@@ -561,9 +571,7 @@ impl Shell {
         };
         // Text kept over a reconnect stays in sight with no session left to take it.
         let writes = !dialog.rows.is_empty() || !dialog.text.is_empty();
-        let note = dialog
-            .note()
-            .map(|note| error_note(note.to_owned(), theme));
+        let note = dialog.note().map(|note| error_note(note.to_owned(), theme));
         let body = dialog_body()
             .child(dialog_text(
                 if dialog.rows.is_empty() {

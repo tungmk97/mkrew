@@ -535,7 +535,11 @@ mod tests {
         assert!(d.begin());
         d.failed(crate::client::CLOSED_BEFORE_REPLY.into());
         d.disconnected();
-        assert!(d.error.as_deref().is_some_and(|e| e.contains("before saving again")));
+        assert!(
+            d.error
+                .as_deref()
+                .is_some_and(|e| e.contains("before saving again"))
+        );
     }
 
     #[test]

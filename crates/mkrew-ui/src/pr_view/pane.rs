@@ -16,10 +16,10 @@ use mkrew_protocol::{
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ulid::Ulid;
 
+use crate::client::answer_lost;
 use crate::docs::Shown;
 use crate::git_view;
 use crate::markdown::{Block, BlockKind, Run};
-use crate::client::answer_lost;
 use crate::pr_view::rows::{self, Pick, Row};
 use crate::theme::space;
 

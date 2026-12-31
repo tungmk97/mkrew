@@ -715,7 +715,12 @@ mod tests {
         assert!(setup.begin().is_some());
         setup.failed(crate::client::CLOSED_BEFORE_REPLY.into());
         setup.disconnected();
-        assert!(setup.error.as_deref().is_some_and(|e| e.contains("check the run commands")));
+        assert!(
+            setup
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("check the run commands"))
+        );
     }
 
     #[test]

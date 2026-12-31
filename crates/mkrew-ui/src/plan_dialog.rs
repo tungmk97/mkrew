@@ -66,13 +66,15 @@ impl PlanDialog {
         })
     }
 
-    /// The daemon refused (no such file, not Markdown, …); the dialog stays open.
+    /// The connection was lost: the typed path stays; a request on its way will not report back.
     pub fn disconnected(&mut self) {
         if self.busy {
             self.failed(CLOSED_BEFORE_REPLY.into());
         }
     }
 
+    /// The daemon refused (no such file, not Markdown, …) or its answer was lost; the dialog
+    /// stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
         self.error = Some(if answer_lost(&error) {
@@ -133,7 +135,12 @@ mod tests {
             dialog.disconnected();
             assert!(!dialog.busy);
             assert_eq!(dialog.path, "plan.md");
-            assert!(dialog.error.as_deref().is_some_and(|e| e.contains("before linking again")));
+            assert!(
+                dialog
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("before linking again"))
+            );
         }
     }
 }

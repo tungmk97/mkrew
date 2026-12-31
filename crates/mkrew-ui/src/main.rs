@@ -729,6 +729,8 @@ struct Shell {
     agent_profiles: Vec<mkrew_protocol::AgentProfileInfo>,
     /// The open "Broadcast to agents…" dialog (modal).
     broadcast: Option<Broadcast>,
+    /// Broadcast texts left over by "Show terminals", until the workspace's dialog opens again.
+    broadcast_drafts: HashMap<Ulid, mkrew_ui::text_box::Input>,
     /// The open "Ask AI…" dialog (modal, ADR 0061).
     ask: Option<Ask>,
     /// Its "Web search" switch, kept for the next question (in memory only).

@@ -100,13 +100,15 @@ impl BaseDialog {
         })
     }
 
-    /// The `git.set_base` failed (e.g. not a valid ref name); the menu stays open.
+    /// The connection was lost: the typed ref stays; a save on its way will not report back.
     pub fn disconnected(&mut self) {
         if self.busy {
             self.failed(CLOSED_BEFORE_REPLY.into());
         }
     }
 
+    /// The `git.set_base` failed (e.g. not a valid ref name) or its answer was lost; the menu
+    /// stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
         self.error = Some(if answer_lost(&error) {
@@ -180,7 +182,12 @@ mod tests {
             dialog.disconnected();
             assert!(!dialog.busy);
             assert_eq!(dialog.text, "develop");
-            assert!(dialog.error.as_deref().is_some_and(|e| e.contains("before saving again")));
+            assert!(
+                dialog
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("before saving again"))
+            );
         }
     }
 

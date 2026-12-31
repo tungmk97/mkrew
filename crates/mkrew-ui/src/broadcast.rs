@@ -141,7 +141,10 @@ impl Broadcast {
     pub fn relist(&mut self, sessions: &[Session]) {
         let mut rows = Self::new(self.project_id, sessions).rows;
         for row in &mut rows {
-            let old = self.rows.iter().find(|old| old.session_id == row.session_id);
+            let old = self
+                .rows
+                .iter()
+                .find(|old| old.session_id == row.session_id);
             row.checked = old.is_some_and(|old| old.checked);
             row.delivery = old.and_then(|old| old.delivery.clone());
         }
@@ -370,14 +373,25 @@ mod tests {
         dialog.insert("run the tests");
         let sends = dialog.begin();
         for send in &sends {
-            dialog.sent(send.session_id, Err(crate::client::CLOSED_BEFORE_REPLY.into()));
+            dialog.sent(
+                send.session_id,
+                Err(crate::client::CLOSED_BEFORE_REPLY.into()),
+            );
         }
         dialog.disconnected();
         let lost = Delivery::Failed("the connection closed; it may not have arrived".into());
         assert_eq!(dialog.rows[0].delivery, Some(lost));
         dialog.relist(&[]);
-        assert!(dialog.note().is_some(), "the rows are gone, the warning is not");
-        dialog.relist(&[session(dialog.project_id, SessionKind::Agent, None, SessionState::Idle)]);
+        assert!(
+            dialog.note().is_some(),
+            "the rows are gone, the warning is not"
+        );
+        dialog.relist(&[session(
+            dialog.project_id,
+            SessionKind::Agent,
+            None,
+            SessionState::Idle,
+        )]);
         dialog.toggle(0);
         dialog.begin();
         assert_eq!(dialog.note(), None, "sending again answers it");
@@ -412,7 +426,11 @@ mod tests {
         let rows: Vec<_> = (dialog.rows.iter())
             .map(|row| (row.label.as_str(), row.checked))
             .collect();
-        assert_eq!(rows, [("b", false), ("c", false)], "an unknown session is not ticked");
+        assert_eq!(
+            rows,
+            [("b", false), ("c", false)],
+            "an unknown session is not ticked"
+        );
         assert_eq!(dialog.cursor, 1);
         assert_eq!(dialog.text.as_str(), "hi");
         dialog.relist(&[]);
