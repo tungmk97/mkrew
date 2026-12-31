@@ -40,6 +40,7 @@ pub(crate) struct CardContext<'a> {
 /// card is a drop slot (land before it), and so is the free space under the last one.
 pub(crate) fn board_column(
     column: board::Column,
+    scroll: &ScrollHandle,
     cards: &CardContext<'_>,
     now: i64,
     new_task: Option<gpui::AnyElement>,
@@ -87,6 +88,7 @@ pub(crate) fn board_column(
                 .rounded(px(radius::MEDIUM))
                 .bg(rgb(theme.surface))
                 .overflow_y_scroll()
+                .track_scroll(scroll)
                 .when(count == 0, |el| {
                     el.child(
                         div()

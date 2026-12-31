@@ -108,6 +108,12 @@ impl HistoryDialog {
         matches!(self.log, Log::Shown { .. })
     }
 
+    /// The selected session's row in the list.
+    pub fn selected_index(&self) -> Option<usize> {
+        let id = self.selected?;
+        self.sessions().iter().position(|session| session.id == id)
+    }
+
     /// The session `offset` rows away from the selected one (clamped to the list), for ↑ / ↓.
     pub fn neighbour(&self, offset: isize) -> Option<Ulid> {
         let sessions = self.sessions();
@@ -312,6 +318,19 @@ mod tests {
         assert!(dialog.select(a.id));
         // Back on `a` before the wait ended: its first read is not the one to show either.
         assert!(first != dialog.pick && second != dialog.pick);
+    }
+
+    #[test]
+    fn the_selected_row_is_found_in_the_list() {
+        let project = Ulid::new();
+        let a = session(project, SessionState::Exited, Some(3_000));
+        let b = session(project, SessionState::Exited, Some(2_000));
+        let mut dialog = HistoryDialog::new(project, "api".into());
+        assert_eq!(dialog.selected_index(), None);
+        dialog.load(vec![b.clone(), a]);
+        assert_eq!(dialog.selected_index(), Some(0));
+        dialog.select(b.id);
+        assert_eq!(dialog.selected_index(), Some(1));
     }
 
     #[test]

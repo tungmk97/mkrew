@@ -515,8 +515,6 @@ impl Shell {
     /// A board key (bound in `BOARD_CONTEXT`, or picked in the palette): the arrows select a
     /// card, Shift+←/→ move it through the same `task.move`s as a drop, Enter opens its live
     /// session (else the edit dialog), `e` edits it.
-    // ponytail: the selected card is not scrolled into view (columns have no scroll handle);
-    // add a per-column `ScrollHandle` if long columns need it.
     pub(crate) fn card_key(
         &mut self,
         key: board::CardKey,
@@ -542,6 +540,7 @@ impl Shell {
                     && Some(next) != self.selected_card
                 {
                     self.selected_card = Some(next);
+                    self.reveal_card(project_id, next, self.space_host(window));
                     cx.notify();
                 }
             }
@@ -549,6 +548,7 @@ impl Shell {
                 if let Some(task_id) = selected {
                     let moves = self.board.shift_moves(task_id, key);
                     self.move_cards(moves, "Cannot move the card", window, cx);
+                    self.reveal_card(project_id, task_id, self.space_host(window));
                 }
             }
             board::CardKey::Open => {
@@ -569,6 +569,20 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// Scrolls `task_id`'s card into view, sideways and in its column, after a key moved the
+    /// selection or the card.
+    fn reveal_card(&self, project_id: Ulid, task_id: Ulid, host: HostId) {
+        let scope = self.board_scope(project_id);
+        let Some((column, row)) = self.board.position(scope, task_id) else {
+            return;
+        };
+        let view = self.host_view(host);
+        view.board_scroll(project_id, Source::Tasks, None)
+            .scroll_to_item(column);
+        view.board_scroll(project_id, Source::Tasks, Some(column))
+            .scroll_to_item(row);
     }
 
     /// The edit dialog of `task_id`'s card.
@@ -788,6 +802,7 @@ impl Shell {
             agent_icons: &self.agent_icons,
             workspaces: scope.is_all().then(|| self.sidebar.projects()),
         };
+        let view = self.host_view(self.space_host(window));
         div()
             .flex_1()
             .min_h_0()
@@ -821,12 +836,14 @@ impl Shell {
                     .pb(px(space::L))
                     .pt(px(space::S))
                     .overflow_x_scroll()
-                    .children(columns.into_iter().map(|column| {
+                    .track_scroll(&view.board_scroll(project_id, Source::Tasks, None))
+                    .children(columns.into_iter().enumerate().map(|(index, column)| {
                         let new_task = (column.status == TaskStatus::Todo).then(|| {
                             self.new_task_button(project_id, false, theme, cx)
                                 .into_any_element()
                         });
-                        board_column(column, &cards, now, new_task, theme, cx)
+                        let scroll = view.board_scroll(project_id, Source::Tasks, Some(index));
+                        board_column(column, &scroll, &cards, now, new_task, theme, cx)
                     })),
             )
             .into_any_element()

@@ -750,6 +750,20 @@ fn an_arrow_without_a_selection_on_this_board_picks_the_first_card() {
     );
 }
 
+#[test]
+fn a_card_is_placed_by_column_and_row() {
+    let (board, api, [a, b, c, d, e]) = keyed();
+    let at = |card: &Task| board.position(one(api), card.id);
+    assert_eq!((at(&a), at(&b)), (Some((0, 0)), Some((0, 1))));
+    assert_eq!(at(&c).map(|(_, row)| row), Some(2));
+    assert_eq!(
+        (at(&d).map(|p| p.1), at(&e).map(|p| p.1)),
+        (Some(0), Some(1))
+    );
+    assert!(at(&d).map(|p| p.0) > at(&a).map(|p| p.0));
+    assert_eq!(board.position(one(api), Ulid::new()), None);
+}
+
 /// The All workspaces board over `web` then `api` (sidebar order), with a card of a workspace
 /// that is not listed (archived).
 fn all_board() -> (Board, [Project; 2], [Task; 4]) {

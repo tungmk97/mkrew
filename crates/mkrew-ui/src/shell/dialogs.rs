@@ -12,6 +12,7 @@ impl Shell {
     ) {
         self.workspace_menu = None;
         self.broadcast = Some(Broadcast::new(project_id, self.sidebar.sessions()));
+        self.dialog_to_top();
         self.dialog_serial += 1;
         window.focus(&self.dialog_focus, cx);
         cx.notify();
@@ -58,7 +59,14 @@ impl Shell {
                     dialog.insert(&text);
                 }
             }
-            broadcast::Outcome::Edited => {}
+            broadcast::Outcome::Edited => {
+                // ↑ / ↓ leave the keyboard in the list: its row comes into view.
+                let arrow = matches!(event.keystroke.key.as_str(), "up" | "down");
+                if arrow && dialog.in_list {
+                    let row = dialog.cursor;
+                    self.dialog_scroll().scroll_to_item(row);
+                }
+            }
         }
         cx.notify();
     }
@@ -570,6 +578,7 @@ impl Shell {
                 el.child(
                     div()
                         .id("broadcast-sessions")
+                        .track_scroll(&self.dialog_scroll())
                         .max_h(px(theme::SEND_SESSIONS_HEIGHT))
                         .overflow_y_scroll()
                         .flex()

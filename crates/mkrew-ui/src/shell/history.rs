@@ -286,6 +286,7 @@ impl Shell {
         self.undo_dialog = None;
         self.history = Some(HistoryDialog::new(project_id, project.name.clone()));
         self.history_pane = None;
+        self.dialog_to_top();
         self.dialog_serial += 1;
         let serial = self.dialog_serial;
         window.focus(&self.dialog_focus, cx);
@@ -511,6 +512,13 @@ impl Shell {
                     .and_then(|dialog| dialog.neighbour(offset));
                 if let Some(session) = next {
                     self.select_history(session, window, cx);
+                    let row = self
+                        .history
+                        .as_ref()
+                        .and_then(HistoryDialog::selected_index);
+                    if let Some(row) = row {
+                        self.dialog_scroll().scroll_to_item(row);
+                    }
                 }
             }
             Some(history::Key::Resume) => self.resume_history(window, cx),
@@ -548,6 +556,7 @@ impl Shell {
             .into_any_element(),
             turns_dialog::Listing::Loaded(turns) => div()
                 .id("turns-list")
+                .track_scroll(&self.dialog_scroll())
                 .max_h(px(theme::TURNS_LIST_HEIGHT))
                 .flex()
                 .flex_col()
@@ -848,6 +857,7 @@ impl Shell {
                     .child(
                         div()
                             .id("history-list")
+                            .track_scroll(&self.dialog_scroll())
                             .flex_none()
                             .w(px(theme::HISTORY_LIST_WIDTH))
                             .flex()

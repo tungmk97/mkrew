@@ -13,7 +13,7 @@ use crate::jira::Issue;
 use crate::text_box::Input;
 
 /// Which side of the Board shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Source {
     #[default]
     Tasks,
@@ -358,6 +358,27 @@ pub fn columns<'a>(
             .into_iter()
             .map(|section| section.issues.into_iter().map(|i| i.key.as_str()).collect())
             .collect(),
+    }
+}
+
+/// Where the List or Kanban draws `key`: its column and child index there. The List is one
+/// column, and the header rows of parents outside the results count.
+pub fn drawn_at(
+    issues: &[Issue],
+    layout: JiraLayout,
+    filter: &str,
+    collapsed: &HashSet<String>,
+    key: &str,
+) -> Option<(usize, usize)> {
+    match layout {
+        JiraLayout::List => tree(issues, filter, collapsed)
+            .iter()
+            .position(|row| row.key == key)
+            .map(|row| (0, row)),
+        JiraLayout::Kanban => columns(issues, layout, filter, collapsed)
+            .iter()
+            .enumerate()
+            .find_map(|(column, keys)| Some((column, keys.iter().position(|k| *k == key)?))),
     }
 }
 
@@ -720,6 +741,24 @@ mod tests {
             select_step(&board, Some("GONE"), CardKey::Down),
             Some("A-3")
         );
+    }
+
+    #[test]
+    fn the_drawn_place_counts_the_parent_headers() {
+        let issues = [
+            child("A-2", "A-1"),
+            issue("A-3"),
+            issue_in("A-4", "In Progress"),
+        ];
+        let none = HashSet::new();
+        let at = |layout, key| drawn_at(&issues, layout, "", &none, key);
+        // Row 0 of the List is the header of A-1.
+        assert_eq!(at(JiraLayout::List, "A-2"), Some((0, 1)));
+        assert_eq!(at(JiraLayout::List, "A-3"), Some((0, 2)));
+        // Kanban: In Progress is the first column, To Do the second.
+        assert_eq!(at(JiraLayout::Kanban, "A-4"), Some((0, 0)));
+        assert_eq!(at(JiraLayout::Kanban, "A-3"), Some((1, 1)));
+        assert_eq!(at(JiraLayout::Kanban, "A-1"), None);
     }
 
     #[test]

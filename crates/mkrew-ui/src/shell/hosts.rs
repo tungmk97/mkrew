@@ -51,6 +51,9 @@ pub(crate) struct HostUi {
     pub(crate) panel_view: Option<Entity<shell::right_panel_view::RightPanelView>>,
 }
 
+/// A scroll area of the Board: workspace, side, and the column (`None` = the row of columns).
+type BoardArea = (Ulid, Source, Option<usize>);
+
 /// The scroll and list state a window keeps for the lists it draws: one window scrolling a
 /// shared handle would move it in the other window too.
 pub(crate) struct HostView {
@@ -65,6 +68,26 @@ pub(crate) struct HostView {
     pub(crate) comments_scroll: ScrollHandle,
     /// The Jira list of the Board.
     pub(crate) jira_scroll: ScrollHandle,
+    /// The list of the open History, Turns or Broadcast dialog.
+    pub(crate) dialog_scroll: ScrollHandle,
+    /// The Board's scroll areas by workspace and side: the row of columns (`None`) and each
+    /// column. Made as they are first drawn ([`HostView::board_scroll`]).
+    board_scrolls: RefCell<HashMap<BoardArea, ScrollHandle>>,
+}
+
+impl HostView {
+    pub(crate) fn board_scroll(
+        &self,
+        project_id: Ulid,
+        side: Source,
+        column: Option<usize>,
+    ) -> ScrollHandle {
+        let mut scrolls = self.board_scrolls.borrow_mut();
+        scrolls
+            .entry((project_id, side, column))
+            .or_default()
+            .clone()
+    }
 }
 
 impl Default for HostView {
@@ -76,6 +99,8 @@ impl Default for HostView {
             doc_source_scroll: UniformListScrollHandle::new(),
             comments_scroll: ScrollHandle::new(),
             jira_scroll: ScrollHandle::new(),
+            dialog_scroll: ScrollHandle::new(),
+            board_scrolls: RefCell::default(),
         }
     }
 }
@@ -179,6 +204,19 @@ impl Shell {
     pub(crate) fn project_view(&self, project: Ulid) -> Option<&HostView> {
         let key = self.space_of(project)?;
         Some(self.host_view(HostId::Space(key)))
+    }
+
+    /// The scroll handle of the open dialog's list, in the window that draws the dialog.
+    pub(crate) fn dialog_scroll(&self) -> ScrollHandle {
+        let shown = self.modal_window();
+        shown.map_or_else(ScrollHandle::new, |host| {
+            self.host_view(host).dialog_scroll.clone()
+        })
+    }
+
+    /// A dialog with a list opens: the list starts at the top, not where the last one was.
+    pub(crate) fn dialog_to_top(&self) {
+        self.dialog_scroll().set_offset(gpui::Point::default());
     }
 
     pub(crate) fn detached_key(&self, window: &Window) -> Option<WindowKey> {

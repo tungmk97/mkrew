@@ -645,6 +645,11 @@ impl Board {
             .collect()
     }
 
+    /// Where `task_id`'s card is drawn: its column and its place in it.
+    pub fn position(&self, scope: Scope<'_>, task_id: Ulid) -> Option<(usize, usize)> {
+        locate(&self.grid(scope), task_id)
+    }
+
     /// The card an arrow key selects on `scope`'s board: ↑ / ↓ the neighbour in the column,
     /// ← / → the card at the nearest row of the next column that has cards. Nothing at an edge.
     /// Without a (valid) selection any arrow selects the first card. Other keys: `None`.

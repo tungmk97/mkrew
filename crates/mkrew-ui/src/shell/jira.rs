@@ -5,7 +5,8 @@
 use mkrew_core::settings::JiraLayout;
 use mkrew_ui::jira::Issue;
 use mkrew_ui::jira_board::{
-    Section, TreeRow, columns, is_in_progress, linked_task, sections, select_step, split_area, tree,
+    Section, TreeRow, columns, drawn_at, is_in_progress, linked_task, sections, select_step,
+    split_area, tree,
 };
 
 use super::widgets::status_pill;
@@ -178,8 +179,6 @@ impl Shell {
     /// A board key (`Command::Card`) while the Jira list shows: up / down walk the column, in
     /// the Kanban left / right walk the columns, in the List left / right fold / unfold the row,
     /// Enter opens the issue like a click. Shift+left / right and `e` do nothing here.
-    // ponytail: Kanban cards are not scrolled into view (one scroll area per column); add a
-    // per-column ScrollHandle if long columns need it. The List scrolls through `jira_scroll`.
     pub(crate) fn jira_key(
         &mut self,
         key: board::CardKey,
@@ -226,20 +225,20 @@ impl Shell {
         let Some(next) = select_step(&cols, selected.as_deref(), key).map(str::to_owned) else {
             return;
         };
-        let at = is_list
-            .then(|| {
-                tree(issues, filter, &view.collapsed)
-                    .iter()
-                    .position(|row| row.key == next)
-            })
-            .flatten();
+        let at = drawn_at(issues, layout, filter, &view.collapsed, &next);
         if let Some(view) = self.jira.get_mut(&project_id) {
             view.selected = Some(next);
         }
-        if let Some(at) = at {
-            self.host_view(self.space_host(window))
-                .jira_scroll
-                .scroll_to_item(at);
+        if let Some((column, row)) = at {
+            let view = self.host_view(self.space_host(window));
+            if is_list {
+                view.jira_scroll.scroll_to_item(row);
+            } else {
+                view.board_scroll(project_id, Source::Jira, None)
+                    .scroll_to_item(column);
+                view.board_scroll(project_id, Source::Jira, Some(column))
+                    .scroll_to_item(row);
+            }
         }
         cx.notify();
     }
@@ -774,6 +773,7 @@ impl Shell {
                         if groups.is_empty() {
                             return no_match();
                         }
+                        let scrolls = self.host_view(self.space_host(window));
                         let mut index = 0;
                         let mut columns: Vec<gpui::AnyElement> = Vec::new();
                         for (column, group) in groups.iter().enumerate() {
@@ -806,6 +806,11 @@ impl Shell {
                                             .rounded(px(radius::MEDIUM))
                                             .bg(rgb(theme.surface))
                                             .overflow_y_scroll()
+                                            .track_scroll(&scrolls.board_scroll(
+                                                project_id,
+                                                Source::Jira,
+                                                Some(column),
+                                            ))
                                             .children(cards),
                                     )
                                     .into_any_element(),
@@ -820,6 +825,7 @@ impl Shell {
                             .px(px(space::L))
                             .pb(px(space::L))
                             .overflow_x_scroll()
+                            .track_scroll(&scrolls.board_scroll(project_id, Source::Jira, None))
                             .children(columns)
                             .into_any_element()
                     }
