@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::UniformListScrollHandle;
 use mkrew_protocol::{
-    AccountState, ForgeAccount, ForgeRepo, PrAnchor, PrDraft, PrList, PrRef, PrReview, SendState,
-    Verdict,
+    AccountState, ForgeAccount, ForgeKind, ForgeRepo, PrAnchor, PrDraft, PrList, PrRef, PrReview,
+    SendState, Verdict,
 };
 use ulid::Ulid;
 
@@ -162,8 +162,8 @@ pub struct PrData {
     removing: HashSet<Ulid>,
     /// Accounts removed here: a list of them asked for before the removal is late.
     removed_accounts: HashSet<Ulid>,
-    /// Address and login of every account that was listed, also of those that are gone.
-    seen_accounts: HashMap<Ulid, (String, String)>,
+    /// Address, login and kind of every account that was listed, also of those that are gone.
+    seen_accounts: HashMap<Ulid, (String, String, ForgeKind)>,
     /// The reply field of each thread: outside the panes, so what was typed stays.
     replies: HashMap<PrRef, HashMap<String, ReplyBox>>,
     /// The draft comments of each pull request, oldest first, outside the panes too.
@@ -701,11 +701,17 @@ impl PrData {
     /// The one account that has the address and login of the removed account `gone`: the host
     /// was connected again.
     pub fn replacement(&self, gone: Ulid) -> Option<Ulid> {
-        let (base_url, login) =
+        let (base_url, login, _) =
             (self.seen_accounts.get(&gone)).filter(|_| self.account_gone(gone))?;
         let mut same =
             (self.accounts.iter()).filter(|a| a.base_url == *base_url && a.login == *login);
         same.next().filter(|_| same.next().is_none()).map(|a| a.id)
+    }
+
+    /// The address and kind of an account that was listed, also of one that is gone.
+    pub fn seen_host(&self, account_id: Ulid) -> Option<(&str, ForgeKind)> {
+        let (base_url, _, kind) = self.seen_accounts.get(&account_id)?;
+        Some((base_url, *kind))
     }
 
     /// Every list that failed, by workspace; `None` is the list of all of them.
@@ -912,7 +918,7 @@ impl PrData {
     pub fn set_accounts(&mut self, mut accounts: Vec<ForgeAccount>) -> (Change, bool) {
         accounts.retain(|a| !self.removed_accounts.contains(&a.id));
         for a in &accounts {
-            let at = (a.base_url.clone(), a.login.clone());
+            let at = (a.base_url.clone(), a.login.clone(), a.kind);
             self.seen_accounts.insert(a.id, at);
         }
         let arrived = self.accounts.is_empty() && !accounts.is_empty();

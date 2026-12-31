@@ -19,22 +19,35 @@ pub fn host_of_repo(repo: &ForgeRepo) -> Option<(String, ForgeKind)> {
     Some((remote.address(), kind))
 }
 
-/// [`host_of_repo`] of the repository `at`, when `repos` has it.
-pub fn remote_host(repos: &[ForgeRepo], at: &RepoRef) -> Option<(String, ForgeKind)> {
-    host_of_repo(repos.iter().find(|repo| repo.at == *at)?)
-}
-
-/// The host a pane's "Connect" opens the form for, from the answer of `forge.repos`; else why
-/// none can be named. Never a guess: the token typed there is sent to that host.
-pub fn asked_host(
-    answer: Result<Vec<ForgeRepo>, String>,
+/// The host a pane's "Connect" opens the form for: that of its account, whose address and kind
+/// are `seen`. After a restart nothing says which it was, so the host of the repository's
+/// remotes when they name only one. Never a guess: the token typed there is sent to that host.
+/// Else why the user connects it in Settings.
+pub fn pane_host(
+    seen: Option<(&str, ForgeKind)>,
+    repos: Result<&[ForgeRepo], &str>,
     at: &RepoRef,
 ) -> Result<(String, ForgeKind), String> {
-    let repos = answer
-        .map_err(|error| format!("Cannot tell the host: {error}. Connect it in Settings."))?;
-    remote_host(&repos, at).ok_or_else(|| {
+    if let Some((base_url, kind)) = seen {
+        return Ok((address_of(base_url).to_owned(), kind));
+    }
+    let repos =
+        repos.map_err(|error| format!("Cannot tell the host: {error}. Connect it in Settings."))?;
+    let repo = repos.iter().find(|repo| repo.at == *at);
+    if let Some(repo) = repo
+        && let Some(first) = repo.remotes.first()
+        && repo.remotes.iter().any(|r| r.host != first.host)
+    {
+        return Err("The remotes are on several hosts. Connect yours in Settings.".to_owned());
+    }
+    repo.and_then(host_of_repo).ok_or_else(|| {
         "This repository has no remote on a host. Connect it in Settings.".to_owned()
     })
+}
+
+/// An account's address as the form is filled: without `https://`, with its port.
+pub fn address_of(base_url: &str) -> &str {
+    base_url.strip_prefix("https://").unwrap_or(base_url)
 }
 
 const GITHUB: &str = "https://github.com";
@@ -356,39 +369,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pane_opens_the_form_for_its_remote_and_never_guesses_github() {
+    fn a_pane_opens_the_form_for_its_own_host_or_for_none() {
         let at = RepoRef {
             project_id: Ulid::nil(),
             repo: String::new(),
         };
-        let repo = ForgeRepo {
-            at: at.clone(),
-            remotes: vec![ForgeRemote {
-                name: "origin".into(),
-                host: "git.example.com".into(),
-                path: "acme/shop".into(),
-                port: None,
-                http: false,
-            }],
-            remote: Some("origin".into()),
-            accounts: Vec::new(),
-            account_id: None,
+        let remote = |name: &str, host: &str| ForgeRemote {
+            name: name.into(),
+            host: host.into(),
+            path: "acme/shop".into(),
+            port: None,
+            http: false,
         };
-        let gitlab = ("git.example.com".to_owned(), ForgeKind::Gitlab);
-        assert_eq!(
-            remote_host(std::slice::from_ref(&repo), &at),
-            Some(gitlab.clone())
+        // The daemon's answer: every remote, and the one in use.
+        let repo = |remotes: Vec<ForgeRemote>| {
+            vec![ForgeRepo {
+                at: at.clone(),
+                remote: remotes.first().map(|r| r.name.clone()),
+                remotes,
+                accounts: Vec::new(),
+                account_id: None,
+            }]
+        };
+        let gitlab = || Ok(("git.example.com".to_owned(), ForgeKind::Gitlab));
+        // GitHub `origin`, with or without an account, is the remote in use once the pane's
+        // GitLab account is gone.
+        let two = repo(vec![
+            remote("origin", "github.com"),
+            remote("mirror", "git.example.com"),
+        ]);
+        let seen = Some(("https://git.example.com", ForgeKind::Gitlab));
+        assert_eq!(pane_host(seen, Ok(&two), &at), gitlab());
+        // After a restart nothing says which of the two it was.
+        let why = pane_host(None, Ok(&two), &at).unwrap_err();
+        assert!(why.contains("Settings"), "{why}");
+
+        let one = repo(vec![
+            remote("origin", "git.example.com"),
+            remote("upstream", "git.example.com"),
+        ]);
+        assert_eq!(pane_host(None, Ok(&one), &at), gitlab());
+
+        let mut plain = remote("origin", "git.example.com");
+        (plain.http, plain.port) = (true, Some(8080));
+        let address = Ok(("http://git.example.com:8080".to_owned(), ForgeKind::Gitlab));
+        assert_eq!(pane_host(None, Ok(&repo(vec![plain])), &at), address);
+        let seen = Some(("http://git.example.com:8080", ForgeKind::Gitlab));
+        assert_eq!(pane_host(seen, Ok(&[]), &at), address);
+        let seen = Some(("https://github.com", ForgeKind::Github));
+        let github = Ok(("github.com".to_owned(), ForgeKind::Github));
+        assert_eq!(pane_host(seen, Ok(&two), &at), github);
+
+        let failed = pane_host(None, Err("git is not there"), &at).unwrap_err();
+        assert!(
+            failed.contains("git is not there") && failed.contains("Settings"),
+            "{failed}"
         );
-        assert_eq!(remote_host(&[], &at), None);
-        assert_eq!(asked_host(Ok(vec![repo.clone()]), &at), Ok(gitlab));
-        let failed = asked_host(Err("git is not there".into()), &at).unwrap_err();
-        assert!(failed.contains("git is not there"), "{failed}");
-        assert!(asked_host(Ok(Vec::new()), &at).is_err());
-        let no_remote = ForgeRepo {
-            remote: None,
-            ..repo
-        };
-        assert!(asked_host(Ok(vec![no_remote]), &at).is_err());
+        assert!(pane_host(None, Ok(&[]), &at).is_err());
+        assert!(pane_host(None, Ok(&repo(Vec::new())), &at).is_err());
     }
 
     #[test]

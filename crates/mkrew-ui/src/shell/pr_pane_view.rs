@@ -105,10 +105,10 @@ impl Shell {
                 None => {
                     // The account is gone with its host: the form starts from the remote of
                     // the pane's repository.
-                    let at = ui.model.at.clone();
+                    let (at, account_id) = (ui.model.at.clone(), ui.model.pr.account_id);
                     primary_button("pr-pane-connect", "Connect", None, theme).on_click(cx.listener(
                         move |shell, _, window, cx| {
-                            shell.connect_pr_host(at.clone(), window, cx);
+                            shell.connect_pr_host(at.clone(), account_id, window, cx);
                         },
                     ))
                 }
@@ -254,13 +254,21 @@ impl Shell {
             .into_any_element()
     }
 
-    /// "Connect" of a pane whose account is gone with its host: the form opens for the host of
-    /// the pane's repository. The repositories are cached only while their PRs tab shows, so
-    /// else they are asked for.
-    fn connect_pr_host(&mut self, at: RepoRef, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let cached = self.prs.repos(at.project_id).unwrap_or_default();
-        if let Some((host, kind)) = connect::remote_host(cached, &at) {
-            return self.open_connect_forge(ConnectTo::Host(host, kind), window, cx);
+    /// "Connect" of a pane whose account is gone with its host: the form opens for that host
+    /// ([`connect::pane_host`]). The repositories are cached only while their PRs tab shows, so
+    /// else they are asked for when the account does not tell.
+    fn connect_pr_host(
+        &mut self,
+        at: RepoRef,
+        account_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let seen = self.prs.seen_host(account_id);
+        let cached = self.prs.repos(at.project_id);
+        if seen.is_some() || cached.is_some() {
+            let found = connect::pane_host(seen, Ok(cached.unwrap_or_default()), &at);
+            return self.open_pane_host(found, window, cx);
         }
         let serial = self.intent.raise();
         self.forge_request::<Vec<ForgeRepo>>(
@@ -271,16 +279,27 @@ impl Shell {
                 if shell.intent.due(serial, true) != Due::Now {
                     return;
                 }
-                match connect::asked_host(reply, &at) {
-                    Ok((host, kind)) => {
-                        shell.open_connect_forge(ConnectTo::Host(host, kind), window, cx);
-                    }
-                    Err(why) => shell.toast_error(why, cx),
-                }
+                let repos = reply.as_deref().map_err(String::as_str);
+                let found = connect::pane_host(None, repos, &at);
+                shell.open_pane_host(found, window, cx);
             },
             window,
             cx,
         );
+    }
+
+    fn open_pane_host(
+        &mut self,
+        found: Result<(String, ForgeKind), String>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match found {
+            Ok((host, kind)) => {
+                self.open_connect_forge(ConnectTo::Host(host, kind), window, cx);
+            }
+            Err(why) => self.toast_error(why, cx),
+        }
     }
 
     /// Description, reviewers, checks and the conversation, as one column: a list, so a long

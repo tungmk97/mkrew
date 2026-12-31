@@ -68,6 +68,7 @@ These cases can still post a comment twice or take one comment for another, and 
 - Only the newest intent of the user counts: a jump that waits for loading is dropped after a newer action.
 - A GitLab relative `/uploads` link is not handled.
 - "Connect" fills in the host of the remote with the port of an http or https remote (protocol 82), and `http://` for a plain http one; an ssh port is never used, and accounts are matched by host name.
+- A pane of a removed account connects that account's host, or after a restart the one host of the repository's remotes, and never guesses: a token sent to the wrong host is given away.
 
 ## Alternatives
 

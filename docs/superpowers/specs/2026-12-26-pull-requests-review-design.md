@@ -79,7 +79,7 @@ That account stores no token: the daemon asks `gh auth token` for that host and 
 
 Where the keyring is not available (Linux), only "Use gh sign-in" is offered, with one sentence why.
 
-"Connect" from the PRs tab or a pane fills in the host of the repository's remote.
+"Connect" from the PRs tab fills in the host of the repository's remote.
 It keeps the port of an http or https remote and writes `http://` for a plain http one; an ssh port is never used.
 
 ### 3.2 From a remote to a repository
@@ -218,7 +218,9 @@ The pane draws a ring at its edge while it holds the keyboard itself.
 A pane whose account was removed says so and keeps the typed replies, with Copy and Discard.
 When the same login of the same host was connected again while the app runs, "Open again" shows the PR in the same tab.
 It opens or focuses another tab when that pane has typed replies or another pane already shows the PR.
-Else the pane offers "Connect".
+Else the pane offers "Connect", which opens the form for the host of the removed account.
+After a restart the account is not known, so the form takes the host of the repository's remotes, and only when they are all on one; else a toast sends the user to Settings.
+The GitHub form says that the token goes to github.com.
 
 ### 6.3 Threads and drafts in the diff
 

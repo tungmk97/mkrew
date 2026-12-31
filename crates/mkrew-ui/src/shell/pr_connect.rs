@@ -6,18 +6,14 @@ use mkrew_protocol::{
     Outcome,
 };
 use mkrew_ui::db_connect::mask;
-use mkrew_ui::pr_view::connect::{ConnectForm, Field as ForgeField, SignIn, host_of_repo};
+use mkrew_ui::pr_view::connect::{
+    ConnectForm, Field as ForgeField, SignIn, address_of, host_of_repo,
+};
 use mkrew_ui::pr_view::{asks_to_delete, window_question};
 use mkrew_ui::settings_dialog::Tab;
 
 use super::pr_files::ACCOUNT_GONE;
 use crate::*;
-
-/// What "Sign in again" fills the form with: the address without `https://`, with its port.
-fn address_of(account: &ForgeAccount) -> String {
-    let url = &account.base_url;
-    url.strip_prefix("https://").unwrap_or(url).to_owned()
-}
 
 /// What the connect dialog opens for.
 pub(crate) enum ConnectTo {
@@ -83,7 +79,10 @@ impl Shell {
                 };
                 let (host, kind) = match (&to, account) {
                     (ConnectTo::Host(host, kind), _) => (Some(host.clone()), Some(*kind)),
-                    (_, Some(account)) => (Some(address_of(account)), Some(account.kind)),
+                    (_, Some(account)) => (
+                        Some(address_of(&account.base_url).to_owned()),
+                        Some(account.kind),
+                    ),
                     _ => (None, None),
                 };
                 let mut form = ConnectForm::new(&setup, host.as_deref());
@@ -444,7 +443,7 @@ impl Shell {
         });
         let token = (form.visible().contains(&ForgeField::Token)).then(|| {
             let scope = match form.kind {
-                ForgeKind::Github => "The token needs the repo scope.",
+                ForgeKind::Github => "The token goes to github.com and needs the repo scope.",
                 ForgeKind::Gitlab => "The token needs the api scope.",
             };
             let link = form.token_page().map(|url| {

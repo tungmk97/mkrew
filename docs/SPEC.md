@@ -3940,7 +3940,7 @@ The engine (items 1 to 15) and the UI (items 16 to 22) are implemented.
     The sidebar shows the number of reviews that wait per workspace, in the header beside its chips and on the avatar in the compact rail, and such a workspace is not parked with the empty ones.
     Every 60 s the UI asks again for the lists and open PRs of every window that is not minimized or hidden.
     The daemon keeps the repository links of a workspace for 5 min, so a changed git remote shows at the latest 5 min later, or at once with Refresh.
-    "Connect" fills in the host of the repository's remote, with the port of an http or https remote and with `http://` for a plain http one; an ssh port is never used.
+    "Connect" on the tab fills in the host of the repository's remote, with the port of an http or https remote and with `http://` for a plain http one; an ssh port is never used.
 17. **PR pane.** A leaf of the split tree with Overview, Files and Commits.
     A PR has one pane per workspace, not per window: opening it again focuses that pane.
     The Overview is a list that draws only what is on screen; Tab and Shift+Tab walk it item by item and bring each one into view.
@@ -3948,7 +3948,8 @@ The engine (items 1 to 15) and the UI (items 16 to 22) are implemented.
     Quotes and lists in a comment or description nest at most 8 deep (§12).
     A pane whose account was removed says so and keeps the typed replies, with Copy and Discard.
     When the same login of the same host was connected again while the app runs, "Open again" shows the PR in the same tab; it opens or focuses another tab when that pane has typed replies or another pane already shows the PR.
-    Else the pane offers "Connect".
+    Else the pane offers "Connect", which opens the form for the host of the removed account.
+    After a restart the account is not known, so the form takes the host of the repository's remotes, and only when they are all on one; else a toast sends the user to Settings.
     An unchanged line belongs to the new side, so a range on the old side starts and ends on removed lines.
     A click on a diff line picks it and opens the comment field under it, with the keyboard in it.
     Shift+click extends the pick, and the field moves there with its text.
