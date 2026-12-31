@@ -18,7 +18,8 @@ use ulid::Ulid;
 use super::data::PrData;
 use super::long_noun;
 use super::pane::HEAD_MOVED;
-use super::reply::{CUT, answer_lost, shown};
+use super::reply::shown;
+use crate::client::{CUT, answer_lost};
 use crate::text_box::TextBox;
 
 /// The daemon's words when a comment is on an older head than the pull request
@@ -1311,10 +1312,10 @@ mod tests {
             after(HEAD_MOVED, true),
             AfterMerge::NewCommits("The pull request has new commits.".into())
         );
-        for lost in [super::super::reply::CUT, crate::client::CLOSED_BEFORE_REPLY] {
+        for lost in [crate::client::CUT, crate::client::CLOSED_BEFORE_REPLY] {
             assert_eq!(
                 after(lost, true),
-                AfterMerge::Cut(super::super::reply::CUT.into())
+                AfterMerge::Cut(crate::client::CUT.into())
             );
         }
         let why = "It needs more approvals.";

@@ -6,6 +6,7 @@ use gpui::Keystroke;
 use mkrew_protocol::{Session, SessionKind, SessionSendParams, SessionState};
 use ulid::Ulid;
 
+use crate::client::{CLOSED_BEFORE_REPLY, answer_lost};
 use crate::history;
 use crate::task_dialog::{DialogKey, dialog_key};
 use crate::text_box::Input;
@@ -80,6 +81,10 @@ pub struct Broadcast {
     /// ↑ / ↓ handed the keyboard to the session list (Space checks the cursor row); typing
     /// takes it back (Space is a space).
     pub in_list: bool,
+    /// A send lost its answer: said for the whole dialog, as a relist can drop its row.
+    lost: bool,
+    /// Kept over a lost connection: its list follows the sessions from then on.
+    kept: bool,
 }
 
 /// Whether `session` is a live (not exited) agent session of `project_id`.
@@ -113,36 +118,50 @@ impl Broadcast {
             text: Input::default(),
             cursor: 0,
             in_list: false,
+            lost: false,
+            kept: false,
         }
     }
 
     /// The connection was lost: a send still on its way will not report back.
     pub fn disconnected(&mut self) {
-        for row in &mut self.rows {
-            if row.delivery == Some(Delivery::Sending) {
-                row.delivery = Some(Delivery::Failed(
-                    "the connection closed; it may not have arrived".into(),
-                ));
-            }
+        self.kept = true;
+        let sending: Vec<Ulid> = (self.rows.iter())
+            .filter(|row| row.delivery == Some(Delivery::Sending))
+            .map(|row| row.session_id)
+            .collect();
+        for session_id in sending {
+            self.sent(session_id, Err(CLOSED_BEFORE_REPLY.into()));
         }
     }
 
-    /// Lists the sessions again after a reconnect: a session still there keeps its tick and
-    /// its result, a new one is ticked as in [`Self::new`].
+    /// Lists the sessions again: one still there keeps its tick and its result. One not in the
+    /// list is left unticked: after a daemon restart a resumed agent has a new id, and it may
+    /// be one the user had unticked.
     pub fn relist(&mut self, sessions: &[Session]) {
         let mut rows = Self::new(self.project_id, sessions).rows;
         for row in &mut rows {
-            if let Some(old) = self
-                .rows
-                .iter()
-                .find(|old| old.session_id == row.session_id)
-            {
-                row.checked = old.checked;
-                row.delivery.clone_from(&old.delivery);
-            }
+            let old = self.rows.iter().find(|old| old.session_id == row.session_id);
+            row.checked = old.is_some_and(|old| old.checked);
+            row.delivery = old.and_then(|old| old.delivery.clone());
         }
         self.rows = rows;
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+    }
+
+    /// [`Self::relist`] for a dialog kept over a lost connection, at each new session list.
+    pub fn follow(&mut self, sessions: &[Session]) {
+        if self.kept {
+            self.relist(sessions);
+        }
+    }
+
+    /// The warning after a send whose answer was lost, until the next send.
+    pub fn note(&self) -> Option<&'static str> {
+        self.lost.then_some(
+            "The connection closed during a send; it may not have arrived. Check the sessions \
+             before sending again.",
+        )
     }
 
     /// A send is in flight for some row; the text and checkboxes are locked meanwhile.
@@ -230,6 +249,7 @@ impl Broadcast {
         if !self.can_send() {
             return Vec::new();
         }
+        self.lost = false;
         let text = self.text.trim().to_owned();
         let mut sends = Vec::new();
         for row in &mut self.rows {
@@ -260,6 +280,10 @@ impl Broadcast {
         row.delivery = Some(match result {
             Ok(true) => Delivery::Queued,
             Ok(false) => Delivery::Sent,
+            Err(error) if answer_lost(&error) => {
+                self.lost = true;
+                Delivery::Failed("the connection closed; it may not have arrived".into())
+            }
             Err(error) => Delivery::Failed(error),
         });
         let all_ok = self
@@ -341,6 +365,41 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_lost_before_the_disconnect_warns_for_the_whole_dialog() {
+        let mut dialog = two();
+        dialog.insert("run the tests");
+        let sends = dialog.begin();
+        for send in &sends {
+            dialog.sent(send.session_id, Err(crate::client::CLOSED_BEFORE_REPLY.into()));
+        }
+        dialog.disconnected();
+        let lost = Delivery::Failed("the connection closed; it may not have arrived".into());
+        assert_eq!(dialog.rows[0].delivery, Some(lost));
+        dialog.relist(&[]);
+        assert!(dialog.note().is_some(), "the rows are gone, the warning is not");
+        dialog.relist(&[session(dialog.project_id, SessionKind::Agent, None, SessionState::Idle)]);
+        dialog.toggle(0);
+        dialog.begin();
+        assert_eq!(dialog.note(), None, "sending again answers it");
+    }
+
+    #[test]
+    fn only_a_dialog_kept_over_a_reconnect_follows_the_session_list() {
+        let web = Ulid::new();
+        let session = |title| session(web, SessionKind::Agent, Some(title), SessionState::Idle);
+        let mut dialog = Broadcast::new(web, &[session("a")]);
+        let more = [session("b"), session("c")];
+        dialog.follow(&more);
+        assert_eq!(dialog.rows.len(), 1, "an open dialog keeps its list");
+        dialog.disconnected();
+        dialog.follow(&[]);
+        assert!(dialog.rows.is_empty());
+        dialog.follow(&more[..1]);
+        dialog.follow(&more);
+        assert_eq!(dialog.rows.len(), 2, "resumed one by one");
+    }
+
+    #[test]
     fn listing_the_sessions_again_keeps_the_ticks_and_the_text() {
         let web = Ulid::new();
         let session = |title| session(web, SessionKind::Agent, Some(title), SessionState::Idle);
@@ -353,7 +412,7 @@ mod tests {
         let rows: Vec<_> = (dialog.rows.iter())
             .map(|row| (row.label.as_str(), row.checked))
             .collect();
-        assert_eq!(rows, [("b", false), ("c", true)]);
+        assert_eq!(rows, [("b", false), ("c", false)], "an unknown session is not ticked");
         assert_eq!(dialog.cursor, 1);
         assert_eq!(dialog.text.as_str(), "hi");
         dialog.relist(&[]);

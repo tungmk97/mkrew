@@ -7,6 +7,7 @@ use mkrew_core::run::{MAX_COMMANDS, MAX_NAME_CHARS, RunError, normalize, parse_e
 use mkrew_protocol::{FsEntry, Project, ProjectUpdateParams, RunCommand};
 use ulid::Ulid;
 
+use crate::client::{CLOSED_BEFORE_REPLY, answer_lost};
 use crate::editor::Motion;
 use crate::task_dialog::DialogKey;
 use crate::text_box::{Input, TextBox};
@@ -499,17 +500,18 @@ impl RunSetup {
     pub fn disconnected(&mut self) {
         self.picker = None;
         if self.busy {
-            self.failed(
-                "The connection closed while saving; check the run commands once it is back."
-                    .into(),
-            );
+            self.failed(CLOSED_BEFORE_REPLY.into());
         }
     }
 
-    /// The `project.update` failed; the dialog stays open.
+    /// The `project.update` failed or its answer was lost; the dialog stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
-        self.error = Some(error);
+        self.error = Some(if answer_lost(&error) {
+            "The connection closed while saving; check the run commands once it is back.".into()
+        } else {
+            error
+        });
     }
 
     fn next_focus(&self) -> Focus {
@@ -705,6 +707,15 @@ mod tests {
         let mut idle = RunSetup::new(&project(vec![be()]), false);
         idle.disconnected();
         assert_eq!(idle.error, None, "nothing was lost");
+    }
+
+    #[test]
+    fn a_reply_lost_before_the_disconnect_still_says_to_check() {
+        let mut setup = RunSetup::new(&project(vec![be()]), false);
+        assert!(setup.begin().is_some());
+        setup.failed(crate::client::CLOSED_BEFORE_REPLY.into());
+        setup.disconnected();
+        assert!(setup.error.as_deref().is_some_and(|e| e.contains("check the run commands")));
     }
 
     #[test]

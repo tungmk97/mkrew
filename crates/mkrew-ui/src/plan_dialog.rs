@@ -6,6 +6,7 @@ use mkrew_protocol::SessionLinkPlanParams;
 use ulid::Ulid;
 
 use crate::base_dialog::Key;
+use crate::client::{CLOSED_BEFORE_REPLY, answer_lost};
 use crate::text_box::Input;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +67,19 @@ impl PlanDialog {
     }
 
     /// The daemon refused (no such file, not Markdown, …); the dialog stays open.
+    pub fn disconnected(&mut self) {
+        if self.busy {
+            self.failed(CLOSED_BEFORE_REPLY.into());
+        }
+    }
+
     pub fn failed(&mut self, error: String) {
         self.busy = false;
-        self.error = Some(error);
+        self.error = Some(if answer_lost(&error) {
+            "The connection closed while linking; check the plan before linking again.".into()
+        } else {
+            error
+        });
     }
 }
 
@@ -108,5 +119,21 @@ mod tests {
             dialog.begin().is_some(),
             "a refused path can be corrected and sent again"
         );
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_path_and_says_to_check_in_either_order() {
+        for reply_first in [false, true] {
+            let mut dialog = PlanDialog::new(Ulid::new(), "Home PC".into());
+            dialog.insert("plan.md");
+            assert!(dialog.begin().is_some());
+            if reply_first {
+                dialog.failed(crate::client::CLOSED_BEFORE_REPLY.into());
+            }
+            dialog.disconnected();
+            assert!(!dialog.busy);
+            assert_eq!(dialog.path, "plan.md");
+            assert!(dialog.error.as_deref().is_some_and(|e| e.contains("before linking again")));
+        }
     }
 }

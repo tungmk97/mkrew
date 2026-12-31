@@ -968,6 +968,8 @@ impl Shell {
             && self.schedule_dialog.is_none()
             && self.broadcast.is_none()
             && self.ask.is_none()
+            && self.git_base.is_none()
+            && self.plan_dialog.is_none()
             && !self.typing_meeting_notes(window)
             && self.focused_pr_field(window).is_none()
         {
@@ -996,6 +998,14 @@ impl Shell {
             kept = true;
         }
         if let Some(dialog) = self.ask.as_mut() {
+            dialog.disconnected();
+            kept = true;
+        }
+        if let Some(dialog) = self.git_base.as_mut() {
+            dialog.disconnected();
+            kept = true;
+        }
+        if let Some(dialog) = self.plan_dialog.as_mut() {
             dialog.disconnected();
             kept = true;
         }
@@ -1060,8 +1070,6 @@ impl Shell {
         self.turns_dialog = None;
         self.turns_return = None;
         self.git_discard = None;
-        self.git_base = None;
-        self.plan_dialog = None;
         self.phone_open = false;
         self.ports_dialog = None;
         self.phone = Phone::default();
@@ -1204,6 +1212,7 @@ impl Shell {
                         // After a reconnect, kept drafts and unsaved files of a workspace the
                         // daemon no longer lists cannot be saved anywhere.
                         if kept.is_some() {
+                            let had_dialog = shell.modal_open();
                             shell.files.retain(|id, _| known(id));
                             let dropped: Vec<Ulid> = (shell.dbs.iter())
                                 .filter(|(_, ui)| !known(&ui.project))
@@ -1230,12 +1239,24 @@ impl Shell {
                             close_gone(&mut shell.db_dialog, |d| d.project_id, known);
                             close_gone(&mut shell.schedule_dialog, |d| d.project_id, known);
                             close_gone(&mut shell.broadcast, |d| d.project_id, known);
+                            close_gone(&mut shell.git_base, |d| d.project_id, known);
+                            let plan_gone = (shell.plan_dialog.as_ref()).is_some_and(|d| {
+                                (shell.project_of(d.session_id)).is_none_or(|id| !known(&id))
+                            });
+                            if plan_gone {
+                                shell.plan_dialog = None;
+                            }
                             if shell.db_dialog.is_none() {
                                 shell.db_dialog_then = None;
                             }
-                            if let Some(dialog) = shell.broadcast.as_mut() {
-                                dialog.relist(shell.sidebar.sessions());
+                            // A composition in a dialog that went must not erase text of the
+                            // next one: they share `dialog_focus`.
+                            if had_dialog && !shell.modal_open() {
+                                shell.ime_marked.forget();
                             }
+                        }
+                        if let Some(dialog) = shell.broadcast.as_mut() {
+                            dialog.follow(shell.sidebar.sessions());
                         }
                         shell.sync_attention(cx);
                         shell.refresh_db_connections(window, cx);

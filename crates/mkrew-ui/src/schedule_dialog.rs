@@ -12,6 +12,7 @@ use mkrew_protocol::{
 };
 use ulid::Ulid;
 
+use crate::client::{CLOSED_BEFORE_REPLY, answer_lost};
 use crate::task_dialog::DialogKey;
 use crate::text_box::{Input, TextBox};
 use crate::workspace_menu::Agents;
@@ -469,17 +470,19 @@ impl ScheduleDialog {
     /// The connection was lost: the form stays; a save on its way will not report back.
     pub fn disconnected(&mut self) {
         if self.busy {
-            self.failed(
-                "The connection closed while saving; check the schedule list before saving again."
-                    .into(),
-            );
+            self.failed(CLOSED_BEFORE_REPLY.into());
         }
     }
 
-    /// The save was refused; the dialog stays open.
+    /// The save was refused or its answer lost; the dialog stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
-        self.error = Some(error);
+        self.error = Some(if answer_lost(&error) {
+            "The connection closed while saving; check the schedule list before saving again."
+                .into()
+        } else {
+            error
+        });
     }
 }
 
@@ -524,6 +527,15 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.contains("connection closed"))
         );
+    }
+
+    #[test]
+    fn a_reply_lost_before_the_disconnect_still_says_to_check() {
+        let mut d = ScheduleDialog::new(Ulid::new(), at(18, 10, 0), &tz());
+        assert!(d.begin());
+        d.failed(crate::client::CLOSED_BEFORE_REPLY.into());
+        d.disconnected();
+        assert!(d.error.as_deref().is_some_and(|e| e.contains("before saving again")));
     }
 
     #[test]

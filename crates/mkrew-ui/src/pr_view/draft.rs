@@ -11,7 +11,8 @@ use mkrew_protocol::{DiffSide, PrAnchor, PrDraft};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
-use super::reply::{Post, answer_lost};
+use super::reply::Post;
+use crate::client::answer_lost;
 use crate::text_box::TextBox;
 
 /// What to send for one draft.
@@ -818,7 +819,7 @@ mod tests {
         assert_eq!(field.begin_send().as_deref(), Some("a"));
         assert!(field.sending());
         assert_eq!(field.begin_send(), None);
-        field.send_failed(crate::pr_view::reply::CUT.into());
+        field.send_failed(crate::client::CUT.into());
         assert!(field.again() && !field.hidden());
         assert_eq!(field.text(), "a");
         field.begin_send();
@@ -839,7 +840,7 @@ mod tests {
         field.begin_send();
         // Quit while it runs: the file keeps it unfinished.
         assert!(!field.saved().unwrap().draft.finished);
-        field.send_failed(crate::pr_view::reply::CUT.into());
+        field.send_failed(crate::client::CUT.into());
         assert!(!field.draft().finished);
         assert!(!put(&mut field).finished);
         // A refusal the host gave leaves it as it was.
@@ -854,7 +855,7 @@ mod tests {
     fn a_lost_send_now_comes_back_unfinished_unless_it_was_submitted_since() {
         let mut field = typed("a");
         field.begin_send();
-        field.send_failed(crate::pr_view::reply::CUT.into());
+        field.send_failed(crate::client::CUT.into());
         field.finish();
         let kept = field.saved().unwrap();
         assert!(kept.draft.finished);

@@ -236,7 +236,10 @@ impl Shell {
                         tracing::warn!(%project_id, "git.set_base failed: {error}");
                         if let Some(dialog) = open {
                             dialog.failed(error);
-                        } else {
+                        } else if shell.git_base.is_none()
+                            || !mkrew_ui::client::answer_lost(&error)
+                        {
+                            // Kept over a reconnect, the dialog already says it was lost.
                             shell.toast_error(format!("Cannot set the base: {error}"), cx);
                         }
                         cx.notify();

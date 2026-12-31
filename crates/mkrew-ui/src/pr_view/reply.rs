@@ -9,11 +9,10 @@ use ulid::Ulid;
 
 use super::data::PrData;
 use super::draft::KeptDraft;
+#[cfg(test)]
 use crate::client::CLOSED_BEFORE_REPLY;
+use crate::client::{CUT, answer_lost};
 use crate::text_box::TextBox;
-
-/// The daemon's words for a write whose answer was lost (`server/forge.rs`).
-pub const CUT: &str = "The connection was cut. Check on the page whether it arrived.";
 
 /// One press of Reply or Send now, and what of it may have arrived.
 #[derive(Debug, Default)]
@@ -168,12 +167,6 @@ impl ReplyBox {
         reply.open = !reply.text.is_blank();
         reply
     }
-}
-
-/// Whether the refusal `error` leaves open that the write arrived: the daemon lost the host's
-/// answer, or the UI the daemon's.
-pub fn answer_lost(error: &str) -> bool {
-    error == CUT || error == CLOSED_BEFORE_REPLY
 }
 
 /// What a refusal says in a card.

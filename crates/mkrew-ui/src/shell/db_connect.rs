@@ -434,7 +434,6 @@ impl Shell {
             &task_dialog::DELETE_ANSWERS,
             cx,
         );
-        let serial = self.dialog_serial;
         cx.spawn_in(window, async move |this, cx| {
             if !task_dialog::confirms_delete(answer.await.ok()) {
                 return;
@@ -443,16 +442,18 @@ impl Shell {
                 let Some(connection) = shell.connected_or_toast(cx) else {
                     return;
                 };
+                // By what it edits: the dialog may have been kept over a reconnect meanwhile.
                 let Some(dialog) = shell
                     .db_dialog
                     .as_mut()
-                    .filter(|_| shell.dialog_serial == serial)
+                    .filter(|dialog| dialog.editing == Some(id))
                 else {
                     return;
                 };
                 if !dialog.begin() {
                     return;
                 }
+                let serial = shell.dialog_serial;
                 let call = connection.call::<()>(Request::DbRemove(DbRemoveParams { id }));
                 cx.notify();
                 cx.spawn_in(window, async move |this, cx| {

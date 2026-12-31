@@ -6,6 +6,7 @@ use gpui::Keystroke;
 use mkrew_protocol::{GitSetBaseParams, GitStatus};
 use ulid::Ulid;
 
+use crate::client::{CLOSED_BEFORE_REPLY, answer_lost};
 use crate::task_dialog::{DialogKey, dialog_key};
 use crate::text_box::Input;
 
@@ -100,9 +101,19 @@ impl BaseDialog {
     }
 
     /// The `git.set_base` failed (e.g. not a valid ref name); the menu stays open.
+    pub fn disconnected(&mut self) {
+        if self.busy {
+            self.failed(CLOSED_BEFORE_REPLY.into());
+        }
+    }
+
     pub fn failed(&mut self, error: String) {
         self.busy = false;
-        self.error = Some(error);
+        self.error = Some(if answer_lost(&error) {
+            "The connection closed while saving; check the base before saving again.".into()
+        } else {
+            error
+        });
     }
 }
 
@@ -155,6 +166,22 @@ mod tests {
             Some("release")
         );
         assert_eq!(dialog.error, None);
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_ref_and_says_to_check_in_either_order() {
+        for reply_first in [false, true] {
+            let mut dialog = BaseDialog::new(Ulid::new(), Some(&status(None, true)));
+            dialog.insert("develop");
+            assert!(dialog.begin(false).is_some());
+            if reply_first {
+                dialog.failed(crate::client::CLOSED_BEFORE_REPLY.into());
+            }
+            dialog.disconnected();
+            assert!(!dialog.busy);
+            assert_eq!(dialog.text, "develop");
+            assert!(dialog.error.as_deref().is_some_and(|e| e.contains("before saving again")));
+        }
     }
 
     #[test]

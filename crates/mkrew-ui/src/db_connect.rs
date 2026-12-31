@@ -8,6 +8,7 @@ use std::path::Path;
 use mkrew_protocol::{DbConnection, DbKind, DbSecret, DbSsl, Secret};
 use ulid::Ulid;
 
+use crate::client::{CLOSED_BEFORE_REPLY, answer_lost};
 use crate::text_box::Input;
 
 /// What a password field draws in place of each char.
@@ -320,10 +321,7 @@ impl ConnectDialog {
     /// request on its way will not report back.
     pub fn disconnected(&mut self) {
         if self.busy {
-            self.failed(
-                "The connection closed before an answer; check the connection once it is back."
-                    .into(),
-            );
+            self.failed(CLOSED_BEFORE_REPLY.into());
         }
     }
 
@@ -333,10 +331,16 @@ impl ConnectDialog {
         self.tested = Some(result);
     }
 
-    /// `db.save` or `db.remove` was refused; the dialog stays open.
+    /// `db.save` or `db.remove` was refused or its answer lost; the dialog stays open.
     pub fn failed(&mut self, error: String) {
         self.busy = false;
-        self.error = Some(error);
+        self.error = Some(if answer_lost(&error) {
+            "Mkrew lost its daemon before an answer. The connection may already be saved; check \
+             the list before saving again."
+                .into()
+        } else {
+            error
+        });
     }
 
     /// The connection and the password to send. The password goes only when one was typed
@@ -511,7 +515,22 @@ mod tests {
         assert!(!dialog.busy);
         assert_eq!(dialog.input(Field::Password).as_str(), "s3cret");
         let error = dialog.error.clone().unwrap_or_default();
-        assert!(error.contains("connection closed") && !error.contains("s3cret"));
+        assert!(error.contains("lost its daemon") && !error.contains("s3cret"));
+    }
+
+    #[test]
+    fn a_reply_lost_before_the_disconnect_still_says_to_check() {
+        let mut dialog = postgres(true);
+        assert!(dialog.begin());
+        dialog.failed(crate::client::CLOSED_BEFORE_REPLY.into());
+        dialog.disconnected();
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some(
+                "Mkrew lost its daemon before an answer. The connection may already be saved; \
+                 check the list before saving again."
+            )
+        );
     }
 
     #[test]

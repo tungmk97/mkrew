@@ -19,7 +19,7 @@ use ulid::Ulid;
 use crate::docs::Shown;
 use crate::git_view;
 use crate::markdown::{Block, BlockKind, Run};
-use crate::pr_view::reply::answer_lost;
+use crate::client::answer_lost;
 use crate::pr_view::rows::{self, Pick, Row};
 use crate::theme::space;
 

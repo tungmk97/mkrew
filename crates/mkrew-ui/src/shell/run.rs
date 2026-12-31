@@ -297,9 +297,13 @@ impl Shell {
             let updated = updated.await;
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 if shell.dialog_serial != serial || shell.run_setup.is_none() {
-                    // Closed while saving: a failure has no dialog left to show in.
+                    // Closed while saving: a failure has no dialog left to show in. One kept
+                    // over a reconnect already says that the answer was lost.
                     if let Err(error) = &updated {
-                        shell.toast_error(format!("Cannot save the run commands: {error:#}"), cx);
+                        let error = format!("{error:#}");
+                        if shell.run_setup.is_none() || !mkrew_ui::client::answer_lost(&error) {
+                            shell.toast_error(format!("Cannot save the run commands: {error}"), cx);
+                        }
                     }
                     return;
                 }

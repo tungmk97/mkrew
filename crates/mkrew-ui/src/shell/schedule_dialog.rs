@@ -2,6 +2,7 @@
 
 use chrono::{Local, TimeZone as _, Weekday};
 use mkrew_protocol::{Schedule, ScheduleAction, ScheduleTarget};
+use mkrew_ui::client::answer_lost;
 use mkrew_ui::schedule_dialog::{Field as ScheduleField, Repeat, ScheduleDialog};
 
 use crate::shell::task_dialog::agent_chips;
@@ -225,14 +226,14 @@ impl Shell {
                         }
                         shell.refresh_schedules(project_id, window, cx);
                     }
-                    Err(error) => match shell.schedule_dialog.as_mut().filter(|_| open) {
-                        Some(dialog) => {
+                    Err(error) => match shell.schedule_dialog.as_mut() {
+                        Some(dialog) if open => {
                             dialog.failed(error);
                             cx.notify();
                         }
-                        None => {
-                            shell.toast_error(format!("Cannot save the schedule: {error}"), cx);
-                        }
+                        // Kept over a reconnect, the dialog already says the answer was lost.
+                        Some(_) if answer_lost(&error) => {}
+                        _ => shell.toast_error(format!("Cannot save the schedule: {error}"), cx),
                     },
                 }
             });

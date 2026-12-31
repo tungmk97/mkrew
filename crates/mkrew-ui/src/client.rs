@@ -135,6 +135,15 @@ impl Outbox {
 /// The words of a request that was sent to the daemon and got no answer.
 pub const CLOSED_BEFORE_REPLY: &str = "the daemon connection closed before replying";
 
+/// The daemon's words for a forge write whose answer was lost (`server/forge.rs`).
+pub const CUT: &str = "The connection was cut. Check on the page whether it arrived.";
+
+/// Whether the refusal `error` leaves open that the write arrived: the daemon lost the host's
+/// answer, or the UI the daemon's.
+pub fn answer_lost(error: &str) -> bool {
+    error == CUT || error == CLOSED_BEFORE_REPLY
+}
+
 /// A greeted connection to the daemon. Dropping it closes the connection.
 pub struct Connection {
     requests: mpsc::UnboundedSender<Pending>,

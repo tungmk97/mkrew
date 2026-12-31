@@ -92,21 +92,20 @@ impl Shell {
                 Err(error) => Some(format!("{error:#}")),
             };
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                let open = shell
-                    .plan_dialog
-                    .as_mut()
-                    .filter(|_| shell.dialog_serial == serial);
+                let open = shell.dialog_serial == serial && shell.plan_dialog.is_some();
                 match failure {
                     None => {
-                        if open.is_some() {
+                        if open {
                             shell.close_plan_path(window, cx);
                         }
                     }
                     Some(error) => {
                         tracing::warn!(%session_id, "session.link_plan failed: {error}");
-                        match open {
-                            Some(dialog) => dialog.failed(error),
-                            None => shell.plan_error = Some((session_id, error)),
+                        match shell.plan_dialog.as_mut() {
+                            Some(dialog) if open => dialog.failed(error),
+                            // Kept over a reconnect, the dialog already says it was lost.
+                            Some(_) if mkrew_ui::client::answer_lost(&error) => {}
+                            _ => shell.plan_error = Some((session_id, error)),
                         }
                         cx.notify();
                     }

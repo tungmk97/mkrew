@@ -1614,7 +1614,7 @@ mod tests {
     /// "Send now" lost its answer, then "Add to review" was confirmed and saved.
     fn lost_then_added(found: &mut DraftBox) {
         found.begin_send();
-        found.send_failed(crate::pr_view::reply::CUT.into());
+        found.send_failed(crate::client::CUT.into());
         let Some(Save::Put(saved)) = found.finish() else {
             panic!("no save");
         };

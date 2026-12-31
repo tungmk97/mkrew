@@ -553,6 +553,9 @@ impl Shell {
         };
         // Text kept over a reconnect stays in sight with no session left to take it.
         let writes = !dialog.rows.is_empty() || !dialog.text.is_empty();
+        let note = dialog
+            .note()
+            .map(|note| error_note(note.to_owned(), theme));
         let body = dialog_body()
             .child(dialog_text(
                 if dialog.rows.is_empty() {
@@ -583,6 +586,7 @@ impl Shell {
                     .text_color(rgb(theme.text_subtle)),
                 )
             })
+            .children(note)
             .when(writes, |el| {
                 el.child(caret_field(
                     "broadcast-text",
