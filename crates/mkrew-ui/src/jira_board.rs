@@ -46,6 +46,8 @@ pub struct JiraView {
     pub load: Load,
     /// Bumped per search; an answer with an older serial is dropped.
     serial: u64,
+    /// The keys and the `Mine` flag of the last search: the list is theirs.
+    searched: (Vec<String>, bool),
     /// A search runs while the last issues stay shown (spec §4.5).
     pub refreshing: bool,
     /// Why that search failed; shown above the issues it could not replace.
@@ -70,8 +72,13 @@ pub struct JiraView {
 
 impl JiraView {
     /// A search was sent; returns its serial for [`JiraView::finish_load`].
-    /// Issues already listed stay until the answer.
-    pub fn start_load(&mut self) -> u64 {
+    /// Issues already listed stay until the answer, unless it searches something else (keys
+    /// changed by `mk project update`, say).
+    pub fn start_load(&mut self, keys: &[String], mine: bool) -> u64 {
+        if self.searched.0 != keys || self.searched.1 != mine {
+            self.forget();
+            self.searched = (keys.to_vec(), mine);
+        }
         self.serial += 1;
         self.refresh_error = None;
         match self.load {
@@ -95,6 +102,12 @@ impl JiraView {
             Err(reason) => self.load = Load::Failed(reason),
         }
         true
+    }
+
+    /// The failed Refresh to tell about, only while the issues it left are drawn.
+    pub fn list_error(&self, has_keys: bool) -> Option<&str> {
+        let listed = has_keys && self.keys_field.is_none();
+        self.refresh_error.as_deref().filter(|_| listed)
     }
 
     /// Drops the list (and any search in flight), after the `All | Mine` filter or the keys
@@ -486,8 +499,8 @@ mod tests {
     fn only_the_newest_load_lands() {
         let mut view = JiraView::default();
         assert_eq!(view.load, Load::NotLoaded);
-        let first = view.start_load();
-        let second = view.start_load();
+        let first = view.start_load(&[], false);
+        let second = view.start_load(&[], false);
         assert!(view.busy());
         assert!(
             !view.finish_load(first, Ok(vec![issue("OLD-1")])),
@@ -496,12 +509,12 @@ mod tests {
         assert_eq!(view.load, Load::Loading);
         assert!(view.finish_load(second, Err("Jira answered 500: x".into())));
         assert_eq!(view.load, Load::Failed("Jira answered 500: x".into()));
-        let third = view.start_load();
+        let third = view.start_load(&[], false);
         assert!(view.finish_load(third, Ok(vec![issue("PROJ-1")])));
         assert_eq!(view.load, Load::Loaded(vec![issue("PROJ-1")]));
         assert!(!view.busy());
         // A filter change mid-search: the old answer never lands.
-        let fourth = view.start_load();
+        let fourth = view.start_load(&[], false);
         view.forget();
         assert!(!view.finish_load(fourth, Ok(vec![issue("ALL-1")])));
         assert_eq!(view.load, Load::NotLoaded);
@@ -511,11 +524,11 @@ mod tests {
     #[test]
     fn a_refresh_keeps_the_issues_until_the_answer() {
         let mut view = JiraView::default();
-        let first = view.start_load();
+        let first = view.start_load(&[], false);
         view.finish_load(first, Ok(vec![issue("A-1")]));
         let kept = Load::Loaded(vec![issue("A-1")]);
 
-        let failing = view.start_load();
+        let failing = view.start_load(&[], false);
         assert_eq!(view.load, kept);
         assert!(view.refreshing && view.busy());
         assert!(!view.finish_load(first, Ok(vec![])), "an old serial");
@@ -526,22 +539,52 @@ mod tests {
         assert_eq!(view.refresh_error.as_deref(), Some("offline"));
         assert!(!view.busy());
 
-        let next = view.start_load();
+        let next = view.start_load(&[], false);
         assert_eq!(view.refresh_error, None, "a new search drops the reason");
         assert!(view.finish_load(next, Ok(vec![issue("A-2")])));
         assert_eq!(view.load, Load::Loaded(vec![issue("A-2")]));
         assert!(!view.refreshing);
 
         // The filter or the keys changed: nothing of the old list stays.
-        let old = view.start_load();
+        let old = view.start_load(&[], false);
         view.finish_load(old, Err("offline".into()));
-        view.start_load();
+        view.start_load(&[], false);
         view.forget();
         assert_eq!(view.load, Load::NotLoaded);
         assert_eq!(
             (view.refreshing, view.refresh_error.as_deref()),
             (false, None)
         );
+    }
+
+    #[test]
+    fn a_search_for_other_keys_or_another_filter_drops_the_list() {
+        let keys = |key: &str| vec![key.to_owned()];
+        let mut view = JiraView::default();
+        let first = view.start_load(&keys("OLD"), false);
+        view.finish_load(first, Ok(vec![issue("OLD-1")]));
+        view.start_load(&keys("OLD"), false);
+        assert!(view.refreshing, "the same search keeps the list");
+
+        // The keys were changed outside the field, then Refresh.
+        let serial = view.start_load(&keys("NEW"), false);
+        assert_eq!((view.load.clone(), view.refreshing), (Load::Loading, false));
+        view.finish_load(serial, Ok(vec![issue("NEW-1")]));
+        view.start_load(&keys("NEW"), true);
+        assert_eq!(view.load, Load::Loading);
+    }
+
+    #[test]
+    fn a_failed_refresh_shows_only_over_the_list() {
+        let mut view = JiraView::default();
+        let first = view.start_load(&[], false);
+        view.finish_load(first, Ok(vec![issue("A-1")]));
+        let second = view.start_load(&[], false);
+        view.finish_load(second, Err("offline".into()));
+        assert_eq!(view.list_error(true), Some("offline"));
+        assert_eq!(view.list_error(false), None, "no keys: the field shows");
+        view.edit_keys(&["A".into()]);
+        assert_eq!(view.list_error(true), None, "the field shows");
     }
 
     #[test]

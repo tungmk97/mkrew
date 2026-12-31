@@ -30,7 +30,7 @@ impl Shell {
     }
 
     /// The workspace's saved Jira keys (empty until it is linked).
-    fn jira_keys_of(&self, project_id: Ulid) -> &[String] {
+    pub(crate) fn jira_keys_of(&self, project_id: Ulid) -> &[String] {
         self.sidebar
             .projects()
             .iter()
@@ -98,7 +98,7 @@ impl Shell {
         let setup = self.jira_setup();
         let mine = self.jira_mine;
         let view = self.jira.entry(project_id).or_default();
-        let serial = view.start_load();
+        let serial = view.start_load(&keys, mine);
         let (settings, token) = match setup {
             Ok(setup) => setup,
             Err(reason) => {
@@ -222,7 +222,9 @@ impl Shell {
             }
             return;
         }
-        let Some(next) = select_step(&cols, selected.as_deref(), key).map(str::to_owned) else {
+        // With no next card the key still brings the selection into view.
+        let next = select_step(&cols, selected.as_deref(), key).or(selected.as_deref());
+        let Some(next) = next.map(str::to_owned) else {
             return;
         };
         let at = drawn_at(issues, layout, filter, &view.collapsed, &next);

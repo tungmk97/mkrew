@@ -2,8 +2,6 @@
 //! and the selected one's output log (`session.history`) replayed read-only — tail-bounded,
 //! never attached. Pure and tested headlessly; `main.rs` renders it and owns the replay pane.
 
-use std::time::Duration;
-
 use gpui::Keystroke;
 use mkrew_protocol::{Session, SessionKind, SessionState};
 use ulid::Ulid;
@@ -12,9 +10,6 @@ use crate::status;
 
 /// Most log bytes replayed (the newest ones, ADR 0088); `mk session history <id>` prints all of it.
 pub const TAIL_BYTES: u64 = 1024 * 1024;
-
-/// How long a picked row waits before its log is read, so ↑ / ↓ held down reads only the last.
-pub const LOAD_DELAY: Duration = Duration::from_millis(100);
 
 /// The workspace's sessions, as far as `session.list` answered.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +95,11 @@ impl HistoryDialog {
         self.resume_error = None;
         self.pick += 1;
         true
+    }
+
+    /// Whether `pick` is still the last one: only its log is loaded and shown.
+    pub fn is_current(&self, pick: u64) -> bool {
+        self.pick == pick
     }
 
     /// The replay pane holds the selected session's log. While another one loads it still holds
@@ -309,6 +309,7 @@ mod tests {
         let mut dialog = HistoryDialog::new(project, "api".into());
         dialog.load(vec![a.clone(), b.clone()]);
         let first = dialog.pick;
+        assert!(dialog.is_current(first));
         dialog.log = Log::Shown { cut: false };
         assert!(dialog.shows_log());
 
@@ -317,7 +318,11 @@ mod tests {
         assert!(!dialog.shows_log(), "the pane still holds a's log");
         assert!(dialog.select(a.id));
         // Back on `a` before the wait ended: its first read is not the one to show either.
-        assert!(first != dialog.pick && second != dialog.pick);
+        let picks = [first, second, dialog.pick];
+        assert_eq!(
+            picks.map(|pick| dialog.is_current(pick)),
+            [false, false, true]
+        );
     }
 
     #[test]

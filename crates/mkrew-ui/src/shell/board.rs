@@ -536,9 +536,9 @@ impl Shell {
             | board::CardKey::Left
             | board::CardKey::Right => {
                 let scope = self.board_scope(project_id);
-                if let Some(next) = self.board.select_step(scope, selected, key)
-                    && Some(next) != self.selected_card
-                {
+                // With no next card the key still brings the selection into view.
+                let next = self.board.select_step(scope, selected, key);
+                if let Some(next) = next.or(selected) {
                     self.selected_card = Some(next);
                     self.reveal_card(project_id, next, self.space_host(window));
                     cx.notify();
@@ -743,11 +743,9 @@ impl Shell {
         if self.jira_on && source == Source::Jira {
             let list = self.render_jira(project_id, now, theme, window, cx);
             // A failed Refresh: the issues below are the last ones read.
-            let header = match self
-                .jira
-                .get(&project_id)
-                .and_then(|v| v.refresh_error.as_ref())
-            {
+            let has_keys = !self.jira_keys_of(project_id).is_empty();
+            let view = self.jira.get(&project_id);
+            let header = match view.and_then(|v| v.list_error(has_keys)) {
                 Some(error) => {
                     div()
                         .child(header)

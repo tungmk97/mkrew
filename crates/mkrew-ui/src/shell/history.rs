@@ -86,6 +86,7 @@ impl Shell {
         self.task_dialog = None;
         self.undo_dialog = None;
         self.turns_dialog = Some(TurnsDialog::new(session));
+        self.dialog_to_top();
         self.dialog_serial += 1;
         let serial = self.dialog_serial;
         window.focus(&self.dialog_focus, cx);
@@ -152,6 +153,8 @@ impl Shell {
             Some(turns_dialog::Key::Move(offset)) => {
                 if let Some(dialog) = self.turns_dialog.as_mut() {
                     dialog.select_by(offset);
+                    let row = dialog.selected;
+                    self.dialog_scroll().scroll_to_item(row);
                     cx.notify();
                 }
             }
@@ -341,9 +344,14 @@ impl Shell {
         window.focus(&self.dialog_focus, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(history::LOAD_DELAY).await;
+            cx.background_executor()
+                .timer(theme::HISTORY_LOAD_DELAY)
+                .await;
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
-                if shell.open_history(serial).is_some_and(|d| d.pick == pick) {
+                if shell
+                    .open_history(serial)
+                    .is_some_and(|d| d.is_current(pick))
+                {
                     shell.load_history_log(session, window, cx);
                 }
             });
@@ -395,7 +403,10 @@ impl Shell {
             };
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
                 // Another pick was made meanwhile.
-                if shell.open_history(serial).is_none_or(|d| d.pick != pick) {
+                if shell
+                    .open_history(serial)
+                    .is_none_or(|d| !d.is_current(pick))
+                {
                     return;
                 }
                 // The old log goes now that the new one is known.

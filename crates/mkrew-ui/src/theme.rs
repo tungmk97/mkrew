@@ -86,6 +86,9 @@ pub mod motion {
 
 /// The title bar's git summary is read at most once in this long, with a trailing read (spec 5).
 pub const GIT_SUMMARY_GAP: Duration = Duration::from_secs(2);
+/// How long a picked History row waits before its log is read, so ↑ / ↓ held down reads only
+/// the last.
+pub const HISTORY_LOAD_DELAY: Duration = Duration::from_millis(100);
 /// In-app toasts auto-hide after this long (expired on the [`STATUS_TICK`], so up to one tick
 /// later).
 pub const TOAST_DURATION: Duration = Duration::from_secs(4);
