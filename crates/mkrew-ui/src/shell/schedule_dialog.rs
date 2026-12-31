@@ -97,7 +97,7 @@ impl Shell {
         self.schedule_repeat_menu = false;
         self.focus_pane(window, cx);
         if from_list && self.schedules_shown(self.space_host(window)) {
-            window.focus(&self.schedules_focus, cx);
+            self.focus_unless_dialog(&self.schedules_focus, window, cx);
         }
         cx.notify();
     }
@@ -153,6 +153,9 @@ impl Shell {
         let focus = dialog.focus;
         let before = dialog.input(focus).as_str().to_owned();
         match key {
+            // The held Enter that opened the dialog must not go on to save it.
+            DialogKey::Save if event.is_held => {}
+            DialogKey::Enter if event.is_held && focus != ScheduleField::Prompt => {}
             DialogKey::Cancel => return self.close_schedule_dialog(window, cx),
             DialogKey::Save => return self.save_schedule_dialog(window, cx),
             DialogKey::Enter if focus != ScheduleField::Prompt => {

@@ -291,14 +291,17 @@ struct PendingRun {
     name: Option<String>,
     action: RunAction,
     ticket: u64,
-    /// The sessions a stop asked about: one started since is not waited for.
+    /// The sessions a stop asked about: one started after its reply is not waited for.
     targets: Vec<Ulid>,
+    /// The daemon replied (only a stop outlives that).
+    answered: bool,
 }
 
 impl PendingRun {
-    /// Still to show. A stop is over once nothing it asked about runs.
+    /// Still to show. A stop is over once it is answered and nothing it asked about runs.
     fn holds(&self, sessions: &[Session]) -> bool {
         self.action != RunAction::Stop
+            || !self.answered
             || sessions
                 .iter()
                 .any(|s| s.state != SessionState::Exited && self.targets.contains(&s.id))
@@ -331,9 +334,10 @@ impl Pending {
         if self.covers(project_id, name, sessions) {
             return None;
         }
-        if name.is_none() {
-            self.requests.retain(|r| r.project_id != project_id);
-        }
+        // The new request replaces the one it names; one for all replaces every one.
+        self.requests.retain(|r| {
+            r.project_id != project_id || name.is_some_and(|name| r.name.as_deref() != Some(name))
+        });
         self.last += 1;
         self.requests.push(PendingRun {
             project_id,
@@ -344,6 +348,7 @@ impl Pending {
                 RunAction::Stop => (live_runs(sessions, project_id, name).map(|s| s.id)).collect(),
                 RunAction::Start | RunAction::Restart => Vec::new(),
             },
+            answered: false,
         });
         Some(self.last)
     }
@@ -387,10 +392,22 @@ impl Pending {
     }
 
     /// The daemon answered. A stop's answer only says it asked (it kills after 5 s), so it
-    /// stays while the command lives.
+    /// stays while what it stopped lives: the sessions running now, as a start or restart in
+    /// flight at the press may have added some.
     pub fn replied(&mut self, ticket: u64, sessions: &[Session]) {
-        self.requests
-            .retain(|r| r.ticket != ticket || (r.action == RunAction::Stop && r.holds(sessions)));
+        self.requests.retain_mut(|r| {
+            if r.ticket != ticket {
+                return true;
+            }
+            if r.action != RunAction::Stop {
+                return false;
+            }
+            r.answered = true;
+            r.targets = (live_runs(sessions, r.project_id, r.name.as_deref()))
+                .map(|s| s.id)
+                .collect();
+            !r.targets.is_empty()
+        });
     }
 
     pub fn failed(&mut self, ticket: u64) {
@@ -753,9 +770,10 @@ mod tests {
             run(&p, "FE", SessionState::Working, 1),
         ];
         let mut pending = Pending::default();
-        pending
+        let ticket = pending
             .begin(p.id, None, RunAction::Stop, &sessions)
             .unwrap();
+        pending.replied(ticket, &sessions);
         assert!(pending.covers(p.id, None, &sessions));
         sessions[0].state = SessionState::Exited;
         sessions.push(run(&p, "BE", SessionState::Working, 2));
@@ -773,10 +791,44 @@ mod tests {
         let ticket = pending
             .begin(p.id, Some("BE"), RunAction::Stop, &sessions)
             .unwrap();
+        pending.replied(ticket, &sessions);
         sessions[2].state = SessionState::Exited;
         sessions.push(run(&p, "BE", SessionState::Working, 3));
-        pending.replied(ticket, &sessions);
+        pending.exited(&sessions);
         assert!(pending.is_empty());
+    }
+
+    /// "Stop all" while a restart is in flight: nothing may run at the press, and what the daemon
+    /// stopped is known only with its reply.
+    #[test]
+    fn an_unanswered_stop_is_kept_and_takes_its_targets_from_the_reply() {
+        let p = project(&["BE"]);
+        let mut sessions = vec![run(&p, "BE", SessionState::Exited, 1)];
+        let mut pending = Pending::default();
+        pending
+            .begin(p.id, Some("BE"), RunAction::Restart, &sessions)
+            .unwrap();
+        let ticket = pending
+            .begin(p.id, None, RunAction::Stop, &sessions)
+            .unwrap();
+        pending.exited(&sessions);
+        assert_eq!(pending.shown(p.id, &sessions), Some(RunAction::Stop));
+        sessions.push(run(&p, "BE", SessionState::Working, 2));
+        pending.replied(ticket, &sessions);
+        assert_eq!(pending.state(p.id, "BE", &sessions), Some(RunAction::Stop));
+        sessions[1].state = SessionState::Exited;
+        pending.exited(&sessions);
+        assert!(pending.is_empty());
+        // A newer press for the same command replaces a stop that waits for its reply.
+        sessions[1].state = SessionState::Working;
+        pending
+            .begin(p.id, Some("BE"), RunAction::Stop, &sessions)
+            .unwrap();
+        sessions[1].state = SessionState::Exited;
+        pending
+            .begin(p.id, Some("BE"), RunAction::Start, &sessions)
+            .unwrap();
+        assert_eq!(pending.state(p.id, "BE", &sessions), Some(RunAction::Start));
     }
 
     #[test]

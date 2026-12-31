@@ -531,21 +531,24 @@ impl Shell {
             rows.push(
                 MenuItem::new("Restart all", run(RunAction::Restart, None))
                     .lead(Lead::Icon(Icon::RotateCw))
-                    .keys(key(Command::RunRestart)).enabled(all_free)
+                    .keys(key(Command::RunRestart))
+                    .enabled(all_free)
                     .row(),
             );
             rows.push(
                 MenuItem::new("Stop all", run(RunAction::Stop, None))
                     .lead(Lead::Icon(Icon::CircleStop))
                     .tone(Tone::Danger)
-                    .keys(key(Command::RunStop)).enabled(all_free)
+                    .keys(key(Command::RunStop))
+                    .enabled(all_free)
                     .row(),
             );
         } else if !summary.rows.is_empty() {
             rows.push(
                 MenuItem::new("Start all", run(RunAction::Start, None))
                     .lead(Lead::Icon(Icon::Play))
-                    .keys(key(Command::RunStart)).enabled(all_free)
+                    .keys(key(Command::RunStart))
+                    .enabled(all_free)
                     .row(),
             );
         }
