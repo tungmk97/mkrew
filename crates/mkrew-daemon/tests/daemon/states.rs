@@ -409,6 +409,51 @@ fn an_old_prompt_passing_by_in_a_redraw_is_not_a_question() {
     client.stop();
 }
 
+/// A wait that a hook reported (a Copilot approval, a Claude question) has no prompt the
+/// patterns know: the redraw of a resize must not end it, also after the 10 s hook window.
+#[test]
+fn a_resize_redraw_keeps_a_needs_input_that_a_hook_set() {
+    let env = Env::new();
+    let scenario = env.dir.path().join("hooked.toml");
+    std::fs::write(
+        &scenario,
+        "[[step]]\naction = \"ask\"\ntext = \"ready>\"\n\
+         [[step]]\naction = \"print\"\ntext = \"redrawn\"\n\
+         [[step]]\naction = \"ask\"\ntext = \">\"\n",
+    )
+    .unwrap();
+    env.write_fake_profile_as(
+        "hooked",
+        &format!("['--scenario', '{}']", scenario.display()),
+    );
+    let path = env.dir.path().join("config/agents/hooked.toml");
+    let screen = std::fs::read_to_string(&path).unwrap();
+    let hooked = screen.replace("mode = \"screen\"", "mode = \"hook+screen\"");
+    assert_ne!(hooked, screen);
+    env.write_profile("hooked", &hooked);
+    let (_daemon, mut client) = env.start();
+    let project = client.add_project(&env.repo());
+    let spawned: SessionSpawnResult = client.spawn(&project, "hooked").into_result().unwrap();
+    let id = spawned.session_id;
+    client.wait_state(id, SessionState::Idle);
+
+    client
+        .hook(id, "fake", "needs_input", Value::Null)
+        .into_result::<()>()
+        .unwrap();
+    let asked = client.wait_state(id, SessionState::NeedsInput);
+    // The hook window is fixed at 10 s; after it the screen is read again.
+    std::thread::sleep(Duration::from_secs(11));
+    redraw_while_resizing(&mut client, id, "redrawn");
+    std::thread::sleep(Duration::from_secs(1));
+    let after = client.session(id);
+    assert_eq!(
+        (after.state, after.state_changed_at),
+        (SessionState::NeedsInput, asked.state_changed_at)
+    );
+    client.stop();
+}
+
 /// The redraw of a resize is not the agent's reaction to a delivered text: the next queued
 /// one waits.
 #[test]

@@ -1761,8 +1761,11 @@ impl Actor {
         self.screen_print = Some(self.emulator().text_fingerprint());
         let tail = self.screen_tail();
         let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
-        let next = if self.machine.state() == SessionState::NeedsInput {
-            // Without its prompt on the screen the wait ends, as after any output.
+        let next = if self.machine.state() == SessionState::NeedsInput
+            && self.session.state_source == StateSource::Screen
+        {
+            // Without its prompt on the screen the wait ends, as after any output. A wait a
+            // hook reported need not have a prompt: a resize does not end it.
             self.machine.on_output(now, &tail)
         } else {
             self.machine.tick(now, &tail)

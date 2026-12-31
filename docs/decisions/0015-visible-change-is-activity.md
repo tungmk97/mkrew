@@ -75,7 +75,8 @@ A TUI redraws in several chunks after `session.resize`, so a resting session tur
 - For 500 ms (two `SCAN_GAP`s) after a resize to a new size, output is not classified.
   One scan at the end of the window moves the fingerprint baseline and reads the tail for a prompt: a partly drawn screen can show an old prompt line near the cursor.
   A prompt printed inside the window shows at most 500 ms after the last resize.
-  A `needs_input` session whose tail then holds no prompt turns `working` and decays, as after any output.
+  A `needs_input` that the screen set, whose tail then holds no prompt, turns `working` and decays, as after any output.
+  One that a hook set stays: a Copilot approval or a Claude question need not match any pattern.
   An open omp question keeps its state, since the screen is not read.
   The reflow itself moves the baseline too, and a resize to the same size does nothing.
   Each resize of a drag starts the window again.
@@ -83,4 +84,4 @@ A TUI redraws in several chunks after `session.resize`, so a resting session tur
   A working session that finishes just before a resize stays `working` until `idle_after_ms` after the last redraw.
 - A delivered `session.send` ends the window, and a resize opens none while a delivered text still waits for output: the redraw would release the next queued one.
 - Limit: other work that starts inside the window shows as `working` up to 500 ms late, and work whose whole output lands inside it and then rests does not show.
-- Limit: a `needs_input` from a hook with no matching pattern (after its 10 s) ends at the redraw of a resize, as it does at any redraw.
+- Limit: a hook's `needs_input` answered inside the window stays until the next output after it.

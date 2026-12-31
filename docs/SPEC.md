@@ -536,7 +536,7 @@ Patterns above are starting points only. They must be refined by recording real 
 
 Hook events take priority; screen detection applies only when the mode includes `screen` and no
 hook event arrived in the last 10 s.
-For 500 ms after a resize, redraws are not activity unless the session is `starting` or `working`: the screen is read once, when that window ends, so a prompt printed then shows as `needs_input` at most 500 ms after the last resize, and a `needs_input` whose prompt is gone by then ends as after any output (ADR 0015).
+For 500 ms after a resize, redraws are not activity unless the session is `starting` or `working`: the screen is read once, when that window ends, so a prompt printed then shows as `needs_input` at most 500 ms after the last resize, and a `needs_input` that the screen set, whose prompt is gone by then, ends as after any output; one that a hook set stays (ADR 0015).
 An omp `needs_input` holds until omp's next state hook (`busy` when the user answered, `done`) or the exit, however the screen changes meanwhile; Claude Code and Copilot report no answer, so the screen may end theirs after the 10 s (ADR 0015).
 Patterns match the last lines of the **emulated screen**
 (the daemon's per-session terminal emulator, §8), never the raw byte stream: TUIs redraw with
