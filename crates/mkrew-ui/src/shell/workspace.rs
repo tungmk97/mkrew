@@ -127,7 +127,7 @@ impl Shell {
                 }
                 Err(error) => {
                     tracing::warn!(%project_id, "tab.list failed: {error:#}");
-                    shell.tabs_load_failed(project_id);
+                    shell.tabs_load_failed(project_id, cx);
                     if shell.project_of_reveal() == Some(project_id) {
                         shell.reveal = None;
                     }
@@ -223,9 +223,10 @@ impl Shell {
                         tracing::warn!(%project_id, "tab.create failed: {error:#}");
                         let error = format!("{error:#}");
                         if first {
-                            shell.tabs_load_failed(project_id);
+                            shell.tabs_load_failed(project_id, cx);
                             shell.list_failed(error);
                         } else {
+                            shell.float_return_failed(project_id);
                             shell.toast_error(format!("Cannot add a tab: {error}"), cx);
                         }
                     }
@@ -276,8 +277,12 @@ impl Shell {
     /// `project_id`'s tabs failed to load: it stops loading and its buffered `tab.updated`
     /// events go (other workspaces still loading keep theirs). A restore keeps waiting for it
     /// (the next listing loads it again): only an answer may decide which saved tabs are gone.
-    pub(crate) fn tabs_load_failed(&mut self, project_id: Ulid) {
+    pub(crate) fn tabs_load_failed(&mut self, project_id: Ulid, cx: &mut Context<'_, Self>) {
         self.loading_tabs.remove(&project_id);
+        if self.float_return_failed(project_id) {
+            let said = "Cannot show the meeting: the tabs of its workspace did not load.";
+            self.toast_error(said, cx);
+        }
         // A click on the meeting chip does not wait for a later load.
         self.meeting_reveal.take_if(|(at, _)| *at == project_id);
         self.early_tab_events.retain(

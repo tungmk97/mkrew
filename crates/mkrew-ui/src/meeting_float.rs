@@ -68,17 +68,26 @@ pub enum Notice {
     Ended,
     /// Windows refused to hide the window from a shared screen.
     Exposed,
+    /// A later read failed: words may be missing.
+    Unread(String),
     Problem(String),
 }
 
 /// The lines to show, the most important first. Without the daemon the rest is a guess.
-pub fn notices(connected: bool, live: bool, exposed: bool, problem: Option<String>) -> Vec<Notice> {
+pub fn notices(
+    connected: bool,
+    live: bool,
+    exposed: bool,
+    unread: Option<String>,
+    problem: Option<String>,
+) -> Vec<Notice> {
     let state = match (connected, live) {
         (false, _) => Some(Notice::NotConnected),
         (true, false) => Some(Notice::Ended),
         (true, true) => problem.map(Notice::Problem),
     };
     (exposed.then_some(Notice::Exposed).into_iter())
+        .chain(unread.filter(|_| connected).map(Notice::Unread))
         .chain(state)
         .collect()
 }

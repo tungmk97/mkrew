@@ -230,6 +230,16 @@ impl Shell {
         }
     }
 
+    pub(crate) fn pane_of_meeting(&self, project: Ulid, meeting: Ulid) -> Option<Ulid> {
+        (self.meetings.iter())
+            .filter(|(_, ui)| {
+                ui.project == project
+                    && (ui.open.as_ref()).is_some_and(|open| open.meeting.id == meeting)
+            })
+            .map(|(id, _)| *id)
+            .min()
+    }
+
     /// Shows `meeting` in its workspace, in the pane that shows it or a new one.
     pub(crate) fn open_meeting_of(
         &mut self,
@@ -248,14 +258,7 @@ impl Shell {
             self.activate_workspace(self.space_host(window), project, window, cx);
             return;
         }
-        let pane = (self.meetings.iter())
-            .filter(|(_, ui)| {
-                ui.project == project
-                    && (ui.open.as_ref()).is_some_and(|open| open.meeting.id == meeting)
-            })
-            .map(|(id, _)| *id)
-            .min();
-        match pane {
+        match self.pane_of_meeting(project, meeting) {
             Some(pane) => self.show_pane_in_workspace(project, PaneKey::Meeting(pane), window, cx),
             None => {
                 let leaf = Leaf::meeting(Some(meeting));
@@ -358,6 +361,7 @@ impl Shell {
             self.read_keyword_count(project, cx);
         }
         self.sync_meeting_probes(window, cx);
+        self.finish_float_return(cx);
     }
 
     /// A new daemon connection: the next `sync_meetings` reads every pane again.
@@ -365,6 +369,7 @@ impl Shell {
         self.live.clear_level();
         if let Some(float) = &mut self.meeting_float {
             float.restart = true;
+            float.returning = false;
         }
         for ui in self.meetings.values_mut() {
             ui.restart = true;

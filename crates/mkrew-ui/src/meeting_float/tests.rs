@@ -64,14 +64,28 @@ fn a_place_on_a_lost_display_moves_to_the_primary_one() {
 fn a_problem_never_hides_that_others_can_see_the_window() {
     let problem = Some("Client: no sound".to_owned());
     assert_eq!(
-        notices(true, true, true, problem.clone()),
+        notices(true, true, true, None, problem.clone()),
         [Notice::Exposed, Notice::Problem("Client: no sound".into())]
     );
-    assert!(notices(true, true, false, None).is_empty());
+    assert!(notices(true, true, false, None, None).is_empty());
     assert_eq!(
-        notices(false, true, false, problem.clone()),
+        notices(false, true, false, None, problem.clone()),
         [Notice::NotConnected],
         "without the daemon the last known problem is a guess"
     );
-    assert_eq!(notices(true, false, false, problem), [Notice::Ended]);
+    assert_eq!(notices(true, false, false, None, problem), [Notice::Ended]);
+}
+
+#[test]
+fn words_that_could_not_be_read_are_not_missing_in_silence() {
+    let unread = Some("timed out".to_owned());
+    assert_eq!(
+        notices(true, false, false, unread.clone(), None),
+        [Notice::Unread("timed out".into()), Notice::Ended]
+    );
+    assert_eq!(
+        notices(false, true, false, unread, None),
+        [Notice::NotConnected],
+        "the reconnect reads them again"
+    );
 }

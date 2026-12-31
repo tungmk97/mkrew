@@ -23,5 +23,6 @@ During a call the user had to split the screen between the call app and Mkrew to
 
 - The text of the live meeting is held twice while both are open.
 - The user's own screenshots do not show the window while the setting is on.
+- GPUI shows a window before Mkrew can hide it from capture: a viewer may see an empty frame with the title "Mkrew transcript" for a moment, never words.
 - The setting is a request to Windows, not a security boundary, and it does not cover the Mkrew window.
 - "Me" rows have no translation, so the `VI` choice shows their original.

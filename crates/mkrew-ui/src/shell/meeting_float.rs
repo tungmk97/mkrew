@@ -22,6 +22,8 @@ pub(crate) struct MeetingFloat {
     exposed: bool,
     /// The daemon connection was replaced: `sync_meetings` reads the meeting again.
     pub(crate) restart: bool,
+    /// "Back to the pane" was pressed: the window closes when a pane shows the meeting.
+    pub(crate) returning: bool,
     /// Which opening this is: the OS window comes later, and may come too late.
     serial: u64,
     handle: Option<gpui::AnyWindowHandle>,
@@ -63,9 +65,13 @@ impl FloatWindow {
             });
             true
         });
+        // Keys work as soon as the user comes here; this does not take the keyboard from the
+        // call app.
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
             shell: shell.downgrade(),
-            focus: cx.focus_handle(),
+            focus,
             exposed,
             _subscriptions: subscriptions,
         }
@@ -74,6 +80,8 @@ impl FloatWindow {
 
 impl Render for FloatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // Every size of the theme is relative to it, as in Mkrew's other windows.
+        window.set_rem_size(px(cx.global::<theme::Fonts>().ui_size));
         let focus = self.focus.clone();
         let content = (self.shell)
             .update(cx, |shell, cx| {
@@ -102,6 +110,7 @@ impl Shell {
             float.meeting = meeting;
             float.reader = Reader::new(true);
             float.ready = false;
+            float.returning = false;
             self.load_meeting_float(cx);
             return cx.notify();
         }
@@ -115,6 +124,7 @@ impl Shell {
             pinned: true,
             exposed: false,
             restart: false,
+            returning: false,
             serial,
             handle: None,
             view: None,
@@ -131,7 +141,7 @@ impl Shell {
         let saved = self.float_saved.as_ref().map(|saved| &saved.bounds);
         let bounds = meeting_float::opening_bounds(saved, near, &displays, primary);
         self.float_moved(bounds);
-        let (shell, mode, hide) = (cx.entity(), cx.theme().mode, self.hide_from_sharing);
+        let (shell, mode) = (cx.entity(), cx.theme().mode);
         cx.spawn(async move |this, cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -153,7 +163,8 @@ impl Shell {
                 ..Default::default()
             };
             let opened = cx.open_window(options, |window, cx| {
-                // Before the first words are drawn.
+                // Before the first words are drawn. Read here: it may have changed since the press.
+                let hide = shell.read(cx).hide_from_sharing;
                 let exposed = hide && !mkrew_ui::desktop::set_hidden_from_capture(window, true);
                 mkrew_ui::desktop::add_resize_border(window);
                 theme::refresh(mode, window, cx);
@@ -218,10 +229,6 @@ impl Shell {
             return;
         };
         let (project, meeting) = (float.meeting.project_id, float.meeting.id);
-        if !self.sidebar.projects().iter().any(|p| p.id == project) {
-            let said = "Cannot show the meeting: its workspace is not listed.";
-            return self.toast_error(said, cx);
-        }
         let host = (self.space_of(project)).map_or_else(|| self.primary_host(), HostId::Space);
         // In Mkrew's window, never in this one: `host_of` does not know it.
         self.in_window(host, cx, move |shell, window, cx| {
@@ -230,9 +237,39 @@ impl Shell {
             } else {
                 shell.restore_window(window, cx);
             }
+            // Mkrew is in front by now: a toast shows only there.
+            if !shell.sidebar.projects().iter().any(|p| p.id == project) {
+                let said = "Cannot show the meeting: its workspace is not listed.";
+                return shell.toast_error(said, cx);
+            }
+            if shell.connection.is_none() && shell.pane_of_meeting(project, meeting).is_none() {
+                let said = "Cannot show the meeting: Mkrew is not connected.";
+                return shell.toast_error(said, cx);
+            }
+            if let Some(float) = &mut shell.meeting_float {
+                float.returning = true;
+            }
             shell.open_meeting_of(project, meeting, window, cx);
-            shell.close_meeting_float(cx);
+            shell.finish_float_return(cx);
         });
+    }
+
+    /// Closes the window that goes back to the pane, once there is one. A new pane comes with a
+    /// later `sync_meetings`.
+    pub(crate) fn finish_float_return(&mut self, cx: &mut Context<'_, Self>) {
+        let shown = (self.meeting_float.as_ref())
+            .filter(|float| float.returning)
+            .and_then(|float| self.pane_of_meeting(float.meeting.project_id, float.meeting.id));
+        if shown.is_some() {
+            self.close_meeting_float(cx);
+        }
+    }
+
+    /// No pane could be made in `project`: the window stays. Whether it was waiting for one.
+    pub(crate) fn float_return_failed(&mut self, project: Ulid) -> bool {
+        (self.meeting_float.as_mut())
+            .filter(|float| float.meeting.project_id == project)
+            .is_some_and(|float| std::mem::take(&mut float.returning))
     }
 
     fn float_moved(&mut self, bounds: Bounds<Pixels>) {
@@ -260,7 +297,7 @@ impl Shell {
         let Some(float) = &mut self.meeting_float else {
             return;
         };
-        let meeting = float.meeting.id;
+        let (opening, meeting) = (float.serial, float.meeting.id);
         float.reader.retry.started();
         let serial = float.reader.transcript.start_load();
         let call = connection.request(Request::MeetingGet(MeetingRef { id: meeting }));
@@ -268,7 +305,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let detail = db_view::reply_of::<MeetingDetail>(call.await);
             let _ = this.update(cx, |shell, cx| {
-                shell.float_loaded(meeting, serial, detail, cx);
+                shell.float_loaded((opening, meeting), serial, detail, cx);
             });
         })
         .detach();
@@ -276,12 +313,14 @@ impl Shell {
 
     fn float_loaded(
         &mut self,
-        meeting: Ulid,
+        asked: (u64, Ulid),
         serial: u32,
         detail: Result<MeetingDetail, Failure>,
         cx: &mut Context<'_, Self>,
     ) {
-        let float = (self.meeting_float.as_mut()).filter(|float| float.meeting.id == meeting);
+        // Each reader counts its reads from 1: the opening tells a closed window's answer apart.
+        let float =
+            (self.meeting_float.as_mut()).filter(|float| (float.serial, float.meeting.id) == asked);
         let Some(float) = float else {
             return;
         };
@@ -402,19 +441,12 @@ impl Shell {
             let (id, layout) = (ReaderId::Float, RowLayout::Stacked(float.language));
             self.meeting_transcript(id, reader, live, layout, column, theme, window, cx)
         } else if let Some(error) = reader.error.as_ref().filter(|_| !float.ready) {
-            let retry = secondary_button("meeting-float-retry", "Try again", theme)
-                .focusable_bordered(theme)
-                .on_press(
-                    true,
-                    cx.listener(|shell, _, _, cx| {
-                        if let Some(float) = &mut shell.meeting_float {
-                            float.reader.error = None;
-                        }
-                        shell.load_meeting_float(cx);
-                        shell.notify_meeting_float(cx);
-                    }),
-                );
-            failed(theme, "Cannot load this meeting", error, retry)
+            failed(
+                theme,
+                "Cannot load this meeting",
+                error,
+                Self::float_retry(theme, cx),
+            )
         } else if !float.ready {
             filling(theme, "Loading…")
         } else if live {
@@ -428,6 +460,22 @@ impl Shell {
             .children(self.float_notices(float, live, theme, cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .into_any_element()
+    }
+
+    fn float_retry(theme: &Theme, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
+        secondary_button("meeting-float-retry", "Try again", theme)
+            .flex_none()
+            .focusable_bordered(theme)
+            .on_press(
+                true,
+                cx.listener(|shell, _, _, cx| {
+                    if let Some(float) = &mut shell.meeting_float {
+                        float.reader.error = None;
+                    }
+                    shell.load_meeting_float(cx);
+                    shell.notify_meeting_float(cx);
+                }),
+            )
     }
 
     fn float_header(
@@ -587,36 +635,48 @@ impl Shell {
                 ))
                 .child(div().flex_1().min_w_0().child(text))
         };
-        meeting_float::notices(self.connection.is_some(), live, float.exposed, problem)
-            .into_iter()
-            .map(|notice| match notice {
-                Notice::NotConnected => line("Not connected".into()).into_any_element(),
-                Notice::Exposed => {
-                    warning("People can see this window if you share your screen.".into())
-                        .into_any_element()
-                }
-                Notice::Ended => line("Meeting ended".into())
-                    .child(
-                        secondary_button("meeting-float-open", "Open meeting", theme)
-                            .flex_none()
-                            .focusable_bordered(theme)
-                            .on_press(
-                                true,
-                                cx.listener(|shell, _, _, cx| shell.meeting_float_to_pane(cx)),
-                            ),
-                    )
-                    .into_any_element(),
-                Notice::Problem(text) => warning(text.into())
-                    .id("meeting-float-problem")
-                    .focus_stop(theme)
-                    .pressable_on(Look::Row, theme.warning_bg, theme)
-                    .tooltip(tooltip(theme, "Open the pane to fix this", ""))
-                    .on_press(
-                        true,
-                        cx.listener(|shell, _, _, cx| shell.meeting_float_to_pane(cx)),
-                    )
-                    .into_any_element(),
-            })
-            .collect()
+        // Before the first read the reason fills the window.
+        let unread = float.reader.error.clone().filter(|_| float.ready);
+        meeting_float::notices(
+            self.connection.is_some(),
+            live,
+            float.exposed,
+            unread,
+            problem,
+        )
+        .into_iter()
+        .map(|notice| match notice {
+            Notice::NotConnected => line("Not connected".into()).into_any_element(),
+            Notice::Exposed => {
+                warning("People can see this window if you share your screen.".into())
+                    .into_any_element()
+            }
+            Notice::Unread(error) => warning(error.into())
+                .items_center()
+                .child(Self::float_retry(theme, cx))
+                .into_any_element(),
+            Notice::Ended => line("Meeting ended".into())
+                .child(
+                    secondary_button("meeting-float-open", "Open meeting", theme)
+                        .flex_none()
+                        .focusable_bordered(theme)
+                        .on_press(
+                            true,
+                            cx.listener(|shell, _, _, cx| shell.meeting_float_to_pane(cx)),
+                        ),
+                )
+                .into_any_element(),
+            Notice::Problem(text) => warning(text.into())
+                .id("meeting-float-problem")
+                .focus_stop(theme)
+                .pressable_on(Look::Row, theme.warning_bg, theme)
+                .tooltip(tooltip(theme, "Open the pane to fix this", ""))
+                .on_press(
+                    true,
+                    cx.listener(|shell, _, _, cx| shell.meeting_float_to_pane(cx)),
+                )
+                .into_any_element(),
+        })
+        .collect()
     }
 }
