@@ -166,12 +166,7 @@ impl Shell {
                     }
                     // Pull requests on screen ask the host again every minute (spec §7).
                     if now / 60_000 != last / 60_000 {
-                        if let Some(project_id) = shell.pr_active_workspace(cx) {
-                            shell.refresh_pr_lists(Some(project_id), true, window, cx);
-                        }
-                        if shell.pr_page_active(cx) {
-                            shell.refresh_pr_lists(None, true, window, cx);
-                        }
+                        shell.refresh_prs_shown(window, cx);
                         shell.poll_pr_panes(window, cx);
                     }
                     let sessions = shell.sidebar.sessions();

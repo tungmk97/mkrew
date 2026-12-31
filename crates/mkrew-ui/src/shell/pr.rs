@@ -43,10 +43,23 @@ impl Shell {
         self.refresh_pr_lists(Some(project_id), true, window, cx);
     }
 
-    /// The workspace whose tab is on screen in the active window.
-    pub(crate) fn pr_active_workspace(&self, cx: &App) -> Option<Ulid> {
-        let host = HostId::Space(*self.spaces.get(&cx.active_window()?)?);
-        self.pr_shown(host).then(|| self.workspace_of(host))?
+    /// The PRs tabs and the page of every window that is not minimized or hidden ask the host
+    /// again (spec §7).
+    pub(crate) fn refresh_prs_shown(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let mut page = false;
+        for (key, project) in self.spaces_shown() {
+            let host = HostId::Space(key);
+            if !self.space_visible(host) {
+                continue;
+            }
+            page |= self.view(host) == View::PullRequests;
+            if let Some(project_id) = project.filter(|_| self.pr_shown(host)) {
+                self.refresh_pr_lists(Some(project_id), true, window, cx);
+            }
+        }
+        if page {
+            self.refresh_pr_lists(None, true, window, cx);
+        }
     }
 
     /// Sends a `forge.*` request; `done` always gets an answer.
@@ -174,11 +187,8 @@ impl Shell {
             self.load_pr_repos(project_id, window, cx);
         }
         // The tab came on screen before there was an account to ask (spec §7).
-        if arrived && let Some(project_id) = self.pr_active_workspace(cx) {
-            self.refresh_pr_lists(Some(project_id), true, window, cx);
-        }
-        if arrived && self.pr_page_active(cx) {
-            self.refresh_pr_lists(None, true, window, cx);
+        if arrived {
+            self.refresh_prs_shown(window, cx);
         }
         // The round is over: a tab without a list says so instead of "Loading…".
         if (shown.iter()).any(|&id| self.prs.shown_lists(id).next().is_none()) {

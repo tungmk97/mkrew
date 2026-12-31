@@ -253,7 +253,7 @@ impl Shell {
                 _ => None,
             };
             if let Some(focus) = focus {
-                window.focus(focus, cx);
+                self.focus_unless_dialog(focus, window, cx);
             }
         }
         cx.notify();

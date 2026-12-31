@@ -8,6 +8,11 @@ use mkrew_ui::window_mode::{self, Cover};
 impl Shell {
     /// Whether a modal dialog is open (it keeps the keyboard).
     pub(crate) fn modal_open(&self) -> bool {
+        self.settings_dialog.is_some() || self.dialog_beside_settings()
+    }
+
+    /// A dialog other than Settings is open.
+    pub(crate) fn dialog_beside_settings(&self) -> bool {
         self.task_dialog.is_some()
             || self.undo_dialog.is_some()
             || self.worktree_dialog.is_some()
@@ -36,7 +41,6 @@ impl Shell {
             || self.pr_merge.is_some()
             || self.schedule_dialog.is_some()
             || self.keywords.is_some()
-            || self.settings_dialog.is_some()
             || self.open_ask.is_some()
             || self.split_picker.is_some()
     }
@@ -525,6 +529,22 @@ impl Shell {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement + use<> {
         typing_input(focus, on_key, &self.ime_marked, &self.typing_target, cx)
+    }
+
+    /// Gives `focus` the keyboard of `window` for something that came on screen by itself, as
+    /// from a link or a notification. An open dialog or confirmation keeps the keyboard.
+    pub(crate) fn focus_unless_dialog(
+        &self,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if window.has_active_prompt() || self.modal_window() == Some(self.host_of(window)) {
+            // Puts it back into the dialog, should it have left.
+            self.focus_pane(window, cx);
+        } else {
+            window.focus(focus, cx);
+        }
     }
 
     pub(crate) fn focus_pane(&self, window: &mut Window, cx: &mut Context<'_, Self>) {

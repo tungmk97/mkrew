@@ -60,7 +60,8 @@ impl Shell {
                         return shell.toast_error(format!("Cannot connect a host: {error}"), cx);
                     }
                 };
-                if shell.pr_connect.is_some() {
+                // One dialog at a time; Settings gives way to this one below.
+                if shell.dialog_beside_settings() {
                     return;
                 }
                 let account = match to {

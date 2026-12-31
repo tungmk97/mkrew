@@ -136,15 +136,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        window.focus(&self.pr_page_focus, cx);
+        self.focus_unless_dialog(&self.pr_page_focus, window, cx);
         self.refresh_pr_lists(None, true, window, cx);
-    }
-
-    /// The page is on screen in the active window.
-    pub(crate) fn pr_page_active(&self, cx: &App) -> bool {
-        (cx.active_window())
-            .and_then(|window| self.spaces.get(&window))
-            .is_some_and(|&key| self.view(HostId::Space(key)) == View::PullRequests)
     }
 
     /// Opens the pull request of a row in the workspace that has its repository: the one on
