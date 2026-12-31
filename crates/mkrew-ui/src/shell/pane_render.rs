@@ -527,9 +527,7 @@ impl Shell {
             cx.global::<MenuAnchors>()
                 .clear_pane(window.window_handle().window_id(), session);
         }
-        if self.typing_target.owner.get() == Some(view) {
-            self.typing_target.field.replace(None);
-        }
+        self.forget_typing_of(view);
         let tab = (self.tabs.get(&slot.project_id)).and_then(|tabs| tabs.tab(slot.tab_id));
         let Some(tab) = tab else {
             return gpui::Empty.into_any_element();
@@ -573,6 +571,14 @@ impl Shell {
             cx,
         )
         .into_any_element()
+    }
+
+    /// The voice target a cached view registered is dropped before it renders again: its
+    /// field registers it anew while it paints, or is gone.
+    pub(crate) fn forget_typing_of(&self, view: gpui::EntityId) {
+        if self.typing_target.owner.get() == Some(view) {
+            self.typing_target.field.replace(None);
+        }
     }
 
     /// Renders again every pane that draws `session`, in any window (ADR 0118): its window root

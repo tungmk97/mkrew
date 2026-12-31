@@ -25,12 +25,18 @@ impl Shell {
         }
         // Voice input types into the field whose typing canvas registers again during this
         // frame's paint (§20G); a field that is gone from the screen is no target. That field
-        // paints the listening ring. A pane's field stays the target while its cached view
-        // reuses its paint; that view clears it when it renders again (`render_pane`).
-        let pane_owned = (self.typing_target.owner.get()).is_some_and(|owner| {
+        // paints the listening ring. A cached view's field stays the target while the view
+        // reuses its paint; that view clears it when it renders again (`forget_typing_of`).
+        let cached = (self.typing_target.owner.get()).is_some_and(|owner| {
             (self.pane_views.borrow().values()).any(|view| view.entity_id() == owner)
+                || self.hosts.iter().any(|(&host, ui)| {
+                    (ui.sidebar_view.as_ref()).is_some_and(|view| view.entity_id() == owner)
+                        || (self.panel_shown(host)
+                            && (ui.panel_view.as_ref())
+                                .is_some_and(|view| view.entity_id() == owner))
+                })
         });
-        if !pane_owned {
+        if !cached {
             self.typing_target.field.replace(None);
         }
         // Menus opened from the keyboard hang from what this frame lays out.
@@ -112,6 +118,27 @@ impl Shell {
             window.set_window_title(&title);
             ui.title = title;
         }
+        // Its own cached view: a pane printing or the arc turning does not lay it out again
+        // (`RightPanelView`).
+        let panel = self.panel_shown(host).then(|| {
+            let shell = cx.entity().downgrade();
+            (self.hosts.entry(host).or_default().panel_view)
+                .get_or_insert_with(|| {
+                    cx.new(|cx| shell::right_panel_view::RightPanelView::new(shell, cx))
+                })
+                .clone()
+                .cached(
+                    gpui::StyleRefinement::default()
+                        .flex_none()
+                        .h_full()
+                        .w(px(self.inspector_width)),
+                )
+                .into_any_element()
+        });
+        if panel.is_none() {
+            cx.global::<MenuAnchors>()
+                .clear_panel(window.window_handle().window_id());
+        }
         div()
             .size_full()
             .flex()
@@ -190,14 +217,17 @@ impl Shell {
                             style.w(px(self.sidebar_width))
                         };
                         let shell = cx.entity().downgrade();
+                        let chrome = &self.chrome_tick;
                         (self.hosts.entry(host).or_default().sidebar_view)
                             .get_or_insert_with(|| {
-                                cx.new(|cx| shell::sidebar_view::SidebarView::new(shell, cx))
+                                cx.new(|cx| {
+                                    shell::sidebar_view::SidebarView::new(shell, chrome, cx)
+                                })
                             })
                             .clone()
                             .cached(style)
                     }))
-                    .child(self.render_main(now, &theme, window, cx))
+                    .child(self.render_main(now, panel, &theme, window, cx))
                     .children(self.render_media_card(host, &theme, cx))
                     .children(self.render_floating(host, &theme, window, cx))
                     // Over the sidebar, the main area and the preview, under the dialogs: no

@@ -4,6 +4,7 @@
 
 pub(crate) mod cards;
 mod chrome;
+pub(crate) mod chrome_tick;
 mod detached_actions;
 mod detached_render;
 pub(crate) mod detached_view;
@@ -111,6 +112,7 @@ mod prompts;
 mod prompts_render;
 pub(crate) mod review;
 mod review_pane;
+pub(crate) mod right_panel_view;
 mod run;
 mod schedule_dialog;
 mod schedules;

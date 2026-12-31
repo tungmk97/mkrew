@@ -6,7 +6,7 @@
 //! it too. Pure and tested headlessly; `Shell::shown` builds [`Shown`].
 
 use mkrew_core::settings::SidebarMode;
-use mkrew_protocol::{CommentContext, Event, Session};
+use mkrew_protocol::{CommentContext, Event, Session, TspChange};
 use ulid::Ulid;
 
 use crate::board::View;
@@ -74,8 +74,13 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         // Pane status pill, the queued badge and the composer's queue.
         Event::SessionTurn(e) => on_pane(e.session_id),
         Event::SessionQueue(e) => on_pane(e.session_id),
-        // The native surface of an omp pane (spec 2026-11-23 section 6.4).
-        Event::TspUpdate(e) => on_pane(e.session_id),
+        // The native surface of an omp pane (spec 2026-11-23 section 6.4). A frame left with
+        // nothing to apply is sent only for its `seq`.
+        Event::TspUpdate(e) => {
+            let empty = matches!(&e.change, TspChange::Frame { ops, blobs, .. }
+                if ops.is_empty() && blobs.is_empty());
+            !empty && on_pane(e.session_id)
+        }
         // Session tab Plan card, or the focused row's bar in the full sidebar.
         Event::SessionPlan(e) => {
             in_session_tab(e.session_id)
@@ -133,6 +138,81 @@ pub fn event_needs_redraw(event: &Event, shown: &Shown, sessions: &[Session]) ->
         | Event::E2eChanged(_)
         // The Security tab and the Finding pane notify themselves.
         | Event::SecurityChanged(_) => false,
+    }
+}
+
+/// Why the status tick (`theme::STATUS_TICK`) has something new to draw.
+#[derive(Debug, Default)]
+pub struct Tick {
+    /// The running arc of a tab or a sidebar row turns (ADR 0141).
+    pub tab_runs: bool,
+    /// A second of the live meeting passed: its clock in the title bar.
+    pub meeting_clock: bool,
+    /// A session's elapsed or idle time reads differently (`status::redraw_due`).
+    pub ages: bool,
+    /// A minute passed: relative ages everywhere ("in 5m", "2h ago").
+    pub minute: bool,
+    /// A time on the Board's cards moved.
+    pub board: bool,
+    /// A security scan's running time.
+    pub scan: bool,
+    /// The dots of a pane that is starting.
+    pub starting_pane: bool,
+    /// The dots of voice transcription.
+    pub transcribing: bool,
+    pub jira: bool,
+    /// The Files tree loads ignored files.
+    pub files: bool,
+    /// A database page loads or connects.
+    pub db: bool,
+    /// An E2E run on screen.
+    pub e2e: bool,
+    /// A pull request view loads.
+    pub prs: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickRedraw {
+    /// `Shell`: every window, pane, panel and sidebar.
+    Shell,
+    /// The window roots and the sidebar; panes and the right panel reuse their paint.
+    Chrome,
+    Nothing,
+}
+
+/// What the status tick renders again, apart from the panes that move on their own.
+pub fn tick_redraw(tick: &Tick, window_visible: bool) -> TickRedraw {
+    // Every field is named: a new reason does not compile until it is placed.
+    let &Tick {
+        tab_runs,
+        meeting_clock,
+        ages,
+        minute,
+        board,
+        scan,
+        starting_pane,
+        transcribing,
+        jira,
+        files,
+        db,
+        e2e,
+        prs,
+    } = tick;
+    let shell = ages
+        || minute
+        || board
+        || scan
+        || starting_pane
+        || transcribing
+        || jira
+        || files
+        || db
+        || e2e
+        || prs;
+    match (window_visible, shell, tab_runs || meeting_clock) {
+        (true, true, _) => TickRedraw::Shell,
+        (true, false, true) => TickRedraw::Chrome,
+        _ => TickRedraw::Nothing,
     }
 }
 
@@ -614,5 +694,83 @@ mod tests {
         assert!(redraws(&w, &s, &update(w.a())));
         assert!(!redraws(&w, &s, &update(w.b())), "hidden tab");
         assert!(!redraws(&w, &s, &update(w.c())), "other workspace");
+    }
+
+    /// The daemon drops a `set` that changes nothing and sends the frame empty, for its `seq`.
+    #[test]
+    fn an_empty_tsp_frame_redraws_nothing() {
+        let w = world();
+        let s = terminals(&w);
+        let frame = |ops, blobs| {
+            Event::TspUpdate(Box::new(mkrew_protocol::TspUpdate {
+                session_id: w.a(),
+                surface: "s:1".into(),
+                change: mkrew_protocol::TspChange::Frame { seq: 2, ops, blobs },
+            }))
+        };
+        assert!(!redraws(&w, &s, &frame(Vec::new(), Vec::new())));
+        let op = serde_json::json!(["set", "n", {}]);
+        assert!(redraws(&w, &s, &frame(vec![op], Vec::new())));
+        let blob = mkrew_protocol::TspBlob {
+            id: "b".into(),
+            mime: "image/png".into(),
+            data: vec![1],
+        };
+        assert!(
+            redraws(&w, &s, &frame(Vec::new(), vec![blob])),
+            "an image arrived"
+        );
+    }
+
+    #[test]
+    fn a_tick_with_no_reason_or_a_hidden_window_redraws_nothing() {
+        assert_eq!(tick_redraw(&Tick::default(), true), TickRedraw::Nothing);
+        let due = Tick {
+            board: true,
+            tab_runs: true,
+            ..Tick::default()
+        };
+        assert_eq!(tick_redraw(&due, false), TickRedraw::Nothing);
+    }
+
+    /// The arc of a tab and the meeting clock are drawn by the window roots and the sidebar.
+    #[test]
+    fn the_arc_and_the_meeting_clock_redraw_the_chrome_only() {
+        for tick in [
+            Tick {
+                tab_runs: true,
+                ..Tick::default()
+            },
+            Tick {
+                meeting_clock: true,
+                ..Tick::default()
+            },
+        ] {
+            assert_eq!(tick_redraw(&tick, true), TickRedraw::Chrome, "{tick:?}");
+        }
+    }
+
+    #[test]
+    fn every_other_reason_redraws_the_shell_also_beside_the_arc() {
+        let reasons: [fn(&mut Tick); 11] = [
+            |t| t.ages = true,
+            |t| t.minute = true,
+            |t| t.board = true,
+            |t| t.scan = true,
+            |t| t.starting_pane = true,
+            |t| t.transcribing = true,
+            |t| t.jira = true,
+            |t| t.files = true,
+            |t| t.db = true,
+            |t| t.e2e = true,
+            |t| t.prs = true,
+        ];
+        for set in reasons {
+            let mut tick = Tick::default();
+            set(&mut tick);
+            assert_eq!(tick_redraw(&tick, true), TickRedraw::Shell, "{tick:?}");
+            tick.tab_runs = true;
+            assert_eq!(tick_redraw(&tick, true), TickRedraw::Shell, "{tick:?}");
+        }
     }
 }

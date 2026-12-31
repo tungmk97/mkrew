@@ -238,6 +238,7 @@ impl Shell {
     pub(crate) fn render_main(
         &self,
         now: i64,
+        panel: Option<gpui::AnyElement>,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -256,9 +257,6 @@ impl Shell {
         };
         let view = self.view(self.space_host(window));
         let main = div().flex_1().min_w_0().h_full().flex().flex_col();
-        let panel = self
-            .panel_shown(self.space_host(window))
-            .then(|| self.render_right_panel(project_id, now, theme, window, cx));
         match (view, self.tabs.get(&project_id)) {
             (View::Board, _) => main.child(view_page(
                 format!("board-{project_id}"),

@@ -610,9 +610,15 @@ impl Anchor {
         matches!(self, Self::WorkspaceRow(_) | Self::SessionRow(_))
     }
 
-    /// Owners inside a cached view (the sidebar, a pane): a `Shell` frame keeps them.
+    /// Owners inside the cached right panel.
+    fn in_panel(&self) -> bool {
+        matches!(self, Self::FileRow(_) | Self::RightPanel)
+    }
+
+    /// Owners inside a cached view (the sidebar, the right panel, a pane): a `Shell` frame
+    /// keeps them.
     fn in_cached_view(&self) -> bool {
-        self.in_sidebar() || matches!(self, Self::Pane(_))
+        self.in_sidebar() || self.in_panel() || matches!(self, Self::Pane(_))
     }
 }
 
@@ -620,7 +626,7 @@ type Recorded = HashMap<(gpui::WindowId, Anchor), Bounds<Pixels>>;
 
 /// Where owners were laid out in the last frame (recorded by [`record_bounds`] during
 /// prepaint, cleared at the start of every `Shell` render, except the keys of cached views: the
-/// sidebar and each pane clear and record them themselves). Per window.
+/// sidebar, the right panel and each pane clear and record them themselves). Per window.
 #[derive(Clone, Default)]
 pub(crate) struct MenuAnchors(Rc<RefCell<Recorded>>);
 
@@ -637,6 +643,12 @@ impl MenuAnchors {
     /// window has a sidebar).
     pub(crate) fn clear_sidebar(&self) {
         self.0.borrow_mut().retain(|(_, key), _| !key.in_sidebar());
+    }
+
+    /// Forgets `window`'s right panel anchors (`RightPanelView` records them again while it
+    /// renders; a window without a panel has none).
+    pub(crate) fn clear_panel(&self, window: gpui::WindowId) {
+        (self.0.borrow_mut()).retain(|(id, key), _| *id != window || !key.in_panel());
     }
 
     /// Forgets the anchor of `session`'s pane in `window` (its `PaneView` records it again while
@@ -793,6 +805,7 @@ mod tests {
             Anchor::Pane(other_id),
             Anchor::WorkspaceRow(id),
             Anchor::SessionRow(id),
+            Anchor::RightPanel,
         ] {
             anchors
                 .0
@@ -814,14 +827,16 @@ mod tests {
             [
                 (main, Anchor::Pane(id)),
                 (main, Anchor::Pane(other_id)),
+                (main, Anchor::RightPanel),
                 (main, Anchor::SessionRow(id)),
                 (main, Anchor::WorkspaceRow(id)),
                 (other, Anchor::Pane(id)),
             ],
-            "a Shell frame keeps what the cached sidebar and panes recorded"
+            "a Shell frame keeps what the cached views recorded"
         );
         anchors.clear_pane(main, id);
         anchors.clear_sidebar();
+        anchors.clear_panel(main);
         assert_eq!(
             left(&anchors),
             [(main, Anchor::Pane(other_id)), (other, Anchor::Pane(id))],

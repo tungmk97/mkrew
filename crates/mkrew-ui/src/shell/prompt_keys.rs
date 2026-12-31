@@ -49,7 +49,11 @@ impl Shell {
         };
         if typed {
             self.prompt_follow_caret(target);
-            cx.notify();
+            match target {
+                // A draft is drawn by its pane alone (ADR 0118).
+                composer::Target::Composer(session) => self.notify_session_panes(session, cx),
+                composer::Target::TaskDialog => cx.notify(),
+            }
         }
         typed
     }

@@ -17,9 +17,11 @@ impl DetachedWindow {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let weak = shell.downgrade();
+        let chrome = shell.read(cx).chrome_tick.clone();
         let mut subscriptions = vec![
             // Every `Shell` change may change what this window shows.
             cx.observe(&shell, |_, _, cx| cx.notify()),
+            cx.observe(&chrome, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::refresh(cx.theme().mode, window, cx);
                 cx.notify();

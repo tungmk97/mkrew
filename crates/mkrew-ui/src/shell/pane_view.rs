@@ -16,7 +16,8 @@ pub(crate) struct PaneSlot {
 }
 
 // A `Shell` notify renders every pane view; a change only one session's panes draw (an omp
-// frame, a pane's own animation) goes to `Shell::notify_session_panes` instead (ADR 0118).
+// frame, a pane's own animation, a composer draft) goes to `Shell::notify_session_panes`
+// instead (ADR 0118).
 pub(crate) struct PaneView {
     shell: WeakEntity<Shell>,
     slot: PaneSlot,

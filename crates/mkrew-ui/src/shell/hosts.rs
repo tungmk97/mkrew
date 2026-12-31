@@ -47,6 +47,8 @@ pub(crate) struct HostUi {
     pub(crate) scrim_leaving: bool,
     /// The sidebar of a Space window, a cached child view (created on its first frame).
     pub(crate) sidebar_view: Option<Entity<shell::sidebar_view::SidebarView>>,
+    /// The right panel of a Space window, a cached child view (created when first shown).
+    pub(crate) panel_view: Option<Entity<shell::right_panel_view::RightPanelView>>,
 }
 
 /// The scroll and list state a window keeps for the lists it draws: one window scrolling a

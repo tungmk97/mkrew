@@ -128,22 +128,7 @@ impl Shell {
                 cx.background_executor().timer(theme::STATUS_TICK).await;
                 let now = status::now_ms();
                 let ticked = Shell::with_primary(&this, cx, |shell, window, cx| {
-                    // ponytail: mtime poll on the 500 ms tick; a file watcher if it ever shows
-                    // in a profile. The themes folder rides the same tick (the names, times
-                    // and sizes of its `*.toml` files): a folder with hundreds of files costs
-                    // one stat each per tick; the upgrade path is `notify`.
-                    let modified = std::fs::metadata(&shell.settings_file)
-                        .and_then(|m| m.modified())
-                        .ok();
-                    if modified != shell.settings_modified {
-                        shell.settings_modified = modified;
-                        shell.apply_settings_file(window, cx);
-                    }
-                    let themes = ThemesStamp::read(&shell.themes_dir);
-                    if themes != shell.themes_stamp {
-                        shell.themes_stamp = themes;
-                        shell.apply_themes_dir(window, cx);
-                    }
+                    shell.poll_config_files(cx);
                     // Toasts hide here, within one tick of their time (SPEC §14).
                     if shell.toasts.expire(Instant::now()) {
                         shell.toasts_left(cx);
@@ -197,41 +182,40 @@ impl Shell {
                             matches!(key, PaneKey::E2e(id)
                                 if shell.e2es.get(id).is_some_and(|ui| ui.model.running().is_some()))
                         });
-                    // The Schedules tab's "in 5m" and "started 2h" move once a minute.
-                    let minute_due = now / 60_000 != last / 60_000
-                        && (shell.spaces_shown())
-                            .any(|(key, _)| {
-                                let host = HostId::Space(key);
-                                shell.schedules_shown(host)
-                                    || shell.security_shown(host)
-                                    || shell.pr_shown(host)
-                                    || shell.view(host) == View::PullRequests
-                            });
-                    // A scan's running time.
-                    let scan_due = now / 1_000 != last / 1_000 && shell.scan_on_screen();
-                    // The live meeting's running time, in the pane and the title bar.
-                    let meeting_due = now / 1_000 != last / 1_000 && shell.live.live().is_some();
-                    let pr_busy = shell.pr_loading_on_screen();
-                    let due = board_due
-                        || shell.tab_runs()
-                        || meeting_due
-                        || minute_due
-                        || scan_due
-                        || shell.starting_pane.is_some()
-                        || transcribing
-                        || jira_busy
-                        || files_busy
-                        || db_busy
-                        || e2e_busy
-                        || pr_busy;
-                    if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
-                        cx.notify();
-                    } else {
-                        // A pane's own spinner, elapsed or dots: that pane only (ADR 0118).
-                        let mut moving = shell.tsp_animating();
-                        moving.extend(shell.chat_animating());
-                        for session in moving {
-                            shell.notify_session_panes(session, cx);
+                    let second = now / 1_000 != last / 1_000;
+                    let tick = redraw::Tick {
+                        tab_runs: shell.tab_runs(),
+                        // The live meeting's running time, in the pane and the title bar.
+                        meeting_clock: second && shell.live.live().is_some(),
+                        ages: status::redraw_due(sessions, last, now),
+                        // "in 5m", "2h ago": panels and panes of any kind draw them.
+                        minute: now / 60_000 != last / 60_000,
+                        board: board_due,
+                        // A scan's running time.
+                        scan: second && shell.scan_on_screen(),
+                        starting_pane: shell.starting_pane.is_some(),
+                        transcribing,
+                        jira: jira_busy,
+                        files: files_busy,
+                        db: db_busy,
+                        e2e: e2e_busy,
+                        prs: shell.pr_loading_on_screen(),
+                    };
+                    match redraw::tick_redraw(&tick, window.is_visible()) {
+                        redraw::TickRedraw::Shell => cx.notify(),
+                        redraw => {
+                            if redraw == redraw::TickRedraw::Chrome {
+                                shell.chrome_tick.update(cx, |_, cx| cx.notify());
+                            }
+                            // A pane's own spinner, elapsed or dots: that pane only (ADR 0118).
+                            let mut moving = shell.tsp_animating();
+                            moving.extend(shell.chat_animating());
+                            for session in moving {
+                                shell.notify_session_panes(session, cx);
+                            }
+                            if tick.meeting_clock {
+                                shell.notify_meeting_panes_where(cx, |_| true);
+                            }
                         }
                     }
                 })
@@ -605,6 +589,8 @@ impl Shell {
             launched: Some(launched),
             first_frame_logged: false,
             pane_views: RefCell::default(),
+            chrome_tick: cx.new(|_| shell::chrome_tick::ChromeTick),
+            config_polling: false,
             toasts: Toasts::default(),
             detached: Detached::new(),
             spaces: HashMap::from([(first_space, SpaceKey(0))]),
@@ -1280,6 +1266,39 @@ impl Shell {
                 cx.notify();
                 if std::mem::take(&mut shell.refresh_again) {
                     shell.refresh(cx);
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Looks on the background executor whether `settings.toml` or the themes folder changed,
+    /// and applies what did. One read at a time: a slow disk delays the next one.
+    // ponytail: mtime poll on the 500 ms tick; a file watcher (`notify`) if it ever shows in a
+    // profile (a themes folder costs one stat per `*.toml` file each tick).
+    fn poll_config_files(&mut self, cx: &mut Context<'_, Self>) {
+        if std::mem::replace(&mut self.config_polling, true) {
+            return;
+        }
+        let (settings, themes) = (self.settings_file.clone(), self.themes_dir.clone());
+        let known = self.settings_modified;
+        let read = cx.background_executor().spawn(async move {
+            let modified = std::fs::metadata(&settings).and_then(|m| m.modified()).ok();
+            (modified, ThemesStamp::read(&themes))
+        });
+        cx.spawn(async move |this, cx| {
+            let (modified, themes) = read.await;
+            Shell::with_primary(&this, cx, |shell, window, cx| {
+                shell.config_polling = false;
+                // A write of this window recorded itself while the read ran: it is newer.
+                if modified != shell.settings_modified && known == shell.settings_modified {
+                    shell.settings_modified = modified;
+                    shell.apply_settings_file(window, cx);
+                }
+                if themes != shell.themes_stamp {
+                    shell.themes_stamp = themes;
+                    shell.apply_themes_dir(window, cx);
                 }
             })
             .await;

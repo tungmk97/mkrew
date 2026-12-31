@@ -1084,6 +1084,10 @@ struct Shell {
     first_frame_logged: bool,
     /// One cached view per pane slot (ADR 0114), made by `render_tab`, pruned by `sync_panes`.
     pane_views: RefCell<HashMap<shell::pane_view::PaneSlot, Entity<shell::pane_view::PaneView>>>,
+    /// Notified by the status tick when only the window roots and the sidebar move.
+    chrome_tick: Entity<shell::chrome_tick::ChromeTick>,
+    /// A status tick's read of the settings and theme files has not answered yet.
+    config_polling: bool,
     /// The in-app toasts (SPEC §14): pushed by `toast_error` / `toast_info`, expired on the
     /// status tick.
     toasts: Toasts,

@@ -1,21 +1,28 @@
 //! The sidebar as a child view of the [`Shell`], embedded `cached`: GPUI re-renders a view
 //! whose child notified (a terminal pane printing), so without this every output frame laid
 //! out the whole sidebar again. It renders again only when the Shell notifies (its state
-//! changed) or the window refreshes (focus, theme, resize).
+//! changed), the status tick turns its running arcs (`ChromeTick`) or the window refreshes
+//! (focus, theme, resize).
 
 use gpui::WeakEntity;
 
 use crate::*;
+use shell::chrome_tick::ChromeTick;
 
 pub(crate) struct SidebarView {
     shell: WeakEntity<Shell>,
 }
 
 impl SidebarView {
-    pub(crate) fn new(shell: WeakEntity<Shell>, cx: &mut Context<'_, Self>) -> Self {
+    pub(crate) fn new(
+        shell: WeakEntity<Shell>,
+        chrome: &Entity<ChromeTick>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         if let Some(entity) = shell.upgrade() {
             cx.observe(&entity, |_, _, cx| cx.notify()).detach();
         }
+        cx.observe(chrome, |_, _, cx| cx.notify()).detach();
         Self { shell }
     }
 }
@@ -26,9 +33,11 @@ impl Render for SidebarView {
         let now = status::now_ms();
         // It records its own menu anchors (the Shell frame start keeps them: this view is cached).
         cx.global::<MenuAnchors>().clear_sidebar();
+        let view = cx.entity_id();
         let (id, content) = self
             .shell
             .update(cx, |shell, cx| {
+                shell.forget_typing_of(view);
                 if shell.sidebar_layout.compact() {
                     let rail = shell.render_compact_sidebar(now, &theme, window, cx);
                     ("sidebar-rail", rail.into_any_element())

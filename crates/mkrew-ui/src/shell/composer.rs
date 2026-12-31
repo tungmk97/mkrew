@@ -63,7 +63,7 @@ impl Shell {
         cx.stop_propagation();
         self.composers.click(session, to, extend, 1);
         self.composer_reveal.set(true);
-        cx.notify();
+        self.notify_session_panes(session, cx);
         true
     }
 

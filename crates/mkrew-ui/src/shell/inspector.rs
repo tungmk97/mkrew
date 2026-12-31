@@ -482,9 +482,8 @@ impl Shell {
             PanelTab::Security => self.render_security_panel(project_id, now, theme, window, cx),
         };
         div()
-            .flex_none()
-            .w(px(self.inspector_width))
-            .h_full()
+            // The width is the cached view's (`render_space`).
+            .size_full()
             .relative()
             // The step from the frame to the page sets the panel apart from the panes, as it does
             // for the sidebar. Beside the sidebar both are the frame, so a line parts them.

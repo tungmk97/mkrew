@@ -807,7 +807,7 @@ impl Shell {
         }
         if local {
             cx.stop_propagation();
-            cx.notify();
+            self.notify_session_panes(session, cx);
         }
         local
     }

@@ -19,9 +19,11 @@ impl SpaceWindow {
     ) -> Self {
         let weak = shell.downgrade();
         let host = HostId::Space(key);
+        let chrome = shell.read(cx).chrome_tick.clone();
         let mut subscriptions = vec![
             // Every `Shell` change may change what this window shows.
             cx.observe(&shell, |_, _, cx| cx.notify()),
+            cx.observe(&chrome, |_, _, cx| cx.notify()),
             // System mode follows the OS live (ADR 0027).
             cx.observe_window_appearance(window, |this, window, cx| {
                 // A preview was built for the old appearance; the kept theme is rebuilt now.
