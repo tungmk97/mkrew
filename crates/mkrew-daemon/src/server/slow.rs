@@ -3,8 +3,9 @@
 //!
 //! Git writes of one connection keep their order through its [`GitOrder`]; `git.fetch` and
 //! `git.push` wait for the earlier ones and hold no later one back over the network. Git reads
-//! do not wait for writes (except `git.viewed`), but only [`GIT_READS`] of one connection run at a time. Whatever a later request can end (a watch) is done on the read loop, before the job is
-//! returned.
+//! do not wait for writes (except `git.viewed`), but only [`GIT_READS`] of one connection run
+//! at a time. Whatever a later request can end (a watch) is done on the read loop, before the
+//! job is returned.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

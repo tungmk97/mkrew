@@ -194,7 +194,8 @@ pub enum Remove {
 
 /// Removes the worktree at `root` of the repo holding `project_dir`, then deletes its branch
 /// unless it is not merged (SPEC §20E.1). A folder already deleted by hand is pruned, and so
-/// is an empty one without `.git`; one with content and no `.git` is an error and kept.
+/// is an empty one without `.git` (see [`drop_leftover`]); one with content and no `.git` is
+/// an error and kept.
 /// `release` runs right before git deletes the folder (to close handles into it).
 pub fn remove(
     git: &dyn GitBackend,
@@ -214,14 +215,14 @@ pub fn remove(
         if let Err(error) = git.worktree_remove(project_dir, root) {
             // Windows: git empties and forgets the worktree, then cannot delete a folder
             // that a process still runs in.
-            if root.join(".git").exists() || remove_empty(root).is_err() {
+            if root.join(".git").exists() || drop_leftover(root).is_err() {
                 return Err(error);
             }
             git.worktree_prune(project_dir)?;
         }
     } else {
         release();
-        remove_empty(root)?;
+        drop_leftover(root)?;
         git.worktree_prune(project_dir)?;
     }
     let branch_kept = match branch {
@@ -229,6 +230,21 @@ pub fn remove(
         None => false,
     };
     Ok(Remove::Removed { branch_kept })
+}
+
+/// The folder of a worktree that is no worktree any more: deleted if it is empty. An empty one
+/// that cannot be deleted stays and still counts as removed, since nothing can ask again (the
+/// task's dialog reads `git.status` there first) and `git worktree add` takes such a folder.
+/// An error when it has content or cannot be read.
+fn drop_leftover(root: &Path) -> io::Result<()> {
+    let Err(error) = remove_empty(root) else {
+        return Ok(());
+    };
+    if !std::fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_none()) {
+        return Err(error);
+    }
+    tracing::warn!(folder = %root.display(), "empty worktree folder not deleted: {error}");
+    Ok(())
 }
 
 /// Deletes the folder `root` only if it is empty (`remove_dir` never deletes content), trying

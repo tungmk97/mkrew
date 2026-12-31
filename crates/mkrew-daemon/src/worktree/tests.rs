@@ -481,10 +481,11 @@ fn a_folder_with_content_but_no_git_is_kept() {
 }
 
 /// A process that still runs in the worktree (a fetch, a status read): git empties the folder
-/// and forgets the worktree, but Windows keeps the folder.
+/// and forgets the worktree, but Windows keeps the folder. The UI cannot ask again, so this
+/// first removal counts.
 #[cfg(windows)]
 #[test]
-fn a_removal_stopped_by_a_process_in_the_folder_succeeds_once_it_is_gone() {
+fn a_removal_counts_while_a_process_still_holds_the_emptied_folder() {
     let temp = tempfile::tempdir().unwrap();
     let (root, wt) = repo_with_worktree(temp.path());
     let mut holder = None;
@@ -497,15 +498,20 @@ fn a_removal_stopped_by_a_process_in_the_folder_succeeds_once_it_is_gone() {
         holder = Some(command.spawn().unwrap());
     };
 
-    let stopped = remove(&GitCli, &root, &wt, Some(BRANCH), hold);
+    let removed = remove(&GitCli, &root, &wt, Some(BRANCH), hold);
+    let left = std::fs::read_dir(&wt).map(Iterator::count);
+    let branch_left = has_branch(&root);
+    // The same task can get a worktree again, the old folder still held.
+    let again = create(&GitCli, &root, &wt, BRANCH, "HEAD");
     let mut holder = holder.unwrap();
     holder.kill().unwrap();
     holder.wait().unwrap();
-    assert!(stopped.is_err(), "{stopped:?}");
 
-    let removed = remove(&GitCli, &root, &wt, Some(BRANCH), || {}).unwrap();
-    assert_eq!(removed, Remove::Removed { branch_kept: false });
-    assert!(!wt.exists());
+    assert_eq!(removed.unwrap(), Remove::Removed { branch_kept: false });
+    assert_eq!(left.unwrap(), 0, "the empty folder stays");
+    assert!(!branch_left);
+    again.unwrap();
+    assert!(wt.join(".git").exists());
 }
 
 #[test]
