@@ -26,7 +26,9 @@ impl Shell {
         };
         let ignored_keys = self.keymap.label(Command::ToggleIgnored);
         let showing_ignored = view.show_ignored;
-        let ignored_tip = if showing_ignored {
+        let ignored_tip = if view.revealing() {
+            "Loading git-ignored files: click to hide them"
+        } else if showing_ignored {
             "Showing git-ignored files: click to hide them"
         } else {
             "Show git-ignored files"
@@ -51,6 +53,20 @@ impl Shell {
         .min_w_0()
         .h(theme::rems_px(theme::CONTROL_HEIGHT))
         .bg(rgb(theme.bg))
+        // Over the field's end, beside the eye: nothing moves when it comes and goes.
+        .relative()
+        .when(view.revealing(), |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(space::S))
+                    .flex()
+                    .items_center()
+                    .child(orbit_mark(status::now_ms(), theme.status_working)),
+            )
+        })
         .pressable_on(Look::Chip, theme.bg, theme)
         .tooltip(tooltip(theme, "Find a file of this workspace", search_keys))
         .on_press(
