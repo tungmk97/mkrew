@@ -553,17 +553,22 @@ impl Shell {
             };
             button.tooltip(tooltip(theme, &tip, "")).into_any_element()
         };
+        // Both dialogs open over the button under the pointer: its tooltip, still due, would
+        // show on top of them.
+        let covered = self.pr_merge.is_some() || self.pr_submit.is_some();
         // An icon is named by its tooltip; `tip` says more about the press.
         let on = |name: &'static str, label: &'static str, glyph: Icon, tip: Option<&str>| {
             if narrow {
                 let tip = tip.map_or_else(|| label.to_owned(), |tip| format!("{label}: {tip}"));
                 icon_button(name, glyph, theme)
-                    .tooltip(tooltip(theme, &tip, ""))
+                    .when(!covered, |button| button.tooltip(tooltip(theme, &tip, "")))
                     .focus_stop(theme)
             } else {
                 secondary_button(name, label, theme)
                     .focusable_bordered(theme)
-                    .when_some(tip, |button, tip| button.tooltip(tooltip(theme, tip, "")))
+                    .when_some(tip.filter(|_| !covered), |button, tip| {
+                        button.tooltip(tooltip(theme, tip, ""))
+                    })
             }
         };
         let child = !ui.model.at.repo.is_empty();
@@ -687,7 +692,9 @@ impl Shell {
                         .focusable_bordered(theme)
                         .on_click(open),
                     (None, None) => primary_button("pr-submit", "Submit review", None, theme)
-                        .tooltip(tooltip(theme, "Submit review", &keys))
+                        .when(self.pr_submit.is_none(), |button| {
+                            button.tooltip(tooltip(theme, "Submit review", &keys))
+                        })
                         .focus_stop_filled(theme)
                         .on_click(open),
                 }
