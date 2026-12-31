@@ -306,7 +306,9 @@ impl Walk {
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
                 self.walking.set(None);
-                if window.focused(cx) == held {
+                // A list that is no longer drawn measures nothing: the walk would go on over
+                // every item without seeing one.
+                if window.focused(cx) == held && self.list.bounds_for_item(at).is_some() {
                     then(self, window, cx);
                 }
             });
