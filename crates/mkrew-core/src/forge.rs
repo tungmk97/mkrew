@@ -20,6 +20,8 @@ pub struct RemoteUrl {
     /// The port of an http or https remote, when it is not the scheme's own. An ssh port says
     /// nothing about the web address.
     pub port: Option<u16>,
+    /// The remote's own scheme is plain http.
+    pub http: bool,
 }
 
 /// `None` for local paths and anything that names no repository on a host.
@@ -67,6 +69,7 @@ pub fn parse_remote(url: &str) -> Option<RemoteUrl> {
         path: path.to_owned(),
         ssh,
         port,
+        http: web_port == Some(80),
     })
 }
 

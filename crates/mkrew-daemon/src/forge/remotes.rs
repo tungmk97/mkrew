@@ -78,6 +78,7 @@ pub fn of(
                 host,
                 path: url.path,
                 port: url.port,
+                http: url.http,
             };
             Some((remote, url.ssh))
         })

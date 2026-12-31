@@ -66,6 +66,7 @@ fn upstream_wins_unless_the_user_chose() {
         host: "github.com".into(),
         path: format!("{name}/shop"),
         port: None,
+        http: false,
     };
     let remotes = [remote("fork"), remote("origin"), remote("upstream")];
     assert_eq!(pick_remote(&remotes, None).unwrap().name, "upstream");
@@ -299,6 +300,26 @@ fn the_web_port_of_a_remote_is_kept_and_an_ssh_port_never() {
     ] {
         let got = parse_remote(url).unwrap_or_else(|| panic!("{url}"));
         assert_eq!(got.port, port, "{url}");
+    }
+}
+
+#[test]
+fn a_connect_form_starts_with_http_for_a_plain_http_remote() {
+    for (url, address) in [
+        ("http://git.lan:8080/acme/shop", "http://git.lan:8080"),
+        ("http://git.lan/acme/shop", "http://git.lan"),
+        ("https://git.lan:8443/acme/shop", "git.lan:8443"),
+        ("git@git.lan:acme/shop.git", "git.lan"),
+    ] {
+        let url = parse_remote(url).unwrap();
+        let remote = ForgeRemote {
+            name: "origin".into(),
+            host: url.host,
+            path: url.path,
+            port: url.port,
+            http: url.http,
+        };
+        assert_eq!(remote.address(), address);
     }
 }
 

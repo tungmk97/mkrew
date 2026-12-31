@@ -102,14 +102,19 @@ pub struct ForgeRemote {
     /// The port of an http or https remote, when it is not the scheme's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// The remote's own scheme is plain http.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub http: bool,
 }
 
 impl ForgeRemote {
-    /// The address a connect form starts with: the host, with its web port.
+    /// The address a connect form starts with: the host, with its web port, and `http://` when
+    /// the remote says so (a form reads an address without a scheme as https).
     pub fn address(&self) -> String {
+        let scheme = if self.http { "http://" } else { "" };
         match self.port {
-            Some(port) => format!("{}:{port}", self.host),
-            None => self.host.clone(),
+            Some(port) => format!("{scheme}{}:{port}", self.host),
+            None => format!("{scheme}{}", self.host),
         }
     }
 }
