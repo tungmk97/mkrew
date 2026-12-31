@@ -143,7 +143,8 @@ impl ConnectForm {
         change(self.input_mut(field));
         match field {
             Field::Token if self.token.as_str().is_empty() => self.token_host = None,
-            Field::Token => self.token_host = self.host(),
+            // The host it was typed for, also while the address is empty.
+            Field::Token => self.token_host = self.token_host.take().or_else(|| self.host()),
             // A token belongs to one host: it never goes to another.
             Field::Address => {
                 let bound = self.token_host.as_ref();
@@ -446,6 +447,19 @@ mod tests {
         // Once it was sent there, it is that host's.
         assert!(form.begin());
         form.failed("refused".into());
+        retype(&mut form, Field::Address, "git.other.example.com");
+        assert_eq!(form.token.as_str(), "");
+    }
+
+    #[test]
+    fn an_empty_address_does_not_unbind_the_token() {
+        let mut form = ConnectForm::new(&keyring(), Some("git.example.com"));
+        retype(&mut form, Field::Token, "secret-value");
+        retype(&mut form, Field::Address, "");
+        // The caret moves, or more is typed, in the token field.
+        form.edit(Field::Token, |input| {
+            input.insert("x");
+        });
         retype(&mut form, Field::Address, "git.other.example.com");
         assert_eq!(form.token.as_str(), "");
     }
