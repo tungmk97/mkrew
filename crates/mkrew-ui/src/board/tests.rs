@@ -137,6 +137,40 @@ fn keys_and_drops_stay_outside_the_hidden_done_cards() {
     assert_eq!(done_column(&board, project).hidden, 3, "none of it expands");
 }
 
+/// The daemon's new `updated_at` is not here yet when the card moves (SPEC §14).
+#[test]
+fn an_old_card_moved_into_done_is_drawn_and_the_column_stays_cut() {
+    let project = Ulid::new();
+    let (mut board, done) = done_board(project, 30);
+    let mut review = task(project, "old", TaskStatus::Review, 100.0);
+    review.updated_at = -1;
+    board.apply(&Event::TaskUpdated(review.clone()));
+    let back = board
+        .swap(Edit::TaskPlace(review.id, TaskStatus::Done, 100.0))
+        .expect("the card");
+    assert_eq!(board.position(one(project), review.id), Some((4, 29)));
+    assert_eq!(done_column(&board, project).hidden, 1, "d0 makes room");
+    // A reorder inside Done keeps it drawn.
+    board.swap(Edit::TaskPlace(review.id, TaskStatus::Done, -1.0));
+    assert_eq!(done_column(&board, project).hidden, 1);
+    assert_eq!(titles(&done_column(&board, project))[0], "old");
+
+    // The daemon refuses the move: put back, and it counts as old again.
+    board.swap(back);
+    assert_eq!(done_column(&board, project).hidden, 0);
+    let mut newer = task(project, "newer", TaskStatus::Done, 200.0);
+    newer.updated_at = 200;
+    board.apply(&Event::TaskUpdated(newer));
+    review.status = TaskStatus::Done;
+    board.apply(&Event::TaskUpdated(review.clone()));
+    let column = done_column(&board, project);
+    assert!(
+        !titles(&column).contains(&"old"),
+        "the daemon's task ranks by its time"
+    );
+    assert!(titles(&column).contains(&done[1].title.as_str()));
+}
+
 #[test]
 fn a_selected_done_card_past_the_cut_expands_the_column() {
     let project = Ulid::new();

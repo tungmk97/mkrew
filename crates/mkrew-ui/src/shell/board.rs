@@ -535,7 +535,7 @@ impl Shell {
             window.focus(&self.focus_handle, cx);
             cx.notify();
             match key {
-                board::CardKey::Open => return self.board.show_all_done(),
+                board::CardKey::Open => return self.show_all_done(window, cx),
                 // Back to the card above it.
                 board::CardKey::Up => return,
                 _ => {}
@@ -590,6 +590,20 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// "Show all" under the newest Done cards. The older ones come in between, so a selected
+    /// Done card is scrolled to again.
+    pub(crate) fn show_all_done(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.board.show_all_done();
+        window.focus(&self.focus_handle, cx);
+        let done = (self.selected_card).filter(|&id| {
+            (self.board.task(id)).is_some_and(|task| task.status == TaskStatus::Done)
+        });
+        if let Some((project_id, task_id)) = self.workspace_in(window).zip(done) {
+            self.reveal_card(project_id, task_id, self.space_host(window));
+        }
+        cx.notify();
     }
 
     /// Scrolls `task_id`'s card into view, sideways and in its column, after a key moved the

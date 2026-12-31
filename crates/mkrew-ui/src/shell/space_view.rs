@@ -90,6 +90,10 @@ impl SpaceWindow {
                 // confirm prompt keeps it; menus are never open over a modal.
                 cx.on_focus_lost(window, move |shell, window, cx| {
                     if shell.modal_window() != Some(host) {
+                        // The Board's "Show all" row goes once every card is shown.
+                        if shell.done_more_focus.is_focused(window) {
+                            window.focus(&shell.focus_handle, cx);
+                        }
                         shell.restore_meeting_keyboard(window, cx);
                     } else if !window.has_active_prompt() {
                         window.focus(&shell.dialog_focus, cx);

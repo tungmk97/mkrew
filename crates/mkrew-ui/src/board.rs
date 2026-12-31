@@ -353,6 +353,9 @@ pub struct Board {
     /// finds the selection hidden.
     // ponytail: one flag for every workspace, until the app restarts; per scope if asked.
     done_all: Cell<bool>,
+    /// Cards [`Board::swap`] moved into Done: they rank as newest until the daemon's task
+    /// brings its `updated_at`. A local time would make `apply` drop the daemon's event.
+    moved_done: HashSet<Ulid>,
 }
 
 impl Board {
@@ -369,7 +372,8 @@ impl Board {
         }
     }
 
-    /// The Done cards of `scope` past the cut: all but the [`DONE_SHOWN`] last changed.
+    /// The Done cards of `scope` past the cut: all but the [`DONE_SHOWN`] last moved there or
+    /// changed.
     fn hidden_done(&self, scope: Scope<'_>) -> HashSet<Ulid> {
         if self.done_all.get() {
             return HashSet::new();
@@ -380,7 +384,9 @@ impl Board {
         if done.len() <= DONE_SHOWN {
             return HashSet::new();
         }
-        done.select_nth_unstable_by_key(DONE_SHOWN, |task| Reverse((task.updated_at, task.id)));
+        done.select_nth_unstable_by_key(DONE_SHOWN, |task| {
+            Reverse((self.moved_done.contains(&task.id), task.updated_at, task.id))
+        });
         done[DONE_SHOWN..].iter().map(|task| task.id).collect()
     }
 
@@ -390,6 +396,7 @@ impl Board {
             && selected.is_some()
             && self.grid(scope).last().and_then(|ids| ids.last().copied()) == selected
     }
+
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -408,6 +415,7 @@ impl Board {
     /// [`Board::begin_load`].
     pub fn load(&mut self, tasks: Vec<Task>) {
         self.tasks = tasks;
+        self.moved_done.clear();
         self.loaded = true;
         for event in self.since_load.take().unwrap_or_default() {
             self.apply(&event);
@@ -427,6 +435,7 @@ impl Board {
                 Some(existing) if existing.updated_at > task.updated_at => false,
                 Some(existing) => {
                     *existing = task.clone();
+                    self.moved_done.remove(&task.id);
                     true
                 }
                 None => {
@@ -449,6 +458,11 @@ impl Board {
             return None;
         };
         let task = self.tasks.iter_mut().find(|task| task.id == id)?;
+        if status != TaskStatus::Done {
+            self.moved_done.remove(&id);
+        } else if task.status != TaskStatus::Done {
+            self.moved_done.insert(id);
+        }
         Some(Edit::TaskPlace(
             id,
             replace(&mut task.status, status),

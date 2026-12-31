@@ -57,11 +57,7 @@ pub(crate) fn board_column(
             .track_focus(cards.done_more)
             .on_press(
                 true,
-                cx.listener(|shell, _, window, cx| {
-                    shell.board.show_all_done();
-                    window.focus(&shell.focus_handle, cx);
-                    cx.notify();
-                }),
+                cx.listener(|shell, _, window, cx| shell.show_all_done(window, cx)),
             )
     });
     div()
@@ -125,11 +121,14 @@ pub(crate) fn board_column(
                             div().child(task_card(card, cards, now, theme, cx)),
                         ))
                 }))
-                .children(show_all)
+                // "Show all" is inside the end slot: a card dropped on it lands at the end.
                 .child(
                     drop_slot(status, None, theme, cx)
                         .flex_1()
-                        .min_h(px(space::XL)),
+                        .min_h(px(space::XL))
+                        .flex()
+                        .flex_col()
+                        .children(show_all),
                 ),
         )
         .into_any_element()
