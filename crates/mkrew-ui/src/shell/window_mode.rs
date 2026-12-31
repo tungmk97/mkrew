@@ -15,6 +15,8 @@ pub(crate) enum Then {
     Nothing,
     /// The session's pane comes forward (placed next to the focused pane if not shown).
     Session(Ulid),
+    /// The workspace's default agent starts, once its tabs are loaded.
+    Agent,
 }
 
 /// The "Open <workspace>" question of mode 2 (spec 4.2), drawn in the window that asked.
@@ -376,6 +378,7 @@ impl Shell {
         self.in_host(host, window, cx, move |shell, window, cx| match then {
             Then::Nothing => shell.activate_workspace(host, project, window, cx),
             Then::Session(session) => shell.show_session_here(project, session, window, cx),
+            Then::Agent => shell.start_agent_here(project, window, cx),
         });
     }
 
@@ -400,8 +403,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Then::Session(session) = then {
-            self.show_session_here(project, session, window, cx);
+        match then {
+            Then::Nothing => {}
+            Then::Session(session) => self.show_session_here(project, session, window, cx),
+            Then::Agent => self.start_agent_here(project, window, cx),
         }
     }
 

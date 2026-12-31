@@ -1,4 +1,4 @@
-//! The floating transcript without its window (ADR 0150): what a row shows, the lines about its
+//! The floating transcript without its window (ADR 0153): what a row shows, the lines about its
 //! state, and where it opens.
 
 use gpui::{Bounds, Pixels, point, px, size};

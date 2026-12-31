@@ -1,4 +1,4 @@
-//! One reader of a meeting's transcript (ADR 0150): the words, how far they are scrolled and
+//! One reader of a meeting's transcript (ADR 0153): the words, how far they are scrolled and
 //! what is selected. A Meeting pane has one, and so has the floating window.
 
 use std::cell::Cell;

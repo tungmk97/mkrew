@@ -472,7 +472,7 @@ pub struct SavedSpace {
 pub struct Layout {
     pub spaces: Vec<SavedSpace>,
     pub windows: Vec<SavedWindow>,
-    /// The floating transcript's last place (ADR 0150).
+    /// The floating transcript's last place (ADR 0153).
     pub meeting_float: Option<SavedFloat>,
 }
 

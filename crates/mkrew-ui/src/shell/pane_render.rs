@@ -609,8 +609,9 @@ impl Shell {
                 },
                 None,
             )
+            // No fill: the window's `bg` shows, so the frame around the page stays visible
+            // without a pane (ADR 0149).
             .flex_1()
-            .bg(rgb(theme.pane_gap))
             .child(match self.starting_pane {
                 Some(kind) => starting_button("empty-starting", kind, now, theme, true),
                 None => div()

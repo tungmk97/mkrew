@@ -2,7 +2,7 @@
 
 Status: design approved in chat by the user on 2026-12-30; this written spec waits for review.
 Builds on: `2026-12-23-meetings-live-design.md`, SPEC §20O, ADR 0132 and ADR 0133.
-ADR to write with the implementation: 0150 (0149 is taken by `feat/seamless-frame`; check the number again before merging).
+ADR to write with the implementation: 0153 (0149 is taken by `feat/seamless-frame`; check the number again before merging).
 Protocol and migration: none.
 
 ## 1. Goal
@@ -192,7 +192,7 @@ Manual, in HUMAN_CHECKS:
 
 ## 10. Documents
 
-With the implementation: SPEC §20O (a new item, and "a floating window" leaves "Not done"), the `[meeting]` settings block, the palette table, the `windows.json` text, ADR 0150, HUMAN_CHECKS and PROGRESS.
+With the implementation: SPEC §20O (a new item, and "a floating window" leaves "Not done"), the `[meeting]` settings block, the palette table, the `windows.json` text, ADR 0153, HUMAN_CHECKS and PROGRESS.
 
 ## 11. Not in this work
 

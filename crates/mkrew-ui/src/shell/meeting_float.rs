@@ -1,4 +1,4 @@
-//! The floating transcript (ADR 0150): the live meeting's words in a small window on top of the
+//! The floating transcript (ADR 0153): the live meeting's words in a small window on top of the
 //! call app. It is no `HostId`: it has no tabs and no workspace, so nothing here passes its own
 //! window to code that asks for the host.
 
@@ -155,7 +155,7 @@ impl Shell {
                     px(theme::MEETING_FLOAT_MIN_HEIGHT),
                 )),
                 // Topmost from its creation: Windows ignores a later wish for a window that
-                // never had the keyboard (ADR 0150).
+                // never had the keyboard (ADR 0153).
                 kind: gpui::WindowKind::PopUp,
                 // The user goes on typing in the call app.
                 focus: false,

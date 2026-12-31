@@ -66,7 +66,7 @@ pub struct MeetingSettings {
     /// Where the audio goes: a full path; empty = `<data>/recordings`. Set in Settings, not by
     /// the form.
     pub recording_folder: String,
-    /// Others do not see the floating transcript on a shared screen (ADR 0150). Set in
+    /// Others do not see the floating transcript on a shared screen (ADR 0153). Set in
     /// Settings, not by the form.
     pub hide_from_sharing: bool,
 }

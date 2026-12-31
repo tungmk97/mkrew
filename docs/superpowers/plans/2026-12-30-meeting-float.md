@@ -15,7 +15,7 @@ Language, place and state lines are pure functions in `mkrew_ui::meeting_float`.
 ## Global Constraints
 
 - No protocol change and no migration. Windows only: everything is behind `Shell::meetings_available()`.
-- ADR number 0150; check the number again before merging.
+- ADR number 0153; check the number again before merging.
 - Copy, verbatim: `Float the transcript`, `Close the floating transcript`, `Meeting: Float the transcript`, `EN + VI`, `EN`, `VI`, `Keep on top`, `Stop keeping on top`, `Not connected`, `Meeting ended`, `Open meeting`, `People can see this window if you share your screen.`, `Listening. Words show up here as people speak.`, `Cannot load this meeting`, `Try again`, `Hide the floating transcript from sharing`.
 - Opens at 420 x 320, at least 300 x 180, 24 from the work area's edges.
 - The window opens without taking the keyboard.
@@ -231,7 +231,7 @@ Expected: does not compile, no field `hide_from_sharing`.
 In `MeetingSettings`:
 
 ```rust
-    /// Others do not see the floating transcript on a shared screen (ADR 0150). Set in
+    /// Others do not see the floating transcript on a shared screen (ADR 0153). Set in
     /// Settings, not by the form.
     pub hide_from_sharing: bool,
 ```
@@ -406,7 +406,7 @@ pub const MEETING_FLOAT_MARGIN: f32 = 24.0;
 - [ ] **Step 4: Write** `meeting_float.rs`
 
 ```rust
-//! The floating transcript without its window (ADR 0150): what a row shows, the lines about its
+//! The floating transcript without its window (ADR 0153): what a row shows, the lines about its
 //! state, and where it opens.
 
 use gpui::{Bounds, Pixels, point, px, size};
@@ -545,7 +545,7 @@ mod tests;
 
 - [ ] **Step 5: Save it in** `detached.rs`
 
-Add to `Layout`: `/// The floating transcript's last place (ADR 0150).` and `pub meeting_float: Option<crate::meeting_float::SavedFloat>,`.
+Add to `Layout`: `/// The floating transcript's last place (ADR 0153).` and `pub meeting_float: Option<crate::meeting_float::SavedFloat>,`.
 
 Add to the private `File`:
 
@@ -598,7 +598,7 @@ Behavior does not change in this task: the Meeting pane draws and acts as before
 - [ ] **Step 1: Write** `meeting_reader.rs` with its tests
 
 ```rust
-//! One reader of a meeting's transcript (ADR 0150): the words, how far they are scrolled and
+//! One reader of a meeting's transcript (ADR 0153): the words, how far they are scrolled and
 //! what is selected. A Meeting pane has one, and so has the floating window.
 
 use std::cell::Cell;
@@ -926,7 +926,7 @@ Expected: does not compile, no `MeetingFloat`.
 
 | File | Change |
 | --- | --- |
-| `keymap.rs` enum | `/// Show the live transcript in a small window on top, or close it (ADR 0150).` and `MeetingFloat,` after `MeetingKeywords` |
+| `keymap.rs` enum | `/// Show the live transcript in a small window on top, or close it (ADR 0153).` and `MeetingFloat,` after `MeetingKeywords` |
 | `keymap.rs` list of commands, line 527 | `Command::MeetingFloat,` |
 | `keymap.rs` ids, line 588 | `Command::MeetingFloat => "meeting_float".into(),` |
 | `keymap.rs` commands without a key, line 870 | `\| Command::MeetingFloat` |
@@ -990,7 +990,7 @@ In `none.rs` add the same three functions with empty bodies (`set_hidden_from_ca
 - [ ] **Step 4: Write** `shell/meeting_float.rs`
 
 ```rust
-//! The floating transcript (ADR 0150): the live meeting's words in a small window on top of the
+//! The floating transcript (ADR 0153): the live meeting's words in a small window on top of the
 //! call app. It is no `HostId`: it has no tabs and no workspace, so nothing here passes its own
 //! window to code that asks for the host.
 
@@ -1793,7 +1793,7 @@ Expected: no line.
 
 **Files:**
 - Create, then delete: `crates/mkrew-daemon/examples/fake_speech.rs`
-- Create: `docs/decisions/0150-floating-transcript.md`, `docs/screenshots/meeting-float-{dark,light}.png`
+- Create: `docs/decisions/0153-floating-transcript.md`, `docs/screenshots/meeting-float-{dark,light}.png`
 - Modify: `docs/SPEC.md`, `docs/HUMAN_CHECKS.md`, `docs/PROGRESS.md`
 
 - [ ] **Step 1: Write a provider that keeps talking** (throwaway)
@@ -1875,10 +1875,10 @@ Expected: documents and screenshots only.
 
 - [ ] **Step 5: Write the documents**
 
-`docs/decisions/0150-floating-transcript.md`:
+`docs/decisions/0153-floating-transcript.md`:
 
 ```markdown
-# 0150 - Floating transcript
+# 0153 - Floating transcript
 
 - Date: 2026-12-30
 - Status: accepted (amends ADR 0132; SPEC §20O)
@@ -1908,7 +1908,7 @@ During a call the user had to split the screen between the call app and Mkrew to
 `docs/SPEC.md`: in §20O a new item before "Not done", and "a floating window" leaves that list:
 
 ```markdown
-13. **Floating transcript (ADR 0150).**
+13. **Floating transcript (ADR 0153).**
     A button in the live header and "Meeting: Float the transcript" open one small window above all others, without taking the keyboard; the same again closes it.
     It shows the words only: no notes, meters or End. The translation stands under the original, and a button goes through both, the original and the translation; a row without a translation shows its original.
     Pin is on at each opening. "Back to the pane" brings the meeting's pane to the front, also out of the tray, or opens one, and closes the window.
@@ -1917,9 +1917,9 @@ During a call the user had to split the screen between the call app and Mkrew to
     `[meeting] hide_from_sharing` (default true) leaves it out of screen sharing and screenshots; if Windows refuses, the window says so.
 ```
 
-Also: the `[meeting]` settings block (`hide_from_sharing = true    # ADR 0150; set in Settings, not by the form`), the palette row of line 1964 (`Open / Start or end / Float the transcript / Keywords`), and the `windows.json` line 1435 (`and the floating transcript's place and language (`meeting_float`)`).
+Also: the `[meeting]` settings block (`hide_from_sharing = true    # ADR 0153; set in Settings, not by the form`), the palette row of line 1964 (`Open / Start or end / Float the transcript / Keywords`), and the `windows.json` line 1435 (`and the floating transcript's place and language (`meeting_float`)`).
 
-`docs/HUMAN_CHECKS.md`, a new section "2026-12-30 Floating transcript (ADR 0150)":
+`docs/HUMAN_CHECKS.md`, a new section "2026-12-30 Floating transcript (ADR 0153)":
 
 ```markdown
 - [ ] **Teams, whole screen shared:** the other person does not see the window; with the setting off they do.
@@ -1937,4 +1937,4 @@ Also: the `[meeting]` settings block (`hide_from_sharing = true    # ADR 0150; s
 Run: `sh scripts/verify.sh`
 Expected: `verify: OK`. If rustc crashes on the test builds, follow the trap in PROGRESS: fmt, clippy, then `cargo test --workspace -j 4`.
 
-- [ ] **Step 7: Commit** `docs(meeting): record the floating transcript (ADR 0150)`
+- [ ] **Step 7: Commit** `docs(meeting): record the floating transcript (ADR 0153)`

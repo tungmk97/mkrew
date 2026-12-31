@@ -169,6 +169,7 @@ use shell::pane_render::*;
 use shell::plus_row::*;
 use shell::reorder::*;
 use shell::sidebar::*;
+use shell::sidebar_list::SideList;
 use shell::tear_off::*;
 use shell::thread_panel::*;
 use shell::tsp_view::*;
@@ -546,6 +547,8 @@ struct Shell {
     early_tab_events: Vec<Event>,
     /// Session to show once its workspace's tabs are loaded (clicked in the sidebar).
     reveal: Option<Ulid>,
+    /// Workspace to start an agent in once its tabs are loaded (`+` on its sidebar header).
+    agent_wanted: Option<Ulid>,
     /// The session a `mkrew://` link asked for when it started this UI (ADR 0079); shown
     /// after the first session list.
     pending_jump: Option<(Ulid, Ulid)>,
@@ -700,8 +703,10 @@ struct Shell {
     plus_focus: FocusHandle,
     /// The sidebar's "N empty workspaces" line is expanded (in memory only).
     empty_workspaces_open: bool,
-    /// Sidebar groups (a workspace's TERMINAL / RUN) folded to their label (in memory only).
-    collapsed_groups: HashSet<(Ulid, RowGroup)>,
+    /// Workspaces whose Runs row in the sidebar is folded (in memory only).
+    folded_runs: HashSet<Ulid>,
+    /// The full sidebar's list: rows and scroll position.
+    side_list: SideList,
     /// Agent panes start at reading width (`[ui] reading_width`); a pane toggled since holds
     /// its own choice here (in memory only). Shell and run panes default to full width.
     reading_default: bool,
@@ -901,7 +906,7 @@ struct Shell {
     meeting_key_refused: Option<String>,
     /// The workspace and the meeting of it to show once its tabs load (a click on the chip).
     meeting_reveal: Option<(Ulid, Ulid)>,
-    /// The floating transcript (ADR 0150), from the press on its button on.
+    /// The floating transcript (ADR 0153), from the press on its button on.
     meeting_float: Option<shell::meeting_float::MeetingFloat>,
     /// Bumped by every opening of it.
     float_serial: u64,

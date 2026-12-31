@@ -750,14 +750,33 @@ pub(crate) fn row_action(
         .child(label)
 }
 
+/// An element of the full sidebar whose hover is the fill `hover`: its colors are the design's
+/// own (ADR 0152), not the theme's layers.
+pub(crate) fn fill_press(
+    el: gpui::Stateful<gpui::Div>,
+    hover: u32,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    apply_press(
+        el,
+        PressStyle {
+            hover_bg: Some(rgb(hover)),
+            pressed_bg: None,
+            hover_fg: None,
+            active_opacity: opacity::ACTIVE,
+            ..press_style(Look::Row, true, theme)
+        },
+    )
+}
+
 /// The hover tint of a resize grip (sidebar, pane divider, Markdown split). The caller sets the
 /// cursor and the drag handlers; a grip is not a button, so it has no `Look`.
 pub(crate) fn grip_hover(
     grip: gpui::Stateful<gpui::Div>,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let tint = theme.divider;
-    grip.hover(move |style| style.bg(rgb(tint)))
+    let tint = theme.frame_line();
+    grip.hover(move |style| style.bg(gpui::rgba(tint)))
 }
 
 /// A surface you pick lines from with a mouse down (a diff line): a pointer and, unless it is
@@ -1125,7 +1144,7 @@ pub(crate) fn title_rule(theme: &Theme) -> gpui::Div {
         .w(px(theme::BORDER_WIDTH))
         .h(theme::rems_px(theme::TITLE_RULE_HEIGHT))
         .mx(px(space::XS))
-        .bg(rgb(theme.divider))
+        .bg(gpui::rgba(theme.frame_line()))
 }
 
 /// A status pill: a 6 px dot in `color` (hollow = a ring) and `label` in `fg` on `bg`.
