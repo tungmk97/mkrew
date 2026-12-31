@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mkrew_core::forge::quote_of;
 use mkrew_core::settings::DiffMode;
@@ -642,6 +643,13 @@ pub struct PrPane {
     shown: bool,
 }
 
+/// A number no pane had before: an answer asked for by an earlier pane of the same leaf
+/// ("Open again"), or before a reconnect, is told apart from one of this pane.
+fn next_epoch() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
 impl PrPane {
     pub fn new(pr: PrRef, at: RepoRef) -> PrPane {
         PrPane {
@@ -669,7 +677,7 @@ impl PrPane {
             diff_error: None,
             hunk: None,
             pending_hunk: None,
-            epoch: 0,
+            epoch: next_epoch(),
             files_serial: 0,
             review_serial: 0,
             detail_serial: 0,
@@ -761,7 +769,7 @@ impl PrPane {
     /// everything is asked again.
     pub fn reset(&mut self) {
         self.shown = false;
-        self.epoch += 1;
+        self.epoch = next_epoch();
         self.files_serial += 1;
         self.review_serial += 1;
         self.files_asked = None;
@@ -3119,6 +3127,16 @@ mod tests {
         assert!(!pane.can_step(false) && pane.can_step(true));
         pane.select("b.rs");
         assert!(pane.can_step(false) && !pane.can_step(true));
+    }
+
+    #[test]
+    fn a_pane_made_anew_takes_no_answer_of_the_one_before() {
+        let mut old = loaded_pane();
+        let (epoch, serial) = (old.epoch(), old.ask_files());
+        let mut new = loaded_pane();
+        new.ask_files();
+        assert_ne!(new.epoch(), epoch);
+        assert_ne!(new.files_answer(epoch, serial), Answer::Current);
     }
 
     #[test]
