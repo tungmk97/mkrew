@@ -974,6 +974,73 @@ fn split_rebuilds_the_page_after_each_edit() {
     assert_eq!(typed, "xa\n");
 }
 
+/// A Split doc with a current page, and one key typed into it.
+fn typed_in_split() -> (Documents, Stamp) {
+    let mut docs = previewed("a\n");
+    doc_mut(&mut docs).set_mode(MdMode::Split);
+    editor(&mut docs).insert("x");
+    let stamp = doc_mut(&mut docs).hold_preview().expect("split waits");
+    (docs, stamp)
+}
+
+#[test]
+fn several_keys_give_one_preview_build_of_the_last_text() {
+    let (mut docs, first) = typed_in_split();
+    assert_eq!(doc_mut(&mut docs).preview_request(), None, "typing");
+    editor(&mut docs).insert("y");
+    let last = doc_mut(&mut docs).hold_preview().unwrap();
+    assert!(!doc_mut(&mut docs).end_pause(first), "a later key counts");
+    assert_eq!(doc_mut(&mut docs).preview_request(), None);
+    assert!(doc_mut(&mut docs).end_pause(last));
+    let (stamp, text) = doc_mut(&mut docs).preview_request().expect("the pause");
+    assert_eq!(text, "xya\n");
+    // Typing on while that build runs: its landing asks for nothing until the next pause.
+    editor(&mut docs).insert("z");
+    doc_mut(&mut docs).hold_preview();
+    docs.preview_ready(stamp, page(&text));
+    assert_eq!(doc_mut(&mut docs).preview_request(), None);
+}
+
+#[test]
+fn a_save_or_a_mode_switch_builds_before_the_pause_ends() {
+    let (mut docs, _) = typed_in_split();
+    assert!(doc_mut(&mut docs).begin_save().is_some());
+    let (_, text) = doc_mut(&mut docs).preview_request().expect("saved");
+    assert_eq!(text, "xa\n");
+
+    let (mut docs, _) = typed_in_split();
+    doc_mut(&mut docs).set_mode(MdMode::Preview);
+    let (_, text) = doc_mut(&mut docs).preview_request().expect("switched");
+    assert_eq!(text, "xa\n");
+}
+
+#[test]
+fn a_tab_that_is_no_longer_drawn_builds_at_once() {
+    let (mut docs, _) = typed_in_split();
+    assert_eq!(docs.release_hidden(&[k(P)]), Vec::<FileKey>::new(), "drawn");
+    assert_eq!(docs.release_hidden(&[]), vec![k(P)]);
+    assert!(doc_mut(&mut docs).preview_request().is_some());
+    assert_eq!(docs.release_hidden(&[]), Vec::<FileKey>::new(), "once");
+}
+
+/// A pane outside Split has no page to wait for, and a box clicked on the page of the text
+/// before the typing is refused.
+#[test]
+fn only_split_holds_and_an_old_page_takes_no_click() {
+    let mut docs = previewed("- [ ] one\n");
+    doc_mut(&mut docs).set_mode(MdMode::Source);
+    editor(&mut docs).insert("x");
+    assert_eq!(doc_mut(&mut docs).hold_preview(), None);
+
+    doc_mut(&mut docs).set_mode(MdMode::Split);
+    let (stamp, source) = doc_mut(&mut docs).preview_request().unwrap();
+    docs.preview_ready(stamp, page(&source));
+    editor(&mut docs).insert("y");
+    doc_mut(&mut docs).hold_preview();
+    assert_eq!(doc_mut(&mut docs).toggle_task(1), Err(StaleEdit));
+    assert!(!doc_mut(&mut docs).open_block_edit(0));
+}
+
 #[test]
 fn a_task_box_click_ticks_the_source_once_the_page_is_current() {
     let mut docs = previewed("intro\n\n- [ ] one\n- [x] two\n");

@@ -378,7 +378,20 @@ impl Shell {
                 .get(project)
                 .is_some_and(|docs| docs.get(path).is_some())
         });
-        for (project, file, md) in self.visible_files() {
+        let visible = self.visible_files();
+        // A Split file whose tab was left builds its page without waiting for the pause.
+        let mut hidden = Vec::new();
+        for (project, docs) in &mut self.documents {
+            let drawn: Vec<FileKey> = (visible.iter())
+                .filter(|(id, ..)| id == project)
+                .map(|(_, file, _)| file.clone())
+                .collect();
+            hidden.extend((docs.release_hidden(&drawn).into_iter()).map(|file| (*project, file)));
+        }
+        for (project, file) in hidden {
+            self.build_preview(project, &file, window, cx);
+        }
+        for (project, file, md) in visible {
             if media::shows_media(&file.path, md) {
                 let slot = MediaSlot {
                     project_id: project,

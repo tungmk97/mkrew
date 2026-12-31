@@ -142,6 +142,8 @@ pub struct Doc {
     /// The last page built, and the stamp last asked for (one build per text).
     page: Option<MdPreview>,
     page_asked: Option<Stamp>,
+    /// The text typed in Split whose pause has not ended: no page is built for it yet.
+    typing: Option<Stamp>,
     /// The preview's text selection; cleared with every new page.
     pub preview_selection: Option<Selection>,
     /// The block being edited in the preview, `None` = none.
@@ -179,6 +181,7 @@ impl Doc {
             text_id: 0,
             page: None,
             page_asked: None,
+            typing: None,
             preview_selection: None,
             block_edit: None,
             saving: false,
@@ -374,9 +377,33 @@ impl Doc {
     pub fn set_mode(&mut self, mode: MdMode) {
         if self.mode != mode {
             self.mode = mode;
+            self.typing = None;
             self.preview_selection = None;
             self.block_edit = None;
         }
+    }
+
+    /// A key changed the text. In Split the page waits: build it after the pause, when
+    /// [`Doc::end_pause`] takes the returned stamp. `None`: no page to wait for.
+    pub fn hold_preview(&mut self) -> Option<Stamp> {
+        self.typing = self
+            .stamp()
+            .filter(|_| self.mode == MdMode::Split && self.is_markdown());
+        self.typing
+    }
+
+    /// The pause after the key of `stamp` ended. `false`: a later key or a release came first.
+    pub fn end_pause(&mut self, stamp: Stamp) -> bool {
+        let last = self.typing == Some(stamp);
+        if last {
+            self.typing = None;
+        }
+        last
+    }
+
+    /// Stops waiting, so the page of the text as it is now can be built. `false`: not waiting.
+    pub fn release_preview(&mut self) -> bool {
+        self.typing.take().is_some()
     }
 
     /// Names the editor's text as it is now (`None`: nothing editable shown).
@@ -394,9 +421,9 @@ impl Doc {
     }
 
     /// The text to parse for the preview: `None` when no preview is shown, the page is current,
-    /// or one is being built for this text (one at a time: the Split view rebuilds per edit,
-    /// and an edit made meanwhile is asked for once that build lands). The shell parses it off
-    /// the UI thread and answers with [`Documents::preview_ready`].
+    /// the text is still being typed ([`Doc::hold_preview`]), or one is being built for this
+    /// text (one at a time: an edit paused over meanwhile is asked for once that build lands).
+    /// The shell parses it off the UI thread and answers with [`Documents::preview_ready`].
     pub fn preview_request(&mut self) -> Option<(Stamp, String)> {
         if !(self.previewing() || self.splitting()) {
             return None;
@@ -404,7 +431,7 @@ impl Doc {
         let stamp = self.stamp()?;
         let current = (self.page.as_ref()).is_some_and(|page| page.stamp == stamp);
         let building = self.page_asked.is_some_and(|asked| asked.0 == stamp.0);
-        if current || building {
+        if current || building || self.typing == Some(stamp) {
             return None;
         }
         self.page_asked = Some(stamp);
@@ -649,6 +676,7 @@ impl Doc {
     }
 
     pub fn begin_save(&mut self) -> Option<SaveRequest> {
+        self.release_preview();
         if self.saving {
             return None;
         }
@@ -886,6 +914,15 @@ impl Documents {
             Some(doc) => doc.saved(point, written),
             None => unshown_save(written),
         }
+    }
+
+    /// Releases the docs that wait for a pause in typing but are not in `drawn` (another tab is
+    /// shown): their pages are built now. Returns them.
+    pub fn release_hidden(&mut self, drawn: &[FileKey]) -> Vec<FileKey> {
+        (self.docs.iter_mut())
+            .filter(|(file, _)| !drawn.contains(file))
+            .filter_map(|(file, doc)| doc.release_preview().then(|| file.clone()))
+            .collect()
     }
 
     /// The page built for `stamp`, for the doc whose text it was built from. Returns `true`

@@ -492,6 +492,9 @@ pub const SCROLLBAR_MIN_THUMB: f32 = space::XL;
 /// The Files editor highlights its text again this long after the last keystroke.
 pub const REHIGHLIGHT_DELAY: Duration = Duration::from_millis(150);
 
+/// The Markdown Split view builds its page again this long after the last keystroke.
+pub const PREVIEW_DELAY: Duration = Duration::from_millis(300);
+
 /// A Database filter field asks `db.page` this long after the last keystroke (spec 8.1).
 pub const DB_FILTER_DELAY: Duration = Duration::from_millis(200);
 

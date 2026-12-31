@@ -272,6 +272,7 @@ impl Shell {
                 }
                 self.focus_doc(project_id, path, DocFocus::Editor, window, cx);
                 self.file_edited(project_id, path, window, cx);
+                self.build_preview_now(project_id, path, window, cx);
             }
             Err(StaleEdit) => self.toast_error("The file changed; edit again", cx),
         }

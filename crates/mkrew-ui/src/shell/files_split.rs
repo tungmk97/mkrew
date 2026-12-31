@@ -415,6 +415,8 @@ impl Shell {
         match toggled {
             Some(Ok(true)) => {
                 self.file_edited(project_id, &path, window, cx);
+                // A click is not typing: the box shows at once.
+                self.build_preview_now(project_id, &path, window, cx);
                 cx.notify();
             }
             Some(Err(StaleEdit)) => self.toast_error("The file changed; click again", cx),

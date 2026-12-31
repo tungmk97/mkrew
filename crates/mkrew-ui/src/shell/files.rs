@@ -638,6 +638,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.build_preview_now(project_id, &path, window, cx);
         // Without a connection the save says so (the text stays; it is kept over a reconnect).
         let Some(connection) = self.connected_or_toast(cx) else {
             return;
@@ -975,8 +976,22 @@ impl Shell {
         cx.notify();
     }
 
-    /// After an edit, the leaf is kept (no longer the preview), find follows the new text, the
-    /// Split view's page is built again, and the highlight follows once typing pauses.
+    /// [`Shell::build_preview`] without waiting for a pause in typing.
+    pub(crate) fn build_preview_now(
+        &mut self,
+        project_id: Ulid,
+        file: &FileKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(doc) = self.doc_mut(project_id, file) {
+            doc.release_preview();
+        }
+        self.build_preview(project_id, file, window, cx);
+    }
+
+    /// After an edit, the leaf is kept (no longer the preview), find follows the new text, and
+    /// the highlight and the Split view's page follow once typing pauses.
     pub(crate) fn file_edited(
         &mut self,
         project_id: Ulid,
@@ -992,8 +1007,24 @@ impl Shell {
         let Some(version) = doc.shown().map(|shown| shown.editor.version()) else {
             return;
         };
-        // Only a page on screen is built; one build runs at a time and the last text wins.
-        self.build_preview(project_id, path, window, cx);
+        if let Some(stamp) = self
+            .doc_mut(project_id, path)
+            .and_then(documents::Doc::hold_preview)
+        {
+            let path = path.clone();
+            let timer = cx.background_executor().timer(theme::PREVIEW_DELAY);
+            cx.spawn_in(window, async move |this, cx| {
+                timer.await;
+                let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                    // A closed doc is gone, and a later key or a save came first.
+                    let doc = shell.doc_mut(project_id, &path);
+                    if doc.is_some_and(|doc| doc.end_pause(stamp)) {
+                        shell.build_preview(project_id, &path, window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
         let path = path.clone();
         let background = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
