@@ -75,6 +75,8 @@ pub struct FilesView {
     /// The task worktree shown instead of the project folder (SPEC §20E.1).
     pub worktree_task_id: Option<Ulid>,
     pub show_ignored: bool,
+    /// The ignored files were just asked for and not every open folder has answered yet.
+    revealing: bool,
     /// Listings by folder path (`""` = the root).
     dirs: HashMap<String, Listing>,
     expanded: HashSet<String>,
@@ -98,6 +100,7 @@ impl FilesView {
             project_id,
             worktree_task_id,
             show_ignored: false,
+            revealing: false,
             dirs: HashMap::new(),
             expanded: HashSet::new(),
             rows: Rc::new([]),
@@ -127,6 +130,11 @@ impl FilesView {
         }
     }
 
+    /// Whether the tree still waits for ignored files (it shows a loading mark meanwhile).
+    pub fn revealing(&self) -> bool {
+        self.revealing
+    }
+
     /// Whether the root was ever asked for (the view loads it when first shown).
     pub fn started(&self) -> bool {
         self.dirs.contains_key("")
@@ -148,8 +156,8 @@ impl FilesView {
     }
 
     /// The `fs.list` answer of `dir`; returns the folders to list now: `dir` again if asked
-    /// meanwhile, and open subfolders not listed yet (after a toggle only the root is asked
-    /// for). A failed re-list of a folder that was listed before keeps the old children; an
+    /// meanwhile, and open subfolders not listed yet (an ignored folder that was open before
+    /// it was hidden). A failed re-list of a folder that was listed before keeps the old children; an
     /// answer sent before the last refresh / toggle is dropped (an open folder is re-listed).
     pub fn listed(&mut self, dir: &str, listed: Result<Vec<FsEntry>, String>) -> Vec<String> {
         self.listing.remove(dir);
@@ -165,6 +173,7 @@ impl FilesView {
             }
             self.dirs.remove(dir);
             self.relayout();
+            self.revealing &= !self.listing.is_empty();
             return vec![];
         }
         let mut list: Vec<String> = again.then(|| dir.to_owned()).into_iter().collect();
@@ -189,6 +198,7 @@ impl FilesView {
         };
         self.dirs.insert(dir.to_owned(), listing);
         self.relayout();
+        self.revealing &= !(list.is_empty() && self.listing.is_empty());
         list
     }
 
@@ -360,16 +370,24 @@ impl FilesView {
         Requests::default()
     }
 
-    /// Shows or hides git-ignored files: every listing is dropped and the root is listed again
-    /// (open folders follow as their parents answer).
+    /// Shows or hides git-ignored files; the rows on screen stay. Hiding drops the ignored
+    /// entries at once, without a request; showing lists the root and open folders again.
     pub fn toggle_ignored(&mut self) -> Requests {
         self.show_ignored = !self.show_ignored;
-        self.generation += 1;
-        self.dirs.retain(|dir, _| self.listing.contains(dir));
-        self.relayout();
-        Requests {
-            list: vec![String::new()],
+        self.revealing = self.show_ignored;
+        if self.show_ignored {
+            return self.refresh();
         }
+        for listing in self.dirs.values_mut() {
+            if let Listing::Loaded(entries) = listing {
+                entries.retain(|entry| !entry.ignored);
+            }
+        }
+        self.relayout();
+        // Only for its bookkeeping: answers in flight (they hold ignored files) turn stale and
+        // listings no longer on screen go. What is left is what the daemon would answer.
+        self.refresh();
+        Requests::default()
     }
 
     /// Follows `git.changed` of this workspace (sent for every file-watcher batch): the root

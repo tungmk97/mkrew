@@ -36,6 +36,7 @@ pub mod state;
 pub mod tailscale;
 pub mod task;
 pub mod thread;
+pub mod tools;
 pub mod tsp;
 pub mod turn;
 pub mod usage;

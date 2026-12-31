@@ -178,6 +178,8 @@ impl Shell {
                     // The recording meter has its own faster redraw (`toggle_voice`).
                     let transcribing = matches!(shell.voice, voice::State::Transcribing);
                     let jira_busy = shell.jira.values().any(JiraView::busy);
+                    // The Files tree's mark while ignored files load.
+                    let files_busy = shell.files.values().any(FilesView::revealing);
                     let db_busy = (shell.dbs.values()).any(|ui| {
                         ui.page_pending
                             || matches!(ui.model.conn, mkrew_ui::db_view::ConnState::Connecting)
@@ -207,6 +209,7 @@ impl Shell {
                         || shell.starting_pane.is_some()
                         || transcribing
                         || jira_busy
+                        || files_busy
                         || db_busy
                         || e2e_busy;
                     if window.is_visible() && (due || status::redraw_due(sessions, last, now)) {
@@ -486,6 +489,7 @@ impl Shell {
             held_notes: Default::default(),
             meetings: HashMap::new(),
             e2es: HashMap::new(),
+            tools: HashMap::new(),
             e2e_harness: HashMap::new(),
             e2e_menu: None,
             meeting_setup: None,
@@ -1123,6 +1127,7 @@ impl Shell {
                             shell.resend_meeting_notes(cx);
                             shell.meetings.retain(|_, ui| known(&ui.project));
                             shell.e2es.retain(|_, ui| known(&ui.project));
+                            shell.tools.retain(|_, ui| known(&ui.project));
                             shell.security.retain(|id, _| known(id));
                             shell.findings.retain(|id, _| known(id));
                         }

@@ -987,6 +987,8 @@ pub enum PaneIcon {
     E2e,
     /// A security finding.
     Finding,
+    /// A Tools pane.
+    Tools,
 }
 
 /// What a tab chip shows in front of its title.
@@ -1038,6 +1040,7 @@ pub fn tab_icons(tab: &Tab, sessions: &[Session], viewed: &Viewed) -> TabIcons {
         PaneKey::Review => Some(PaneIcon::Review),
         PaneKey::E2e(_) => Some(PaneIcon::E2e),
         PaneKey::Finding => Some(PaneIcon::Finding),
+        PaneKey::Tools(_) => Some(PaneIcon::Tools),
     });
     TabIcons { status, pane }
 }
@@ -1123,6 +1126,23 @@ pub fn e2e_label(tab: &Tab) -> Option<Ulid> {
         PaneKey::E2e(id) if has_default_title(tab) => Some(*id),
         _ => None,
     }
+}
+
+/// The Tools pane whose tool names the tab, like [`db_label`].
+pub fn tools_label(tab: &Tab) -> Option<Ulid> {
+    match tab.focused()? {
+        PaneKey::Tools(id) if has_default_title(tab) => Some(*id),
+        _ => None,
+    }
+}
+
+/// The Tools pane of `tab` that "open a tool" uses: the focused one, else the first.
+pub fn tools_pane_of(tab: &Tab) -> Option<Ulid> {
+    let id = |key: &PaneKey| match key {
+        PaneKey::Tools(id) => Some(*id),
+        _ => None,
+    };
+    (tab.focused().and_then(id)).or_else(|| tab.keys().iter().find_map(id))
 }
 
 /// `Finding` when the finding pane names the tab, like [`fixed_label`].

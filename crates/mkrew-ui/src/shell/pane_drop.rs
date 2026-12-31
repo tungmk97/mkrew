@@ -202,6 +202,7 @@ impl Shell {
             PaneKey::Meeting(id) => self.meeting_title(*id).to_owned().into(),
             PaneKey::Review => "Agent Review".into(),
             PaneKey::E2e(_) => "E2E".into(),
+            PaneKey::Tools(id) => self.tools_title(*id).into(),
             PaneKey::Finding => "Finding".into(),
         }
     }
@@ -587,7 +588,7 @@ impl Shell {
                 let leaf = Leaf::Meeting { meeting, id };
                 self.place_leaf(project_id, leaf, place, window, cx);
             }
-            leaf @ (Leaf::E2e { .. } | Leaf::Finding { .. }) => {
+            leaf @ (Leaf::E2e { .. } | Leaf::Finding { .. } | Leaf::Tools { .. }) => {
                 self.place_leaf(project_id, leaf, place, window, cx)
             }
             Leaf::Db { db, id } => {

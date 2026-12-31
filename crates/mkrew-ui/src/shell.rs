@@ -52,7 +52,10 @@ mod media_load;
 pub(crate) mod media_pane;
 pub(crate) mod media_play;
 mod picking;
+pub(crate) mod plain_editor;
 mod send_dialog;
+pub(crate) mod tools;
+mod tools_pane;
 
 pub(crate) mod app_menu;
 mod ask_dialog;

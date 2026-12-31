@@ -17,15 +17,23 @@ chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 croner = "5"
 directories = "6"
 globset = "0.4.20"
+# Hash tool (SPEC §20T); both are already in the tree through tokio-postgres and tungstenite.
+md-5 = "0.11"
+# URL tool (SPEC §20T); already in the tree through url.
+percent-encoding = "2.3"
 regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 # Fingerprints of security findings (SPEC §20Q): they are stored, so the hash must stay the same in
 # every build, and a repo must not be able to forge one. Already in the tree through tokio-postgres.
 sha2 = "0.11"
+# Hash tool, like md-5.
+sha1 = "0.11"
 thiserror = "2"
 toml = "1.1"
 ulid = "1"
+# Generate tool (SPEC §20T): its builders, the random bytes come from the caller. Already in the tree.
+uuid = "1"
 
 [dev-dependencies]
 chrono-tz = "0.10"

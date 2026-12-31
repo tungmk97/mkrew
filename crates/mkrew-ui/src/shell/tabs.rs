@@ -975,6 +975,7 @@ impl Shell {
                 }
             }
             Some(key @ PaneKey::E2e(_)) => self.close_e2e_pane(&key, window, cx),
+            Some(PaneKey::Tools(id)) => self.close_tools_pane(id, window, cx),
             Some(PaneKey::Finding) => {
                 if let Some((project_id, _)) = self.tab_scope(window) {
                     self.remove_leaf(project_id, PaneKey::Finding, window, cx);

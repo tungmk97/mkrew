@@ -269,7 +269,7 @@ fn git_changed_before_the_view_was_shown_does_nothing() {
 }
 
 #[test]
-fn toggling_ignored_relists_the_root_then_open_folders() {
+fn showing_ignored_keeps_the_tree_and_relists_open_folders() {
     let mut view = listed();
     view.click("src");
     view.begin_list("src");
@@ -279,27 +279,73 @@ fn toggling_ignored_relists_the_root_then_open_folders() {
     assert!(view.begin_list("src/a"));
     let requests = view.toggle_ignored();
     assert!(view.show_ignored);
-    assert_eq!(requests.list, [""]);
-    assert!(view.open_folders().any(|dir| dir == "src/a"), "stays open");
-    assert_eq!(view.root(), &Listing::Loading);
+    assert_eq!(requests.list, ["", "src", "src/a"]);
+    assert!(view.revealing());
+    assert_eq!(
+        paths(&view),
+        ["src/", "  src/a/", "    (Loading…)", "README.md"],
+        "the rows stay while the listings run"
+    );
     assert!(view.begin_list(""));
-    // The root answers: its open folder `src` follows.
-    let root = vec![dir("src"), dir("target"), file("README.md", None)];
-    assert_eq!(view.listed("", Ok(root)), ["src"]);
     assert!(view.begin_list("src"));
-    // `src/a` is still in flight, so `src` does not ask for it again…
+    assert!(!view.begin_list("src/a"), "still in flight");
+    let root = vec![dir("src"), dir("target"), file("README.md", None)];
+    assert!(view.listed("", Ok(root)).is_empty());
     assert!(view.listed("src", Ok(vec![dir("src/a")])).is_empty());
-    // …and its stale answer re-lists it with the new setting instead of being shown.
+    // The stale answer of `src/a` re-lists it with the new setting instead of being shown.
     assert_eq!(
         view.listed("src/a", Ok(vec![file("src/a/x", None)])),
         ["src/a"]
     );
+    assert!(view.revealing());
     assert!(view.begin_list("src/a"));
     view.listed("src/a", Ok(vec![file("src/a/y", None)]));
+    assert!(!view.revealing(), "every open folder answered");
     assert_eq!(
         paths(&view),
         ["src/", "  src/a/", "    src/a/y", "target", "README.md"]
     );
+}
+
+#[test]
+fn hiding_ignored_is_instant_and_showing_again_reopens_their_folders() {
+    let ignored = |entry: FsEntry| FsEntry {
+        ignored: true,
+        ..entry
+    };
+    let root = || {
+        Ok(vec![
+            dir("src"),
+            ignored(dir("target")),
+            file("README.md", None),
+        ])
+    };
+    let mut view = listed();
+    view.toggle_ignored();
+    view.begin_list("");
+    view.listed("", root());
+    view.click("target");
+    view.begin_list("target");
+    view.listed("target", Ok(vec![ignored(file("target/x", None))]));
+    // A re-list with ignored files is in flight when they are hidden.
+    view.refresh();
+    assert!(view.begin_list(""));
+    assert_eq!(view.toggle_ignored(), Requests::default());
+    assert!(!view.revealing());
+    assert_eq!(paths(&view), ["src", "README.md"]);
+    assert_eq!(view.listed("", root()), [""], "its answer is not shown");
+    assert_eq!(paths(&view), ["src", "README.md"]);
+    view.begin_list("");
+    view.listed("", Ok(vec![dir("src"), file("README.md", None)]));
+    // Shown again: `target` was open, so its listing follows the root's.
+    assert_eq!(view.toggle_ignored().list, [""]);
+    view.begin_list("");
+    assert_eq!(view.listed("", root()), ["target"]);
+    assert!(view.revealing());
+    view.begin_list("target");
+    view.listed("target", Ok(vec![ignored(file("target/x", None))]));
+    assert!(!view.revealing());
+    assert_eq!(paths(&view), ["src", "target/", "  target/x", "README.md"]);
 }
 
 #[test]
