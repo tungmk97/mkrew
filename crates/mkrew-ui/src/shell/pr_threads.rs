@@ -566,6 +566,15 @@ impl DiffList {
             }
             None => {
                 let rows = Rc::new(ui.model.thread_rows(shown, mode));
+                // A push replaced the diff of the file on screen: the reading goes on where it
+                // was.
+                let top = (laid.as_ref())
+                    .filter(|l| !Rc::ptr_eq(&l.shown, shown) && l.mode == mode)
+                    .filter(|l| l.shown.diff.path == shown.diff.path)
+                    .and_then(|l| {
+                        let top = self.list.logical_scroll_top().item_ix;
+                        rows::keep_place((&l.shown, &l.rows), top, (shown, &rows), mode)
+                    });
                 self.list.reset(0);
                 self.list.splice_focusable(0..0, handles(&rows));
                 *laid = Some(Laid {
@@ -575,6 +584,12 @@ impl DiffList {
                     revision,
                     rows: Rc::clone(&rows),
                 });
+                if let Some(item_ix) = top {
+                    self.list.scroll_to(ListOffset {
+                        item_ix,
+                        offset_in_item: px(0.),
+                    });
+                }
                 rows
             }
         };

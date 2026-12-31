@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use mkrew_core::forge::quote_of;
 use mkrew_core::settings::DiffMode;
-use mkrew_protocol::files::{ChangeKind, ChangedFile, FileDiff};
+use mkrew_protocol::files::{ChangeKind, ChangedFile, DiffLine, FileDiff};
 use mkrew_protocol::{DiffSide, LineRef, PrAnchor, PrDraft, PrThread};
 use ulid::Ulid;
 
@@ -114,6 +114,50 @@ pub fn file_of<'a>(anchor: &PrAnchor, files: &'a [ChangedFile]) -> Option<&'a st
         .or_else(|| files.iter().find(renamed))
         .or_else(|| files.iter().find(removed))
         .map(|f| f.path.as_str())
+}
+
+/// The line the row `row` of the list draws, on either side.
+fn line_at<'a>(shown: &'a Shown, mode: DiffMode, row: &Row) -> Option<&'a DiffLine> {
+    let &Row::Diff(at) = row else {
+        return None;
+    };
+    let at = match mode {
+        DiffMode::Unified => at,
+        DiffMode::Split => match *shown.split.get(at)? {
+            SplitRow::Same(at) => at,
+            SplitRow::Change { old, new } => new.or(old)?,
+            SplitRow::Span(_) => return None,
+        },
+    };
+    match shown.rows.get(at)? {
+        DiffRow::Line(line) => Some(line),
+        _ => None,
+    }
+}
+
+/// Where reading goes on after another diff of the file replaced `old`: the row of `new` whose
+/// line number is nearest to the one of the row `top` on top of `old`. `None` at the top.
+pub fn keep_place(
+    (old, old_rows): (&Shown, &[Row]),
+    top: usize,
+    (new, new_rows): (&Shown, &[Row]),
+    mode: DiffMode,
+) -> Option<usize> {
+    if top == 0 {
+        return None;
+    }
+    let was = (old_rows.get(top..)?.iter()).find_map(|row| line_at(old, mode, row))?;
+    (new_rows.iter().enumerate())
+        .filter_map(|(at, row)| {
+            let line = line_at(new, mode, row)?;
+            let apart = match was.new_line {
+                Some(number) => line.new_line?.abs_diff(number),
+                None => line.old_line?.abs_diff(was.old_line?),
+            };
+            Some((apart, at))
+        })
+        .min()
+        .map(|(_, at)| at)
 }
 
 /// What changed between two lists of rows, and where the row on top went.
@@ -281,6 +325,31 @@ mod tests {
             old: None,
             new: Some(n),
         }
+    }
+
+    #[test]
+    fn a_push_keeps_the_place_at_the_nearest_line() {
+        let old_diff = shown();
+        let rows = |shown: &Shown| (0..shown.rows.len()).map(Row::Diff).collect::<Vec<_>>();
+        let old_rows = rows(&old_diff);
+        let place = |new: &Shown, top| {
+            keep_place(
+                (&old_diff, &old_rows),
+                top,
+                (new, &rows(new)),
+                DiffMode::Unified,
+            )
+        };
+        // At the top the list stays there.
+        assert_eq!(place(&old_diff, 0), None);
+        // The hunk header, then context 1, removed 2, added 2: the row with new line 2.
+        assert_eq!(place(&old_diff, 3), Some(3));
+        // A removed line on top goes by its old number.
+        assert_eq!(place(&old_diff, 2), Some(2));
+        // Only lines up to 1 are left: the nearest one.
+        let mut less = old_diff.diff.clone();
+        less.hunks[0].lines.truncate(1);
+        assert_eq!(place(&Shown::new(less), 5), Some(1));
     }
 
     fn thread(id: &str, path: &str, start: LineRef, end: LineRef) -> PrThread {
