@@ -350,6 +350,16 @@ pub enum PrField {
     Draft(Ulid),
 }
 
+/// Who gets the keyboard of a window whose focused pane is a pull request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PrFocus {
+    /// The field that was held over a new connection.
+    Field(PrField),
+    /// It stays where it is: on a field or a button of the pane.
+    Keep,
+    Pane,
+}
+
 /// The fields that keep the keyboard of their window while a new connection has taken their
 /// pane off the screen.
 #[derive(Debug)]
@@ -384,6 +394,20 @@ impl<H: Copy + PartialEq> HeldField<H> {
     pub fn restore(&self, mut focus: impl FnMut(Ulid) -> bool) -> Vec<H> {
         let found = self.0.iter().filter(|(_, pane, _)| focus(*pane));
         found.map(|(window, ..)| *window).collect()
+    }
+
+    /// The one decision who gets the keyboard of `window`, whose focused pane is `pane`.
+    /// `typing`: a field of that pane has it. `inside`: the last frame had it in the pane.
+    pub fn focus(&mut self, window: H, pane: Ulid, typing: bool, inside: bool) -> PrFocus {
+        let held = self.get(window).filter(|(held, _)| *held == pane);
+        let held = held.map(|(_, field)| field.clone());
+        self.release(window);
+        match held {
+            Some(field) => PrFocus::Field(field),
+            // A field focused since the last frame is not inside the pane yet as drawn.
+            None if typing || inside => PrFocus::Keep,
+            None => PrFocus::Pane,
+        }
     }
 
     pub fn release(&mut self, window: H) {
@@ -710,5 +734,19 @@ mod tests {
         assert_eq!(held.get(0), Some((pane, &draft)));
         held.release(0);
         assert_eq!(held.get(0), None);
+    }
+
+    #[test]
+    fn a_second_focus_call_without_a_frame_leaves_the_field_its_keyboard() {
+        let pane = Ulid::from_parts(1, 1);
+        let mut held = HeldField::default();
+        held.hold(0, pane, PrField::Reply("t1".into()));
+        // The tabs are back: the field is given the keyboard.
+        let field = PrFocus::Field(PrField::Reply("t1".into()));
+        assert_eq!(held.focus(0, pane, false, false), field);
+        // Again before a frame: the last one had no pane, but the field has the keyboard.
+        assert_eq!(held.focus(0, pane, true, false), PrFocus::Keep);
+        assert_eq!(held.focus(0, pane, false, true), PrFocus::Keep);
+        assert_eq!(held.focus(0, pane, false, false), PrFocus::Pane);
     }
 }

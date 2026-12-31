@@ -2,6 +2,7 @@
 
 use crate::shell::media_pane::{MediaPane, MediaSlot};
 use crate::*;
+use mkrew_ui::pr_view::reply::{PrField, PrFocus};
 use mkrew_ui::window_mode::{self, Cover};
 
 impl Shell {
@@ -545,14 +546,13 @@ impl Shell {
             window.focus(&self.dialog_focus, cx);
             return;
         }
-        // The pull request field held over a new connection: its pane is here again.
-        if self.take_back_pr_field(window, cx) {
-            return;
-        }
-        // A pane is back on the screen: what was held over a new connection is done.
-        if self.focused_key(window).is_some() {
+        // A pane is back on the screen: what was held over a new connection is done. A pull
+        // request pane decides below about its held field.
+        if let Some(key) = self.focused_key(window) {
             self.held_notes.borrow_mut().release(self.host_of(window));
-            self.held_pr.borrow_mut().release(self.host_of(window));
+            if !matches!(key, PaneKey::Pr(_)) {
+                self.held_pr.borrow_mut().release(self.host_of(window));
+            }
         }
         // The panes' connection is dead: the keyboard stays with the window until it is back.
         // But not out of the meeting notes: they are kept until the daemon is there again, and
@@ -615,9 +615,26 @@ impl Shell {
         if let Some(PaneKey::Pr(id)) = self.focused_key(window)
             && let Some(ui) = self.pr_panes.get(&id)
         {
-            // A click on a button of the pane keeps the keyboard there.
-            if !ui.focus.contains_focused(window, cx) {
-                window.focus(&ui.focus, cx);
+            // A field held over a new connection gets the keyboard back; a field or a button
+            // of the pane that has it keeps it.
+            let typing = (self.focused_pr_field(window)).is_some_and(|(pane, _)| pane == id);
+            let inside = ui.focus.contains_focused(window, cx);
+            let host = self.host_of(window);
+            let decided = self.held_pr.borrow_mut().focus(host, id, typing, inside);
+            let card = match decided {
+                PrFocus::Keep => return,
+                PrFocus::Field(PrField::Reply(thread)) => ui.cards.get(&thread),
+                PrFocus::Field(PrField::Draft(draft)) => {
+                    ui.draft_cards.get(&draft).map(|card| &card.ui)
+                }
+                PrFocus::Pane => None,
+            };
+            match card {
+                Some(card) => {
+                    card.reveal.set(true);
+                    window.focus(&card.focus, cx);
+                }
+                None => window.focus(&ui.focus, cx),
             }
             return;
         }
