@@ -71,16 +71,7 @@ impl Shell {
             self.pr_reveal = Some((self.intent.raise(), at, pr, thread));
             return self.load_tabs(project_id, cx);
         }
-        let open = (self.tabs.get(&project_id)).and_then(|tabs| {
-            tabs.tabs().iter().find_map(|tab| {
-                let layout = tab.layout()?;
-                (tab.keys().into_iter()).find_map(|key| match layout.leaf_of(&key) {
-                    Some(Leaf::Pr { pr: shown, id, .. }) if *shown == pr => Some(*id),
-                    _ => None,
-                })
-            })
-        });
-        if let Some(id) = open {
+        if let Some(id) = self.pr_leaf(project_id, &pr) {
             if let Some(ui) = self.pr_panes.get_mut(&id) {
                 // Asked again as it comes on screen, also when it is there already (spec §7).
                 ui.model.on_screen(false);
@@ -102,6 +93,50 @@ impl Shell {
             id: Ulid::new(),
         };
         self.place_new_leaf(leaf, None, Some(project_id), window, cx);
+    }
+
+    /// The pane of `pr` in the workspace.
+    fn pr_leaf(&self, project_id: Ulid, pr: &PrRef) -> Option<Ulid> {
+        self.tabs.get(&project_id)?.tabs().iter().find_map(|tab| {
+            let layout = tab.layout()?;
+            (tab.keys().into_iter()).find_map(|key| match layout.leaf_of(&key) {
+                Some(Leaf::Pr { pr: shown, id, .. }) if shown == pr => Some(*id),
+                _ => None,
+            })
+        })
+    }
+
+    /// "Open again" of pane `id`, whose account is gone: the same tab shows `pr`, the pull
+    /// request under the new account. A pane that already shows it is gone to instead, and
+    /// one with typed replies stays as it is, so that they can still be read.
+    pub(super) fn reopen_pr(
+        &mut self,
+        id: Ulid,
+        pr: PrRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ui) = self.pr_panes.get(&id) else {
+            return;
+        };
+        let (project, at) = (ui.project, ui.model.at.clone());
+        if !self.prs.replies_of(&ui.model.pr).is_empty() || self.pr_leaf(project, &pr).is_some() {
+            return self.open_pr(at, pr, None, window, cx);
+        }
+        let write = self.tabs.get_mut(&project).and_then(|tabs| {
+            tabs.update_leaf(&PaneKey::Pr(id), |leaf| {
+                if let Leaf::Pr { pr: shown, .. } = leaf {
+                    *shown = pr;
+                }
+            })
+        });
+        let Some(write) = write else {
+            return;
+        };
+        self.pr_panes.remove(&id);
+        self.save_layout(project, write, window, cx);
+        self.sync_prs(window, cx);
+        cx.notify();
     }
 
     /// Every pull request leaf has its state and only those; one that came on screen loads.

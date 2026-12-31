@@ -87,14 +87,13 @@ impl Shell {
             // The host was connected again, as the one account that fits: open it there.
             let button = match self.prs.replacement(ui.model.pr.account_id) {
                 Some(account_id) => {
-                    let at = ui.model.at.clone();
                     let pr = PrRef {
                         account_id,
                         ..ui.model.pr.clone()
                     };
                     primary_button("pr-pane-open-again", "Open again", None, theme).on_click(
                         cx.listener(move |shell, _, window, cx| {
-                            shell.open_pr(at.clone(), pr.clone(), None, window, cx);
+                            shell.reopen_pr(id, pr.clone(), window, cx);
                         }),
                     )
                 }
