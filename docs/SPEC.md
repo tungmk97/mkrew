@@ -3909,12 +3909,18 @@ The UI (items 16 to 22) is built on branch `feat/pull-requests-ui` and is not me
     This prevents accidents and is not a security boundary: an agent runs as the user.
     The GitLab client was written from the documentation and has not run against a real server (HUMAN_CHECKS).
 16. **PRs tab.** A tab of the right panel (`Ctrl+Shift+9`): a filter, then "Needs my review", "Mine" and "Others".
-    The sidebar shows the number of reviews that wait per workspace, and such a workspace is not parked with the empty ones.
+    The sidebar shows the number of reviews that wait per workspace, in the header beside its chips and on the avatar in the compact rail, and such a workspace is not parked with the empty ones.
     While a list or an open PR is on screen, the UI asks again every 60 s.
     The daemon keeps the repository links of a workspace for 5 min, so a changed git remote shows at the latest 5 min later, or at once with Refresh.
 17. **PR pane.** A leaf of the split tree with Overview, Files and Commits.
     Opening a PR again focuses its pane inside that workspace.
     An unchanged line belongs to the new side, so a range on the old side starts and ends on removed lines.
+    A click on a diff line picks it and opens the comment field under it, with the keyboard in it.
+    Shift+click extends the pick, and the field moves there with its text.
+    A field with nothing in it leaves no draft; text typed for another line stays in its own field.
+    After a push or a reconnect the diff goes to the field being typed in only when it was on screen.
+    The pane draws a ring at its edge while it holds the keyboard itself.
+    "Fold or open" of the palette takes the topmost resolved card on screen, and the next one down on a further press.
     The Overview also lists the threads of files that are not in the diff and the typed replies whose thread is gone.
     `forge.diff` and `forge.set_viewed` carry the head on screen, so a viewed mark is never saved for changes that were not on screen.
 18. **Unsent text.** Replies, and the summaries and draft comments that the daemon does not have as typed, are kept in `<data>/replies.json` (a machine window: `replies-<key>.json`), so a restart does not lose them.

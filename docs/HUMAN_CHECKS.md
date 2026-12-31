@@ -41,6 +41,9 @@ The open items of "Pull requests engine" below are still open.
 - [ ] **PR pane, Files:** check visually the tree, the narrow menu, the diff in Unified and Split, "Getting the commits...", a binary file and Retry.
 - [ ] **PR pane, Commits and "Changes since my last review":** check visually one commit and the diff since your review.
 - [ ] **Lines with the keyboard:** in Files with a real keyboard, ↑ ↓ and Shift+↑ ↓ pick lines and C comments on them; while a moved draft is placed, Enter places it and Esc stops.
+- [ ] **Click and type:** click a line of a diff and type, Shift+click another, press Escape; with your own mouse, check that selecting text in a card and using a link there still work.
+- [ ] **Vietnamese typing in a comment:** click a line and type with Unikey.
+- [ ] **Scroll while writing:** leave a comment field open, scroll away, and let someone else comment on the PR: the diff stays where you are.
 - [ ] **Threads and drafts:** check visually the cards, the comment field, Sending and Resolving, and the Tab order inside a card.
 - [ ] **Submit dialog:** check visually the verdicts with their reasons, a partial and an unknown send, and Unlock after 60 s.
 - [ ] **Merge dialog and Checkout:** check visually the warning, "Merging...", "Checking out...", "Open worktree" and a closed PR.
