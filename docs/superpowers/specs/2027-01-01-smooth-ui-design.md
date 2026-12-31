@@ -100,7 +100,7 @@ A read-only review of v0.16.0 found these causes. Costs were not measured in tha
 - **SQLite:** `synchronous=NORMAL`; raw `hook` rows are not written; the backup uses its own connection. A power cut can lose the last commits, never the consistency of the file.
 - **Transcript:** the found path is cached per session and dropped when opening it fails; the recap is read again only when `history.db` or its `-wal` changed.
 - **omp ops:** a `set` that changes nothing is not forwarded, except on input-like nodes. The frame still goes out, so `seq` has no gap. The UI does not redraw for an empty frame.
-- **`session.files`:** asked for when "Changed by" is open or active, not with every status.
+- **`session.files`:** asked for once when the Git view is refreshed or its repository is picked, when the "Changed by" menu opens, on the first edit of a session it does not list, and with each status only while the menu is open or a session is picked; never for `git.changed` alone.
 - **Settings poll:** the disk reads run on the background executor.
 - **Diff:** the longest line is computed once per diff; the file position does not clone the list.
 - **Markdown Split:** the preview is built 300 ms after the last key.

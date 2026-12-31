@@ -692,6 +692,17 @@ pub fn pick_repo(shown: Option<&str>, repos: &[String]) -> Option<String> {
 /// [`GitView::at`]: task worktree, repository, view.
 pub type At = (Option<Ulid>, Option<String>, u64);
 
+/// Whether the answer to the view's `git.status` `asked` leaves the summary to be read.
+/// The summary does not ask for the repository the view follows ([`GitView::followed_repo`]),
+/// so a read that failed, or whose view was replaced or changed section, gives it back.
+/// `view` is the one that asked, after it took the answer; `None` = replaced.
+pub fn leaves_summary(view: Option<&GitView>, asked: &GitStatusParams) -> bool {
+    let summarised =
+        asked.worktree_task_id.is_none() && asked.mode == GitMode::Working && asked.since.is_none();
+    let repo = asked.repo.as_deref().unwrap_or("");
+    summarised && view.and_then(GitView::followed_repo) != Some(repo)
+}
+
 /// The "Changed by" filter: `session.files` of the last 24 h, and the session whose files are
 /// kept (`None` = All).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -700,6 +711,8 @@ pub struct ChangedBy {
     pub session: Option<Ulid>,
     /// The last `session.files` asked for (an older, late answer is dropped).
     asked: u64,
+    /// The unlisted sessions whose first edit asked for it already.
+    noticed: HashSet<Ulid>,
 }
 
 /// One "Changed by" choice.
@@ -1042,17 +1055,10 @@ impl GitView {
         self.history.is_none() && (menu_open || self.changed_by.session.is_some())
     }
 
-    /// Whether "Changed by" is offered: `session.files` is read only when its menu opens, so a
-    /// session of the workspace is enough (and the files read before, of ended ones). Never in
-    /// the History.
-    pub fn changed_by_offered(&self, sessions: &[Session]) -> bool {
-        self.history.is_none()
-            && (sessions.iter().any(|s| s.project_id == self.project_id)
-                || self
-                    .changed_by
-                    .files
-                    .values()
-                    .any(|paths| !paths.is_empty()))
+    /// Whether a `session.edited` of `session` asks for `session.files`: its first one while
+    /// the files read do not list it, so that "Changed by" offers it.
+    pub fn session_edited(&mut self, session: Ulid) -> bool {
+        !self.changed_by.files.contains_key(&session) && self.changed_by.noticed.insert(session)
     }
 
     /// A `session.files` asking which sessions changed files in the last 24 h before `now_ms`

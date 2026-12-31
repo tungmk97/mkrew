@@ -7,7 +7,7 @@ use mkrew_ui::git_summary::{self, Step, SummaryFeed};
 #[derive(Default)]
 pub(crate) struct SummarySlot {
     feed: SummaryFeed,
-    timer: Option<Task<()>>,
+    timer: Option<gpui::Task<()>>,
 }
 
 impl Shell {
@@ -149,6 +149,7 @@ impl Shell {
         self.load_git_repos(project_id, window, cx);
         let requests = self.git_view(project_id).refresh();
         self.git_requests(project_id, requests, window, cx);
+        self.read_session_files_once(project_id, window, cx);
     }
 
     /// `git.repos` of `project_id` (ADR 0029): the "Repo" chips; a shown repository that is
@@ -164,6 +165,7 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        let asked = self.git_repos_asked.ask(project_id);
         let listed = connection.call::<Vec<String>>(Request::GitRepos(ProjectRef { project_id }));
         cx.spawn_in(window, async move |this, cx| {
             let repos = match listed.await {
@@ -174,6 +176,9 @@ impl Shell {
                 }
             };
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                if !shell.git_repos_asked.is_last(project_id, asked) {
+                    return;
+                }
                 let view = shell.git_view(project_id);
                 let worktree = view.worktree_task_id;
                 let picked = git_view::pick_repo(view.repo.as_deref(), &repos);
@@ -183,6 +188,8 @@ impl Shell {
                 if worktree.is_none() && shell.retarget_git(project_id, None, picked) {
                     let requests = shell.git_view(project_id).refresh();
                     shell.git_requests(project_id, requests, window, cx);
+                    // The replaced view's answer is dropped.
+                    shell.read_session_files_once(project_id, window, cx);
                 }
                 cx.notify();
             });
@@ -292,9 +299,7 @@ impl Shell {
     ) {
         if requests.status {
             self.load_git_status(project_id, window, cx);
-            let menu_open = self.git_menu == Some(GitMenu::ChangedBy)
-                && self.workspace_of(self.menu_host) == Some(project_id);
-            if self.git_view(project_id).wants_session_files(menu_open) {
+            if self.wants_session_files(project_id) {
                 self.load_session_files(project_id, window, cx);
             }
         }
@@ -443,10 +448,18 @@ impl Shell {
                 {
                     cx.notify();
                 }
-                let Some(view) = shell.git_at(project_id, &at) else {
+                let requests = shell
+                    .git_at(project_id, &at)
+                    .map(|view| view.status_loaded(loaded));
+                let view = shell.git_at(project_id, &at);
+                if git_view::leaves_summary(view.as_deref(), &asked)
+                    && shell.on_screen_workspaces().contains(&project_id)
+                {
+                    shell.load_git_summary(project_id, cx);
+                }
+                let Some(requests) = requests else {
                     return;
                 };
-                let requests = view.status_loaded(loaded);
                 shell.note_arrivals();
                 shell.git_requests(project_id, requests, window, cx);
                 // Which of the listed files are still marked as viewed (no-op in the History).
@@ -462,9 +475,57 @@ impl Shell {
         .detach();
     }
 
+    /// Whether every status of the view of `project_id` is followed by `session.files`.
+    fn wants_session_files(&mut self, project_id: Ulid) -> bool {
+        let menu_open = self.git_menu == Some(GitMenu::ChangedBy)
+            && self.workspace_of(self.menu_host) == Some(project_id);
+        self.git_view(project_id).wants_session_files(menu_open)
+    }
+
+    /// `session.files` after a refresh, unless its status already brought them along.
+    fn read_session_files_once(
+        &mut self,
+        project_id: Ulid,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.wants_session_files(project_id) {
+            self.load_session_files(project_id, window, cx);
+        }
+    }
+
+    /// The first `session.edited` of a session "Changed by" does not list reads the files
+    /// again for the shown Git view of its workspace.
+    pub(crate) fn session_files_event(
+        &mut self,
+        event: &Event,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Event::SessionEdited(edited) = event else {
+            return;
+        };
+        let Some(project_id) = (self.sidebar.sessions().iter())
+            .find(|session| session.id == edited.session_id)
+            .map(|session| session.project_id)
+        else {
+            return;
+        };
+        let shown = self
+            .spaces_shown()
+            .any(|(key, shown)| shown == Some(project_id) && self.git_shown(HostId::Space(key)));
+        if shown
+            && (self.git.get_mut(&project_id))
+                .is_some_and(|view| view.session_edited(edited.session_id))
+        {
+            self.load_session_files(project_id, window, cx);
+        }
+    }
+
     /// `session.files` of the last 24 h for the Git view's "Changed by" filter (SPEC §20C.4):
-    /// read when its menu opens, and with every status while the menu is open or a session is
-    /// picked. A failure keeps the last answer.
+    /// read once when Git is refreshed, when the menu opens, on an unlisted session's first
+    /// edit, and with every status while the menu is open or a session is picked; never for
+    /// `git.changed` alone. A failure keeps the last answer.
     pub(crate) fn load_session_files(
         &mut self,
         project_id: Ulid,
@@ -934,7 +995,7 @@ impl Shell {
             Some(git_actions::Begin::StageAllThenCommit(params)) => (params, stage_all),
             None => return,
         };
-        (params.worktree_task_id, params.repo) = at.clone();
+        (params.worktree_task_id, params.repo) = (at.0, at.1.clone());
         cx.spawn_in(window, async move |this, cx| {
             let staged = match stage_first {
                 Some(change) => match connection.request(change.request()).await {

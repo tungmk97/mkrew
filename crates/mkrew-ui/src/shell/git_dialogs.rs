@@ -97,11 +97,11 @@ impl Shell {
                 Err(error) => Some(format!("{error:#}")),
             };
             let _ = Shell::answer(&this, cx, |shell, window, cx| {
+                shell.load_git_summary_now(project_id, cx);
                 let open = shell
                     .git_discard
                     .as_mut()
                     .filter(|_| shell.dialog_serial == serial);
-                shell.load_git_summary_now(project_id, cx);
                 match failure {
                     None => {
                         if open.is_some() {

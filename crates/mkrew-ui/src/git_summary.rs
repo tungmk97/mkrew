@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use mkrew_protocol::{GitMode, GitStatus, GitStatusParams};
+use ulid::Ulid;
 
 use crate::theme::GIT_SUMMARY_GAP;
 
@@ -98,6 +99,24 @@ impl GitSummary {
 pub fn serial() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The last read asked per project: an earlier one's late answer is not the last.
+#[derive(Debug, Default)]
+pub struct Latest(HashMap<Ulid, u64>);
+
+impl Latest {
+    /// A read of `project` is about to be sent: its number.
+    pub fn ask(&mut self, project: Ulid) -> u64 {
+        let asked = serial();
+        self.0.insert(project, asked);
+        asked
+    }
+
+    /// Whether no other read of `project` was asked for after `asked`.
+    pub fn is_last(&self, project: Ulid, asked: u64) -> bool {
+        self.0.get(&project) == Some(&asked)
+    }
 }
 
 /// What to do about a wanted read of the summary.
@@ -495,5 +514,17 @@ mod tests {
         assert_eq!(feed.summary, Some(counts(&[("fe", 1), ("be", 2)])));
         assert!(feed.feed(&asked(Some("fe"), GitMode::Working), &untracked(4), view));
         assert_eq!(feed.summary, Some(counts(&[("fe", 4), ("be", 2)])));
+    }
+
+    #[test]
+    fn only_the_last_git_repos_asked_for_a_project_counts() {
+        let mut latest = Latest::default();
+        let (one, two) = (Ulid(1), Ulid(2));
+        let old = latest.ask(one);
+        let other = latest.ask(two);
+        let new = latest.ask(one);
+        assert!(!latest.is_last(one, old));
+        assert!(latest.is_last(one, new));
+        assert!(latest.is_last(two, other), "per project");
     }
 }

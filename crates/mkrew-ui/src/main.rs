@@ -977,6 +977,8 @@ struct Shell {
     /// The `git.repos` of each workspace whose Git view was shown (ADR 0029), for the "Repo"
     /// chooser; kept in memory only.
     git_repos: HashMap<Ulid, Vec<String>>,
+    /// The last `git.repos` asked per workspace: an older answer is dropped.
+    git_repos_asked: mkrew_ui::git_summary::Latest,
     /// The daemon watchers this window uses for what it shows (`watches`, ADR 0087).
     watch_needs: watches::Needs,
     /// Focused while a Git view is shown, so its single-key shortcuts work.

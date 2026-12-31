@@ -3120,7 +3120,7 @@ without trees, like outside git.
    the working tree work like a commit). Header shows `Since turn 3 of claude #2`.
 4. **Changed by.** The Git view's file list gains a filter "Changed by: All | <session>…" listing
    sessions that have `files_changed`/hook edits in this project in the last 24 h; it keeps only
-   files attributed to that session (data: `session.files`, below). `session.files` is read when the filter's menu opens, and with each `git.status` only while the menu is open or a session is picked; the filter is offered while the workspace has a session, and not in the History.
+   files attributed to that session (data: `session.files`, below). `session.files` is read once when the Git view is refreshed (shown, or after the user's own git action) or moves to a repository `git.repos` picked, when the filter's menu opens, on the first `session.edited` of a session it does not list yet, and with each `git.status` only while the menu is open or a session is picked; never for `git.changed` alone.
 5. **Follow in Zed.** The tab menu's "Follow in Zed" (also a palette command, and the `Share` toggle in the title bar with `[features] share`). While on, each
    hook-reported edit by that session runs `zed <path>:<line?>` (line from the hook payload when
    present), debounced by `zed.follow_debounce_ms` (the last path wins). Off by default; resets on

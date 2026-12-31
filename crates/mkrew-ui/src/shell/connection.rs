@@ -538,6 +538,7 @@ impl Shell {
             md_split_dragging: false,
             git: HashMap::new(),
             git_repos: HashMap::new(),
+            git_repos_asked: Default::default(),
             watch_needs: watches::Needs::default(),
             git_focus: cx.focus_handle(),
             git_commit_focus: cx.focus_handle(),
@@ -1638,6 +1639,7 @@ impl Shell {
                 if data_changed && self.event_shown(event, &mut shown_now, window) {
                     cx.notify();
                 }
+                self.session_files_event(event, window, cx);
                 if let Some(wait) = self.follow.apply(event) {
                     self.follow_wait(wait, window, cx);
                 }

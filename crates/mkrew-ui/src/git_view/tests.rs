@@ -2493,18 +2493,34 @@ fn session_files_are_asked_for_only_when_needed() {
 }
 
 #[test]
-fn changed_by_is_offered_before_session_files_are_read() {
+fn only_the_first_edit_of_an_unlisted_session_asks_for_session_files() {
     let mut view = loaded();
-    assert!(!view.changed_by_offered(&[]));
-    let mine = Session {
-        project_id: view.project_id,
-        ..session(1, None, 1, SessionState::Idle)
-    };
-    assert!(view.changed_by_offered(&[mine.clone()]));
-    let other = session(2, None, 1, SessionState::Idle);
-    assert!(!view.changed_by_offered(&[other]), "another workspace's");
-    view.show(Section::History);
-    assert!(!view.changed_by_offered(&[mine]));
+    let (_, serial) = view.begin_session_files(0);
+    view.session_files_loaded(serial, SessionFiles::from([(Ulid(1), vec!["a.rs".into()])]));
+    assert!(!view.session_edited(Ulid(1)), "listed already");
+    assert!(view.session_edited(Ulid(2)));
+    assert!(!view.session_edited(Ulid(2)), "asked for once");
+}
+
+#[test]
+fn a_status_read_the_view_cannot_follow_up_leaves_the_summary_to_read() {
+    let mut view = loaded();
+    let asked = view.begin_status().unwrap();
+    view.status_loaded(Ok(working()));
+    assert!(!leaves_summary(Some(&view), &asked), "read and followed");
+    assert!(leaves_summary(None, &asked), "the view was replaced");
+    view.begin_status();
+    view.status_loaded(Err("index.lock".into()));
+    assert!(leaves_summary(Some(&view), &asked), "the read failed");
+    view.begin_status();
+    view.status_loaded(Ok(working()));
+    view.show(Section::Base);
+    assert!(leaves_summary(Some(&view), &asked), "another section");
+    let base = view.begin_status().unwrap();
+    assert!(
+        !leaves_summary(None, &base),
+        "the summary never left these to it"
+    );
 }
 
 #[test]
