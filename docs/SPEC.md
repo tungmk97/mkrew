@@ -1015,13 +1015,14 @@ title bar and shows the same bar under it, without window controls; ADR 0034):
 ├──────────────┬────────────────────────────────────────────────────────────────────────┤
 │ [⌕ Filter… /]⇲+│ ┌ the terminal pane, no header ──────────── ⤢ Pane zoomed ┐              │
 │ [All│Working│Needs you]│                                                              │
-│ ▾ A api (● 1 working)│  Todo │ Running │ Needs input │ …                              │
-│ │ ✻ fix login    2m │  …or the terminal tabs/panes                                    │
-│ │ RUN               │  …or the Markdown review view                                   │
-│ │ ● FE      :5180   │                                                                 │
-│ ▸ W web       1 idle│                                                                 │
-│ ▸ 2 empty workspaces I D │                                                            │
-│ 📥 Inbox clear     ⇤ │                                                                │
+│ ▾ A api         (◌ 1)│  Todo │ Running │ Needs input │ …                              │
+│   ◌ fix login     2m │  …or the terminal tabs/panes                                   │
+│   ▾ Runs 1           │  …or the Markdown review view                                  │
+│   ● FE        :5180  │                                                                │
+│ ──────────────────── │                                                                │
+│ ▸ W web          idle│                                                                │
+│ ▸ 2 empty workspaces │                                                                │
+│ ● Next that needs you ⇤│                                                              │
 └──────────────┴────────────────────────────────────────────────────────────────────────┘
 ```
 ADR 0054 simplified this screen: one place per piece of information, color for status only,
@@ -1031,41 +1032,32 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 
 - **Sidebar:** workspaces; expanding one lists its live sessions with status (§11); a session that
   exited leaves the list and its pane leaves its tab (ADR 0033; History keeps it).
-  A **filter box** (`⌕ Filter sessions…`) shows above the All / Working / Needs you control only while it has the keyboard or holds text.
-  `/` (while no terminal or field has the keyboard) and Alt+0 show and focus it; Esc on an empty box hides it and gives the keyboard back; `×` inside it clears it while it holds text.
+  A **search field** (`⌕ Search sessions`, with its shortcut at the right) is the top of the sidebar, beside a **New session** button (the default agent, in the shown workspace).
+  `/` (while no terminal or field has the keyboard) and Alt+0 (⌘K on macOS) focus it; Esc clears it and gives the keyboard back; `×` inside it clears it while it holds text.
   It matches workspace name, agent and
   session title as you type (every word must match; client-side, not remembered; while it holds
   text ↑/↓ move a highlight over the matching session rows, no wrap, and Enter opens the
   highlighted one, the first by default, or the first workspace when no session matches; with an
   empty box Enter gives the keyboard back to the pane).
-  Alt+0 (§13) focuses the box with the active row highlighted: with an empty box ↑/↓ walk every visible row, ←/→ fold / unfold the highlighted row's workspace and Enter opens it; with text ←/→ move the caret.
+  Alt+0 (§13) focuses the box with the active row highlighted, and ↑/↓ in an empty box does the same: with an empty box ↑/↓ walk every visible row, ←/→ fold / unfold the highlighted row's workspace and Enter opens it; with text ←/→ move the caret. The highlighted row scrolls into view.
   Tab / Shift+Tab in the box step the All / Working / Needs you chips.
   The sidebar has no row of buttons above the list: "Remove idle agents and terminals" and "Collapse all workspaces" / "Expand all workspaces" are palette entries (§13), and workspaces are added from the switcher, the palette and the Add workspace command (§13).
   Without workspaces the sidebar keeps its "Workspaces" header with `+` and the empty state, whose primary action adds one.
   The segmented control `All N`, `Working N` and `Needs you N` (N amber while
-  above 0) is the top of the sidebar and narrows the list (the numbers count the sessions matching the filter text). *Needs
+  above 0) sits under it and narrows the list (the numbers count the sessions matching the filter text). *Needs
   you* is what the Inbox listed before: needs_input, plus done and not yet viewed (ADR 0036).
   While a filter or chip is on, only workspaces with a match show, open.
-  Each workspace is a card (ADR 0062): `card` fill, no border (ADR 0128), radius 10, 8 px between cards,
-  a 3 px stripe of the workspace color on its left edge (none without a color). Its header row:
-  chevron, colored letter avatar, semibold name (body size), a pin icon, then its status: a
-  `● 1 working` pill (a still dot) while an agent works, else muted `2 idle`, plus amber `? N`
-  while N need input; the ⋯ menu on hover (or right-click). Its sessions sit indented in the
-  card, agents first without a label (TERMINAL is labeled beside agents or RUN).
-  An agent row looks like a tab (ADR 0141, §14): status icon (its hover says the state), the
-  agent's logo while the listed agents have more than one profile, pin, keyword, title
-  (ellipsized), the time, ✕ (always on the selected row, else on hover). A terminal row has its
-  chip, title, the glyph of a waiting one and ✕ on hover, and an accent fill when selected. The shown workspace's header is filled only while none of its rows
-  is the selected one (collapsed, filtered out, or no session focused; ADR 0068), so one
-  highlight marks where you are. Run sessions are not session rows: a **RUN** group under the
-  workspace lists each run command (green dot running, hollow gray stopped, red exited), its
-  name and its ports in green monospace (folded, its label shows the ports); a running one
-  opens its pane on click (right-click: pane menu, ✕ on hover), a stopped one has ▶ on hover.
-  Workspaces with no session and no run
-  command (except the shown one and pinned ones) sit on one line at the bottom,
-  `N empty workspaces ▸` with their tiny avatars; a click lists them as normal rows.
-  The **footer** (inside the sidebar's width) has the Inbox state (`Inbox clear`, or amber
-  `N need you`; a click = Jump to next, as Ctrl+Shift+I), the voice input state while there is
+  The list is flat (ADR 0152): no cards, no stripes, no boxes around rows.
+  The open workspaces come first, each a header with its rows under it; then a thin line, the collapsed workspaces as headers, and one row `N empty workspaces` (no session and no run command, except the shown and the pinned ones) that lists them on a click.
+  A **header** has a chevron, the colored letter avatar (the only place the workspace color shows), the name and a pin icon.
+  At its right are an amber chip with the number of sessions that need you and a blue one with a running arc and the number that work, else the word `idle`.
+  Under the pointer they give way to New session in this workspace, Pin / Unpin and More (the workspace menu, also on a right-click).
+  The shown workspace's header is filled only while none of its rows is the selected one (collapsed, filtered out, or no session focused; ADR 0068), so one highlight marks where you are.
+  A **session row** has a status icon (§11; its hover says the state), a pin icon when pinned, the keyword in grey, the title (ellipsized, in full in its tooltip), the time in one unit (`24m`, `3h`, `1d`; the exact time in its tooltip) and ✕ (always on the selected row, else on hover over the end of the title).
+  Agents come before terminals, whose title is `powershell · title`, without a time.
+  Run sessions are not session rows: a **Runs** row with the number of run commands closes the workspace; a click folds it, and folded it shows the ports.
+  Under it each run command has a green dot while running, a hollow ring when stopped or a red × after an exit, its name and its ports; a running one opens its pane on click (right-click: pane menu) and has Restart and Stop on hover, a stopped one has Start.
+  The **footer** (inside the sidebar's width) has `Next that needs you` (hidden without one; it opens the next session as Ctrl+Shift+I does, unfolds its workspace and scrolls to its row), the voice input state while there is
   one (§20G; shown in the title bar while the sidebar is hidden) and the compact toggle.
   There is no Inbox card: the chips, the footer and Ctrl+Shift+I replace it; hovering a
   session row still peeks it (§20A). Toggle sidebar (Ctrl+Shift+B, the title bar's `◧`, palette) hides it.
@@ -1085,8 +1077,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   sidebar (`session.remove`; it asks first and the session is stopped). A session that exits needs
   no removing (ADR 0033).
 - **Color:** the workspace menu's swatches give a workspace one of 9 colors, shown as a letter
-  avatar tinted with the color before its name and a 3 px stripe on its sidebar card
-  (decoration only, ADR 0020, ADR 0027, ADR 0062).
+  avatar tinted with the color before its name (decoration only, ADR 0020, ADR 0027, ADR 0152).
   A pane has its own color too: right-click its tab, Change color (the sidebar row menu has it as well; same palette; ADR 0037).
   A colored pane has a 2 px line of its color at its top.
 - **Pin:** the workspace menu, the pane menu (right-click a sidebar session row; Shift+F10 on a terminal) and the tab menu have Pin / Unpin
@@ -1096,7 +1087,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   sessions newest first, tabs by position), and unpinning puts the item back in it. A pinned item
   shows a pin icon next to its name (after it in the sidebar, before it on a tab). Pins are stored (§5), so they survive a restart; a resumed session
   keeps its pin (ADR 0017).
-- **Reorder:** drag a workspace card in the full sidebar to move it among the pinned or the
+- **Reorder:** drag a workspace's header in the full sidebar to move it among the pinned or the
   unpinned workspaces (`project.update` `position`, the group numbered `1..=n`; ADR 0069), with
   the same drag look as tabs and rows; off while filtering and in the compact rail.
 - **Views per workspace:** Terminals (a click on any tab: terminal, file or diff), Board and Docs (icons in the title bar, only with `[features] docs` for Docs; a second click returns to Terminals).
@@ -1337,7 +1328,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   No link on screen: a toast says "No links on screen.".
 - **Run pill** (ADR 0018, ADR 0054) in the title bar, shown only with `[ui] run_button = true`
   (default `false`, a switch on Settings → General, applies live, ADR 0143; hidden, it stays hidden
-  while commands run, and the palette's Run commands and the sidebar's RUN group do its work):
+  while commands run, and the palette's Run commands and the sidebar's Runs rows do its work):
   while something runs a green pill
   `● 2 running :8080 :5180 ▾` (`run-pill-*` tokens; amber dot and `1/2 running` when some
   exited; a steady dot: a pulse would redraw the window for as long as a server runs, §15);
@@ -1354,7 +1345,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   output) (the tab
   stays, empty after the last one). Restart puts the new session where the old pane was, so the
   tab shows one terminal per command, never an old one beside a new one. A run pane's title is
-  `<name> · :8080`; the sidebar's RUN group lists the commands. Ports load with `session.ports` per workspace on refresh
+  `<name> · :8080`; the sidebar's Runs rows list the commands. Ports load with `session.ports` per workspace on refresh
   and stay live through the `session.ports` event. **Run setup dialog:** command cards (Name,
   Folder, Command, Env file, Env as multi-line `KEY=VALUE`, and a `Close the pane when it ends`
   checkbox, off by default: on, an exit is typed after the command); only the card holding the
@@ -1443,7 +1434,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
 **Title badge:** a title of the form `KEYWORD: rest` (2 to 12 of `A-Z`, `0-9`, `-`, `_`, a letter first) shows the keyword without the colon, then the rest, on tabs and on the sidebar's agent rows.
-It is plain mono text in a color of its own (`TabColors::keyword`, one of six: a fixed list gives common keywords the color of their topic, a hash picks any other's), the same on every tab and row and after every start (ADR 0141).
+On a tab it is plain mono text in a color of its own (`TabColors::keyword`, one of six: a fixed list gives common keywords the color of their topic, a hash picks any other's), the same on every tab and after every start (ADR 0141); in the sidebar every keyword is the same grey (ADR 0152).
 The stored title does not change: tooltips, renaming and search keep the full text. Files, pages and other panes that are not sessions get no badge.
 
 A tab shows one status icon (ADR 0141), of the first state that holds for any of its panes; its accessible name is in brackets:
@@ -1559,14 +1550,10 @@ The tooltip gives the full title, the status in words, the time and the turns, s
   The palette has "Pane: Pin / Unpin" and "Agent: Mark unread".
   A colored pane draws a 2 px line of its color at its top; the border still shows state (ADR 0037).
 - Tab: the status icon (above, and §10, Terminals).
-- Workspace row: `● N working` (a pill, a still dot) while an agent works, else `N idle`; amber
-  `? N` while N need input; no token total (the Session tab shows usage). Sidebar session rows
-  sit indented in the workspace's card (ADR 0062). An agent row looks like a tab (§10, ADR 0141):
-  the status icon (its hover gives the state in words and when it changed), keyword, title
-  (semibold while finished and not viewed) and, on the right, only the time of a working or idle
-  session (`17m`). Agent rows, selected or not, show just the session/task title on one line;
-  terminal rows keep `powershell · title`. Agent terminal
-  titles drop omp's leading `π` logo (ADR 0031).
+- Sidebar session row (ADR 0152), one icon of four: an amber dot (Needs you: it asks for input, or it finished and was not viewed), the running arc (Working), a green check (Done: finished and viewed, also an agent that finished by going idle), a hollow ring (Idle).
+  The title is semibold while it needs you and dimmed when done.
+- Sidebar workspace header: how many sessions need you and how many work, else `idle` (§10); no token total (the Session tab shows usage).
+- Agent terminal titles drop omp's leading `π` logo (ADR 0031).
 - Pinned workspaces, sessions and tabs lead their lists and show a pin icon next to the name (§10 Pin);
   the order does not change a pane's status.
 - Hovering a status shows its source (hook/screen) and when it last changed.
@@ -1922,7 +1909,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Global | Open the context menu of what has the keyboard (the menu a right-click opens: terminal pane, file tree cursor row, editor tab, sidebar row, Board card; else the workspace menu under the switcher); again closes it | Shift+F10 (the Menu key: bind `context_menu` in Settings) |
 | Settings | On the Prompts page (page keys of the dialog, not in `keymap.toml`): new prompt / save the open prompt | Ctrl+N / Ctrl+S |
 | View | Toggle the right panel (Files / Session / Git tabs; keeps the tab) | Ctrl+Shift+Y |
-| Workspace | Jump to workspace 1–9, counted top to bottom as the sidebar shows them (parked empty workspaces after the cards) | Alt+1 … Alt+9 |
+| Workspace | Jump to workspace 1–9, counted top to bottom as the sidebar shows them (open ones, then collapsed ones, then listed empty ones) | Alt+1 … Alt+9 |
 | Workspace | Next / previous workspace (same order) | Ctrl+Alt+↓ / Ctrl+Alt+↑ |
 | Workspace | Add workspace (folder or clone) | Ctrl+Shift+K |
 | View | Terminals / Board / Docs | Ctrl+Shift+1 / 2 / 5 |
@@ -2019,7 +2006,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 
 | Action | Default on macOS |
 | --- | --- |
-| Add workspace / switch to workspace 1-9 / focus the sidebar | ⇧⌘K / ⌘1-9 / ⌘0 |
+| Add workspace / switch to workspace 1-9 / focus the sidebar | ⇧⌘K / ⌘1-9 / ⌘K |
 | New shell tab / new agent tab / rename tab / close tab | ⌘T / ⇧⌘A / ⇧⌘R / ⇧⌘W |
 | Split right / split down / split with agent / split with shell | ⌘D / ⇧⌘D / ⌥⌘A / ⌥⌘S |
 | New browser pane / focus address (browser pane) | ⌥⌘B / ⌘L |
@@ -2029,7 +2016,7 @@ Shortcut text on macOS uses ⌃ ⌥ ⇧ ⌘ in Apple's order with no separator (
 | Focus pane ← → ↑ ↓ / resize pane | ⌥⌘ arrows / ⌥⇧⌘ arrows |
 | Zoom pane / close pane / rename pane | ⇧⌘M / ⇧⌘X / ⌥⌘R |
 | Terminal copy / paste / page up / page down / copy mode / link hints | ⌘C / ⌘V / ⌘↑ / ⌘↓ / ⌥⌘C / ⌥⌘O |
-| Find / Open in Zed / next Inbox item / peek | ⌘F / ⌥⌘E / ⇧⌘I / ⇧⌘Space |
+| Find / Open in Zed / next Inbox item / peek | ⌘F / ⌥⌘E / ⌘J / ⇧⌘Space |
 | Composer / chat view / send selection / Ask AI / voice input | ⇧⌘↩ / ⇧⌘T / ⇧⌘L / ⇧⌘G / ⌃⌘V |
 | Terminals, Board, File tree, Git, Docs / Diff | ⌃⌘1 … ⌃⌘5 / ⌃⌘7 |
 | Schedules | ⌃⌘6 |
@@ -2105,11 +2092,10 @@ The terminal is the hero; everything else steps back.
 2. **Soft.** Moderate corner radius; very light shadows only on floating layers (popover, dialog,
    palette). No saturated colors besides the accent and status colors. Workspace colors
    (ADR 0020) and pane colors (ADR 0037) are the exception: a small tinted letter avatar per
-   workspace and a 3 px stripe on its sidebar card, and a 2 px line of its color at the top
-   of a colored pane.
+   workspace, and a 2 px line of its color at the top of a colored pane.
 3. **One accent color** for selection, primary buttons, focus. Status colors only for agent states.
 4. **Progressive disclosure.** Secondary actions on cards and rows appear on hover/focus.
-5. **Gentle motion.** Panels, menus, toasts, view and tab switches, switches and new rows: 120–180 ms ease-out, then still (ADR 0130). Sizes of panes and panels, terminals and typed text never move. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086); only the running arc of a tab steps on the status tick (ADR 0141).
+5. **Gentle motion.** Panels, menus, toasts, view and tab switches, switches and new rows: 120–180 ms ease-out, then still (ADR 0130). Sizes of panes and panels, terminals and typed text never move. Nothing loops while an agent works: its mark is a still dot and its time text moves (ADR 0086); only the running arcs of the tabs and the sidebar step on the status tick (ADR 0141, ADR 0152).
    Respect the OS reduce-motion setting.
 6. **Helpful empty states.** One short sentence plus one primary action with its shortcut.
 7. **Keyboard = mouse.** Everything clickable has a visible focus ring; tooltips show shortcuts.
@@ -2125,7 +2111,7 @@ The dark grounds were softened by ADR 0128.
 | `surface` (panel) | #1B1B1F | #FFFFFF |
 | `surface-raised` | #27272B | #F4F4F2 |
 | `chrome` (fields on the bar) | #202022 | #E3E3E2 |
-| `sidebar` | `pane-gap` | `pane-gap` |
+| `sidebar` (the compact rail) | `pane-gap` | `pane-gap` |
 | `card` (raised) | #1B1B1F | #FFFFFF |
 | `hover` / `row-hover` (l1 over `bg`) | #252528 | #EDEEEE |
 | `well` | #1D1D20 | #F4F4F2 |
@@ -2210,10 +2196,12 @@ Tints (chip and pill fills) are a color at ~14 % (dark) / ~12 % (light) alpha.
   The keyword is 10 px semibold in the terminal font; the status icon is 13 px.
   Tabs shrink to `TAB_MIN_WIDTH` (120, the active one 200 so its title still reads) before the tab area scrolls; at most they are 290 px wide, the active one 320.
   A group's label and the rename field are as high as a tab.
-  The sidebar's agent rows use the same pill at full width, 4 px apart, in `Theme::card_tab()`: the tab colors moved to the `card` ground.
+- Full sidebar (ADR 0152): colors in `Theme.side` (`SidebarColors`), sizes in `theme::side`.
+  Mkrew Dark has fixed values on #141414; the other themes derive the same roles from their own ground and text.
+  Headers are 34 px, rows 30 px with their icon under the avatar (34 px in), radius 7, 6 px between workspaces.
 - Pane (ADR 0106, ADR 0108, ADR 0109): no header and no border.
   Panes fill the tab area edge to edge with square corners: no gap between them and none at the area's edge, so they touch the sidebar, the right panel and the title bar.
-  Two panes meet at a 1 px `divider` line; the right panel keeps the same line, the sidebar has none (it sits on `pane_gap`, the title bar's ground, so the step to `bg` sets it apart, ADR 0117).
+  Two panes meet at a 1 px `divider` line; the right panel keeps the same line, the sidebar has none (its own ground, `side.bg`, meets `bg`; in Mkrew Dark the two are almost the same, ADR 0152).
   A stripe runs along the pane's full top edge: 2 px (`PANE_ACCENT_WIDTH`) for needs input and a pane color, 1 px (`BORDER_WIDTH`) for the focus.
   Its color, first match wins: `status-needs-input` while a session pane needs input, the pane's own color, `pane-focus-stripe` while the pane is focused and its tab has two or more panes, else no stripe.
   A lone pane has no stripe unless it needs input or has a color.

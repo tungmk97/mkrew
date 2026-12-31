@@ -142,7 +142,7 @@ pub fn set_pinned(project_id: Ulid, pinned: bool) -> ProjectUpdateParams {
     }
 }
 
-/// `project.update` with the workspace's new sidebar order (a drag of its card).
+/// `project.update` with the workspace's new sidebar order (a drag of its header).
 pub fn set_position(project_id: Ulid, position: i64) -> ProjectUpdateParams {
     ProjectUpdateParams {
         position: Some(position),
@@ -151,7 +151,7 @@ pub fn set_position(project_id: Ulid, position: i64) -> ProjectUpdateParams {
     }
 }
 
-/// `project.update` with the run commands in a new order (a drag in the sidebar's RUN group).
+/// `project.update` with the run commands in a new order (a drag among the sidebar's Runs rows).
 pub fn set_run_commands(project_id: Ulid, commands: Vec<RunCommand>) -> ProjectUpdateParams {
     ProjectUpdateParams {
         project_id,

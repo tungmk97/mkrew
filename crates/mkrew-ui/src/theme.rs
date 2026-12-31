@@ -68,6 +68,7 @@ pub mod weight {
     pub const REGULAR: f32 = 400.0;
     pub const MEDIUM: f32 = 500.0;
     pub const SEMIBOLD: f32 = 600.0;
+    pub const BOLD: f32 = 700.0;
 }
 
 /// Motion: panels, view switches, drag & drop (120–180 ms ease-out).
@@ -903,8 +904,7 @@ pub const AGENT_CHIP_SIZE: f32 = 18.0;
 /// Side of an agent logo inside its chip (ADR 0058): a little under [`ICON_SIZE_SMALL`], so the
 /// solid marks do not crowd the row text.
 pub const AGENT_LOGO_SIZE: f32 = 12.0;
-/// The fold chevron of a sidebar group label (TERMINAL / RUN): under the row
-/// chevrons, so the small caps label leads.
+/// The small fold chevron in an omp transcript.
 pub const GROUP_CHEVRON_SIZE: f32 = 12.0;
 
 /// A color choice in the workspace menu.
@@ -1265,6 +1265,130 @@ impl TabColors {
     }
 }
 
+/// The colors of the full sidebar (ADR 0152). The workspace color shows on its avatar only and
+/// status colors on the status icons and chips only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarColors {
+    pub bg: u32,
+    /// A session row under the pointer, and the shown session's.
+    pub row_hover_bg: u32,
+    pub row_selected_bg: u32,
+    /// A workspace header under the pointer.
+    pub header_hover_bg: u32,
+    pub field_bg: u32,
+    pub field_border: u32,
+    pub button_bg: u32,
+    pub button_border: u32,
+    /// The filter tabs: the track and the chosen one.
+    pub tabs_bg: u32,
+    pub tab_bg: u32,
+    /// An icon button in a row, under the pointer.
+    pub action_hover_bg: u32,
+    pub divider: u32,
+    pub footer_border: u32,
+    /// Workspace names, and those of collapsed workspaces.
+    pub name: u32,
+    pub name_collapsed: u32,
+    /// The title of the shown session or one that needs you, of a working or idle one, and of
+    /// a done one.
+    pub title_strong: u32,
+    pub title: u32,
+    pub title_done: u32,
+    pub title_failed: u32,
+    pub icon: u32,
+    pub muted_text: u32,
+    pub key_text: u32,
+    pub count_text: u32,
+    pub status_needs: u32,
+    pub status_working: u32,
+    pub status_done: u32,
+    pub status_idle: u32,
+    pub status_failed: u32,
+    /// The text on the needs-you and working chips.
+    pub needs_text: u32,
+    pub working_text: u32,
+}
+
+impl SidebarColors {
+    /// Mkrew Dark: the values of the design.
+    const DARK: Self = Self {
+        bg: 0x141414,
+        row_hover_bg: 0x1C1C1C,
+        row_selected_bg: 0x242424,
+        header_hover_bg: 0x1A1A1A,
+        field_bg: 0x1A1A1A,
+        field_border: 0x2A2A2A,
+        button_bg: 0x1E1E1E,
+        button_border: 0x2C2C2C,
+        tabs_bg: 0x1C1C1C,
+        tab_bg: 0x2B2B2B,
+        action_hover_bg: 0x2C2C2C,
+        divider: 0x222222,
+        footer_border: 0x232323,
+        name: 0xECEBE7,
+        name_collapsed: 0xC9C7C2,
+        title_strong: 0xF4F2EE,
+        title: 0xC4C2BD,
+        title_done: 0xA3A19C,
+        title_failed: 0xFF9C9C,
+        icon: 0x9A9893,
+        muted_text: 0x8A8884,
+        key_text: 0x7F7D79,
+        count_text: 0x77756F,
+        status_needs: 0xF2A94E,
+        status_working: 0x8FBCFF,
+        status_done: 0x5FBF7F,
+        status_idle: 0x77756F,
+        status_failed: 0xEF6B6B,
+        needs_text: 0xF6C287,
+        working_text: 0xA9CBFF,
+    };
+
+    /// The same roles on another theme's sidebar `bg`: fills step from it toward `fg`, texts
+    /// and marks move toward `fg` only as far as they need to read.
+    fn on(bg: u32, fg: u32, muted: u32, tab: &TabColors) -> Self {
+        let step = |t| mix(bg, fg, t);
+        let selected = step(0.08);
+        let grounds = [bg, step(0.04), selected];
+        let text = |color| readable(color, fg, &grounds, 4.5);
+        let mark = |color| readable(color, fg, &grounds, 3.0);
+        // A chip's fill is its hue at a low alpha.
+        let chip = |hue, alpha| readable(hue, fg, &[bg, mix(bg, hue, alpha)], 4.5);
+        Self {
+            bg,
+            row_hover_bg: step(0.04),
+            row_selected_bg: selected,
+            header_hover_bg: step(0.03),
+            field_bg: step(0.03),
+            field_border: step(0.10),
+            button_bg: step(0.05),
+            button_border: step(0.11),
+            tabs_bg: step(0.04),
+            tab_bg: step(0.11),
+            action_hover_bg: step(0.12),
+            divider: step(0.07),
+            footer_border: step(0.07),
+            name: text(fg),
+            name_collapsed: text(mix(fg, bg, 0.15)),
+            title_strong: text(fg),
+            title: text(mix(fg, bg, 0.15)),
+            title_done: text(muted),
+            title_failed: text(tab.failed),
+            icon: mark(muted),
+            muted_text: text(muted),
+            key_text: text(muted),
+            count_text: text(muted),
+            status_needs: mark(tab.needs_you),
+            status_working: mark(tab.running),
+            status_done: mark(tab.done),
+            status_idle: mark(tab.idle),
+            status_failed: mark(tab.failed),
+            needs_text: chip(tab.needs_you, side::NEEDS_ALPHA),
+            working_text: chip(tab.running, side::WORKING_ALPHA),
+        }
+    }
+}
+
 /// `[ui] light_theme` / `dark_theme` (ADR 0078), as a GPUI global read by [`refresh`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeNames {
@@ -1353,6 +1477,8 @@ pub struct Theme {
     /// "active tab" rule of `problems`).
     pub tab_active: u32,
     pub tab: TabColors,
+    /// The full sidebar; the compact rail is on `sidebar`.
+    pub side: SidebarColors,
     /// A hovered row or quiet button.
     pub hover: u32,
     /// The selected row (sidebar session, list item).
@@ -1574,13 +1700,6 @@ impl Theme {
         (self.text, fill)
     }
 
-    /// [`Theme::tab`] and the shown tab's fill on a sidebar card instead of the title bar: the
-    /// agent rows (ADR 0141).
-    pub fn card_tab(&self) -> (TabColors, u32) {
-        let active = mix(self.card, self.text, 0.12);
-        (self.tab.on(self.card, active, self.text), active)
-    }
-
     /// The expand / collapse chevron of a workspace row: the only sign of the row's state, so
     /// `text_muted` (≥ 3:1), not the graphics-only `subtle`.
     pub fn chevron_color(&self) -> u32 {
@@ -1740,6 +1859,7 @@ impl Theme {
             card: 0xFFFFFF,
             tab_active: 0xD6D6D4,
             tab: TabColors::LIGHT,
+            side: SidebarColors::on(0xEFEFEC, 0x1B1C20, 0x55575F, &TabColors::LIGHT),
             hover: 0xEDEEEE,
             selected: 0xE7E7E7,
             selected_ring: 0xA8A7E5,
@@ -1841,6 +1961,7 @@ impl Theme {
     /// and ANSI colors.
     pub fn tern_dark() -> Self {
         Self {
+            side: SidebarColors::on(0x0B0B0D, 0xEDEDED, 0xA1A1A1, &TabColors::DARK),
             accent: 0x5A8CFF,
             accent_text: 0x9DBCFF,
             accent_bg: 0x1F2638,
@@ -1939,6 +2060,7 @@ impl Theme {
             card: 0,
             tab_active: 0,
             tab: TabColors::DARK,
+            side: SidebarColors::DARK,
             hover: 0,
             selected: 0,
             selected_ring: 0,
@@ -2368,6 +2490,7 @@ impl Theme {
             card: p.surface,
             tab_active,
             tab: base.tab.on(pane_gap, tab_active, letter),
+            side: SidebarColors::on(pane_gap, letter, p.muted, &base.tab),
             surface_raised,
             selected: surface_raised,
             hover,
@@ -3081,25 +3204,75 @@ pub const TAB_STRIP_HEIGHT: f32 = 44.0;
 pub const PANEL_TAB_HEIGHT: f32 = 28.0;
 /// The Git view's repository tabs (multi-repo workspaces): a tab strip.
 pub const GIT_REPO_STRIP_HEIGHT: f32 = 42.0;
+/// Sizes of the full sidebar (ADR 0152), in px at the default font size.
+pub mod side {
+    pub const PAD: f32 = 12.0;
+    pub const TOP_GAP: f32 = 8.0;
+    pub const TOP_BOTTOM: f32 = 10.0;
+    pub const FIELD_HEIGHT: f32 = 32.0;
+    pub const FIELD_ICON: f32 = 14.0;
+    pub const TABS_PAD: f32 = 3.0;
+    pub const TAB_HEIGHT: f32 = 28.0;
+    pub const TAB_TEXT: f32 = 12.5;
+    pub const LIST_PAD_X: f32 = 6.0;
+    pub const LIST_PAD_BOTTOM: f32 = 8.0;
+    pub const GROUP_GAP: f32 = 6.0;
+    pub const ROW_PAD: f32 = 8.0;
+    /// Rows under a workspace: their icon sits under the avatar.
+    pub const INDENT: f32 = 34.0;
+    pub const ROW_RADIUS: f32 = 7.0;
+    pub const HEADER_HEIGHT: f32 = 34.0;
+    pub const HEADER_TEXT: f32 = 13.5;
+    pub const CHEVRON: f32 = 10.0;
+    pub const AVATAR_TEXT: f32 = 11.0;
+    /// The avatar's fill is the workspace color at this alpha.
+    pub const AVATAR_ALPHA: f32 = 0.18;
+    pub const ROW_HEIGHT: f32 = 30.0;
+    pub const ROW_TEXT: f32 = 13.0;
+    pub const KEY_TEXT: f32 = 10.0;
+    pub const TIME_TEXT: f32 = 11.5;
+    pub const ACTION: f32 = 22.0;
+    pub const ACTION_ICON: f32 = 13.0;
+    /// The slot of the status icon, and the icons in it.
+    pub const STATUS: f32 = 13.0;
+    pub const STATUS_DOT: f32 = 8.0;
+    pub const STATUS_RING: f32 = 1.5;
+    pub const CHIP_HEIGHT: f32 = 20.0;
+    pub const CHIP_PAD: f32 = 7.0;
+    pub const CHIP_TEXT: f32 = 11.5;
+    pub const CHIP_DOT: f32 = 6.0;
+    pub const CHIP_SPINNER: f32 = 10.0;
+    /// The fills of the needs-you and working chips: their hue at this alpha.
+    pub const NEEDS_ALPHA: f32 = 0.13;
+    pub const WORKING_ALPHA: f32 = 0.12;
+    pub const LINE_TEXT: f32 = 12.5;
+    pub const DIVIDER_MARGIN_Y: f32 = 4.0;
+    pub const FOOTER_PAD_X: f32 = 10.0;
+    pub const FOOTER_BUTTON: f32 = 30.0;
+    pub const FOOTER_DOT: f32 = 7.0;
+    /// The "Next that needs you" button's fill, at rest and under the pointer.
+    pub const FOOTER_ALPHA: f32 = 0.10;
+    pub const FOOTER_HOVER: f32 = 0.16;
+    pub const HINT_TEXT: f32 = 11.0;
+    /// Longest shortcut the footer's button shows, in characters: a longer one would cut its
+    /// label at the default width.
+    pub const FOOTER_HINT_MAX: usize = 4;
+    /// Drawn beyond the list's edges, and the rows kept above one that is scrolled to.
+    pub const OVERDRAW: f32 = 200.0;
+    pub const REVEAL_ABOVE: usize = 3;
+}
+/// Rows of the compact rail.
 pub const WORKSPACE_ROW_HEIGHT: f32 = 30.0;
 pub const SESSION_ROW_HEIGHT: f32 = 30.0;
-/// The sidebar's filter field (spec §8): one step lower than a dialog input
-/// ([`INPUT_HEIGHT`]) so it sits quietly above the All / Working / Needs you control.
-pub const SIDEBAR_FILTER_HEIGHT: f32 = 28.0;
 /// Height of the Plan card's progress bar, and of the thin one under the selected sidebar row
 /// (ADR 0039). The track is `Theme::border`, the fill `Theme::accent` (both themes).
 pub const PLAN_BAR_HEIGHT: f32 = 4.0;
 pub const PLAN_ROW_BAR_HEIGHT: f32 = 2.0;
 /// The check glyph inside a 14 px check box (Plan card).
 pub const CHECK_MARK_SIZE: f32 = 10.0;
-/// The sidebar's footer row (Inbox, voice input, compact toggle), in px at the default font
-/// size; drawn with existing tokens.
-pub const SIDEBAR_FOOTER_HEIGHT: f32 = 32.0;
 pub const WORKSPACE_AVATAR_SIZE: f32 = 20.0;
-/// The tiny avatars on the sidebar's "N empty workspaces" line.
+/// The tiny avatar on a Board card.
 pub const WORKSPACE_AVATAR_TINY: f32 = 14.0;
-/// The workspace color stripe on the left edge of a sidebar workspace card (ADR 0062).
-pub const WORKSPACE_STRIPE_WIDTH: f32 = 3.0;
 /// A status dot (run pill, tab, RUN row, working pill): px at the default font size.
 pub const STATUS_DOT_LARGE: f32 = 6.0;
 /// One breath of the voice input ring ([`crate::voice::pulse`]); its lowest opacity.
@@ -3904,20 +4077,41 @@ mod tests {
     }
 
     #[test]
-    fn agent_rows_read_on_the_sidebar_cards() {
+    fn sidebar_rows_read_on_every_row_fill() {
         for theme in all_themes() {
-            let (tab, active) = theme.card_tab();
-            assert!(contrast(active, theme.card) >= 1.1, "{}", theme.name);
-            for ground in [theme.card, tab.hover, active] {
-                for fg in [tab.title, tab.title_active]
-                    .into_iter()
-                    .chain(tab.keywords)
-                {
+            let s = theme.side;
+            for ground in [s.bg, s.row_hover_bg, s.row_selected_bg] {
+                for fg in [
+                    s.name,
+                    s.name_collapsed,
+                    s.title_strong,
+                    s.title,
+                    s.title_done,
+                ] {
                     assert!(contrast(fg, ground) >= 4.5, "{}: {fg:06X}", theme.name);
                 }
-                for mark in [tab.running, tab.needs_you, tab.done, tab.failed, tab.idle] {
+                // The design's own grays for keys, times and counts sit between 3 and 4.5 on
+                // Mkrew Dark's fills; derived themes reach 4.5.
+                let least = if s == SidebarColors::DARK { 3.0 } else { 4.5 };
+                for fg in [s.key_text, s.muted_text, s.count_text] {
+                    assert!(contrast(fg, ground) >= least, "{}: {fg:06X}", theme.name);
+                }
+                for mark in [
+                    s.status_needs,
+                    s.status_working,
+                    s.status_done,
+                    s.status_idle,
+                    s.status_failed,
+                ] {
                     assert!(contrast(mark, ground) >= 3.0, "{}: {mark:06X}", theme.name);
                 }
+            }
+            for (fg, hue, alpha) in [
+                (s.needs_text, s.status_needs, side::NEEDS_ALPHA),
+                (s.working_text, s.status_working, side::WORKING_ALPHA),
+            ] {
+                let chip = mix(s.bg, hue, alpha);
+                assert!(contrast(fg, chip) >= 4.5, "{}: {fg:06X}", theme.name);
             }
         }
     }

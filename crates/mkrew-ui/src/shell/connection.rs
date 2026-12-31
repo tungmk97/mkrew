@@ -401,7 +401,9 @@ impl Shell {
             plus: Reveals::default(),
             plus_focus: cx.focus_handle(),
             empty_workspaces_open: false,
-            collapsed_groups: HashSet::new(),
+            folded_runs: HashSet::new(),
+            side_list: SideList::default(),
+            agent_wanted: None,
             reading_default,
             reading_width: HashMap::new(),
             chat_default,
@@ -944,6 +946,7 @@ impl Shell {
         self.loading_tabs.clear();
         self.early_tab_events.clear();
         self.reveal = None;
+        self.agent_wanted = None;
         self.running_warned.clear();
         self.router.clear();
         self.panes.clear();

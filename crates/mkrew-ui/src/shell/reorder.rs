@@ -1,4 +1,4 @@
-//! Drag to reorder, one look for the sidebar's workspace cards and rows and the tab area: a
+//! Drag to reorder, one look for the sidebar's workspace headers and rows and the tab area: a
 //! small chip follows the pointer, the dragged item stays dim in its place and an
 //! accent line marks the gap it lands in (the half of the item under the pointer picks the
 //! side).
@@ -8,13 +8,14 @@ use crate::*;
 /// The list an item moves in; it never leaves its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReorderList {
-    /// A workspace's AGENTS, TERMINAL or RUN rows.
+    /// A workspace's agents, terminals or run commands.
     Rows(Ulid, RowGroup),
     /// A workspace's pinned (`true`) or unpinned tabs and group labels, by their place in
     /// `Tabs::strip`.
     Tabs(Ulid, bool),
-    /// The pinned (`true`) or unpinned workspace cards of the full sidebar.
-    Workspaces(bool),
+    /// The pinned or unpinned workspaces of one part of the full sidebar: the open ones or
+    /// the collapsed ones (`SideList::section`).
+    Workspaces { pinned: bool, open: bool },
     /// The tab area of a detached window.
     Detached(WindowKey),
 }
@@ -197,8 +198,9 @@ impl Shell {
                 self.detached.move_within(key, item.index, to);
                 self.windows_dirty = true;
             }
-            ReorderList::Workspaces(pinned) => {
-                self.drop_workspace(pinned, item.index, to, window, cx);
+            ReorderList::Workspaces { pinned, open } => {
+                let section = self.side_list.section(pinned, open);
+                self.drop_workspace(pinned, &section, item.index, to, window, cx);
             }
         }
     }
@@ -259,18 +261,20 @@ impl Shell {
         }
     }
 
-    /// The `from`-th of the pinned or unpinned workspaces goes to place `to` among them: the
-    /// group gets positions `1..=n`, shown at once and saved with `project.update`.
+    /// The `from`-th workspace of `section` (some of the pinned or unpinned ones) goes to place
+    /// `to` among them: the pinned or unpinned group gets positions `1..=n`, shown at once and
+    /// saved with `project.update`.
     fn drop_workspace(
         &mut self,
         pinned: bool,
+        section: &[Ulid],
         from: usize,
         to: usize,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let order = self.sidebar.workspace_order(pinned);
-        for (project_id, position) in sidebar::reordered(&order, from, to) {
+        for (project_id, position) in sidebar::reordered_within(&order, section, from, to) {
             // Positions are 1..=n: exact as integers.
             #[allow(clippy::cast_possible_truncation)]
             let position = position as i64;
@@ -284,7 +288,8 @@ impl Shell {
     }
 
     /// Workspace: Move up / down (`by` -1 / 1): the active workspace one place along its pinned
-    /// or unpinned group, the same reorder as the drag.
+    /// or unpinned group, the same reorder as the drag (past the neighbour the full sidebar
+    /// draws, when it shows).
     pub(crate) fn move_workspace(
         &mut self,
         project_id: Ulid,
@@ -298,12 +303,15 @@ impl Shell {
         else {
             return;
         };
-        let order = self.sidebar.workspace_order(pinned);
-        let Some(from) = order.iter().position(|id| *id == project_id) else {
+        let drawn = (self.sidebar_layout.full() && !self.sidebar.filtering())
+            .then(|| [true, false].map(|open| self.side_list.section(pinned, open)))
+            .and_then(|parts| parts.into_iter().find(|part| part.contains(&project_id)));
+        let section = drawn.unwrap_or_else(|| self.sidebar.workspace_order(pinned));
+        let Some(from) = section.iter().position(|id| *id == project_id) else {
             return;
         };
-        if let Some(to) = sidebar::step_index(order.len(), from, by) {
-            self.drop_workspace(pinned, from, to, window, cx);
+        if let Some(to) = sidebar::step_index(section.len(), from, by) {
+            self.drop_workspace(pinned, &section, from, to, window, cx);
         }
     }
 }

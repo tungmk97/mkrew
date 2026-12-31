@@ -21,6 +21,13 @@ _Items that stop the loop until you answer._
 _Things the agent could not verify automatically (visual checks, real agents, Windows-only behavior).
 The loop keeps going; report problems by adding a task line to PROGRESS.md or writing them here._
 
+### To verify - 2026-12-31 Flat sidebar (ADR 0152)
+
+- [ ] **Your own list:** the tabs' numbers match the rows; each session that needs you has an amber dot and a bold title, and turns into a green check after you open it.
+- [ ] **Hover:** a header shows New session, Pin and More instead of its chips; a row shows ✕ over the end of its title; the tooltips show the full title and the exact time.
+- [ ] **Drag:** move a workspace header, a session and a run command to another place.
+- [ ] **macOS:** ⌘K focuses the search and ⌘J opens the next session that needs you.
+
 ### To verify - 2026-12-30 Connect to a computer (ADR 0147)
 
 Checked on the sandbox with hosts that do not answer (screenshots `docs/screenshots/connect-computer-*`): the failure, Save anyway, Cancel during a check and Edit while the window runs. A real computer was not at hand.

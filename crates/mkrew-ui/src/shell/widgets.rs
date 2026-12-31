@@ -750,6 +750,25 @@ pub(crate) fn row_action(
         .child(label)
 }
 
+/// An element of the full sidebar whose hover is the fill `hover`: its colors are the design's
+/// own (ADR 0152), not the theme's layers.
+pub(crate) fn fill_press(
+    el: gpui::Stateful<gpui::Div>,
+    hover: u32,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    apply_press(
+        el,
+        PressStyle {
+            hover_bg: Some(rgb(hover)),
+            pressed_bg: None,
+            hover_fg: None,
+            active_opacity: opacity::ACTIVE,
+            ..press_style(Look::Row, true, theme)
+        },
+    )
+}
+
 /// The hover tint of a resize grip (sidebar, pane divider, Markdown split). The caller sets the
 /// cursor and the drag handlers; a grip is not a button, so it has no `Look`.
 pub(crate) fn grip_hover(

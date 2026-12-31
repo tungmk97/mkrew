@@ -662,9 +662,15 @@ impl Shell {
         cx.stop_propagation();
         match event.keystroke.key.as_str() {
             step @ ("up" | "down") => {
-                let rows = self.sidebar.view(&self.viewed).rows;
-                self.sidebar
-                    .move_highlight(&rows, if step == "up" { -1 } else { 1 });
+                if self.sidebar.filter().trim().is_empty() && !self.sidebar.browsing() {
+                    // The first press in an empty box starts at the shown row.
+                    self.browse_sidebar(window);
+                } else {
+                    let rows = self.side_rows(window);
+                    self.sidebar
+                        .move_highlight(&rows, if step == "up" { -1 } else { 1 });
+                    self.side_list.reveal(self.sidebar.highlighted(&rows));
+                }
                 cx.notify();
                 return;
             }
@@ -677,6 +683,8 @@ impl Shell {
                     1
                 };
                 self.sidebar.set_chip(self.sidebar.chip().step(by));
+                let rows = self.side_rows(window);
+                self.side_list.reveal(self.sidebar.highlighted(&rows));
                 cx.notify();
                 return;
             }
@@ -687,7 +695,7 @@ impl Shell {
                     && !self.sidebar.filtering()
                     && !event.keystroke.modifiers.modified() =>
             {
-                let rows = self.sidebar.view(&self.viewed).rows;
+                let rows = self.side_rows(window);
                 let project_id = match self.sidebar.highlighted(&rows) {
                     Some(sidebar::Target::Workspace(id)) => Some(id),
                     Some(sidebar::Target::Session(id)) => self.project_of(id),
@@ -698,8 +706,10 @@ impl Shell {
                     self.arrivals
                         .open(("workspace", project_id), Instant::now());
                     // The highlight stays on the workspace (its sessions may have gone).
-                    let rows = self.sidebar.view(&self.viewed).rows;
+                    let rows = self.side_rows(window);
                     self.sidebar.browse_from(&rows, None, Some(project_id));
+                    self.side_list
+                        .reveal(Some(sidebar::Target::Workspace(project_id)));
                 }
                 cx.notify();
                 return;
@@ -715,8 +725,7 @@ impl Shell {
                 self.focus_pane(window, cx);
             }
             FindKey::Older | FindKey::Newer => {
-                let rows = self.sidebar.view(&self.viewed).rows;
-                let target = self.sidebar.highlighted(&rows);
+                let target = self.sidebar.highlighted(&self.side_rows(window));
                 self.sidebar.end_browse();
                 match target {
                     Some(sidebar::Target::Session(id)) => self.open_session(id, window, cx),
@@ -740,6 +749,11 @@ impl Shell {
                 copy_selection(&key, self.sidebar.filter(), cx);
                 self.sidebar.filter_mut().edit(&key);
             }
+        }
+        // New text starts at the first match again.
+        if self.sidebar.filtering() {
+            let rows = self.side_rows(window);
+            self.side_list.reveal(self.sidebar.highlighted(&rows));
         }
         cx.notify();
     }

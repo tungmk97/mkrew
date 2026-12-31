@@ -311,11 +311,14 @@ impl Shell {
             return;
         }
         // Same for the sidebar filter while it has the keyboard, except the shortcuts that
-        // leave it (Peek, Toggle sidebar, Toggle compact sidebar).
+        // leave it (Peek, Next Inbox entry, Toggle sidebar, Toggle compact sidebar).
         if self.filter_focus.is_focused(window) {
             if matches!(
                 command,
-                Command::Peek | Command::ToggleSidebar | Command::ToggleCompactSidebar
+                Command::Peek
+                    | Command::NextInbox
+                    | Command::ToggleSidebar
+                    | Command::ToggleCompactSidebar
             ) {
                 self.focus_pane(window, cx);
             } else {

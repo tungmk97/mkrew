@@ -2,7 +2,7 @@ use mkrew_protocol::{SessionExitedEvent, SessionStateEvent};
 
 use super::*;
 
-fn project(name: &str) -> Project {
+pub(super) fn project(name: &str) -> Project {
     Project {
         id: Ulid::new(),
         jira_keys: Vec::new(),
@@ -36,7 +36,7 @@ fn the_sidebar_width_follows_the_pointer_within_the_limits() {
     assert_eq!(width_from_pointer(300.0, 600.0), theme::SIDEBAR_MIN_WIDTH);
 }
 
-fn session(project: &Project, started_at: i64, state: SessionState) -> Session {
+pub(super) fn session(project: &Project, started_at: i64, state: SessionState) -> Session {
     Session {
         id: Ulid::new(),
         task_id: None,
@@ -299,16 +299,16 @@ fn shown_workspaces_put_parked_empty_ones_last() {
     sidebar.load(vec![a.clone(), b.clone(), c.clone()], vec![live]);
     let rows = sidebar.rows();
     assert_eq!(
-        sidebar.shown_workspaces(&rows, None, true),
+        sidebar.shown_workspaces(rows.clone(), None, true),
         [b.id, a.id, c.id]
     );
     // The shown workspace keeps its card in place.
     assert_eq!(
-        sidebar.shown_workspaces(&rows, Some(c.id), true),
+        sidebar.shown_workspaces(rows.clone(), Some(c.id), true),
         [b.id, c.id, a.id]
     );
     assert_eq!(
-        sidebar.shown_workspaces(&rows, None, false),
+        sidebar.shown_workspaces(rows, None, false),
         [a.id, b.id, c.id]
     );
 }
@@ -357,7 +357,7 @@ fn pinned_workspaces_lead_and_unpinning_restores_the_old_order() {
     assert_eq!(names(&sidebar), ["b", "c", "a"]);
     assert!(workspace(&sidebar.rows()[0]).pinned);
     let rows = sidebar.rows();
-    let order = sidebar.shown_workspaces(&rows, None, false);
+    let order = sidebar.shown_workspaces(rows, None, false);
     assert_eq!(workspace_at_offset(&order, Some(c.id), 1), Some(a.id));
 
     sidebar.apply(&Event::ProjectUpdated(Project {
@@ -563,6 +563,7 @@ fn added_and_updated_workspaces_show_up_and_archived_ones_leave() {
                 working: 0,
                 asking: 0,
                 idle: 0,
+                needs_you: 0,
                 needs_input: false,
                 summary: None,
                 color: None,
@@ -742,18 +743,22 @@ fn a_workspace_row_carries_its_summary_and_a_session_row_only_a_time() {
         state_changed_at: 0,
         pinned: false,
         unseen: false,
+        finished: false,
     };
-    // The status icon says the state; the right side is only the time (working / idle).
-    assert_eq!(
-        row(SessionState::Working).time_text(120_000).as_deref(),
-        Some("2m")
-    );
-    assert_eq!(
-        row(SessionState::Idle).time_text(17 * 60_000).as_deref(),
-        Some("17m")
-    );
-    assert_eq!(row(SessionState::NeedsInput).time_text(120_000), None);
-    assert_eq!(row(SessionState::Done).time_text(120_000), None);
+    // The status icon says the state; the right side is only the time, in every state.
+    for state in [
+        SessionState::Working,
+        SessionState::Idle,
+        SessionState::NeedsInput,
+        SessionState::Done,
+    ] {
+        assert_eq!(row(state).age(120_000), None, "unknown");
+        let known = SessionRow {
+            state_changed_at: 1,
+            ..row(state)
+        };
+        assert_eq!(known.age(120_001).as_deref(), Some("2m"), "{state:?}");
+    }
 }
 
 #[test]
@@ -782,31 +787,12 @@ fn a_typing_shell_is_not_working_and_idle_rows_have_no_mark() {
     // Newest first: the idle agent, then the shell.
     assert_eq!(rows[0].mark(), None);
     assert_eq!(rows[1].mark(), None);
-    assert_eq!(rows[1].time_text(120_000), None);
+    assert_eq!(rows[1].age(120_000), None);
     let asking = SessionRow {
         state: SessionState::NeedsInput,
         ..rows[0].clone()
     };
     assert_eq!(asking.mark(), Some(SessionState::NeedsInput));
-    // The agent row's icon is the one of its tab: unseen says done, except while it asks.
-    let icon = |state, unseen| {
-        SessionRow {
-            state,
-            unseen,
-            ..rows[0].clone()
-        }
-        .tab_status()
-    };
-    assert_eq!(icon(SessionState::Idle, false), Some(TabStatus::Idle));
-    assert_eq!(
-        icon(SessionState::Idle, true),
-        Some(TabStatus::Finished(agent.id))
-    );
-    assert_eq!(
-        icon(SessionState::NeedsInput, true),
-        Some(TabStatus::NeedsInput)
-    );
-    assert_eq!(icon(SessionState::Starting, false), None);
     // A typing shell turns no arc.
     assert!(!sidebar.shows_running());
     sidebar.set_chip(Chip::Working);
