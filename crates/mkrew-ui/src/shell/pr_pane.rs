@@ -390,7 +390,7 @@ impl Shell {
                     // What the file kept goes out; what the daemon has leaves it.
                     shell.send_pr_drafts(window, cx);
                     shell.save_replies_now();
-                    shell.show_focused_pr_draft(window);
+                    shell.show_focused_pr_draft(window, cx);
                 }
                 Err(error) => {
                     tracing::warn!("forge.review failed: {error}");

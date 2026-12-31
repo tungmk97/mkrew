@@ -916,12 +916,23 @@ impl Shell {
         }
     }
 
-    /// A push may have moved the card the user is typing in: the diff goes to it.
-    pub(super) fn show_focused_pr_draft(&mut self, window: &Window) {
-        if let Some((id, draft)) = self.focused_pr_draft(window)
-            && let Some(ui) = self.pr_panes.get(&id)
-        {
-            ui.files.diff.show_card(Inline::Draft(draft));
+    /// A push or a reconnect may have moved the card the user is typing in: the diff goes to
+    /// it, in every window. The answer that brings a diff runs for one window only.
+    pub(super) fn show_focused_pr_draft(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        let here = window.window_handle();
+        let mut typed: Vec<(Ulid, Ulid)> = self.focused_pr_draft(window).into_iter().collect();
+        for &host in self.hosts.keys() {
+            if let Some(handle) = self.handle_of(host).filter(|handle| *handle != here)
+                && let Ok(Some(there)) =
+                    handle.update(cx, |_, window, _| self.focused_pr_draft(window))
+            {
+                typed.push(there);
+            }
+        }
+        for (id, draft) in typed {
+            if let Some(ui) = self.pr_panes.get(&id) {
+                ui.files.diff.show_card(Inline::Draft(draft));
+            }
         }
     }
 }

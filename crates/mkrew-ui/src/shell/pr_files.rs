@@ -252,7 +252,7 @@ impl Shell {
             {
                 let (pr, shown) = (ui.model.pr.clone(), Rc::clone(shown));
                 self.follow_pr_drafts(&pr, &shown, &head, window, cx);
-                self.show_focused_pr_draft(window);
+                self.show_focused_pr_draft(window, cx);
             }
             cx.notify();
         }
