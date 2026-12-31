@@ -138,22 +138,32 @@ impl ConnectForm {
         }
     }
 
-    /// A change of a field by the keyboard.
+    /// A change of a field by the keyboard. A half-typed address names another host, so the
+    /// token stays until the user is back in its field, or presses Connect.
     pub fn edit(&mut self, field: Field, change: impl FnOnce(&mut Input)) {
+        if field == Field::Token {
+            self.drop_foreign_token();
+        }
         change(self.input_mut(field));
-        match field {
-            Field::Token if self.token.as_str().is_empty() => self.token_host = None,
-            // The host it was typed for, also while the address is empty.
-            Field::Token => self.token_host = self.token_host.take().or_else(|| self.host()),
-            // A token belongs to one host: it never goes to another.
-            Field::Address => {
-                let bound = self.token_host.as_ref();
-                if bound.is_some_and(|bound| self.host().is_some_and(|host| host != *bound)) {
-                    self.token = Input::default();
-                    self.token_host = None;
-                }
+        if field == Field::Token {
+            if self.token.as_str().is_empty() {
+                self.token_host = None;
+            } else if self.token_host.is_none() {
+                // The host it was typed for, also while the address is empty later.
+                self.token_host = self.host();
             }
         }
+    }
+
+    /// A token belongs to one host: it never goes to another. The dropped token's host.
+    fn drop_foreign_token(&mut self) -> Option<String> {
+        let host = self.host()?;
+        if self.token_host.as_ref().is_none_or(|bound| *bound == host) {
+            return None;
+        }
+        self.token = Input::default();
+        self.token_host = None;
+        Some(host)
     }
 
     /// The host the typed address names.
@@ -217,7 +227,13 @@ impl ConnectForm {
     }
 
     /// The request to send, or what is missing.
-    pub fn build(&self) -> Result<ForgeConnectParams, String> {
+    pub fn build(&mut self) -> Result<ForgeConnectParams, String> {
+        let foreign = (self.sign_in == SignIn::Token)
+            .then(|| self.drop_foreign_token())
+            .flatten();
+        if let Some(host) = foreign {
+            return Err(format!("Enter a token for {host}."));
+        }
         let base_url = match self.kind {
             ForgeKind::Github => GITHUB.to_owned(),
             ForgeKind::Gitlab => {
@@ -376,7 +392,7 @@ mod tests {
 
     #[test]
     fn without_a_keyring_only_gh_is_offered() {
-        let form = ConnectForm::new(
+        let mut form = ConnectForm::new(
             &ForgeSetup {
                 keyring: false,
                 gh_logins: vec![],
@@ -425,7 +441,14 @@ mod tests {
         retype(&mut form, Field::Address, "https://git.example.com/");
         assert_eq!(form.token.as_str(), "secret-value");
         retype(&mut form, Field::Address, "git.other.example.com");
+        assert_eq!(
+            form.build().unwrap_err(),
+            "Enter a token for git.other.example.com."
+        );
         assert_eq!(form.token.as_str(), "");
+        // A token typed now is the new host's.
+        retype(&mut form, Field::Token, "next-value");
+        assert!(form.build().is_ok());
     }
 
     #[test]
@@ -448,7 +471,19 @@ mod tests {
         assert!(form.begin());
         form.failed("refused".into());
         retype(&mut form, Field::Address, "git.other.example.com");
+        assert!(form.build().is_err());
         assert_eq!(form.token.as_str(), "");
+    }
+
+    #[test]
+    fn typing_the_same_address_again_keeps_the_token() {
+        let mut form = ConnectForm::new(&keyring(), Some("git.example.com"));
+        retype(&mut form, Field::Token, "secret-value");
+        for typed in ["h", "https", "https://git.ex", "https://git.example.com"] {
+            retype(&mut form, Field::Address, typed);
+        }
+        assert_eq!(form.token.as_str(), "secret-value");
+        assert!(form.build().is_ok());
     }
 
     #[test]
@@ -461,6 +496,10 @@ mod tests {
             input.insert("x");
         });
         retype(&mut form, Field::Address, "git.other.example.com");
-        assert_eq!(form.token.as_str(), "");
+        // Typed in there: the old host's characters are dropped first.
+        form.edit(Field::Token, |input| {
+            input.insert("y");
+        });
+        assert_eq!(form.token.as_str(), "y");
     }
 }
