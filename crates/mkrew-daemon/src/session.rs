@@ -255,8 +255,6 @@ pub enum Command {
         id: Ulid,
         reply: oneshot::Sender<bool>,
     },
-    /// The send-writer task has queued a delivered text for the PTY.
-    SendWritten,
     /// `hook.report` from inside the session (SPEC §6); `agent` is `report.agent` parsed.
     /// `reply` is dropped once handled; for a hook that started a turn, after its start
     /// snapshot (SPEC §20C.1).
@@ -609,7 +607,7 @@ impl Hub {
             }
             let channels = Live {
                 project_id: session.project_id,
-                commands: commands_tx.clone(),
+                commands: commands_tx,
                 input: Arc::clone(&shared_input),
                 pid,
             };
@@ -627,7 +625,13 @@ impl Hub {
                 .set(&self.events, session.id, session.project_id, Some(file));
         }
         let (sends, sends_rx) = mpsc::unbounded_channel();
-        tokio::spawn(write_sends(session.id, sends_rx, shared_input, commands_tx));
+        let send_writing = Arc::new(AtomicBool::new(false));
+        tokio::spawn(write_sends(
+            session.id,
+            sends_rx,
+            shared_input,
+            Arc::clone(&send_writing),
+        ));
         let (turn_jobs, jobs) = mpsc::unbounded_channel();
         // In `tasks`, so shutdown waits for the end snapshot of turns cut off by the exit.
         self.spawn_task(turns::record(
@@ -655,7 +659,7 @@ impl Hub {
             master: Some(pair.master),
             input,
             sends,
-            send_writing: false,
+            send_writing,
             killer,
             pid,
             emulator: None,
@@ -1198,7 +1202,8 @@ struct Actor {
     /// Delivered `session.send` texts, written in order by [`write_sends`].
     sends: mpsc::UnboundedSender<String>,
     /// A delivered text is not written yet: output until then is not the agent reacting.
-    send_writing: bool,
+    /// [`write_sends`] clears it, before the agent can have the whole text.
+    send_writing: Arc<AtomicBool>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// For `SIGKILL` (Unix only; Windows kills through `killer`).
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -1348,7 +1353,6 @@ impl Actor {
                         }
                         let _ = reply.send(removed);
                     }
-                    Some(Command::SendWritten) => self.send_writing = false,
                     Some(Command::Hook { agent, report, reply }) => {
                         self.hook_reply = Some(reply);
                         self.on_hook(agent, report);
@@ -1553,7 +1557,7 @@ impl Actor {
         {
             self.scan_screen(now);
         }
-        if !self.send_writing {
+        if !self.send_writing.load(Ordering::Acquire) {
             self.queue.on_output();
         }
         self.deliver();
@@ -1646,9 +1650,10 @@ impl Actor {
         tracing::debug!(id = %self.session.id, pending = self.queue.len(), "delivering a queued send");
         (self.resized, self.redrawn) = (None, false);
         let text = pasted(text, self.emulator().bracketed_paste());
-        if self.sends.send(text).is_ok() {
-            self.send_writing = true;
-        }
+        // Set first: the writer may be done before this returns.
+        self.send_writing.store(true, Ordering::Release);
+        // An error: the session ended.
+        let _ = self.sends.send(text);
         self.announce_queue();
         true
     }
@@ -2059,23 +2064,30 @@ fn pasted(text: String, bracketed: bool) -> String {
 
 /// Writes delivered `session.send` texts in order through the shared input lock, so a send
 /// never interleaves with another client's `session.input`. Ends with the session task.
+/// `writing` is cleared right before the last chunk goes: a message to the session task after it
+/// could come later than the agent's whole reaction, and the next queued text would wait for
+/// output that never comes.
 async fn write_sends(
     id: Ulid,
     mut sends: mpsc::UnboundedReceiver<String>,
     input: Arc<tokio::sync::Mutex<mpsc::Sender<Vec<u8>>>>,
-    commands: mpsc::Sender<Command>,
+    writing: Arc<AtomicBool>,
 ) {
     while let Some(text) = sends.recv().await {
         let input = input.lock().await;
-        for chunk in text.as_bytes().chunks(INPUT_CHUNK_BYTES) {
-            if input.send(chunk.to_vec()).await.is_err() {
+        let mut chunks = text.as_bytes().chunks(INPUT_CHUNK_BYTES).peekable();
+        if chunks.peek().is_none() {
+            writing.store(false, Ordering::Release);
+        }
+        while let Some(chunk) = chunks.next() {
+            let Ok(room) = input.reserve().await else {
                 tracing::debug!(%id, "session ended before a send was written");
                 return;
+            };
+            if chunks.peek().is_none() {
+                writing.store(false, Ordering::Release);
             }
-        }
-        drop(input);
-        if commands.send(Command::SendWritten).await.is_err() {
-            return;
+            room.send(chunk.to_vec());
         }
     }
 }
@@ -2101,6 +2113,36 @@ mod tests {
         );
         assert_eq!(pasted("a\nb\r".into(), false), "a\nb\r");
         assert_eq!(pasted("yes\r".into(), true), "yes\r");
+    }
+
+    /// Whoever has the last chunk of a sent text finds `writing` cleared, so the agent's
+    /// reaction to it always counts; before that the text is still being written.
+    #[tokio::test]
+    async fn a_send_is_written_before_its_last_chunk_is_out() {
+        let (sends, sends_rx) = mpsc::unbounded_channel();
+        let (input, mut pty) = mpsc::channel(1);
+        let writing = Arc::new(AtomicBool::new(true));
+        tokio::spawn(write_sends(
+            Ulid::new(),
+            sends_rx,
+            Arc::new(tokio::sync::Mutex::new(input)),
+            Arc::clone(&writing),
+        ));
+        sends.send("x".repeat(INPUT_CHUNK_BYTES * 3)).unwrap();
+        while pty.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+        assert!(writing.load(Ordering::Acquire), "two chunks are still held");
+        for _ in 0..3 {
+            assert_eq!(pty.recv().await.unwrap().len(), INPUT_CHUNK_BYTES);
+        }
+        assert!(!writing.load(Ordering::Acquire));
+
+        writing.store(true, Ordering::Release);
+        sends.send("yes\r".into()).unwrap();
+        assert_eq!(pty.recv().await.unwrap(), b"yes\r");
+        assert!(!writing.load(Ordering::Acquire));
     }
 
     fn ms(n: u64) -> Duration {
