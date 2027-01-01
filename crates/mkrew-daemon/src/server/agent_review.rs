@@ -196,6 +196,9 @@ impl Reviews {
     // ---- reading ----
 
     fn overview(&self, params: &GetParams) -> Result<Overview, StoreError> {
+        // Before the stored facts: a scan saves them and then ends, so one that ends in
+        // between is still "running" here, never ended with the old facts.
+        let running = lock(&self.scan).as_ref().map(|(progress, _)| *progress);
         // Together, as `save_answer` changes them: else an answer saved in between is neither
         // running nor there.
         let (stored, assessments) = {
@@ -259,7 +262,7 @@ impl Reviews {
             .collect();
         Ok(Overview {
             scan: stored.scan,
-            running: lock(&self.scan).as_ref().map(|(progress, _)| *progress),
+            running,
             folders: scan::folders()
                 .iter()
                 .map(|(_, folder)| slashes(&folder.to_string_lossy()))
