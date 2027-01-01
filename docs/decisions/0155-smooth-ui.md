@@ -55,6 +55,23 @@ The 500 ms status tick, each composer key and each `git.changed` redrew more tha
 - The Board's Done column draws the 30 cards that changed last, in board order, then "Show all (N)".
   The choice is one for all workspaces and lasts until the app restarts.
 
+## Measured against v0.16.0
+
+`tests/measure.rs`, release builds on one Windows PC, hidden desktop, two alternating runs each, UI CPU as a share of one core over 10 s:
+
+| Scenario | v0.16.0 | This change |
+|---|---|---|
+| Six panes in two windows, one working agent, right panel open | 8.9%, 9.2% | 7.5%, 7.3% |
+| Six omp panes, three working | 7.5%, 9.8% | 9.7%, 8.7% |
+| Omp transcript of 2,000 rows beside a printing pane | 4.7%, 6.4% | 6.1%, 6.4% |
+| Six idle sessions | 2.0%, 2.3% | 1.4%, 2.2% |
+
+Only the first row shows a difference larger than the noise.
+Memory did not change (UI 86 to 90 MiB, daemon 23 to 25 MiB).
+The first frame took 1.4 s in both warm runs, over its budget in both versions.
+The Chat numbers above were taken before its last fixes (`93118c58` and later) and not repeated.
+The latency of a key during a slow git request has tests for the order of replies, not a time.
+
 ## Options not taken
 
 - One connection per kind of request: ordering between them would need a protocol.
