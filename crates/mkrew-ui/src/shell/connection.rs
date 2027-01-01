@@ -1109,7 +1109,7 @@ impl Shell {
             .filter_map(|(id, view)| Some((id, view.into_commit_draft()?)))
             .collect();
         self.git_summaries.clear();
-        self.schedules.clear();
+        (self.schedules.values_mut()).for_each(SchedulesView::forget);
         self.security.clear();
         self.security_status = None;
         self.prs.reset();
@@ -1239,6 +1239,7 @@ impl Shell {
                             shell.meetings.retain(|_, ui| known(&ui.project));
                             shell.e2es.retain(|_, ui| known(&ui.project));
                             shell.tools.retain(|_, ui| known(&ui.project));
+                            shell.schedules.retain(|id, _| known(id));
                             shell.security.retain(|id, _| known(id));
                             shell.prs.retain_views(known);
                             shell.findings.retain(|id, _| known(id));

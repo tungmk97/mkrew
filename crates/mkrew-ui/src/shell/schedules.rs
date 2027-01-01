@@ -58,7 +58,9 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        (self.schedules.entry(project_id)).or_insert_with(|| SchedulesView::new(project_id));
+        (self.schedules.entry(project_id))
+            .or_insert_with(|| SchedulesView::new(project_id))
+            .stale = false;
         let listed = connection.call::<Vec<Schedule>>(Request::ScheduleList(ScheduleListParams {
             project_id: Some(project_id),
         }));
@@ -94,7 +96,9 @@ impl Shell {
         if shown {
             self.refresh_schedules(project_id, window, cx);
         } else {
-            self.schedules.remove(&project_id);
+            if let Some(view) = self.schedules.get_mut(&project_id) {
+                view.forget();
+            }
             self.arrivals.forget(("schedules", project_id));
         }
     }
@@ -360,13 +364,17 @@ impl Shell {
     ) -> gpui::AnyElement {
         let view = self.schedules.get(&project_id);
         // Some paths bring the tab on screen without a refresh (and `schedule.changed` drops a
-        // hidden tab's data), so a shown tab with no entry asks here. `refresh_schedules` inserts
-        // the entry before it sends, so this cannot loop.
-        if view.is_none() && self.connection.is_some() {
+        // hidden tab's data), so a shown tab with no or a stale entry asks here.
+        // `refresh_schedules` makes a fresh one before it sends, so this cannot loop.
+        if view.is_none_or(|view| view.stale) && self.connection.is_some() {
             let this = cx.weak_entity();
             window.defer(cx, move |window, cx| {
                 let _ = this.update(cx, |shell, cx| {
-                    if !shell.schedules.contains_key(&project_id) {
+                    if shell
+                        .schedules
+                        .get(&project_id)
+                        .is_none_or(|view| view.stale)
+                    {
                         shell.refresh_schedules(project_id, window, cx);
                     }
                 });

@@ -14,6 +14,8 @@ pub struct SchedulesView {
     pub runs: Option<Result<Vec<ScheduleRun>, String>>,
     /// The row the arrows chose; see [`Self::cursor`].
     selected: Option<Ulid>,
+    /// Forgotten: to be read again when the tab is drawn.
+    pub stale: bool,
 }
 
 impl SchedulesView {
@@ -24,7 +26,18 @@ impl SchedulesView {
             expanded: None,
             runs: None,
             selected: None,
+            stale: false,
         }
+    }
+
+    /// Drops what was read; the chosen row stays, as the list keeps its scroll and the keys
+    /// must not act on a row out of sight.
+    pub fn forget(&mut self) {
+        *self = Self {
+            selected: self.selected,
+            stale: true,
+            ..Self::new(self.project_id)
+        };
     }
 
     pub fn loaded(&mut self, list: Result<Vec<Schedule>, String>) {
@@ -205,6 +218,18 @@ mod tests {
         // Its session is the blocking one, not one this run started.
         assert_eq!(open_label(RunStatus::SkippedBusy), "Open busy session");
         assert_eq!(open_label(RunStatus::Started), "Open");
+    }
+
+    #[test]
+    fn a_forgotten_list_keeps_the_chosen_row() {
+        let mut view = SchedulesView::new(Ulid::new());
+        let chosen = Ulid::new();
+        view.select(chosen);
+        view.toggle_expanded(chosen);
+        view.loaded(Err("closed".into()));
+        view.forget();
+        assert!(view.stale && view.list.is_none());
+        assert_eq!((view.expanded, view.selected), (None, Some(chosen)));
     }
 
     #[test]
