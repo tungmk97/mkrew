@@ -16,7 +16,8 @@ The user gave a flat design with its measurements and colors.
 - The full sidebar is one flat list (`Sidebar::place`, `Placed::items`, `SidebarItem`) drawn with GPUI's `list`.
   Open workspaces come first, then a line, then the collapsed ones and the "N empty workspaces" row.
   Alt+1 to 9, ↑/↓ and Next / Previous workspace walk the same order.
-- A workspace's color shows on its avatar only. Keys are one grey.
+- A workspace's color shows on its avatar only.
+  Keys were one grey; since 2027-01-01 a key has the color it has on a tab (`TabColors::keyword`), because the user wants a session to look the same in both places.
 - A row's icon has one meaning (`RowStatus`): amber dot for needs you (asks for input, or finished and not viewed), arc for working, check for finished and viewed, ring for idle.
   An agent that finishes by going idle counts as finished, also after it was viewed.
 - A workspace's header counts what needs the user and what works, else says `idle`. Under the pointer it shows New session, Pin and More instead.
@@ -39,6 +40,6 @@ The user gave a flat design with its measurements and colors.
 - A session that exits leaves the list (ADR 0033), so only run commands show the failed look.
 - In Mkrew Dark the sidebar (#141414) is lighter than the frame of ADR 0149, the title bar and the right panel (#0B0B0D), and almost the same as the page (#151518).
   In every other theme it is on the frame.
-- The design's greys for keys, times and counts read between 3:1 and 4.5:1 in Mkrew Dark. Derived themes reach 4.5:1.
+- The design's greys for times and counts read between 3:1 and 4.5:1 in Mkrew Dark. Derived themes reach 4.5:1.
 - The compact rail is unchanged.
 - gpui 0.3.7 has no letter spacing, so the keys have none.
