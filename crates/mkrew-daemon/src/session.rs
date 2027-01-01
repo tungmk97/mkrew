@@ -1652,7 +1652,7 @@ impl Actor {
         let text = pasted(text, self.emulator().bracketed_paste());
         // Set first: the writer may be done before this returns.
         self.send_writing.store(true, Ordering::Release);
-        // An error: the session ended.
+        // An error: the PTY writer is gone.
         let _ = self.sends.send(text);
         self.announce_queue();
         true
