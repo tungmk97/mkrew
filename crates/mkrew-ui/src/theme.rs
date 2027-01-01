@@ -1325,7 +1325,8 @@ impl TabColors {
 }
 
 /// The colors of the full sidebar (ADR 0152). The workspace color shows on its avatar only and
-/// status colors on the status icons and chips only.
+/// status colors on the status icons and chips only. A keyword has its tab's color
+/// ([`TabColors::keyword`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidebarColors {
     pub bg: u32,
@@ -1356,7 +1357,6 @@ pub struct SidebarColors {
     pub title_failed: u32,
     pub icon: u32,
     pub muted_text: u32,
-    pub key_text: u32,
     pub count_text: u32,
     pub status_needs: u32,
     pub status_working: u32,
@@ -1394,7 +1394,6 @@ impl SidebarColors {
         title_failed: 0xFF9C9C,
         icon: 0x9A9893,
         muted_text: 0x8A8884,
-        key_text: 0x7F7D79,
         count_text: 0x77756F,
         status_needs: 0xF2A94E,
         status_working: 0x8FBCFF,
@@ -1438,7 +1437,6 @@ impl SidebarColors {
             title_failed: text(tab.failed),
             icon: mark(muted),
             muted_text: text(muted),
-            key_text: text(muted),
             count_text: text(muted),
             status_needs: mark(tab.needs_you),
             status_working: mark(tab.running),
@@ -4177,13 +4175,16 @@ mod tests {
                     s.title_strong,
                     s.title,
                     s.title_done,
-                ] {
+                ]
+                .into_iter()
+                .chain(theme.tab.keywords)
+                {
                     assert!(contrast(fg, ground) >= 4.5, "{}: {fg:06X}", theme.name);
                 }
-                // The design's own grays for keys, times and counts sit between 3 and 4.5 on
+                // The design's own grays for times and counts sit between 3 and 4.5 on
                 // Mkrew Dark's fills; derived themes reach 4.5.
                 let least = if s == SidebarColors::DARK { 3.0 } else { 4.5 };
-                for fg in [s.key_text, s.muted_text, s.count_text] {
+                for fg in [s.muted_text, s.count_text] {
                     assert!(contrast(fg, ground) >= least, "{}: {fg:06X}", theme.name);
                 }
                 assert!(

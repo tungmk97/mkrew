@@ -1084,7 +1084,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
   At its right are an amber chip with the number of sessions that need you and a blue one with a running arc and the number that work, else the word `idle`.
   Under the pointer they give way to New session in this workspace, Pin / Unpin and More (the workspace menu, also on a right-click).
   The shown workspace's header is filled only while none of its rows is the selected one (collapsed, filtered out, or no session focused; ADR 0068), so one highlight marks where you are.
-  A **session row** has a status icon (§11; its hover says the state), a pin icon when pinned, the keyword in grey, the title (ellipsized, in full in its tooltip), the time in one unit (`24m`, `3h`, `1d`; the exact time in its tooltip) and ✕ (always on the selected row, else on hover over the end of the title).
+  A **session row** has a status icon (§11; its hover says the state), a pin icon when pinned, the keyword in the color it has on a tab (§11), the title (ellipsized, in full in its tooltip), the time in one unit (`24m`, `3h`, `1d`; the exact time in its tooltip) and ✕ (always on the selected row, else on hover over the end of the title).
   Agents come before terminals, whose title is `powershell · title`, without a time.
   Run sessions are not session rows.
   The Runs rows described next are hidden for now (`SHOW_RUNS` in `shell/sidebar_list.rs`, ADR 0154); the palette's Run commands and the `run` tab do their work.
@@ -1475,7 +1475,7 @@ Its tab row is `[Files│Session│Git]`; files and the diff open as tabs and pa
 Status shows in two places: the tab status icon (and its tooltip) and the sidebar row.
 A pane has no header and shows no status pill, elapsed time or context share (the composer shows the context share).
 **Title badge:** a title of the form `KEYWORD: rest` (2 to 12 of `A-Z`, `0-9`, `-`, `_`, a letter first) shows the keyword without the colon, then the rest, on tabs and on the sidebar's agent rows.
-On a tab it is plain mono text in a color of its own (`TabColors::keyword`, one of six: a fixed list gives common keywords the color of their topic, a hash picks any other's), the same on every tab and after every start (ADR 0141); in the sidebar every keyword is the same grey (ADR 0152).
+On a tab it is plain mono text in a color of its own (`TabColors::keyword`, one of six: a fixed list gives common keywords the color of their topic, a hash picks any other's), the same on every tab, in the sidebar and after every start (ADR 0141, ADR 0152).
 The stored title does not change: tooltips, renaming and search keep the full text. Files, pages and other panes that are not sessions get no badge.
 
 A tab shows one status icon (ADR 0141), of the first state that holds for any of its panes; its accessible name is in brackets:

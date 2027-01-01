@@ -85,6 +85,7 @@ Windows reports the window as left out of capture while the setting is on; a rea
 - [ ] **Your own list:** the tabs' numbers match the rows; each session that needs you has an amber dot and a bold title, and turns into a green check after you open it.
 - [ ] **Hover:** a header shows New session, Pin and More instead of its chips; a row shows ✕ over the end of its title; the tooltips show the full title and the exact time.
 - [ ] **Drag:** move a workspace header, a session and a run command to another place.
+- [ ] **Keyword colors:** a session's keyword has the same color in the sidebar as on its tab, in dark and light.
 - [ ] **macOS:** ⌘K focuses the search and ⌘J opens the next session that needs you.
 
 ### To verify - 2026-12-30 Seamless frame (ADR 0149)

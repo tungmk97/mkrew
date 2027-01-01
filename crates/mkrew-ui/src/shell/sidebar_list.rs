@@ -817,12 +817,14 @@ impl Shell {
                     el.child(icon_svg(Icon::Pin, theme::PIN_ICON_SIZE, colors.muted_text))
                 })
                 .children(key.map(|key| {
+                    // The color of the same keyword on a tab.
+                    let color = theme.tab.keyword(&key);
                     div()
                         .flex_none()
                         .font_family(theme.terminal_font_family.clone())
                         .text_size(theme::rems_px(side::KEY_TEXT))
                         .font_weight(FontWeight(weight::MEDIUM))
-                        .text_color(rgb(colors.key_text))
+                        .text_color(rgb(color))
                         .child(key)
                 }))
                 .child(

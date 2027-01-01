@@ -54,7 +54,6 @@ Theme {
         title_failed: 16751772,
         icon: 10131603,
         muted_text: 9078916,
-        key_text: 8355193,
         count_text: 7828847,
         status_needs: 15903054,
         status_working: 9420031,
